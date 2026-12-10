@@ -264,6 +264,20 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 		wvrt_check_c_array((view), (element_size), wvrt_extent, (file), (start), (end)); \
 	})
 
+// Reject a mismatched caller width before any native operation can observe elements.
+void wvrt_check_c_element_size(bool wvrt_valid, int32_t wvrt_file,
+	uint32_t wvrt_start, uint32_t wvrt_end);
+
+// Preserve native sign/high bits while comparing with target-native sizeof, without narrowing.
+#define wvrt_check_c_element_size_native(width, expected, active, file, start, end) \
+	__extension__ ({ \
+		size_t wvrt_element_width = 0; \
+		const bool wvrt_width_valid = !(active) || \
+			(!__builtin_add_overflow((width), 0, &wvrt_element_width) && \
+			 wvrt_element_width == (expected)); \
+		wvrt_check_c_element_size(wvrt_width_valid, (file), (start), (end)); \
+	})
+
 // Validate snapshot dimensions before invoking the native producer.
 uint32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, uint32_t start, uint32_t end);
 #define wvrt_snapshot_extent(value, file, start, end) \

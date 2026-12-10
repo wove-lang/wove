@@ -498,6 +498,15 @@ void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wv
 	}
 }
 
+// A trusted no-access promise may suppress this one width obligation, never other bounds.
+void wvrt_check_c_element_size(bool wvrt_valid, int32_t wvrt_file,
+	uint32_t wvrt_start, uint32_t wvrt_end) {
+	// An original signed or wide width must equal the target element representation exactly.
+	if (!wvrt_valid) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C element size mismatch");
+	}
+}
+
 // Validate an original character view without copying, appending, or changing native errno.
 void wvrt_check_c_cstr_view(wvrt_slice wvrtview,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
