@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check exhaustive matches and retain their scoped case and payload bindings.")
 
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_match_payload_binding_name_count))
 	(use wove-file "./match_diagnostics.wove" (only invalid_match_subject_at missing_payload_binding_at))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../ir/expression/kinds.wove" (only (value match_case_gate) (value match_value) (value match_value_case) (value pending_match_value) (value unvisited_expression_kind)))
@@ -19,7 +19,7 @@
 	(use wove-file "./flow.wove" (only block_statement statement_exit_state (value case_payload_binding) (value case_discard_binding) (type ScalarStatement)))
 	(use wove-file "./match_patterns.wove" (only is_match_fallback read_integer_pattern match_key has_match_key (type MatchKey)))
 	(use wove-file "./conditional.wove" (only copyable_choice_type))
-	(use wove-file "./enums/variants.wove" (only unknown_enum_variant_at))
+	(use wove-file "./enums/variants.wove" (only unknown_enum_variant_at selected_enum_member_location))
 	(use wove-file "./enums/coverage.wove" (only missing_enum_case_at))
 
 	(fn payload_binding (params (arm i32) (name i32) (type u32) (discard bool)) (returns ScalarStatement)
@@ -66,7 +66,7 @@
 			(let binding statements[name.to-u32])
 			(let type binding/type)
 
-			(if (:not? (:or? (call is_array_owner type) (call is_owning_record &records type)))
+			(if (:or?.not? (call is_array_owner type) (call is_owning_record &records type))
 				(@doc "Only a transferred owner needs destruction when the arm exits.")
 				(then (return previous)))
 
@@ -76,7 +76,7 @@
 				(call statement_exit_state binding name previous true 0u32))
 			(return name)))
 
-	(fn plan_case_body (params (source &[]u8) (nodes &[]SourceNode) (block SourceNode) (arm i32) (ordinal i32) (operand i32) (type u32) (records &[]ScalarRecord) (statements (mut []ScalarStatement))) (returns EntryRead)
+	(fn plan_case_body (params (source &[]u8) (nodes &[]SourceNode) (block SourceNode) (arm i32) (ordinal i32) (member i32) (file i32) (source_base u32) (operand i32) (type u32) (records &[]ScalarRecord) (statements (mut []ScalarStatement))) (returns EntryRead)
 		(@doc "Record the arm body and bind its active payload as an immutable local or hidden owner.")
 		(body
 			(let first (call skip_disabled_siblings &source &nodes operand))
@@ -105,8 +105,26 @@
 			(let parts (call form_parts &source &nodes binder))
 			(let named
 				(call read_single_pattern_name &source &nodes binder parts/name parts/operands))
+
 			(if named/error.gtz?
-				(then (return named)))
+				(@doc "Only the exact-one-name failure retains the actual selected variant; leading-form, name and ownership contracts remain separate.")
+				(then
+					(let-mut problem named)
+
+					(if (call reason_is_match_payload_binding_name_count problem/reason)
+						(@doc "Read the already-selected member only after its existing payload pattern rejection, without a second membership or type lookup.")
+						(then
+							(:set
+								problem/declaration_location
+								(call selected_enum_member_location
+									&source
+									&nodes
+									file
+									source_base
+									member))))
+
+					(return problem)))
+
 			(let name named/operand)
 			(let spelling nodes[name.to-u32])
 			(let discard (call is_match_fallback &source spelling))
@@ -153,10 +171,9 @@
 				(then (:set keys_count (call integer_case_count &nodes first)))
 				(else
 					(if
-						(:not?
-							(:and?
-								(call is_record_type type)
-								(call is_enum_layout records[(:to-u32 (call record_index type))])))
+						(:and?.not?
+							(call is_record_type type)
+							(call is_enum_layout records[(:to-u32 (call record_index type))]))
 						(@doc "Only a built-in integer or a declared enum can supply a subject.")
 						(then (return (call invalid_match_subject_at subject_node))))
 
@@ -284,6 +301,9 @@
 									block
 									arm
 									ordinal
+									variant/row
+									layout/file
+									layout/source_base
 									operand
 									payload
 									&records
@@ -388,9 +408,7 @@
 					(let result expressions[arm.to-u32]/first)
 					(let actual expressions[result.to-u32]/type)
 
-					(if
-						(:not?
-							(:and? (:eq? type actual) (call copyable_choice_type &records actual)))
+					(if (:and?.not? (:eq? type actual) (call copyable_choice_type &records actual))
 						(@doc "Point to the result that cannot join.")
 						(then (return (call entry_at nodes[result.to-u32] -1i32 24u32))))
 

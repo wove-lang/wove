@@ -2468,3 +2468,34 @@ metadata, ownership and result-origin precedence remains unchanged.
   their existing paths. The fresh general packet root already owns bridge
   reference snapshots/capacities and array-count producer controls; native
   assets remain opaque and authored Wove contracts remain trusted.
+
+
+## Enum payload binding name counts (#2768)
+
+- At the existing typed `read_single_pattern_name` exact-one-name guard, retain
+  Source24 and the whole binder primary with nominal reason126
+  `match.payload_binding_name_count`. The already selected variant arena row,
+  file and source base supply its optional original name location on failure;
+  no extra membership/type lookup or arbitrary interned provider is used.
+- Public extra-name patterns reach this guard. Zero-name `(let)` rejects earlier
+  during source-name admission, before payload versus ordinary unit-arm role is
+  known. Its exact generic error stays unchanged. No source admission, accepted
+  syntax, ownership, exhaustiveness, warning or first-error rule changes.
+- Four extra-name JSON/human pairs cover statement/value matches, an imported
+  alias with a different enum registered first, and physical UTF-8/CRLF bytes.
+  Two zero-name pairs keep their earlier generic Source24 boundary. Six exact
+  graph frames retain the same primaries and add only captured variant evidence
+  for the four typed failures. Local and aliased valid repairs check successfully
+  and execute with sanitizers, returning 42. Existing named/discard repairs stay.
+- The full seven native and six graph owning manifests retain their original
+  contracts, including all 415 previously captured outcomes, reason86/85 evidence
+  clearing, malformed names, metadata, ordinary unit-arm lets, resolution,
+  duplicate/unknown variants, constructor type/arity and coverage precedence.
+  No original expectation is regenerated or converted to a weaker matcher.
+- The general packet root calls an owned-input helper for reason126: source/path
+  buffers are overwritten and released before exact JSON/human rendering;
+  unavailable, empty-path, negative-file, out-of-bounds and reversed optional
+  evidence omit the note. Wrong codes, warnings, argv, bad primaries and absent
+  authority stay generic; old reason86 still clears injected related evidence.
+  Exact/short JSON capacities derive from fixture bytes. The nominal encoder and
+  checked test boundary explicitly retain wire 126 without ordinal conversion.
