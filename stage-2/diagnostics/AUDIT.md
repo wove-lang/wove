@@ -2317,3 +2317,32 @@ metadata, ownership and result-origin precedence remains unchanged.
   derives exact-fit/short buffers from the serialized packet, and preserves the
   unnamed unavailable-evidence fallback. Existing ownership, assignment, keeper,
   borrow-form and named-type suites pass without changing their other causes.
+
+
+## Local loan graph binding expectations (#2736)
+
+- Actual master 48e27ba82 failed seven graph-language manifests after #2737:
+  the local-loan subject is now retained, while the full diagnostic frames still
+  expected an absent binding. The Source24 primary, reason3 and earlier-loan
+  evidence are unchanged; the compiler's new subject is the intended contract.
+- Inventory all graph fixtures in this Source24 / TemporaryLoanConflict frame
+  namespace. Exactly seven cases retain the stale absence expectation, matching
+  every failure in the actual Linux Language job. Their actual Linux frames and
+  current qualified final-compiler probe frames agree byte for byte.
+- Replace only each case's binding coordinates with the proved local declaration
+  span. Keep all other rows, flags, modes, assets, environment selection and full
+  framing exact. Reuse the stock Make runner and the existing qualified compiler;
+  no product/runner change, matcher weakening, blanket regeneration, attribution
+  build or broad CI retry is needed. The ordinary field audit stays separate.
+- The same actual master run also fails three CLI shards: focused message
+  assertions in scoped-native-outputs/address-then-read,
+  scoped-native-maybe-outputs/address-then-read and
+  mutable-holder-formals/stale_owner still require the generic wording. The
+  actual qualified compiler retains cursor, cursor and holder respectively.
+- Audit all 13 focused CLI rows requiring that generic temporary-loan message.
+  Exactly those three change; the other ten retain their existing explanations.
+  Updating only the message assertion makes every original count, framing,
+  Source24, reason, primary span and other selected evidence check pass. All
+  eleven other focused ownership consumers retain no packet-wide equality
+  assertion affected by the new optional binding. Keep dedicated exact packet
+  and human wording coverage in local-loan-subject-diagnostics.tsv.
