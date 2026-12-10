@@ -67,6 +67,22 @@ not activate wide-character searches, tokenizers, mutable pointer access or
 other string and conversion families. Explicit user-authored checked offset
 adapters remain a separate capability; bundled searches expose native aliases.
 
+## Additional terminated searches
+
+`index`, `rindex`, `strcasestr` and `strchrnul` expose their actual native names
+and every original operand. Their checked original input must contain NUL;
+no bridge-owned terminated copy supplies a returned alias. Results preserve the
+shared `CharCursor` identity and searched input lenders. A `strcasestr` needle
+is call-scoped. Header and feature-profile availability remains native selected.
+
+Bounded binary searches remain separate: an empty byte view may have NULL
+backing even at count zero. An authored native non-null requirement must be
+expressed independently of the byte extent; see issue #2730. A user API that
+accepts NULL+0 must retain that contract. Unbounded `rawmemchr` additionally
+requires a matching byte within the original storage. Tokenizers still need
+writable retained input/state authority. These gaps do not authorize a hidden
+copy, synthetic backing, narrowed signature or native replacement.
+
 ## Actual descriptor control
 
 `fcntl(fd, command, ...)` is exposed under its actual name. The existing generic
