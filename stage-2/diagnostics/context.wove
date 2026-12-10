@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Carry semantic evidence in original files independently of compiler arenas and rendering.")
 
+	(use wove-file "./type_description_kind.wove" (only (type TypeDescriptionKind) (type TypeQualifier)))
 	(use wove-file "./borrow_permission.wove" (only (type BorrowPermission) known_borrow_permission))
 	(use wove-file "./reason.wove" (only (type DiagnosticReason) reason_is_argument_borrow_form reason_is_array_allocation_count_type_mismatch reason_is_array_index_type_mismatch reason_is_array_list_element_type_mismatch reason_is_array_push_value_type_mismatch reason_is_array_range_bound_type_mismatch reason_is_array_repeat_value_type_mismatch reason_is_array_reserve_capacity_type_mismatch reason_is_array_store_value_type_mismatch reason_is_array_truncate_length_type_mismatch reason_is_constructor_result_type_mismatch reason_is_control_branch_type_mismatch reason_is_control_condition_type_mismatch reason_is_control_range_bound_type_mismatch reason_is_control_range_type_unsupported reason_is_duplicate_wove_declaration reason_is_enum_payload_arity_mismatch reason_is_enum_payload_type_mismatch reason_is_function_duplicate_section reason_is_function_missing_section reason_is_generic_application_arity reason_is_indirect_argument_type_mismatch reason_is_indirect_call_arity reason_is_integer_literal_out_of_range reason_is_invalid_integer_spelling reason_is_local_assignment_type_mismatch reason_is_missing_enum_case reason_is_native_null_argument_mismatch reason_is_pragma_directive_form_required reason_is_return_value_count reason_is_scalar_argument_type_mismatch reason_is_scalar_operator_arity reason_is_scalar_operator_operand_type_mismatch reason_is_scalar_return_type_mismatch reason_is_struct_field_initializer_type_mismatch reason_is_struct_field_store_value_type_mismatch reason_is_struct_missing_required_fields reason_is_test_invalid_marker reason_is_unknown_array_operation reason_is_unknown_builtin_operation))
 	(use wove-file "./array_count_facts.wove" (only (type ArrayCountFacts) no_array_count_facts))
@@ -143,6 +144,87 @@
 			(start u32)
 			(end u32)))
 
+	(struct TypeDescription
+		(@doc "Retain either a closed builtin-name key or an original canonical Wove name location. No semantic type ID, alias lookup or native spelling reaches display.")
+		(fields
+			(kind TypeDescriptionKind)
+			(builtin u32)
+			(name SourceLocation)))
+
+	(struct TypeDescriptions
+		(@doc "Keep the independently proved expected and actual display authorities for one fixed argument rejection.")
+		(fields
+			(expected TypeDescription)
+			(actual TypeDescription)))
+
+	(fn no_type_description (params) (returns TypeDescription)
+		(@doc "An absent display authority has neither a builtin key nor a canonical name.")
+		(body
+			(return
+				(TypeDescription:new
+					(kind TypeDescriptionKind:Unknown)
+					(builtin 0u32)
+					(name (call no_source_location))))))
+
+	(fn no_type_descriptions (params) (returns TypeDescriptions)
+		(@doc "Fresh and unrelated diagnostics carry no named argument display pair.")
+		(body
+			(return
+				(TypeDescriptions:new
+					(expected (call no_type_description))
+					(actual (call no_type_description))))))
+
+	(fn builtin_type_description (params (key u32)) (returns TypeDescription)
+		(@doc "Capture only a checked builtin-name key, without interpreting a semantic type identity as a name.")
+		(body
+			(if (:not? (call scalar_name_valid key))
+				(@doc "Unknown scalar names stay unavailable.")
+				(then (return (call no_type_description))))
+
+			(return
+				(TypeDescription:new
+					(kind TypeDescriptionKind:Builtin)
+					(builtin key)
+					(name (call no_source_location))))))
+
+	(fn named_type_description (params (name SourceLocation) (qualifier TypeQualifier)) (returns TypeDescription)
+		(@doc "Capture a canonical declaration-name location and already checked original qualification; no type printer or alias resolution is involved.")
+		(body
+			(if (:or? name/file.ltz? (:not-lt? name/start name/end))
+				(@doc "A missing or empty canonical name never becomes display evidence.")
+				(then (return (call no_type_description))))
+
+			(let-mut kind TypeDescriptionKind:Named)
+
+			(match
+				(@doc "Qualification changes only the display form of the same captured nominal authority.")
+				qualifier
+				(case Value (:set kind TypeDescriptionKind:Named))
+				(case Shared (:set kind TypeDescriptionKind:SharedNamed))
+				(case Exclusive (:set kind TypeDescriptionKind:ExclusiveNamed)))
+
+			(return (TypeDescription:new (kind kind) (builtin 0u32) (name name)))))
+
+	(fn known_type_description (params (description TypeDescription)) (returns bool)
+		(@doc "Validate the tagged display authority without consulting a graph or type table.")
+		(body
+			(match
+				(@doc "Builtin keys and named locations remain disjoint, including their empty/default states.")
+				description/kind
+				(case Unknown (return false))
+				(case Builtin
+					(return
+						(:and?
+							(call scalar_name_valid description/builtin)
+							description/name/file.ltz?)))
+				(case _
+					(return
+						(:and?
+							description/builtin.eqz?
+							(:and?
+								description/name/file.not-ltz?
+								(:lt? description/name/start description/name/end))))))))
+
 	(struct NominalTypeFacts
 		(@doc "Retain the two distinct canonical declaration-name locations selected by the original named Wove struct or enum constructor result rejection; neither spelling aliases nor transient type codes leave the checker.")
 		(fields
@@ -227,7 +309,8 @@
 			(boolean_operator u32)
 			(function_sections FunctionSectionFacts)
 			(argv_option ArgvOptionFacts)
-			(config_failure ConfigFailureFacts)))
+			(config_failure ConfigFailureFacts)
+			(type_descriptions TypeDescriptions)))
 
 	(struct ResolvedCallArity
 		(@doc "Retain fixed counts and optional selected call provenance at the rejecting check. Missing enum coverage uses only the count pair as total and covered; its spelling and signature fields stay unavailable. Unknown builtin operations retain only the operation spelling; counts and declaration stay unavailable.")
@@ -759,9 +842,53 @@
 					(actual 0u32)
 					(parameter_name (call no_source_location))))))
 
+	(fn has_named_argument_type_facts (params (context DiagnosticContext)) (returns bool)
+		(@doc "Only the fixed direct argument reason may retain a complete tagged display pair with at least one named authority; scalar keys never encode nominal identities.")
+		(body
+			(if
+				(:or?
+					(:not? (call reason_is_scalar_argument_type_mismatch context/reason))
+					context/argument_types/index.not-gtz?)
+				(@doc "Unrelated roles and absent visible ordinals supply no named argument display contract.")
+				(then (return false)))
+
+			(let expected context/type_descriptions/expected)
+			(let actual context/type_descriptions/actual)
+
+			(if
+				(:or?
+					(:not? (call known_type_description expected))
+					(:not? (call known_type_description actual)))
+				(@doc "The two original display authorities must each be known independently.")
+				(then (return false)))
+
+			(let-mut named false)
+
+			(match
+				(@doc "A builtin-only pair stays on its established scalar transport.")
+				expected/kind
+				(case Named (:set named true))
+				(case SharedNamed (:set named true))
+				(case ExclusiveNamed (:set named true))
+				(case _))
+
+			(match
+				(@doc "Either original side may provide the named authority in this reusable pair.")
+				actual/kind
+				(case Named (:set named true))
+				(case SharedNamed (:set named true))
+				(case ExclusiveNamed (:set named true))
+				(case _))
+
+			(return named)))
+
 	(fn has_argument_type_facts (params (context DiagnosticContext)) (returns bool)
 		(@doc "Direct or indirect argument reasons require a positive ordinal and unequal canonical names; indirect shapes supply no named formal provenance.")
 		(body
+			(if (call has_named_argument_type_facts context)
+				(@doc "Named direct-call facts use independent owned display text; indirect and all existing scalar paths retain their original validation.")
+				(then (return true)))
+
 			(let facts context/argument_types)
 
 			(if
@@ -882,4 +1009,5 @@
 					(array_count (call no_array_count_facts))
 					(integer_type 0u32)
 					(declaration_kind 0u32)
-					(boolean_operator 0u32))))))
+					(boolean_operator 0u32)
+					(type_descriptions (call no_type_descriptions)))))))
