@@ -79,6 +79,7 @@ Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `
 | Another type's maximum | `u64:MAX-U32`, `u32:MAX-I32`. Uppercase bound type; its entire maximum must fit the result type. |
 | Integer literal receiver | `(1u64.shl shift)`, `(-1i32.sub value).to-u32`, `1u32.inc` or `(1u32.inc)`; the explicit integer suffix fixes the receiver type. |
 | Expression receiver | `((a.add b).add c)`, `(call next).inc.to-u32`; the dot touches the closing `)`. |
+| Unary result-head chain | `(:or.to-u32 a b)` = `(:to-u32 (:or a b))`; all written operands belong to the base operation. |
 | Inferred type operation | `(:to-u32 (call size))`, `(:add offset adjustment)`; the first operand selects the existing operation family. |
 | Wrapping arithmetic | `add`, `sub`, `mul`, `inc`, `dec`. |
 | Checked arithmetic | `add-checked`, `sub-checked`, `mul-checked` trap on overflow; `div`, `rem` trap on zero divisors. |
