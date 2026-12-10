@@ -21,6 +21,12 @@ static inline bool fixture_search(const char *text, const char *needle, int32_t 
 		case 1: result = strrchr(text, character); break;
 		case 2: result = strpbrk(text, needle); break;
 		case 3: result = strstr(text, needle); break;
+#ifdef WOVE_TEST_STRCASESTR
+		case 4: result = strcasestr(text, needle); break;
+#endif
+#ifdef WOVE_TEST_STRCHRNUL
+		case 5: result = strchrnul(text, character); break;
+#endif
 		default: return false;
 	}
 	return actual_errno == errno && observed == result;
