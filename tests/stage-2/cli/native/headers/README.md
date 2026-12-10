@@ -52,3 +52,7 @@ contexts; it never replaces their native mode or feature flags. Mode `check`
 checks trusted Wove declarations only, while `native-error` holds the normal
 native build to the diagnostic contract in that row. This keeps unavailable
 C23 declarations separate from logical Wove admission without adding probes.
+
+Optional declaration rows may append a JSON list of runtime outcomes after the
+library-mode column. Those outcomes use the existing program runner only when
+the declaration is available; absent declarations keep their admission control.

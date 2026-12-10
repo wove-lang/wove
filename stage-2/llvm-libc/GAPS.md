@@ -117,9 +117,25 @@ Original byte extents and non-null backing are checked before entry, including
 zero count. Copy-source loans end with the call. The native member/profile
 controls live in `tests/stage-2/cli/native/memory-write/`.
 
+Optional `mempcpy(destination, source, count)` uses the same original-view
+contracts and retains its actual native destination-derived end pointer,
+including one-past at exact fit. The opaque `MemoryCursor (from destination)`
+does not add pointer access, extent or position recovery. Native header/profile
+availability selects whether its runtime controls execute.
+
 Ordinary Wove exclusive/shared loans continue to restrict overlapping `memmove`
 views. These declarations do not add overlapping-view authority, mutable
 pointer access, cursor positions or view recovery.
+
+The zero-count backing contracts of existing `bcopy` and `bcmp` remain
+unresolved across C libraries. [glibc declarations](https://raw.githubusercontent.com/bminor/glibc/master/string/strings.h)
+mark both pointer operands non-null; Apple's [published declarations](https://raw.githubusercontent.com/apple-oss-distributions/Libc/main/include/_strings.h)
+have no equivalent explicit attributes. Attribute absence and a successful
+Darwin NULL+0 experiment do not establish a documented nullable contract.
+Current authored target selection has no C-library discriminator, so Linux
+cannot stand for glibc. These declarations remain unchanged pending an exact
+applicable contract; no blanket backing requirement or nullable guarantee is
+inferred from the other memory APIs.
 
 ## Actual descriptor control
 
