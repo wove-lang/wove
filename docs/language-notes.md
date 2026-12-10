@@ -1643,6 +1643,16 @@ between imports. The profile field is `format.groupUses`. Grouping preserves
 import order and declaration containers; it also separates a final group from
 its enclosing closer.
 
+`format.mergeImports` is enabled by default. Within each consecutive sibling
+`use` block, it combines metadata-free selective imports with identical provider
+and quoted source spellings. The first occurrence retains its position; later
+`only` entries are appended in their original order, including namespace and
+alias forms. Imports with metadata remain separate so documentation and
+selection conditions retain their owners. Different source spellings and
+declaration scopes stay distinct; declarations split import blocks.
+`--no-merge-imports` disables it, and `--no-defaults --merge-imports` selects it
+independently. Import grouping remains a separate layout setting.
+
 `wovec format --function-lines` puts each direct function field on its own
 line, keeping the opening `fn` and name together. This includes metadata,
 `generic`, `params`, `returns` and `body`, in their authored order. Their nested
