@@ -21,262 +21,329 @@
 	10 trailing content, and 11 insufficient row capacity.
 	The string decoder additionally uses 12 for insufficient byte capacity.`)
 
-	(use wove-file "./lex.wove"
-		(only (type JsonToken) json_error_at json_lex_error json_peek json_scan_string json_scan_value json_skip_trivia))
 	(use wove-file "../text/quoted.wove" (only decode_double_quoted))
 	(use wove-file "../text/utf8.wove" (only utf8_invalid_offset))
+	(use wove-file "./lex.wove" (only (type JsonToken) json_error_at json_lex_error json_peek json_scan_string json_scan_value json_skip_trivia))
 
 	(let json_expected_colon_cause 1u32)
 
 	(struct JsonNode
 		(@doc "Link JSON values to their parents, siblings, and original byte spans without copying the document.")
-		(fields (kind u32) (start u32) (end u32) (key_start u32) (key_end u32)
-			(parent i32) (first_child i32) (last_child i32) (next_sibling i32) (key_known bool)))
+		(fields
+			(kind u32)
+			(start u32)
+			(end u32)
+			(key_start u32)
+			(key_end u32)
+			(parent i32)
+			(first_child i32)
+			(last_child i32)
+			(next_sibling i32)
+			(key_known bool)))
+
 	(struct JsonParseResult
 		(@doc "Expose the populated JSON tree prefix or the byte span of a parse failure.")
-		(fields (rows i32) (error u32) (start u32) (end u32) (cause u32)))
+		(fields
+			(rows i32)
+			(error u32)
+			(start u32)
+			(end u32)
+			(cause u32)))
+
 	(struct JsonStringResult
 		(@doc "Report decoded JSON string bytes or the original range of an invalid string.")
-		(fields (written u32) (error u32) (start u32) (end u32)))
+		(fields
+			(written u32)
+			(error u32)
+			(start u32)
+			(end u32)))
 
-	(fn parse_failure
+	(fn parse_failure (params (token JsonToken)) (returns JsonParseResult)
 		(@doc "Forward a lexical or syntax diagnostic and invalidate the output rows.")
-		(params (token JsonToken))
-		(returns JsonParseResult)
 		(body
-			(return (JsonParseResult:new (cause 0u32) (rows 0i32) (error token/error)
-				(start token/start) (end token/end)))))
+			(return
+				(JsonParseResult:new
+					(cause 0u32)
+					(rows 0i32)
+					(error token/error)
+					(start token/start)
+					(end token/end)))))
 
-	(fn is_json_container
+	(fn is_json_container (params (kind u32)) (returns bool)
 		(@doc "Return true for the kinds whose rows track children and a closing delimiter.")
-		(params (kind u32))
-		(returns bool)
 		(body
-			(return ((kind.eq 1u32).or (kind.eq 2u32)))))
+			(return (:or? (:eq? kind 1u32) (:eq? kind 2u32)))))
 
-	(fn expected_colon_failure
+	(fn expected_colon_failure (params (token JsonToken)) (returns JsonParseResult)
 		(@doc "Retain the actual missing-colon guard while preserving its original public code, span and unusable row prefix.")
-		(params (token JsonToken)) (returns JsonParseResult)
 		(body
 			(let-mut rejected (call parse_failure token))
-			(rejected/cause.set json_expected_colon_cause)
+			(:set rejected/cause json_expected_colon_cause)
 			(return rejected)))
 
-	(fn store_value
+	(fn store_value (params (nodes (mut []JsonNode)) (index i32) (value JsonToken) (parent i32) (key_start u32) (key_end u32) (key_known bool)) (returns void)
 		(@doc "Append a new value row with no children or following sibling.")
-		(params (nodes (mut []JsonNode)) (index i32) (value JsonToken) (parent i32)
-			(key_start u32) (key_end u32) (key_known bool))
-		(returns void)
 		(body
-			(nodes.set index.to-u32
-				(JsonNode:new (kind value/kind)
-					(start value/start) (end value/end)
-					(key_start key_start) (key_end key_end) (key_known key_known) (parent parent)
-					(first_child -1i32) (last_child -1i32) (next_sibling -1i32)))))
+			(:set
+				nodes
+				index.to-u32
+				(JsonNode:new
+					(kind value/kind)
+					(start value/start)
+					(end value/end)
+					(key_start key_start)
+					(key_end key_end)
+					(key_known key_known)
+					(parent parent)
+					(first_child -1i32)
+					(last_child -1i32)
+					(next_sibling -1i32)))))
 
-	(fn update_row
+	(fn update_row (params (nodes (mut []JsonNode)) (index i32) (node JsonNode) (end u32) (first i32) (last i32) (sibling i32)) (returns void)
 		(@doc "Replace the chosen span end and child or sibling links while preserving the row identity.")
-		(params (nodes (mut []JsonNode)) (index i32) (node JsonNode)
-			(end u32) (first i32) (last i32) (sibling i32))
-		(returns void)
 		(body
-			(nodes.set index.to-u32
-				(JsonNode:new (kind node/kind)
-					(start node/start) (end end)
-					(key_start node/key_start) (key_end node/key_end) (key_known node/key_known)
+			(:set
+				nodes
+				index.to-u32
+				(JsonNode:new
+					(kind node/kind)
+					(start node/start)
+					(end end)
+					(key_start node/key_start)
+					(key_end node/key_end)
+					(key_known node/key_known)
 					(parent node/parent)
-					(first_child first) (last_child last) (next_sibling sibling)))))
+					(first_child first)
+					(last_child last)
+					(next_sibling sibling)))))
 
-	(fn link_child
+	(fn link_child (params (nodes (mut []JsonNode)) (parent i32) (node JsonNode) (child i32)) (returns void)
 		(@doc "Link a new child to its container and to the preceding sibling when present.")
-		(params (nodes (mut []JsonNode)) (parent i32) (node JsonNode) (child i32))
-		(returns void)
 		(body
 			(let last node/last_child)
 			(let-mut first node/first_child)
-			(if
+
+			(if last.ltz?
 				(@doc "The first child has no previous sibling to update.")
-				last.ltz
-				(then (first.set child))
+				(then (:set first child))
 				(else
 					(let previous nodes[last.to-u32])
-					(call update_row (&mut nodes) last previous
-						previous/end previous/first_child
-						previous/last_child child)))
-			(call update_row (&mut nodes) parent node
-				node/end first child node/next_sibling)))
+					(call update_row
+						(&mut nodes)
+						last
+						previous
+						previous/end
+						previous/first_child
+						previous/last_child
+						child)))
 
-	(fn json_parse_with_options
+			(call update_row (&mut nodes) parent node node/end first child node/next_sibling)))
+
+	(fn json_parse_with_options (params (source &[]u8) (nodes (mut []JsonNode)) (trailing_commas bool)) (returns JsonParseResult)
 		(@doc "Use each open container's parent link as the parse stack, even at deep nesting.")
-		(params (source &[]u8) (nodes (mut []JsonNode)) (trailing_commas bool))
-		(returns JsonParseResult)
 		(body
 			(let invalid (call utf8_invalid_offset &source))
-			(if
+
+			(if invalid/known
 				(@doc "Anchor invalid UTF-8 at its first offending lead byte.")
-				invalid/known
-				(then (return (call parse_failure
-					(call json_error_at &source 1u32 invalid/value)))))
+				(then (return (call parse_failure (call json_error_at &source 1u32 invalid/value)))))
+
 			(let initial (call json_skip_trivia &source 0u32))
-			(if
+
+			(if initial/error.gtz?
 				(@doc "An open comment can prevent the parser from finding the root.")
-				initial/error.gtz
 				(then (return (call parse_failure initial))))
+
 			(let root (call json_scan_value &source initial/end))
-			(if
+
+			(if root/error.gtz?
 				(@doc "Reject a malformed or absent root before writing rows.")
-				root/error.gtz
 				(then (return (call parse_failure root))))
+
 			(let capacity nodes.len)
-			(if
+
+			(if capacity.eqz?
 				(@doc "The root requires one row, even when it is scalar or empty.")
-				capacity.eqz
-				(then (return (call parse_failure (call json_lex_error 11u32
-					root/start root/end)))))
+				(then (return (call parse_failure (call json_lex_error 11u32 root/start root/end)))))
+
 			(call store_value (&mut nodes) 0i32 root -1i32 0u32 0u32 false)
 			(let-mut parent -1i32)
-			(if
+
+			(if (call is_json_container root/kind)
 				(@doc "A scalar root is complete after its first token.")
-				(call is_json_container root/kind)
-				(then (parent.set 0i32)))
+				(then (:set parent 0i32)))
+
 			(let-mut cursor root/end)
 			(let-mut rows 1i32)
-			(while
+
+			(while parent.not-ltz?
 				(@doc "At each iteration, the cursor is just after a container opener or its most recent complete child.")
-				parent.not-ltz
 				(body
 					(let trivia (call json_skip_trivia &source cursor))
-					(if
+
+					(if trivia/error.gtz?
 						(@doc "Retain a comment error before interpreting any punctuation.")
-						trivia/error.gtz
 						(then (return (call parse_failure trivia))))
-					(cursor.set trivia/end)
+
+					(:set cursor trivia/end)
 					(let node nodes[parent.to-u32])
-					(let object (node/kind.eq 1u32))
+					(let object (:eq? node/kind 1u32))
 					(let-mut close 93u8)
-					(if
+
+					(if object
 						(@doc "Only an object closes with a brace.")
-						object
-						(then (close.set 125u8)))
+						(then (:set close 125u8)))
+
 					(let-mut byte (call json_peek &source cursor))
-					(if
+
+					(if (:and? (:ne? byte close) node/last_child.not-ltz?)
 						(@doc "A complete child requires either a closing delimiter or a separating comma.")
-						((byte.not-eq close).and
-							node/last_child.not-ltz)
 						(then
-							(if
+							(if (:ne? byte 44u8)
 								(@doc "Diagnose a missing comma at the next significant byte.")
-								(byte.not-eq 44u8)
-								(then (return (call parse_failure
-									(call json_error_at &source 9u32 cursor)))))
-							(let after (call json_skip_trivia &source
-								cursor.inc))
-							(if
+								(then
+									(return
+										(call parse_failure
+											(call json_error_at &source 9u32 cursor)))))
+
+							(let after (call json_skip_trivia &source cursor.inc))
+
+							(if after/error.gtz?
 								(@doc "A malformed comment after the comma keeps its original diagnostic.")
-								after/error.gtz
 								(then (return (call parse_failure after))))
-							(cursor.set after/end)
-							(if
+
+							(:set cursor after/end)
+
+							(if trailing_commas
 								(@doc "With trailing commas enabled the next closer can end this container.")
-								trailing_commas
-								(then (byte.set (call json_peek &source cursor))))))
-					(if
+								(then (:set byte (call json_peek &source cursor))))))
+
+					(if (:eq? byte close)
 						(@doc "An immediate closer completes an empty container or follows its last child.")
-						(byte.eq close)
 						(then
-							(cursor.set cursor.inc)
-							(call update_row (&mut nodes) parent node cursor
-								node/first_child node/last_child
+							(:set cursor cursor.inc)
+							(call update_row
+								(&mut nodes)
+								parent
+								node
+								cursor
+								node/first_child
+								node/last_child
 								node/next_sibling)
-							(parent.set node/parent))
+							(:set parent node/parent))
 						(else
 							(let-mut key_start 0u32)
 							(let-mut key_end 0u32)
-							(if
+
+							(if object
 								(@doc "A member starts with a string key followed by a colon.")
-								object
 								(then
-									(if
+									(if (:ne? (call json_peek &source cursor) 34u8)
 										(@doc "A member that has not closed the object requires a quoted key.")
-										((call json_peek &source cursor).not-eq 34u8)
-										(then (return (call parse_failure
-											(call json_error_at &source 7u32 cursor)))))
+										(then
+											(return
+												(call parse_failure
+													(call json_error_at &source 7u32 cursor)))))
+
 									(let key (call json_scan_string &source cursor))
-									(if
+
+									(if key/error.gtz?
 										(@doc "A malformed key keeps its string diagnostic span.")
-										key/error.gtz
 										(then (return (call parse_failure key))))
-									(key_start.set key/start)
-									(key_end.set key/end)
+
+									(:set key_start key/start)
+									(:set key_end key/end)
 									(let separator (call json_skip_trivia &source key_end))
-									(if
+
+									(if separator/error.gtz?
 										(@doc "Trivia between a key and colon can itself be malformed.")
-										separator/error.gtz
 										(then (return (call parse_failure separator))))
+
 									(let colon separator/end)
-									(if
+
+									(if (:ne? (call json_peek &source colon) 58u8)
 										(@doc "Only a colon separates the key from its value.")
-										((call json_peek &source colon).not-eq 58u8)
-										(then (return (call expected_colon_failure
-											(call json_error_at &source 8u32 colon)))))
-									(let after (call json_skip_trivia &source
-										colon.inc))
-									(if
+										(then
+											(return
+												(call expected_colon_failure
+													(call json_error_at &source 8u32 colon)))))
+
+									(let after (call json_skip_trivia &source colon.inc))
+
+									(if after/error.gtz?
 										(@doc "A complete key and colon still require an admitted value.")
-										after/error.gtz
 										(then (return (call parse_failure after))))
-									(cursor.set after/end)))
+
+									(:set cursor after/end)))
+
 							(let value (call json_scan_value &source cursor))
-							(if
+
+							(if value/error.gtz?
 								(@doc "A malformed or missing child retains the value scanner's diagnostic.")
-								value/error.gtz
 								(then (return (call parse_failure value))))
-							(if
+
+							(if (:eq? rows capacity.to-i32)
 								(@doc "Check the next row slot before writing it or changing any links.")
-								(rows.eq capacity.to-i32)
-								(then (return (call parse_failure (call json_lex_error 11u32
-									value/start value/end)))))
-							(call store_value (&mut nodes) rows value
-								parent key_start key_end object)
+								(then
+									(return
+										(call parse_failure
+											(call json_lex_error 11u32 value/start value/end)))))
+
+							(call store_value
+								(&mut nodes)
+								rows
+								value
+								parent
+								key_start
+								key_end
+								object)
 							(call link_child (&mut nodes) parent node rows)
-							(if
+
+							(if (call is_json_container value/kind)
 								(@doc "An opened container becomes the new parent until its closer is consumed.")
-								(call is_json_container value/kind)
-								(then (parent.set rows)))
-							(cursor.set value/end)
-							(rows.set rows.inc)))))
+								(then (:set parent rows)))
+
+							(:set cursor value/end)
+							(:set rows rows.inc)))))
+
 			(let trailing (call json_skip_trivia &source cursor))
-			(if
+
+			(if trailing/error.gtz?
 				(@doc "A root followed by an unterminated comment is still invalid input.")
-				trailing/error.gtz
 				(then (return (call parse_failure trailing))))
+
 			(let after trailing/end)
-			(if
+
+			(if (:ne? after source.len)
 				(@doc "Only trivia may follow the single complete value.")
-				(after.not-eq source.len)
 				(then (return (call parse_failure (call json_error_at &source 10u32 after)))))
-			(return (JsonParseResult:new (cause 0u32) (rows rows) (error 0u32)
-				(start root/start) (end cursor)))))
 
-	(fn json_parse
+			(return
+				(JsonParseResult:new
+					(cause 0u32)
+					(rows rows)
+					(error 0u32)
+					(start root/start)
+					(end cursor)))))
+
+	(fn json_parse (params (source &[]u8) (nodes (mut []JsonNode))) (returns JsonParseResult)
 		(@doc "Parse JSONC comments with strict JSON separator rules.")
-		(params (source &[]u8) (nodes (mut []JsonNode)))
-		(returns JsonParseResult)
-		(body (return (call json_parse_with_options
-			&source (&mut nodes) false))))
-
-	(fn json_decode_string
-		(@doc "Decode a validated key or string span returned by json_parse from the same source. A short output view preserves the written UTF-8 prefix and identifies the first scalar that did not fit.")
-		(params (source &[]u8) (start u32) (end u32) (output (mut []u8)))
-		(returns JsonStringResult)
 		(body
-			(let decoded (call decode_double_quoted &source
-				start end (&mut output)))
+			(return (call json_parse_with_options &source (&mut nodes) false))))
+
+	(fn json_decode_string (params (source &[]u8) (start u32) (end u32) (output (mut []u8))) (returns JsonStringResult)
+		(@doc "Decode a validated key or string span returned by json_parse from the same source. A short output view preserves the written UTF-8 prefix and identifies the first scalar that did not fit.")
+		(body
+			(let decoded (call decode_double_quoted &source start end (&mut output)))
 			(let-mut error 0u32)
-			(if
+
+			(if decoded/error.gtz?
 				(@doc "A validated span can only fail decoding when its output is too short.")
-				decoded/error.gtz
-				(then (error.set 12u32)))
-			(return (JsonStringResult:new
-				(written decoded/written) (error error)
-				(start decoded/start) (end decoded/end))))))
+				(then (:set error 12u32)))
+
+			(return
+				(JsonStringResult:new
+					(written decoded/written)
+					(error error)
+					(start decoded/start)
+					(end decoded/end))))))
