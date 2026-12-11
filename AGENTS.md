@@ -14,6 +14,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 ## Implementation notes
 
+Represent closed semantic domains with their enum throughout fields, parameters,
+results and consumers. The enum is the sole source of truth: no parallel integer,
+boolean or sentinel discriminator, enum-to-value table or compatibility adapter,
+including internal IR. Use alternatives and payloads for states with distinct data;
+identifiers, indices, counts and native values remain numeric payload data. Native
+enum representation is generated from its declaration, never a second semantic
+code list. Fix minimal language or seed composition gaps rather than emulating an enum.
+
 Wove parses Wove. Clang parses C. Consume Clang's structured JSON and native
 toolchain facts required for target selection, representation and compilation.
 Do not add handwritten parsers, lexers, inspectors or interpreters for C or

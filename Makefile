@@ -1828,7 +1828,7 @@ test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths $(STAGE2)/config/c
 	"$(STAGE2)/config/paths"
 	"$(STAGE2)/config/compiler_kind"
 
-# Verify the nominal compiler descriptors and both existing-domain mappings through the public compiler.
+# Verify shared requirement storage through all compiler, argv, project and diagnostic consumers.
 $(STAGE2)/config/compiler_kind: $(CONFIG_FIXTURES)/compiler_kind.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CONFIG_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
