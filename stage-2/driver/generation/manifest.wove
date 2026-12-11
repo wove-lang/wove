@@ -3,237 +3,428 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Consume the staged module manifest as the native input authority, without directory discovery or filename reconstruction.")
 
-	(use wove-file "./stage.wove" (only (value manifest_name)))
-
-	(use wove-file "../files.wove" (only file_stamp read_source_file))
-
-	(use wove-file "../paths.wove" (only join_file_path))
-
-	(use wove-file "../output.wove" (only valid_path_component))
-
+	(use wove-file "../../json/kind.wove" (only (type JsonKind)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode) json_parse json_decode_string))
-
 	(use wove-file "../../json/workspace.wove" (only json_value_count))
-
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
-
-	(use wove-file "../../text/decimal.wove" (only read_decimal_digits))
-
 	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/decimal.wove" (only read_decimal_digits))
+	(use wove-file "../files.wove" (only file_stamp read_source_file))
+	(use wove-file "../output.wove" (only valid_path_component))
+	(use wove-file "../paths.wove" (only join_file_path))
+	(use wove-file "./stage.wove" (only (value manifest_name)))
 
 	(struct ModuleFiles
 		(@doc "Own the complete staged path inventory as NUL-framed bytes, independently of borrowed primary views, with one retained allocation for the inventory.")
-		(fields (bytes []u8) (length u32)))
+		(fields
+			(bytes []u8)
+			(length u32)))
 
 	(struct ModuleInputs
 		(@doc "Own the exact staged file paths and ordered primary C/object inventory; failed reads carry no partial executable work.")
-		(fields (files ModuleFiles) (sources [][]u8) (objects [][]u8) (runtime i32) (product i32) (complete bool)))
+		(fields
+			(files ModuleFiles)
+			(sources [][]u8)
+			(objects [][]u8)
+			(runtime i32)
+			(product i32)
+			(complete bool)))
 
-	(let version_key "version") (let files_key "files") (let sources_key "sources")
-	(let units_key "units") (let unit_source_key "source") (let members_key "members")
-	(let runtime_key "runtime") (let product_key "product")
+	(let version_key "version")
+	(let files_key "files")
+	(let sources_key "sources")
+	(let units_key "units")
+	(let unit_source_key "source")
+	(let members_key "members")
+	(let runtime_key "runtime")
+	(let product_key "product")
+	(let object_key "object")
+	(let name_key "name")
+	(let input_key "input")
+	(let support_key "support")
+	(let version_two "2")
+	(let version_three "3")
 
-	(let object_key "object") (let name_key "name") (let input_key "input") (let support_key "support") (let version_two "2") (let version_three "3")
-
-	(fn failed_module_inputs
+	(fn failed_module_inputs (params) (returns ModuleInputs)
 		(@doc "Invalidate the complete source inventory before any native work is prepared.")
-		(params) (returns ModuleInputs)
-		(body (return (ModuleInputs:new (files (ModuleFiles:new (bytes ([]u8:alloc 0)) (length 0u32))) (sources ([][]u8:alloc 0)) (objects ([][]u8:alloc 0)) (runtime -1i32) (product -1i32) (complete false)))))
-
-	(fn manifest_field
-		(@doc "Find one required manifest member through decoded JSON keys, rejecting duplicate spellings rather than choosing an ambiguous value.")
-		(params (bytes &[]u8) (nodes &[]JsonNode) (object i32) (key &[]u8) (scratch (mut []u8))) (returns i32)
 		(body
-			(if (nodes[object.to-u32]/kind.not-eq 1u32) (then (return -1i32)))
-			(let-mut found -1i32) (let-mut row nodes[object.to-u32]/first_child)
-			(while
+			(return
+				(ModuleInputs:new
+					(files (ModuleFiles:new (bytes ([]u8:alloc 0u32)) (length 0u32)))
+					(sources ([]([] u8):alloc 0u32))
+					(objects ([]([] u8):alloc 0u32))
+					(runtime -1i32)
+					(product -1i32)
+					(complete false)))))
+
+	(fn manifest_field (params (bytes &[]u8) (nodes &[]JsonNode) (object i32) (key &[]u8) (scratch (mut []u8))) (returns i32)
+		(@doc "Find one required manifest member through decoded JSON keys, rejecting duplicate spellings rather than choosing an ambiguous value.")
+		(body
+			(if (:ne? nodes[object.to-u32]/kind JsonKind:Object)
+				(then (return -1i32)))
+			(let-mut found -1i32)
+			(let-mut row nodes[object.to-u32]/first_child)
+
+			(while row.not-ltz?
 				(@doc "Only direct object members belong to this schema lookup; nested metadata cannot replace a required field.")
-				row.not-ltz
 				(body
 					(let node nodes[row.to-u32])
-					(let decoded (call json_decode_string &bytes node/key_start node/key_end (&mut scratch)))
-					(if decoded/error.not-eqz (then (return -1i32)))
-					(if
+					(let decoded
+						(call json_decode_string &bytes node/key_start node/key_end (&mut scratch)))
+					(if decoded/error.nez?
+						(then (return -1i32)))
+
+					(if (call same_bytes &scratch 0u32 decoded/written &key 0u32 key.len)
 						(@doc "The writer has one member per key; duplicate decoded keys invalidate a persisted manifest.")
-						(call same_bytes &scratch 0u32 decoded/written &key 0u32 key.len)
-						(then (if found.not-ltz (then (return -1i32))) (set found row)))
+						(then
+							(if found.not-ltz?
+								(then (return -1i32)))
+							(set found row)))
+
 					(set row node/next_sibling)))
+
 			(return found)))
 
-	(fn manifest_filename
+	(fn manifest_filename (params (bytes &[]u8) (node JsonNode) (scratch (mut []u8))) (returns u32)
 		(@doc "Decode one relative manifest component into caller storage, keeping the full-tree publication confined to its reserved directory.")
-		(params (bytes &[]u8) (node JsonNode) (scratch (mut []u8))) (returns u32)
 		(body
-			(if (node/kind.not-eq 3u32) (then (return 0u32)))
+			(if (:ne? node/kind JsonKind:String)
+				(then (return 0u32)))
 			(let decoded (call json_decode_string &bytes node/start node/end (&mut scratch)))
-			(if decoded/error.not-eqz (then (return 0u32)))
-			(if (bool:not (call valid_path_component &scratch[0..decoded/written])) (then (return 0u32)))
+			(if decoded/error.nez?
+				(then (return 0u32)))
+			(if (:not? (call valid_path_component &scratch[0u32..decoded/written]))
+				(then (return 0u32)))
 			(return decoded/written)))
 
-	(fn parse_module_inputs
+	(fn parse_module_inputs (params (anchor &[]u8) (bytes &[]u8)) (returns ModuleInputs)
 		(@doc "Require version two and agreement between every primary file row and the ordered source list, then join only those exact retained names.")
-		(params (anchor &[]u8) (bytes &[]u8)) (returns ModuleInputs)
 		(body
 			(let rows (call json_value_count &bytes))
-			(if rows.not-gtz (then (return (call failed_module_inputs))))
+			(if rows.not-gtz?
+				(then (return (call failed_module_inputs))))
 			(let-mut nodes ([]JsonNode:alloc rows.to-u32))
 			(let parsed (call json_parse &bytes (&mut nodes)))
-			(if parsed/error.not-eqz (then (return (call failed_module_inputs))))
-			(let-mut scratch ([]u8:alloc bytes.len)) (let-mut other ([]u8:alloc bytes.len))
+			(if parsed/error.nez?
+				(then (return (call failed_module_inputs))))
+			(let-mut scratch ([]u8:alloc bytes.len))
+			(let-mut other ([]u8:alloc bytes.len))
 			(let version (call manifest_field &bytes &nodes 0i32 &version_key (&mut scratch)))
 			(let files (call manifest_field &bytes &nodes 0i32 &files_key (&mut scratch)))
 			(let sources (call manifest_field &bytes &nodes 0i32 &sources_key (&mut scratch)))
-			(if (bool:or version.ltz (bool:or files.ltz sources.ltz)) (then (return (call failed_module_inputs))))
-			(let number nodes[version.to-u32])
-			(let aggregated (call same_bytes &bytes number/start number/end &version_three 0u32 version_three.len))
-			(if
-				(@doc "Independent files retain version two; physical include units require explicit version-three ownership metadata.")
-				(bool:or (number/kind.not-eq 4u32) (bool:not (aggregated.or (call same_bytes &bytes number/start number/end &version_two 0u32 version_two.len))))
+			(if (:or? version.ltz? files.ltz? sources.ltz?)
 				(then (return (call failed_module_inputs))))
-			(if (bool:or (nodes[files.to-u32]/kind.not-eq 2u32) (nodes[sources.to-u32]/kind.not-eq 2u32)) (then (return (call failed_module_inputs))))
-			(let-mut row nodes[sources.to-u32]/first_child) (let-mut count 0u32)
-			(while
+			(let number nodes[version.to-u32])
+			(let aggregated
+				(call same_bytes
+					&bytes
+					number/start
+					number/end
+					&version_three
+					0u32
+					version_three.len))
+
+			(if
+				(:or?
+					(:ne? number/kind JsonKind:Number)
+					(:or?.not?
+						aggregated
+						(call same_bytes
+							&bytes
+							number/start
+							number/end
+							&version_two
+							0u32
+							version_two.len)))
+				(@doc "Independent files retain version two; physical include units require explicit version-three ownership metadata.")
+				(then (return (call failed_module_inputs))))
+
+			(if
+				(:or?
+					(:ne? nodes[files.to-u32]/kind JsonKind:Array)
+					(:ne? nodes[sources.to-u32]/kind JsonKind:Array))
+				(then (return (call failed_module_inputs))))
+			(let-mut row nodes[sources.to-u32]/first_child)
+			(let-mut count 0u32)
+
+			(while row.not-ltz?
 				(@doc "Count only explicit source entries before allocating the exact native work inventory.")
-				row.not-ltz
-				(body (set count count.inc) (set row nodes[row.to-u32]/next_sibling)))
-			(if count.eqz (then (return (call failed_module_inputs))))
-			(let-mut file_count 0u32) (set row nodes[files.to-u32]/first_child)
-			(while
+				(body
+					(set count count.inc)
+					(set row nodes[row.to-u32]/next_sibling)))
+
+			(if count.eqz?
+				(then (return (call failed_module_inputs))))
+			(let-mut file_count 0u32)
+			(set row nodes[files.to-u32]/first_child)
+
+			(while row.not-ltz?
 				(@doc "Retain the complete staged file inventory alongside primary inputs so debug publication can move the same owned files without reparsing the manifest.")
-				row.not-ltz
-				(body (set file_count file_count.inc) (set row nodes[row.to-u32]/next_sibling)))
-			(let file_capacity (bytes.len.to-u64.add (file_count.to-u64.mul (anchor.len.to-u64.add 1u64))))
-			(if (file_capacity.gt 4294967295u64) (then (return (call failed_module_inputs))))
-			(let-mut file_bytes ([]u8:alloc file_capacity.to-u32)) (let-mut file_length 0u32)
-			(let-mut paths ([][]u8:alloc count)) (let-mut objects ([][]u8:alloc count)) (let-mut index 0u32)
-			(let-mut runtime -1i32) (let-mut product -1i32)
+				(body
+					(set file_count file_count.inc)
+					(set row nodes[row.to-u32]/next_sibling)))
+
+			(let file_capacity
+				(:add bytes.len.to-u64 (:mul file_count.to-u64 (:add anchor.len.to-u64 1u64))))
+			(if (:gt? file_capacity 4294967295u64)
+				(then (return (call failed_module_inputs))))
+			(let-mut file_bytes ([]u8:alloc file_capacity.to-u32))
+			(let-mut file_length 0u32)
+			(let-mut paths ([]([] u8):alloc count))
+			(let-mut objects ([]([] u8):alloc count))
+			(let-mut index 0u32)
+			(let-mut runtime -1i32)
+			(let-mut product -1i32)
 			(set row nodes[files.to-u32]/first_child)
 			(let-mut source_row nodes[sources.to-u32]/first_child)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Linear agreement checks keep compilation order authoritative without scanning a directory or repeatedly searching cached paths.")
-				row.not-ltz
 				(body
 					(let name (call manifest_field &bytes &nodes row &name_key (&mut scratch)))
 					(let input (call manifest_field &bytes &nodes row &input_key (&mut scratch)))
-					(if (bool:or name.ltz input.ltz) (then (return (call failed_module_inputs))))
-					(let support (call manifest_field &bytes &nodes row &support_key (&mut scratch)))
-					(if support.ltz (then (return (call failed_module_inputs))))
+					(if (:or? name.ltz? input.ltz?)
+						(then (return (call failed_module_inputs))))
+					(let support
+						(call manifest_field &bytes &nodes row &support_key (&mut scratch)))
+					(if support.ltz?
+						(then (return (call failed_module_inputs))))
 					(let role_node nodes[support.to-u32])
-					(if (role_node/kind.not-eq 4u32) (then (return (call failed_module_inputs))))
-					(let role (call read_decimal_digits &bytes role_node/start role_node/end 0u32 7u32))
-					(if (bool:or role/valid.not (role/magnitude.eq 2u32)) (then (return (call failed_module_inputs))))
+					(if (:ne? role_node/kind JsonKind:Number)
+						(then (return (call failed_module_inputs))))
+					(let role
+						(call read_decimal_digits &bytes role_node/start role_node/end 0u32 7u32))
+					(if (:or? role/valid.not? (:eq? role/magnitude 2u32))
+						(then (return (call failed_module_inputs))))
 					(let object (call manifest_field &bytes &nodes row &object_key (&mut scratch)))
-					(if object.ltz (then (return (call failed_module_inputs))))
+					(if object.ltz?
+						(then (return (call failed_module_inputs))))
 					(let length (call manifest_filename &bytes nodes[name.to-u32] (&mut scratch)))
-					(if length.eqz (then (return (call failed_module_inputs))))
-					(let file_path (call join_file_path &anchor &scratch[0..length]))
+					(if length.eqz?
+						(then (return (call failed_module_inputs))))
+					(let file_path (call join_file_path &anchor &scratch[0u32..length]))
 					(let next (call append_bytes &file_path (&mut file_bytes) file_length))
-					(file_bytes.set next 0u8) (set file_length next.inc)
+					(:set file_bytes next 0u8)
+					(set file_length next.inc)
 					(let primary nodes[input.to-u32]/kind)
-					(if (bool:and (primary.not-eq 5u32) (primary.not-eq 6u32)) (then (return (call failed_module_inputs))))
-					(if
+					(if (:and? (:ne? primary JsonKind:True) (:ne? primary JsonKind:False))
+						(then (return (call failed_module_inputs))))
+
+					(if (:eq? primary JsonKind:True)
 						(@doc "An included C fragment, such as the child dispatcher, stays in the inventory without becoming a second compiled primary input.")
-						(primary.eq 5u32)
 						(then
-							(if source_row.ltz (then (return (call failed_module_inputs))))
+							(if source_row.ltz?
+								(then (return (call failed_module_inputs))))
 							(let source nodes[source_row.to-u32])
 							(let source_length (call manifest_filename &bytes source (&mut other)))
-							(if (bool:not (call same_bytes &scratch 0u32 length &other 0u32 source_length)) (then (return (call failed_module_inputs))))
 							(if
-								(@doc "The runtime and product retain their manifest owners rather than borrowing an authored module's first/last position.")
-								(role/magnitude.eq 3u32)
-								(then (if runtime.not-ltz (then (return (call failed_module_inputs)))) (set runtime index.to-i32)))
-							(if
-								(@doc "Only one selected product body may own library wrappers or the test dispatcher.")
-								(bool:or (role/magnitude.eq 5u32) (role/magnitude.eq 6u32))
-								(then (if product.not-ltz (then (return (call failed_module_inputs)))) (set product index.to-i32)))
-							(let object_length (call manifest_filename &bytes nodes[object.to-u32] (&mut other)))
-							(if (bool:or (object_length.not-eq length) (length.lt 3u32)) (then (return (call failed_module_inputs))))
-							(if
-								(@doc "The primary object must retain the exact C stem, including the cached module ID, so batches cannot silently target an ordinal or unrelated basename.")
-								(bool:or (bool:or (scratch[length.dec].not-eq 99u8) (scratch[(length.sub 2u32)].not-eq 46u8))
-									(bool:or (other[length.dec].not-eq 111u8) (bool:not (call same_bytes &scratch 0u32 length.dec &other 0u32 length.dec))))
+								(:not?
+									(call same_bytes &scratch 0u32 length &other 0u32 source_length))
 								(then (return (call failed_module_inputs))))
-							(let-mut object_name ([]u8:alloc object_length))
-							(let copied (call append_bytes &other[0..object_length] (&mut object_name) 0u32))
-							(objects.set index (move object_name))
-							(paths.set index (call join_file_path &anchor &scratch[0..length]))
-							(set index index.inc) (set source_row source/next_sibling)))
-					(set row nodes[row.to-u32]/next_sibling)))
-			(if
-				(@doc "Aggregation retains runtime/product provenance on the physical unit containing each original support input.")
-				aggregated
-				(then
-					(let unit_rows (call manifest_field &bytes &nodes 0i32 &units_key (&mut scratch)))
-					(if unit_rows.ltz (then (return (call failed_module_inputs))))
-					(let owners (call read_aggregation_owners &bytes &nodes unit_rows sources (&mut scratch) (&mut other)))
-					(if owners/complete.not (then (return (call failed_module_inputs))))
-					(set runtime owners/runtime) (set product owners/product)))
-			(if (bool:or runtime.ltz (bool:or source_row.not-ltz (index.not-eq count))) (then (return (call failed_module_inputs))))
-			(return (ModuleInputs:new (files (ModuleFiles:new (bytes (move file_bytes)) (length file_length))) (sources (move paths)) (objects (move objects)) (runtime runtime) (product product) (complete true)))))
 
-	(fn read_module_inputs
+							(if (:eq? role/magnitude 3u32)
+								(@doc "The runtime and product retain their manifest owners rather than borrowing an authored module's first/last position.")
+								(then
+									(if runtime.not-ltz?
+										(then (return (call failed_module_inputs))))
+									(set runtime index.to-i32)))
+
+							(if (:or? (:eq? role/magnitude 5u32) (:eq? role/magnitude 6u32))
+								(@doc "Only one selected product body may own library wrappers or the test dispatcher.")
+								(then
+									(if product.not-ltz?
+										(then (return (call failed_module_inputs))))
+									(set product index.to-i32)))
+
+							(let object_length
+								(call manifest_filename &bytes nodes[object.to-u32] (&mut other)))
+							(if (:or? (:ne? object_length length) (:lt? length 3u32))
+								(then (return (call failed_module_inputs))))
+
+							(if
+								(:or?
+									(:ne? scratch[length.dec] 99u8)
+									(:ne? scratch[(:sub length 2u32)] 46u8)
+									(:ne? other[length.dec] 111u8)
+									(:not?
+										(call same_bytes
+											&scratch
+											0u32
+											length.dec
+											&other
+											0u32
+											length.dec)))
+								(@doc "The primary object must retain the exact C stem, including the cached module ID, so batches cannot silently target an ordinal or unrelated basename.")
+								(then (return (call failed_module_inputs))))
+
+							(let-mut object_name ([]u8:alloc object_length))
+							(let copied
+								(call append_bytes
+									&other[0u32..object_length]
+									(&mut object_name)
+									0u32))
+							(:set objects index (move object_name))
+							(:set paths index (call join_file_path &anchor &scratch[0u32..length]))
+							(set index index.inc)
+							(set source_row source/next_sibling)))
+
+					(set row nodes[row.to-u32]/next_sibling)))
+
+			(if aggregated
+				(@doc "Aggregation retains runtime/product provenance on the physical unit containing each original support input.")
+				(then
+					(let unit_rows
+						(call manifest_field &bytes &nodes 0i32 &units_key (&mut scratch)))
+					(if unit_rows.ltz?
+						(then (return (call failed_module_inputs))))
+					(let owners
+						(call read_aggregation_owners
+							&bytes
+							&nodes
+							unit_rows
+							sources
+							(&mut scratch)
+							(&mut other)))
+					(if owners/complete.not?
+						(then (return (call failed_module_inputs))))
+					(set runtime owners/runtime)
+					(set product owners/product)))
+
+			(if (:or? runtime.ltz? source_row.not-ltz? (:ne? index count))
+				(then (return (call failed_module_inputs))))
+			(return
+				(ModuleInputs:new
+					(files (ModuleFiles:new (bytes (move file_bytes)) (length file_length)))
+					(sources (move paths))
+					(objects (move objects))
+					(runtime runtime)
+					(product product)
+					(complete true)))))
+
+	(fn read_module_inputs (params (anchor &[]u8)) (returns ModuleInputs)
 		(@doc "Read the completed private marker once; no C/header contents participate in native work preparation.")
-		(params (anchor &[]u8)) (returns ModuleInputs)
 		(body
 			(let path (call join_file_path &anchor &manifest_name))
 			(let stamp (call file_stamp &path))
-			(if (bool:or stamp/state.eqz (stamp/length.gt 1073741824u32)) (then (return (call failed_module_inputs))))
+			(if (:or? stamp/state.eqz? (:gt? stamp/length 1073741824u32))
+				(then (return (call failed_module_inputs))))
 			(let-mut bytes ([]u8:alloc stamp/length))
-			(if (bool:not (call read_source_file &path stamp (&mut bytes))) (then (return (call failed_module_inputs))))
+			(if (:not? (call read_source_file &path stamp (&mut bytes)))
+				(then (return (call failed_module_inputs))))
 			(return (call parse_module_inputs &anchor &bytes))))
+
 	(struct AggregationOwners
 		(@doc "Native support roles follow explicit aggregation membership, including runtime and product sharing one unit.")
-		(fields (runtime i32) (product i32) (complete bool)))
+		(fields
+			(runtime i32)
+			(product i32)
+			(complete bool)))
 
-	(fn read_aggregation_owners
+	(fn read_aggregation_owners (params (bytes &[]u8) (nodes &[]JsonNode) (units i32) (sources i32) (scratch (mut []u8)) (other (mut []u8))) (returns AggregationOwners)
 		(@doc "Validate ordered physical sources and nonempty original member lists without reading or interpreting their C files.")
-		(params (bytes &[]u8) (nodes &[]JsonNode) (units i32) (sources i32)
-			(scratch (mut []u8)) (other (mut []u8))) (returns AggregationOwners)
 		(body
-			(let-mut runtime -1i32) (let-mut product -1i32)
-			(let-mut index 0i32) (let-mut complete (nodes[units.to-u32]/kind.eq 2u32))
-			(let-mut row nodes[units.to-u32]/first_child) (let-mut expected nodes[sources.to-u32]/first_child)
-			(while
-				(@doc "Each aggregation row must identify exactly the next primary source; missing, extra or ambiguous support owners invalidate the entire manifest.")
-				(row.not-ltz.and complete)
-				(body
-					(if expected.ltz (then (set complete false) (break)))
-					(let source (call manifest_field &bytes &nodes row &unit_source_key (&mut scratch)))
-					(let members (call manifest_field &bytes &nodes row &members_key (&mut scratch)))
-					(let runtime_node (call manifest_field &bytes &nodes row &runtime_key (&mut scratch)))
-					(let product_node (call manifest_field &bytes &nodes row &product_key (&mut scratch)))
-					(if (bool:or (source.ltz.or members.ltz) (runtime_node.ltz.or product_node.ltz)) (then (set complete false) (break)))
-					(let length (call manifest_filename &bytes nodes[source.to-u32] (&mut scratch)))
-					(let expected_length (call manifest_filename &bytes nodes[expected.to-u32] (&mut other)))
-					(if (bool:or length.eqz (bool:not (call same_bytes &scratch 0u32 length &other 0u32 expected_length))) (then (set complete false) (break)))
-					(let native_runtime nodes[runtime_node.to-u32]/kind) (let native_product nodes[product_node.to-u32]/kind)
-					(if
-						(@doc "Support ownership markers must be explicit JSON booleans.")
-						(bool:or (bool:and (native_runtime.not-eq 5u32) (native_runtime.not-eq 6u32))
-						(bool:and (native_product.not-eq 5u32) (native_product.not-eq 6u32)))
-						(then (set complete false) (break)))
-					(if
-						(@doc "The runtime belongs to exactly one physical unit.")
-						(native_runtime.eq 5u32)
-						(then (if runtime.not-ltz (then (set complete false) (break))) (set runtime index)))
-					(if
-						(@doc "A selected library or test product belongs to exactly one physical unit.")
-						(native_product.eq 5u32)
-						(then (if product.not-ltz (then (set complete false) (break))) (set product index)))
-					(if
-						(@doc "Empty aggregation inputs never authorize native work.")
-						(bool:or (nodes[members.to-u32]/kind.not-eq 2u32) nodes[members.to-u32]/first_child.ltz)
-						(then (set complete false) (break)))
-					(let-mut member nodes[members.to-u32]/first_child)
-					(while
-						(@doc "Only complete flat manifest components can become quoted include operands.")
-						member.not-ltz
-						(body
-							(if (u32:eqz (call manifest_filename &bytes nodes[member.to-u32] (&mut scratch))) (then (set complete false) (break)))
-							(set member nodes[member.to-u32]/next_sibling)))
-					(set row nodes[row.to-u32]/next_sibling) (set expected nodes[expected.to-u32]/next_sibling) (set index index.inc)))
-			(return (AggregationOwners:new (runtime runtime) (product product)
-				(complete (bool:and complete (runtime.not-ltz.and expected.ltz)))))))
+			(let-mut runtime -1i32)
+			(let-mut product -1i32)
+			(let-mut index 0i32)
+			(let-mut complete (:eq? nodes[units.to-u32]/kind JsonKind:Array))
+			(let-mut row nodes[units.to-u32]/first_child)
+			(let-mut expected nodes[sources.to-u32]/first_child)
 
-)
+			(while (:and? row.not-ltz? complete)
+				(@doc "Each aggregation row must identify exactly the next primary source; missing, extra or ambiguous support owners invalidate the entire manifest.")
+				(body
+					(if expected.ltz?
+						(then
+							(set complete false)
+							(break)))
+					(let source
+						(call manifest_field &bytes &nodes row &unit_source_key (&mut scratch)))
+					(let members
+						(call manifest_field &bytes &nodes row &members_key (&mut scratch)))
+					(let runtime_node
+						(call manifest_field &bytes &nodes row &runtime_key (&mut scratch)))
+					(let product_node
+						(call manifest_field &bytes &nodes row &product_key (&mut scratch)))
+					(if (:or? source.ltz? members.ltz? runtime_node.ltz? product_node.ltz?)
+						(then
+							(set complete false)
+							(break)))
+					(let length (call manifest_filename &bytes nodes[source.to-u32] (&mut scratch)))
+					(let expected_length
+						(call manifest_filename &bytes nodes[expected.to-u32] (&mut other)))
+					(if
+						(:or?
+							length.eqz?
+							(:not?
+								(call same_bytes &scratch 0u32 length &other 0u32 expected_length)))
+						(then
+							(set complete false)
+							(break)))
+					(let native_runtime nodes[runtime_node.to-u32]/kind)
+					(let native_product nodes[product_node.to-u32]/kind)
+
+					(if
+						(:or?
+							(:and?
+								(:ne? native_runtime JsonKind:True)
+								(:ne? native_runtime JsonKind:False))
+							(:and?
+								(:ne? native_product JsonKind:True)
+								(:ne? native_product JsonKind:False)))
+						(@doc "Support ownership markers must be explicit JSON booleans.")
+						(then
+							(set complete false)
+							(break)))
+
+					(if (:eq? native_runtime JsonKind:True)
+						(@doc "The runtime belongs to exactly one physical unit.")
+						(then
+							(if runtime.not-ltz?
+								(then
+									(set complete false)
+									(break)))
+							(set runtime index)))
+
+					(if (:eq? native_product JsonKind:True)
+						(@doc "A selected library or test product belongs to exactly one physical unit.")
+						(then
+							(if product.not-ltz?
+								(then
+									(set complete false)
+									(break)))
+							(set product index)))
+
+					(if
+						(:or?
+							(:ne? nodes[members.to-u32]/kind JsonKind:Array)
+							nodes[members.to-u32]/first_child.ltz?)
+						(@doc "Empty aggregation inputs never authorize native work.")
+						(then
+							(set complete false)
+							(break)))
+
+					(let-mut member nodes[members.to-u32]/first_child)
+
+					(while member.not-ltz?
+						(@doc "Only complete flat manifest components can become quoted include operands.")
+						(body
+							(if
+								(:eqz?
+									(call manifest_filename
+										&bytes
+										nodes[member.to-u32]
+										(&mut scratch)))
+								(then
+									(set complete false)
+									(break)))
+							(set member nodes[member.to-u32]/next_sibling)))
+
+					(set row nodes[row.to-u32]/next_sibling)
+					(set expected nodes[expected.to-u32]/next_sibling)
+					(set index index.inc)))
+
+			(return
+				(AggregationOwners:new
+					(runtime runtime)
+					(product product)
+					(complete (:and? complete runtime.not-ltz? expected.ltz?)))))))

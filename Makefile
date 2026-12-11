@@ -741,6 +741,12 @@ test-stage-2-hashing: $(HASHING_PROGRAMS) $(HASHING_NATIVE_PROGRAMS)
 	"$(STAGE2)/hashing/native/base16"
 	"$(STAGE2)/hashing/native/base62"
 
+# Reject raw numbers and unrelated scanner kinds at the nominal JSON value interfaces.
+.PHONY: test-native-json-kind-types
+test-stage-2-json: test-native-json-kind-types
+test-native-json-kind-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "tests/stage-2/json/kind_refusals/cases.jsonc" --value source_root "$(CURDIR)"
+
 # Run the standalone JSON utilities with the same manifest runner as the seed.
 test-stage-2-json: $(JSON_PROGRAMS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/json" "$(JSON_CASES)"

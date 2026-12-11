@@ -3,57 +3,64 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Measure effective path storage before allocating the native command's expanded argument arena.")
 
-	(use wove-file "../../config/paths.wove" (only configured_path_width))
-	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument) first_command_argument))
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation) command_setting))
+	(use wove-file "../../config/paths.wove" (only configured_path_width))
+	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
+	(use wove-file "../../json/kind.wove" (only (type JsonKind)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
 
-	(fn path_capacity
+	(fn path_capacity (params (config &[]u8) (start u32) (end u32) (environment &[]u8)) (returns u64)
 		(@doc "Invalid potential paths reserve no bytes; only actual selection may report their original configuration error.")
-		(params (config &[]u8) (start u32) (end u32) (environment &[]u8)) (returns u64)
 		(body
 			(let width (call configured_path_width &config start end &environment))
-			(if width/known.not (then (return 0u64)))
+			(if width/known.not?
+				(then (return 0u64)))
 			(return width/value.to-u64)))
 
-	(fn entry_map_capacity
+	(fn entry_map_capacity (params (config &[]u8) (nodes &[]JsonNode) (owner i32) (environment &[]u8) (outputs bool)) (returns u64)
 		(@doc "Bound each selected source key and potential destination once without opening files or output directories.")
-		(params (config &[]u8) (nodes &[]JsonNode) (owner i32)
-			(environment &[]u8) (outputs bool)) (returns u64)
 		(body
-			(if owner.ltz (then (return 0u64)))
+			(if owner.ltz?
+				(then (return 0u64)))
 			(let-mut width 0u64)
 			(let-mut row nodes[owner.to-u32]/first_child)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Repeated explicit operands share one map association rather than duplicating destination storage.")
-				row.not-ltz
 				(body
 					(let node nodes[row.to-u32])
-					(width.set (width.add (call path_capacity &config node/key_start node/key_end &environment)))
-					(if
+					(:set
+						width
+						(:add
+							width
+							(call path_capacity &config node/key_start node/key_end &environment)))
+
+					(if (:and? outputs (:eq? node/kind JsonKind:String))
 						(@doc "A check or explicit -o makes configured destinations irrelevant, and null never consumes target bytes.")
-						(outputs.and (node/kind.eq 3u32))
-						(then (width.set (width.add (call path_capacity &config node/start node/end &environment)))))
-					(row.set node/next_sibling)))
+						(then
+							(:set
+								width
+								(:add
+									width
+									(call path_capacity &config node/start node/end &environment)))))
+
+					(:set row node/next_sibling)))
+
 			(return width)))
 
-	(fn command_input_capacity
+	(fn command_input_capacity (params (source_width u32) (config &[]u8) (nodes &[]JsonNode) (settings &[]ProjectSetting) (invocation CommandInvocation) (arguments &[]CommandArgument) (environment &[]u8)) (returns u64)
 		(@doc "Keep explicit argv bytes and reserve expanded maps from the same immutable snapshot used by materialization.")
-		(params (source_width u32) (config &[]u8) (nodes &[]JsonNode)
-			(settings &[]ProjectSetting) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (environment &[]u8)) (returns u64)
 		(body
-			(if
+			(if (:and? (:ne? invocation/command 1u32) (:ne? invocation/command 2u32))
 				(@doc "Only native build commands materialize project entry maps.")
-				((invocation/command.not-eq 1u32).and (invocation/command.not-eq 2u32))
 				(then (return source_width.to-u64)))
-			(let checked (invocation/command.eq 1u32))
+
+			(let checked (:eq? invocation/command 1u32))
 			(let output (call first_command_argument &arguments 0i32 invocation/rows 19i32))
-			(let outputs ((checked.or output.not-ltz).not))
+			(let outputs (:or?.not? checked output.not-ltz?))
 			(let bins (call command_setting invocation &arguments &nodes &settings 6u32 23i32))
 			(let libs (call command_setting invocation &arguments &nodes &settings 6u32 24i32))
 			(let binaries (call entry_map_capacity &config &nodes bins/row &environment outputs))
 			(let libraries (call entry_map_capacity &config &nodes libs/row &environment outputs))
-			(return (source_width.to-u64.add (binaries.add libraries)))))
-)
+			(return (:add source_width.to-u64 binaries libraries)))))
