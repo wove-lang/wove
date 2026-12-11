@@ -61,9 +61,12 @@ def construct(emitter, node, kind, variant):
 
 
 # Match the exact alternatives once, preserving existing owning payload extraction and cleanup.
-def emit_match(emitter, subject, written, node):
+def emit_match(emitter, subject, written, node, arm_body=None):
 	from compiler import Binding, Value, c_type, checked_form, owns
 
+	# Keep payload binding and ownership behavior shared with boolean expression arms.
+	if arm_body is None:
+		arm_body = emitter.scoped_statements
 	variants = dict(subject.kind.worker_variants)
 	arms = []
 	seen = set()
@@ -121,7 +124,7 @@ def emit_match(emitter, subject, written, node):
 				payload = emitter.temporary(kind, payload.c)
 				emitter.emit_line(f"{subject.c}.{member.c_name} = ({c_type(kind)}){{0}};")
 			emitter.scopes[-1][binding] = Binding(payload)
-		if emitter.scoped_statements(body):
+		if arm_body(body):
 			continuing.append(emitter.moved.copy())
 	emitter.emit_line("}")
 	emitter.moved = set().union(*continuing)

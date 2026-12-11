@@ -1683,6 +1683,22 @@ class FunctionEmitter:
 		self.emit_line("}")
 		return result
 
+	# Store one boolean arm before releasing its payload-binding scope.
+	def boolean_match_arm(self, body: Form, result: Value) -> bool:
+		operand, = form(body, "body", 1).operands
+		value = self.typed(operand, BOOL)
+		self.emit_line(f"{result.c} = {value.c};")
+		self.cleanup(self.scopes[-1:])
+		scope = self.scopes.pop()
+		self.moved.difference_update(scope.values())
+		return True
+
+	# Reuse ordinary enum capture and arm dispatch for a copyable boolean case query.
+	def boolean_match_value(self, node: Form) -> Value:
+		result = self.temporary(BOOL, "0")
+		self.integer_match(node, lambda body: self.boolean_match_arm(body, result))
+		return result
+
 	# Evaluate one selected arm and keep its result after the branch.
 	def conditional_value(self, node: Form) -> Value:
 		test, on_true, on_false = form(node, arity=3).operands
@@ -1924,6 +1940,10 @@ class FunctionEmitter:
 		# An expression branch writes one result without evaluating the other arm.
 		if expr.tag == "if":
 			return self.conditional_value(expr)
+
+		# Compiler case predicates use the existing enum match syntax as boolean values.
+		if expr.tag == "match":
+			return self.boolean_match_value(expr)
 
 		# Negation requires a boolean and keeps its type.
 		if expr.tag == "bool:not":
@@ -2474,21 +2494,27 @@ class FunctionEmitter:
 		return then_continues or else_continues
 
 	# Select one integer case without adding a C switch that could intercept an enclosing loop exit.
-	def integer_match(self, node: Form) -> bool:
+	def integer_match(self, node: Form, arm_body=None) -> bool:
 		# A match needs its scrutinee before any case can be lowered.
 		if not node.operands:
 			raise SourceError(node.line)
 		subject_node, *written = node.operands
 		value = self.expression(subject_node)
+		# Expression matches add no owning-subject or branch-result lifetime semantics.
+		if arm_body is not None and not copyable(value.kind):
+			raise SourceError(subject_node.line)
 		# Fieldless enums use nominal signed ordinals and ordinary lexical match arms.
 		if isinstance(value.kind, Record) and value.kind.tag_variants is not None:
 			from tag_enums import emit_match
-			return emit_match(self, self.temporary(value.kind, value.c), written, node)
+			return emit_match(self, self.temporary(value.kind, value.c), written, node, arm_body)
 		# Payload outcomes retain their actual slot when owning and capture a copyable scrutinee once.
 		if isinstance(value.kind, Record) and value.kind.worker_variants is not None:
 			from worker_outcomes import emit_match
 			subject = self.temporary(value.kind, value.c) if copyable(value.kind) else value
-			return emit_match(self, subject, written, node)
+			return emit_match(self, subject, written, node, arm_body)
+		# The added expression slice needs only declaration-owned enum patterns.
+		if arm_body is not None:
+			raise SourceError(subject_node.line)
 		# This fixed slice reuses the seed's existing integer values and literal patterns.
 		if value.kind not in SCALAR_LIMITS:
 			raise SourceError(subject_node.line)
