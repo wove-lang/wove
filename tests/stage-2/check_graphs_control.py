@@ -88,13 +88,13 @@ def check_primary_errors():
 		# An unrelated note repeating the correct coordinates cannot mask a wrong primary.
 		compare(primary.replace("10 17", "11 17") + "\nnote 34 0 10 17 2 3\n")
 		for output in [primary, primary + "\r\n", primary + "\n\n",
-			primary + "\n" + primary + "\n", primary + "\ncontext 87\n", "\n" + primary + "\n"]:
+			primary + "\n" + primary + "\n", primary + "\nunrequested evidence\n", "\n" + primary + "\n"]:
 			compare(output)
 		compare(primary + "\n", status=0)
 		compare(primary + "\n", stderr="unexpected\n")
 
 		# Invalid focused contracts fail before any probe launch rather than selecting prefix semantics.
-		for records, prefix in [([primary], True), ([primary, "context 0"], False),
+		for records, prefix in [([primary], True), ([primary, "unrequested evidence"], False),
 			(["error 34 0 10 17 2"], False)]:
 			write_case(records, prefix=prefix)
 			with patch.object(check_graphs, "run_graph") as launch:
@@ -106,14 +106,13 @@ def check_primary_errors():
 					raise AssertionError("invalid primary contract accepted")
 				launch.assert_not_called()
 
-		# Presence-based diagnostic selection, exact evidence and reason-specific facts keep their old contracts.
+		# Presence-based diagnostic selection and exact captured facts keep their contracts.
 		packets = [
-			[primary, "context 87", "binding -1 -1 -1", "evidence 0 2 8"],
-			[primary, "context 7", "binding -1 -1 -1", "evidence -1 -1 -1", "arguments 2 1"],
-			[primary, "context 28", "binding -1 -1 -1", "evidence -1 -1 -1", "integer_type 4"],
-			[primary, "context 29", "binding -1 -1 -1", "evidence -1 -1 -1", "integer_type 4"],
-			[primary, "context 72", "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 1 0"],
-			[primary, "context 73", "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 0 1"],
+			[primary, "binding -1 -1 -1", "evidence 0 2 8"],
+			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "arguments 2 1"],
+			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "integer_type 4"],
+			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 1 0"],
+			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 0 1"],
 		]
 		for records in packets:
 			write_case(records, selection="1")
@@ -123,7 +122,7 @@ def check_primary_errors():
 			changed[-1] += "0"
 			compare("\n".join(changed) + "\n")
 			changed = records.copy()
-			changed[1] = "context 0"
+			changed[1] = "binding 0 0 0"
 			compare("\n".join(changed) + "\n")
 		for selection in ("", "0"):
 			write_case(packets[0], selection=selection)
