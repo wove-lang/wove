@@ -3,21 +3,21 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Write native command failures using one structured diagnostic record and the selected renderer.")
 
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
-	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureFacts) (value config_unknown_key_cause) (value config_syntax_cause) (value config_kind_cause) (value config_value_cause)))
 	(use wove-file "../diagnostics/argv_facts.wove" (only (type ArgvOptionFacts)))
+	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureFacts) (value config_unknown_key_cause) (value config_syntax_cause) (value config_kind_cause) (value config_value_cause)))
 	(use wove-file "../diagnostics/context.wove" (only no_diagnostic_context))
+	(use wove-file "../diagnostics/description.wove" (only describe_plain_diagnostic describe_argv_option_diagnostic describe_config_diagnostic))
+	(use wove-file "../diagnostics/human.wove" (only render_packet_human))
+	(use wove-file "../diagnostics/json.wove" (only render_packet_json))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
+	(use wove-file "../diagnostics/record.wove" (only diagnostic_argv diagnostic_source diagnostic_with_context (type Diagnostic) (type DiagnosticPacket)))
+	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "../scalar/constants.wove" (only (value constant_cycle) (value constant_arithmetic_failed)))
-	(use wove-file "../scalar/invariants.wove" (only (value invariant_violation) (value invariant_utf8_violation)))
 	(use wove-file "../scalar/invariant_bounds.wove" (only (value invalid_value_bound) (value invalid_length_bound)))
+	(use wove-file "../scalar/invariants.wove" (only (value invariant_violation) (value invariant_utf8_violation)))
+	(use wove-file "../source/c_vocabulary.wove" (only retired_c_message (value retired_c_contract)))
 	(use wove-file "../source/enum_forms.wove" (only (value non_exhaustive_match)))
 	(use wove-file "../source/target.wove" (only (value unresolved_target)))
-	(use wove-file "../source/c_vocabulary.wove" (only retired_c_message (value retired_c_contract)))
-	(use wove-file "../diagnostics/record.wove" (only diagnostic_argv diagnostic_source diagnostic_with_context (type Diagnostic) (type DiagnosticPacket)))
-	(use wove-file "../diagnostics/description.wove" (only describe_plain_diagnostic describe_argv_option_diagnostic describe_config_diagnostic))
-	(use wove-file "../diagnostics/json.wove" (only render_packet_json))
-	(use wove-file "../diagnostics/human.wove" (only render_packet_human))
-	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use wove-file "./paths.wove" (only relative_provider_start))
 
 	(let empty_diagnostic_bytes "")
@@ -98,15 +98,21 @@
 					false
 					human))))
 
-	(fn report_option_arguments (params (code u32) (index i32) (facts ArgvOptionFacts) (argv &[]u8) (expected &[]u8) (human bool)) (returns i32)
-		(@doc "Report only the original option guard's retained cause, views and producer-selected requirement through the ordinary shared packet boundary.")
+	(fn option_argument_diagnostic (params (code u32) (index i32) (facts ArgvOptionFacts)) (returns Diagnostic)
+		(@doc "Retain the original option guard's cause and facts before rendering or capturing text.")
 		(body
 			(let-mut context (call no_diagnostic_context))
+
 			(if (:eq? code 1u32)
+				(@doc "Only the original unknown-option guard supplies this cause.")
 				(then (:set context/reason DiagnosticReason:ArgvUnknownOption)))
+
 			(if (:eq? code 2u32)
+				(@doc "Only a missing required option value supplies this cause.")
 				(then (:set context/reason DiagnosticReason:ArgvMissingValue)))
+
 			(if (:eq? code 3u32)
+				(@doc "A parsed but invalid option value retains its original cause.")
 				(then (:set context/reason DiagnosticReason:ArgvInvalidValue)))
 
 			(if (:eq? code 5u32)
@@ -114,8 +120,37 @@
 				(then (:set context/reason DiagnosticReason:ArgvRepeatedOption)))
 
 			(:set context/argv_option facts)
-			(let diagnostic
-				(call diagnostic_with_context (call diagnostic_argv code index) -1i32 context))
+			(return (call diagnostic_with_context (call diagnostic_argv code index) -1i32 context))))
+
+	(fn project_config_diagnostic (params (code u32) (start u32) (end u32) (facts ConfigFailureFacts)) (returns Diagnostic)
+		(@doc "Retain the original configuration rejection and authored span through the shared packet boundary.")
+		(body
+			(let-mut context (call no_diagnostic_context))
+
+			(if (:eq? facts/cause config_syntax_cause)
+				(@doc "The original JSON syntax failure remains distinct from schema validation.")
+				(then (:set context/reason DiagnosticReason:ConfigInvalidSyntax)))
+
+			(if (:eq? facts/cause config_unknown_key_cause)
+				(@doc "Unknown authored configuration keys retain their original cause.")
+				(then (:set context/reason DiagnosticReason:ConfigUnknownKey)))
+
+			(if (:eq? facts/cause config_kind_cause)
+				(@doc "A schema kind rejection retains the actual JSON kind facts.")
+				(then (:set context/reason DiagnosticReason:ConfigValueKindMismatch)))
+
+			(if (:eq? facts/cause config_value_cause)
+				(@doc "A domain rejection retains the producer-selected expectation.")
+				(then (:set context/reason DiagnosticReason:ConfigInvalidValue)))
+
+			(:set context/config_failure facts)
+			(return
+				(call diagnostic_with_context (call diagnostic_source code start end) 0i32 context))))
+
+	(fn report_option_arguments (params (code u32) (index i32) (facts ArgvOptionFacts) (argv &[]u8) (expected &[]u8) (human bool)) (returns i32)
+		(@doc "Report only the original option guard's retained cause, views and producer-selected requirement through the ordinary shared packet boundary.")
+		(body
+			(let diagnostic (call option_argument_diagnostic code index facts))
 			(let packet
 				(call describe_argv_option_diagnostic diagnostic &invalid_arguments &argv &expected))
 			(return (call report_packet &packet human))))
@@ -123,18 +158,7 @@
 	(fn report_project_config (params (code u32) (start u32) (end u32) (facts ConfigFailureFacts) (source &[]u8) (expected &[]u8) (human bool)) (returns i32)
 		(@doc "Use only the original project parser's retained failure cause and producer-selected form, preserving its code and primary byte span.")
 		(body
-			(let-mut context (call no_diagnostic_context))
-			(if (:eq? facts/cause config_syntax_cause)
-				(then (:set context/reason DiagnosticReason:ConfigInvalidSyntax)))
-			(if (:eq? facts/cause config_unknown_key_cause)
-				(then (:set context/reason DiagnosticReason:ConfigUnknownKey)))
-			(if (:eq? facts/cause config_kind_cause)
-				(then (:set context/reason DiagnosticReason:ConfigValueKindMismatch)))
-			(if (:eq? facts/cause config_value_cause)
-				(then (:set context/reason DiagnosticReason:ConfigInvalidValue)))
-			(:set context/config_failure facts)
-			(let diagnostic
-				(call diagnostic_with_context (call diagnostic_source code start end) 0i32 context))
+			(let diagnostic (call project_config_diagnostic code start end facts))
 			(let packet
 				(call describe_config_diagnostic
 					diagnostic
