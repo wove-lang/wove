@@ -3,161 +3,253 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select existing committed expression rows within the requested source body, retaining each concrete instance and its authored origin.")
 
-	(use wove-file "../plan.wove" (only (type FunctionPlan)))
-	(use wove-file "../../../source/module.wove" (only form_parts))
-	(use wove-file "../../../source/scan.wove" (only (type SourceNode) is_metadata_form))
 	(use wove-file "../../../scalar/function_rows.wove" (only (type ScalarFunction)))
 	(use wove-file "../../../scalar/records.wove" (only next_layout_node))
+	(use wove-file "../../../source/module.wove" (only form_parts))
+	(use wove-file "../../../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode) is_metadata_form))
+	(use wove-file "../plan.wove" (only (type FunctionPlan)))
 
 	(let expression_instance_limit 32u32)
 
 	(struct ExpressionInstance
 		(@doc "A selected normalized operation keeps its checked function instance and proven original source row separately. Statement -1 denotes a value; a nonnegative statement retains an accepted bare local assignment destination.")
-		(fields (instance i32) (row i32) (origin i32) (statement i32)))
+		(fields
+			(instance i32)
+			(row i32)
+			(origin i32)
+			(statement i32)))
 
 	(struct ExpressionSelection
 		(@doc "Bound retained instances while counting every matching checked body; failed body planning publishes no expression prefix.")
-		(fields (rows []ExpressionInstance) (count u32) (matches u32) (instances u32)
-			(origin i32) (origin_ambiguous bool) (context i32) (context_ambiguous bool)
-			(bodies_available bool) (inside_body bool) (unsupported bool) (origin_gap bool)))
+		(fields
+			(rows []ExpressionInstance)
+			(count u32)
+			(matches u32)
+			(instances u32)
+			(origin i32)
+			(origin_ambiguous bool)
+			(context i32)
+			(context_ambiguous bool)
+			(bodies_available bool)
+			(inside_body bool)
+			(unsupported bool)
+			(origin_gap bool)))
 
-	(fn original_expression_row
+	(fn original_expression_row (params (nodes &[]SourceNode) (function ScalarFunction) (row i32)) (returns i32)
 		(@doc "Validate a generic clone's retained row delta, exact source span and original function ancestry before exposing an authored expression.")
-		(params (nodes &[]SourceNode) (function ScalarFunction) (row i32)) (returns i32)
 		(body
 			(if
+				(:or?
+					function/origin.ltz?
+					function/declaration.ltz?
+					(:lt? function/declaration function/origin)
+					(:lt? row function/declaration)
+					(:not-lt? row function/tree_limit)
+					(:not-lt? row.to-u32 nodes.len))
 				(@doc "Only actual original or cloned function rows inside the completed node arena can have an authored origin.")
-				((function/origin.ltz.or function/declaration.ltz).or
-					((function/declaration.lt function/origin).or
-						((row.lt function/declaration).or ((row.not-lt function/tree_limit).or (row.to-u32.not-lt nodes.len)))))
 				(then (return -1i32)))
-			(let original (row.sub (function/declaration.sub function/origin)))
-			(if (original.ltz.or (original.to-u32.not-lt nodes.len)) (then (return -1i32)))
+
+			(let original (:sub row (:sub function/declaration function/origin)))
+			(if (:or? original.ltz? (:not-lt? original.to-u32 nodes.len))
+				(then (return -1i32)))
 			(let here nodes[row.to-u32])
 			(let before nodes[original.to-u32])
+
 			(if
+				(:or?
+					(:ne? here/kind before/kind)
+					(:ne? here/start before/start)
+					(:ne? here/end before/end))
 				(@doc "Synthetic specialization rows cannot gain a different authored token or span by sharing a function identity.")
-				((here/kind.not-eq before/kind).or
-					((here/start.not-eq before/start).or (here/end.not-eq before/end)))
 				(then (return -1i32)))
+
 			(let-mut cursor original)
-			(while
+
+			(while (:and? cursor.not-ltz? (:ne? cursor function/origin))
 				(@doc "Original source ancestry proves containment without establishing a type or binding by source spelling.")
-				(cursor.not-ltz.and (cursor.not-eq function/origin))
 				(body
-					(if (cursor.to-u32.not-lt nodes.len) (then (return -1i32)))
+					(if (:not-lt? cursor.to-u32 nodes.len)
+						(then (return -1i32)))
 					(set cursor nodes[cursor.to-u32]/parent)))
-			(if cursor.ltz (then (return -1i32)))
+
+			(if cursor.ltz?
+				(then (return -1i32)))
 			(return original)))
 
-	(fn expression_contains
+	(fn expression_contains (params (node SourceNode) (source_base u32) (position u32)) (returns bool)
 		(@doc "Use the checked half-open original span; EOF and adjacent operands cannot select this row.")
-		(params (node SourceNode) (source_base u32) (position u32)) (returns bool)
 		(body
-			(if (node/start.lt source_base) (then (return false)))
-			(return ((position.not-lt (node/start.sub source_base)).and (position.lt (node/end.sub source_base))))))
+			(if (:lt? node/start source_base)
+				(then (return false)))
+			(return
+				(:and?
+					(:not-lt? position (:sub node/start source_base))
+					(:lt? position (:sub node/end source_base))))))
 
-	(fn expression_destination_statement
+	(fn expression_destination_statement (params (arena &[]u8) (plan &FunctionPlan) (row i32)) (returns i32)
 		(@doc "A bare local assignment destination has a committed statement target even when it is not evaluated as a value expression.")
-		(params (arena &[]u8) (plan &FunctionPlan) (row i32)) (returns i32)
 		(body
-			(if plan/bodies_valid.not (then (return -1i32)))
-			(let nodes &plan/nodes) (let statements &plan/statements)
-			(let node nodes[row.to-u32])
-			(if (node/kind.not-eq 1u32) (then (return -1i32)))
-			(let parent node/parent)
-			(if parent.ltz (then (return -1i32)))
-			(let statement statements[parent.to-u32])
-			(if ((statement/kind.not-eq 17u32).or statement/target.ltz) (then (return -1i32)))
-			(let parts (call form_parts &arena &nodes nodes[parent.to-u32]))
-			(if (parts/operands.not-eq row) (then (return -1i32)))
-			(let declaration nodes[statement/target.to-u32]/parent)
-			(if declaration.ltz (then (return -1i32)))
-			(let target statements[declaration.to-u32])
-			(if
-				(@doc "Only this exact accepted ordinary mutable local supplies the destination's declared type and identity; owner and iteration assignments retain their separate coverage boundary.")
-				((target/kind.not-eq 16u32).or ((target/target.not-eq statement/target).or target/type.eqz))
+			(if plan/bodies_valid.not?
 				(then (return -1i32)))
+			(let nodes &plan/nodes)
+			(let statements &plan/statements)
+			(let node nodes[row.to-u32])
+			(if (:ne? node/kind SourceNodeKind:Atom)
+				(then (return -1i32)))
+			(let parent node/parent)
+			(if parent.ltz?
+				(then (return -1i32)))
+			(let statement statements[parent.to-u32])
+			(if (:or? (:ne? statement/kind 17u32) statement/target.ltz?)
+				(then (return -1i32)))
+			(let parts (call form_parts &arena &nodes nodes[parent.to-u32]))
+			(if (:ne? parts/operands row)
+				(then (return -1i32)))
+			(let declaration nodes[statement/target.to-u32]/parent)
+			(if declaration.ltz?
+				(then (return -1i32)))
+			(let target statements[declaration.to-u32])
+
+			(if
+				(:or?
+					(:ne? target/kind 16u32)
+					(:ne? target/target statement/target)
+					target/type.eqz?)
+				(@doc "Only this exact accepted ordinary mutable local supplies the destination's declared type and identity; owner and iteration assignments retain their separate coverage boundary.")
+				(then (return -1i32)))
+
 			(return parent)))
 
-	(fn store_expression_instance
+	(fn store_expression_instance (params (rows (mut []ExpressionInstance)) (index u32) (entry ExpressionInstance)) (returns void)
 		(@doc "End the selected-row array loan before updating the retained instance count.")
-		(params (rows (mut []ExpressionInstance)) (index u32) (entry ExpressionInstance)) (returns void)
-		(body (rows.set index entry)))
-
-	(fn select_expression_instances
-		(@doc "Visit only containing checked bodies once, selecting their innermost established expression; metadata and unsupported positions never fall back to an enclosing function.")
-		(params (arena &[]u8) (plan &FunctionPlan) (file i32) (position u32)) (returns ExpressionSelection)
 		(body
-			(let-mut selected (ExpressionSelection:new (rows ([]ExpressionInstance:alloc expression_instance_limit))
-				(count 0u32) (matches 0u32) (instances 0u32) (bodies_available (plan/bodies_valid.and plan/signatures_valid))
-				(origin -1i32) (origin_ambiguous false) (context -1i32) (context_ambiguous false)
-				(inside_body false) (unsupported false) (origin_gap false)))
-			(if
+			(:set rows index entry)))
+
+	(fn select_expression_instances (params (arena &[]u8) (plan &FunctionPlan) (file i32) (position u32)) (returns ExpressionSelection)
+		(@doc "Visit only containing checked bodies once, selecting their innermost established expression; metadata and unsupported positions never fall back to an enclosing function.")
+		(body
+			(let-mut selected
+				(ExpressionSelection:new
+					(rows ([]ExpressionInstance:alloc expression_instance_limit))
+					(count 0u32)
+					(matches 0u32)
+					(instances 0u32)
+					(bodies_available (:and? plan/bodies_valid plan/signatures_valid))
+					(origin -1i32)
+					(origin_ambiguous false)
+					(context -1i32)
+					(context_ambiguous false)
+					(inside_body false)
+					(unsupported false)
+					(origin_gap false)))
+
+			(if plan/signatures_valid.not?
 				(@doc "Failed signatures authorize no function-prefix reads; successful signatures independently retain containing-function context.")
-				plan/signatures_valid.not
 				(then (return (move selected))))
-			(let nodes &plan/nodes) (let functions &plan/functions) (let expressions &plan/expressions)
-			(for
+
+			(let nodes &plan/nodes)
+			(let functions &plan/functions)
+			(let expressions &plan/expressions)
+
+			(for (let instance) (range 0i32 plan/signatures/functions)
 				(@doc "Concrete generic instances can share one source interval while retaining distinct exact checked types and targets.")
-				(let instance) (range 0i32 plan/signatures/functions)
 				(body
 					(let function functions[instance.to-u32])
-					(if ((function/file.not-eq file).or function/body.ltz) (then (continue)))
-					(if ((call expression_contains nodes[function/body.to-u32] function/source_base position).not) (then (continue)))
-					(set selected/inside_body true)
+					(if (:or? (:ne? function/file file) function/body.ltz?)
+						(then (continue)))
 					(if
+						(:not?
+							(call expression_contains
+								nodes[function/body.to-u32]
+								function/source_base
+								position))
+						(then (continue)))
+					(set selected/inside_body true)
+
+					(if selected/context.ltz?
 						(@doc "A signature-owned enclosing context survives body failure, but multiple concrete contexts remain ambiguous.")
-						selected/context.ltz
 						(then (set selected/context instance))
 						(else (set selected/context_ambiguous true)))
-					(if plan/bodies_valid.not (then (continue)))
+
+					(if plan/bodies_valid.not?
+						(then (continue)))
 					(set selected/instances selected/instances.inc)
 					(let-mut best -1i32)
 					(let-mut best_statement -1i32)
 					(let-mut width u32:MAX)
 					(let-mut cursor function/body)
-					(while
+
+					(while cursor.not-ltz?
 						(@doc "The existing normalized tree links preserve nested path and index evaluation without another graph pass or checker.")
-						cursor.not-ltz
 						(body
-							(let index cursor) (let node nodes[index.to-u32])
+							(let index cursor)
+							(let node nodes[index.to-u32])
 							(set cursor (call next_layout_node &nodes index function/body true))
-							(if ((call expression_contains node function/source_base position).not) (then (continue)))
 							(if
+								(:not?
+									(call expression_contains node function/source_base position))
+								(then (continue)))
+
+							(if (call is_metadata_form &arena &nodes node)
 								(@doc "A note inside a value form is source metadata, not that value's selected expression.")
-								(call is_metadata_form &arena &nodes node)
-								(then (set best -1i32) (set selected/unsupported true) (break)))
+								(then
+									(set best -1i32)
+									(set selected/unsupported true)
+									(break)))
+
 							(let expression expressions[index.to-u32])
 							(let-mut destination -1i32)
-							(if
+
+							(if (:or? expression/kind.eqz? expression/type.eqz?)
 								(@doc "Unvisited heads and expected-type placeholders establish no value. An exact accepted local destination can instead retain its distinct checked statement-place role.")
-								(expression/kind.eqz.or expression/type.eqz)
 								(then
-									(set destination (call expression_destination_statement &arena &plan index))
-									(if destination.ltz (then (continue)))))
-							(let size (node/end.sub node/start))
-							(if
+									(set
+										destination
+										(call expression_destination_statement &arena &plan index))
+									(if destination.ltz?
+										(then (continue)))))
+
+							(let size (:sub node/end node/start))
+
+							(if (:lt? size width)
 								(@doc "Nested operands win; equal intervals retain the outer normalized result rather than an incidental lowering operand.")
-								(size.lt width)
-								(then (set best index) (set best_statement destination) (set width size)))))
-					(if
+								(then
+									(set best index)
+									(set best_statement destination)
+									(set width size)))))
+
+					(if best.ltz?
 						(@doc "An unsupported body position remains unavailable even if a surrounding function is known.")
-						best.ltz
-						(then (set selected/unsupported true) (continue)))
+						(then
+							(set selected/unsupported true)
+							(continue)))
+
 					(set selected/matches selected/matches.inc)
 					(let origin (call original_expression_row &nodes function best))
-					(if origin.ltz (then (set selected/origin_gap true) (continue)))
-					(if
-						(@doc "A shared source frame is valid only when every matching concrete instance proves the identical original row, including instances beyond the retained bound.")
-						selected/origin.ltz
-						(then (set selected/origin origin))
-						(else (if (selected/origin.not-eq origin) (then (set selected/origin_ambiguous true)))))
-					(if
-						(@doc "Retain a bounded prefix but keep the exact total so overflow cannot claim an unambiguous or complete result.")
-						(selected/count.lt expression_instance_limit)
+					(if origin.ltz?
 						(then
-							(call store_expression_instance (&mut selected/rows) selected/count (ExpressionInstance:new (instance instance) (row best) (origin origin) (statement best_statement)))
+							(set selected/origin_gap true)
+							(continue)))
+
+					(if selected/origin.ltz?
+						(@doc "A shared source frame is valid only when every matching concrete instance proves the identical original row, including instances beyond the retained bound.")
+						(then (set selected/origin origin))
+						(else
+							(if (:ne? selected/origin origin)
+								(then (set selected/origin_ambiguous true)))))
+
+					(if (:lt? selected/count expression_instance_limit)
+						(@doc "Retain a bounded prefix but keep the exact total so overflow cannot claim an unambiguous or complete result.")
+						(then
+							(call store_expression_instance
+								(&mut selected/rows)
+								selected/count
+								(ExpressionInstance:new
+									(instance instance)
+									(row best)
+									(origin origin)
+									(statement best_statement)))
 							(set selected/count selected/count.inc)))))
-			(return (move selected))))
-)
+
+			(return (move selected)))))

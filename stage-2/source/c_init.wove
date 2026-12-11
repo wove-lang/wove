@@ -2,68 +2,95 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Read finite native result statuses for the existing fresh-storage initializer contract.")
-	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./module.wove" (only form_parts))
+
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
-	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
+	(use wove-file "./module.wove" (only form_parts))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./scan.wove" (only (type SourceNode)))
 
 	(struct CInitStatuses
 		(@doc "Retain the first native atom or the original malformed status span without evaluating C expressions.")
-		(fields (first i32) (start u32) (end u32) (error u32)))
+		(fields
+			(first i32)
+			(start u32)
+			(end u32)
+			(error u32)))
+
 	(let statuses_keyword "statuses")
 
-	(fn init_status_literal
+	(fn init_status_literal (params (source &[]u8) (node SourceNode)) (returns bool)
 		(@doc "Accept signed decimal literals in the native i32 result domain, including its minimum value.")
-		(params (source &[]u8) (node SourceNode)) (returns bool)
 		(body
-			(if (node/kind.not-eq 1u32) (then (return false)))
+			(if (:ne? node/kind SourceNodeKind:Atom)
+				(then (return false)))
 			(let-mut begin node/start)
 			(let-mut last 7u32)
-			(if
+
+			(if (:and? (:lt? begin node/end) (:eq? source[begin] 45u8))
 				(@doc "The optional leading minus changes the inclusive magnitude limit; a plus is not part of this literal syntax.")
-				((begin.lt node/end).and (source[begin].eq 45u8))
-				(then (begin.set begin.inc) (last.set 8u32)))
+				(then
+					(:set begin begin.inc)
+					(:set last 8u32)))
+
 			(let parsed (call read_decimal_digits &source begin node/end 214748364u32 last))
 			(return parsed/valid)))
 
-	(fn init_status_atom
+	(fn init_status_atom (params (source &[]u8) (node SourceNode)) (returns bool)
 		(@doc "Allow only a decimal literal or a complete native C identifier whose type and value Clang will validate.")
-		(params (source &[]u8) (node SourceNode)) (returns bool)
-		(body (return ((node/kind.eq 1u32).and
-			((call init_status_literal &source node).or
-				(call is_c_identifier &source node/start node/end))))))
+		(body
+			(return
+				(:and?
+					(:eq? node/kind SourceNodeKind:Atom)
+					(:or?
+						(call init_status_literal &source node)
+						(call is_c_identifier &source node/start node/end))))))
 
-	(fn init_status_error
+	(fn init_status_error (params (node SourceNode)) (returns CInitStatuses)
 		(@doc "Preserve the exact status atom or group rejected by source contract validation.")
-		(params (node SourceNode)) (returns CInitStatuses)
-		(body (return (CInitStatuses:new (first -1i32) (start node/start) (end node/end) (error 23u32)))))
+		(body
+			(return
+				(CInitStatuses:new (first -1i32) (start node/start) (end node/end) (error 23u32)))))
 
-	(fn read_init_statuses
+	(fn read_init_statuses (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CInitStatuses)
 		(@doc "Read one nonempty metadata-free statuses group without adding a native expression evaluator.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CInitStatuses)
 		(body
 			(let parts (call form_parts &source &nodes node))
-			(if
+
+			(if (:or? parts/head.ltz? parts/operands.ltz? parts/metadata.not-ltz?)
 				(@doc "A status list has a checked head, at least one atom, and no metadata.")
-				(parts/head.ltz.or (parts/operands.ltz.or parts/metadata.not-ltz))
 				(then (return (call init_status_error node))))
+
 			(if
+				(:and?.not?
+					(:eq? nodes[parts/head.to-u32]/kind SourceNodeKind:Atom)
+					(call same_bytes
+						&source
+						nodes[parts/head.to-u32]/start
+						nodes[parts/head.to-u32]/end
+						&statuses_keyword
+						0u32
+						statuses_keyword.len))
 				(@doc "Only the existing initializer's trailing statuses field has this interpretation.")
-				(((u32:eq nodes[parts/head.to-u32]/kind 1u32).and
-					(call same_bytes &source nodes[parts/head.to-u32]/start nodes[parts/head.to-u32]/end
-						&statuses_keyword 0u32 statuses_keyword.len)).not)
 				(then (return (call init_status_error nodes[parts/head.to-u32]))))
+
 			(let-mut row parts/operands)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Each entry is a native identifier or a bounded signed decimal literal; selected C values stay unevaluated here.")
-				row.not-ltz
 				(body
 					(let atom nodes[row.to-u32])
-					(if
+
+					(if (:not? (call init_status_atom &source atom))
 						(@doc "Reject nested expressions and malformed native names at the original atom.")
-						((call init_status_atom &source atom).not)
 						(then (return (call init_status_error atom))))
-					(row.set atom/next_sibling)))
-			(return (CInitStatuses:new (first parts/operands) (start node/start) (end node/end) (error 0u32)))))
-)
+
+					(:set row atom/next_sibling)))
+
+			(return
+				(CInitStatuses:new
+					(first parts/operands)
+					(start node/start)
+					(end node/end)
+					(error 0u32))))))

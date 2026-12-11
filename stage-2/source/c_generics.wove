@@ -3,73 +3,95 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Recognize dependent native signature operands without assigning them a concrete ABI before specialization.")
 
-	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./module.wove" (only form_parts validate_form_metadata))
-	(use wove-file "./generics.wove" (only read_generic_parameter generic_parameter_at (type GenericParameter)))
-	(use wove-file "./type_forms.wove" (only read_type_shape))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./generics.wove" (only read_generic_parameter generic_parameter_at (type GenericParameter)))
+	(use wove-file "./module.wove" (only form_parts validate_form_metadata))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./scan.wove" (only (type SourceNode)))
+	(use wove-file "./type_forms.wove" (only read_type_shape))
 
-	(fn check_c_generic_parameters
+	(fn check_c_generic_parameters (params (source &[]u8) (nodes &[]SourceNode) (generic i32)) (returns GenericParameter)
 		(@doc "Native signature parameters use the existing named type grammar and duplicate-name rule.")
-		(params (source &[]u8) (nodes &[]SourceNode) (generic i32)) (returns GenericParameter)
 		(body
 			(let node nodes[generic.to-u32])
 			(let parts (call form_parts &source &nodes node))
 			(let selected (call validate_form_metadata &source &nodes node parts))
-			(if
+
+			(if selected/error.gtz?
 				(@doc "A generic list cannot change independently of its enclosing declaration.")
-				selected/error.gtz
-				(then (return (GenericParameter:new (name -1i32) (kind 0u32)
-					(start selected/start) (end selected/end) (error selected/error)))))
+				(then
+					(return
+						(GenericParameter:new
+							(name -1i32)
+							(kind 0u32)
+							(start selected/start)
+							(end selected/end)
+							(error selected/error)))))
+
 			(let first parts/operands)
-			(if first.ltz (then (return (call generic_parameter_at node -1i32 0u32 22u32))))
+			(if first.ltz?
+				(then (return (call generic_parameter_at node -1i32 0u32 22u32))))
 			(let-mut row first)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Only type substitutions are needed by a bodyless native signature.")
-				row.not-ltz
 				(body
 					(let item nodes[row.to-u32])
 					(let read (call read_generic_parameter &source &nodes item))
-					(if read/error.gtz (then (return read)))
-					(if (read/kind.not-eq 1u32) (then (return (call generic_parameter_at item -1i32 0u32 22u32))))
+					(if read/error.gtz?
+						(then (return read)))
+					(if (:ne? read/kind 1u32)
+						(then (return (call generic_parameter_at item -1i32 0u32 22u32))))
 					(let name nodes[read/name.to-u32])
 					(let-mut earlier first)
-					(while
+
+					(while (:ne? earlier row)
 						(@doc "The second declaration retains its own authored name span.")
-						(earlier.not-eq row)
 						(body
 							(let previous (call form_parts &source &nodes nodes[earlier.to-u32]))
 							(let prior nodes[previous/name.to-u32])
-							(if (call same_bytes &source name/start name/end &source prior/start prior/end)
+							(if
+								(call same_bytes
+									&source
+									name/start
+									name/end
+									&source
+									prior/start
+									prior/end)
 								(then (return (call generic_parameter_at name -1i32 0u32 33u32))))
-							(earlier.set nodes[earlier.to-u32]/next_sibling)))
-					(row.set item/next_sibling)))
+							(:set earlier nodes[earlier.to-u32]/next_sibling)))
+
+					(:set row item/next_sibling)))
+
 			(return (call generic_parameter_at node first 1u32 0u32))))
 
-	(fn c_generic_type
+	(fn c_generic_type (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (type SourceNode)) (returns bool)
 		(@doc "Match a bare declared type parameter; unresolved ordinary names keep native lookup diagnostics.")
-		(params (source &[]u8) (nodes &[]SourceNode) (generic i32) (type SourceNode)) (returns bool)
 		(body
-			(if (generic.ltz.or (type/kind.not-eq 1u32)) (then (return (bool false))))
+			(if (:or? generic.ltz? (:ne? type/kind SourceNodeKind:Atom))
+				(then (return false)))
 			(let parts (call form_parts &source &nodes nodes[generic.to-u32]))
 			(let-mut row parts/operands)
-			(while
+
+			(while row.not-ltz?
 				(@doc "The checked list provides exact names rather than a catch-all unknown type.")
-				row.not-ltz
 				(body
 					(let parameter (call form_parts &source &nodes nodes[row.to-u32]))
 					(let name nodes[parameter/name.to-u32])
 					(if (call same_bytes &source type/start type/end &source name/start name/end)
-						(then (return (bool true))))
-					(row.set nodes[row.to-u32]/next_sibling)))
-			(return (bool false))))
+						(then (return true)))
+					(:set row nodes[row.to-u32]/next_sibling)))
 
-	(fn c_dependent_parameter
+			(return false)))
+
+	(fn c_dependent_parameter (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (type SourceNode)) (returns bool)
 		(@doc "Defer only a named type argument or the element of an existing loan shape.")
-		(params (source &[]u8) (nodes &[]SourceNode) (generic i32) (type SourceNode)) (returns bool)
 		(body
-			(if (call c_generic_type &source &nodes generic type) (then (return (bool true))))
+			(if (call c_generic_type &source &nodes generic type)
+				(then (return true)))
 			(let shape (call read_type_shape &source &nodes type))
-			(return ((shape/error.eqz.and shape/element.not-ltz).and
-				(call c_generic_type &source &nodes generic nodes[shape/element.to-u32])))))
-)
+			(return
+				(:and?
+					shape/error.eqz?
+					shape/element.not-ltz?
+					(call c_generic_type &source &nodes generic nodes[shape/element.to-u32]))))))

@@ -3,268 +3,441 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Project a closed set of binding roles from completed checked destinations and expression identities.")
 
-	(use wove-file "../../../ir/expression/kinds.wove" (only
-		(value indirect_call_kind)))
-
+	(use wove-file "../../../ir/expression/kinds.wove" (only (value indirect_call_kind)))
+	(use wove-file "../../../scalar/array/types.wove" (only is_array_owner))
+	(use wove-file "../../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../../scalar/flow.wove" (only (type ScalarStatement) (value for_binding) (value for_mut_binding)))
+	(use wove-file "../../../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../../../scalar/records.wove" (only next_layout_node is_owning_record is_readable_slice is_place_reference))
+	(use wove-file "../../../scalar/syntax.wove" (only entry_keyword))
+	(use wove-file "../../../source/module.wove" (only form_parts))
+	(use wove-file "../../../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../plan.wove" (only (type FunctionPlan)))
 	(use wove-file "./rows.wove" (only (type BindingRows)))
 
-	(use wove-file "../plan.wove" (only (type FunctionPlan)))
-
-	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../../../source/module.wove" (only form_parts))
-
-	(use wove-file "../../../scalar/syntax.wove" (only entry_keyword ))
-
-	(use wove-file "../../../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
-	(use wove-file "../../../scalar/flow.wove" (only (type ScalarStatement) (value for_binding) (value for_mut_binding)))
-
-	(use wove-file "../../../scalar/function_rows.wove" (only (type ScalarFunction)))
-
-	(use wove-file "../../../scalar/records.wove" (only next_layout_node is_owning_record is_readable_slice is_place_reference))
-
-	(use wove-file "../../../scalar/array/types.wove" (only is_array_owner))
-
-	(let read_role 1u32) (let write_role 2u32) (let shared_role 3u32) (let mutable_role 4u32)
-	(let move_role 5u32) (let invoke_role 6u32)
+	(let read_role 1u32)
+	(let write_role 2u32)
+	(let shared_role 3u32)
+	(let mutable_role 4u32)
+	(let move_role 5u32)
+	(let invoke_role 6u32)
 
 	(struct BindingUse
 		(@doc "Retain the exact checked binding row and evaluated source operand, never a runtime callable target.")
-		(fields (binding i32) (role u32) (file i32) (instance i32)
-			(start u32) (end u32) (operand_start u32) (operand_end u32)))
+		(fields
+			(binding i32)
+			(role u32)
+			(file i32)
+			(instance i32)
+			(start u32)
+			(end u32)
+			(operand_start u32)
+			(operand_end u32)))
 
 	(struct BindingUses
 		(@doc "Count published uses in the array domain; failed bodies and unsupported roles retain their separate coverage flags.")
-		(fields (rows []BindingUse) (claimed []bool) (count u32) (error u32) (available bool) (unsupported bool) (selected_unavailable bool) (selected_non_function bool)))
+		(fields
+			(rows []BindingUse)
+			(claimed []bool)
+			(count u32)
+			(error u32)
+			(available bool)
+			(unsupported bool)
+			(selected_unavailable bool)
+			(selected_non_function bool)))
 
-	(fn binding_index
+	(fn binding_index (params (catalog &BindingRows) (target i32) (local bool)) (returns i32)
 		(@doc "Canonicalize the two checked namespaces through exact table indexes, including owned formals in the local namespace.")
-		(params (catalog &BindingRows) (target i32) (local bool)) (returns i32)
 		(body
-			(if target.ltz (then (return -1i32)))
-			(if
+			(if target.ltz?
+				(then (return -1i32)))
+
+			(if local
 				(@doc "Local targets are defining source rows rather than formal-table slots.")
-				local
 				(then
 					(let names &catalog/names)
-					(if (target.to-u32.not-lt names.len) (then (return -1i32)))
+					(if (:not-lt? target.to-u32 names.len)
+						(then (return -1i32)))
 					(return names[target.to-u32])))
+
 			(let formals &catalog/formals)
-			(if (target.to-u32.not-lt formals.len) (then (return -1i32)))
+			(if (:not-lt? target.to-u32 formals.len)
+				(then (return -1i32)))
 			(return formals[target.to-u32])))
 
-	(fn expression_binding
+	(fn expression_binding (params (catalog &BindingRows) (expression ScalarExpression)) (returns i32)
 		(@doc "Only established named value/view reads carry one of the supported binding namespaces.")
-		(params (catalog &BindingRows) (expression ScalarExpression)) (returns i32)
 		(body
-			(if (expression/kind.eq 2u32) (then (return (call binding_index &catalog expression/target false))))
-			(if (expression/kind.eq 6u32) (then (return (call binding_index &catalog expression/target true))))
-			(if
+			(if (:eq? expression/kind 2u32)
+				(then (return (call binding_index &catalog expression/target false))))
+			(if (:eq? expression/kind 6u32)
+				(then (return (call binding_index &catalog expression/target true))))
+
+			(if (:or? (:eq? expression/kind 146u32) (:eq? expression/kind 147u32))
 				(@doc "A named local view retains its original binding despite access-mode projection.")
-				((expression/kind.eq 146u32).or (expression/kind.eq 147u32))
-				(then (return (call binding_index &catalog expression/target expression/borrowed_owner))))
+				(then
+					(return
+						(call binding_index &catalog expression/target expression/borrowed_owner))))
+
 			(return -1i32)))
 
-	(fn claim_binding_operand
+	(fn claim_binding_operand (params (nodes &[]SourceNode) (operand i32) (claimed (mut []bool))) (returns void)
 		(@doc "Exclude incidental checker reads underneath a write, explicit loan or move operand.")
-		(params (nodes &[]SourceNode) (operand i32) (claimed (mut []bool))) (returns void)
 		(body
 			(let-mut cursor operand)
-			(while
-				(@doc "Claim only the exact operand subtree, leaving sibling value arguments available as reads.")
-				cursor.not-ltz
-				(body
-					(claimed.set cursor.to-u32 true)
-					(cursor.set (call next_layout_node &nodes cursor operand true))))))
 
-	(fn store_binding_use
+			(while cursor.not-ltz?
+				(@doc "Claim only the exact operand subtree, leaving sibling value arguments available as reads.")
+				(body
+					(:set claimed cursor.to-u32 true)
+					(:set cursor (call next_layout_node &nodes cursor operand true))))))
+
+	(fn store_binding_use (params (rows (mut []BindingUse)) (index u32) (row BindingUse)) (returns bool)
 		(@doc "End the bounded output loan before updating its count; the output cursor never becomes a binding identity.")
-		(params (rows (mut []BindingUse)) (index u32) (row BindingUse)) (returns bool)
 		(body
-			(if (index.not-lt rows.len) (then (return false)))
-			(rows.set index row)
+			(if (:not-lt? index rows.len)
+				(then (return false)))
+			(:set rows index row)
 			(return true)))
 
-	(fn binding_operand_claimed
+	(fn binding_operand_claimed (params (uses &BindingUses) (index i32)) (returns bool)
 		(@doc "Read one claim bit without keeping a named loan across a later inventory mutation.")
-		(params (uses &BindingUses) (index i32)) (returns bool)
-		(body (let claimed &uses/claimed) (return claimed[index.to-u32])))
+		(body
+			(let claimed &uses/claimed)
+			(return claimed[index.to-u32])))
 
-	(fn append_binding_use
+	(fn append_binding_use (params (nodes &[]SourceNode) (catalog &BindingRows) (function ScalarFunction) (instance i32) (binding i32) (role u32) (site i32) (operand i32) (uses (mut BindingUses))) (returns void)
 		(@doc "Publish only exact named operands whose resolved binding belongs to the current checked instance.")
-		(params (nodes &[]SourceNode) (catalog &BindingRows) (function ScalarFunction)
-			(instance i32) (binding i32) (role u32) (site i32) (operand i32) (uses (mut BindingUses))) (returns void)
 		(body
-			(if
+			(if (:or? binding.ltz? operand.ltz?)
 				(@doc "An excluded binder or projected operand is a capability gap, never a successful empty use.")
-				(binding.ltz.or operand.ltz)
-				(then (uses/unsupported.set true) (return)))
-			(let rows &catalog/rows)
-			(if
-				(@doc "Exact namespace indexes cannot cross a function's specialization instance.")
-				(rows[binding.to-u32]/instance.not-eq instance)
-				(then (uses/unsupported.set true) (return)))
-			(let name nodes[operand.to-u32])
-			(if (name/kind.not-eq 1u32) (then (uses/unsupported.set true) (return)))
-			(let source nodes[site.to-u32])
-			(let row (BindingUse:new (binding binding) (role role) (file function/file) (instance instance)
-				(start (source/start.sub function/source_base)) (end (source/end.sub function/source_base))
-				(operand_start (name/start.sub function/source_base)) (operand_end (name/end.sub function/source_base))))
-			(if ((call store_binding_use (&mut uses/rows) uses/count row).not) (then (uses/error.set 16u32) (return)))
-			(uses/count.set uses/count.inc)))
-
-	(fn checked_transfer_role
-		(@doc "Match the existing checked role and type while excluding projected, native and optional ownership.")
-		(params (plan &FunctionPlan) (expression ScalarExpression) (type u32) (tag u32)) (returns u32)
-		(body
-			(if expression/projection.not-ltz (then (return 0u32)))
-			(let records &plan/records)
-			(if
-				(@doc "Both ordinary owner-move encodings retain a local name identity; only nonoptional Wove owners qualify.")
-				(tag.eq 43u32)
 				(then
-					(if (((expression/kind.eq 6u32).or (expression/kind.eq 246u32)).not) (then (return 0u32)))
-					(if ((call is_array_owner type).or (call is_owning_record &records type)) (then (return move_role)))
+					(:set uses/unsupported true)
+					(return)))
+
+			(let rows &catalog/rows)
+
+			(if (:ne? rows[binding.to-u32]/instance instance)
+				(@doc "Exact namespace indexes cannot cross a function's specialization instance.")
+				(then
+					(:set uses/unsupported true)
+					(return)))
+
+			(let name nodes[operand.to-u32])
+			(if (:ne? name/kind SourceNodeKind:Atom)
+				(then
+					(:set uses/unsupported true)
+					(return)))
+			(let source nodes[site.to-u32])
+			(let row
+				(BindingUse:new
+					(binding binding)
+					(role role)
+					(file function/file)
+					(instance instance)
+					(start (:sub source/start function/source_base))
+					(end (:sub source/end function/source_base))
+					(operand_start (:sub name/start function/source_base))
+					(operand_end (:sub name/end function/source_base))))
+			(if (:not? (call store_binding_use (&mut uses/rows) uses/count row))
+				(then
+					(:set uses/error 16u32)
+					(return)))
+			(:set uses/count uses/count.inc)))
+
+	(fn checked_transfer_role (params (plan &FunctionPlan) (expression ScalarExpression) (type u32) (tag u32)) (returns u32)
+		(@doc "Match the existing checked role and type while excluding projected, native and optional ownership.")
+		(body
+			(if expression/projection.not-ltz?
+				(then (return 0u32)))
+			(let records &plan/records)
+
+			(if (:eq? tag 43u32)
+				(@doc "Both ordinary owner-move encodings retain a local name identity; only nonoptional Wove owners qualify.")
+				(then
+					(if (:or?.not? (:eq? expression/kind 6u32) (:eq? expression/kind 246u32))
+						(then (return 0u32)))
+					(if (:or? (call is_array_owner type) (call is_owning_record &records type))
+						(then (return move_role)))
 					(return 0u32)))
-			(let loan_kind ((expression/kind.eq 35u32).or ((expression/kind.eq 39u32).or
-				((expression/kind.eq 63u32).or ((expression/kind.eq 2u32).or
-					((expression/kind.eq 146u32).or (expression/kind.eq 147u32)))))))
-			(if loan_kind.not (then (return 0u32)))
+
+			(let loan_kind
+				(:or?
+					(:eq? expression/kind 35u32)
+					(:eq? expression/kind 39u32)
+					(:eq? expression/kind 63u32)
+					(:eq? expression/kind 2u32)
+					(:eq? expression/kind 146u32)
+					(:eq? expression/kind 147u32)))
+			(if loan_kind.not?
+				(then (return 0u32)))
+
 			(if
+				(:or?
+					(call is_array_owner type)
+					(call is_readable_slice type)
+					(call is_place_reference expression/type))
 				(@doc "A whole array, view or ordinary place can lend storage without inferring any lifetime timeline.")
-				((call is_array_owner type).or ((call is_readable_slice type).or (call is_place_reference expression/type)))
-				(then (return (if (tag.eq 39u32) (then mutable_role) (else shared_role)))))
+				(then (return (if (:eq? tag 39u32)
+					(then mutable_role)
+					(else shared_role)))))
+
 			(return 0u32)))
 
-	(fn collect_binding_form
+	(fn collect_binding_form (params (arena &[]u8) (plan &FunctionPlan) (catalog &BindingRows) (function ScalarFunction) (instance i32) (index i32) (uses (mut BindingUses))) (returns void)
 		(@doc "Use source structure only to locate an operand whose identity and role the completed checked tables establish.")
-		(params (arena &[]u8) (plan &FunctionPlan) (catalog &BindingRows) (function ScalarFunction)
-			(instance i32) (index i32) (uses (mut BindingUses))) (returns void)
 		(body
-			(let nodes &plan/nodes) (let expressions &plan/expressions) (let statements &plan/statements)
-			(let node nodes[index.to-u32]) (let expression expressions[index.to-u32]) (let statement statements[index.to-u32])
+			(let nodes &plan/nodes)
+			(let expressions &plan/expressions)
+			(let statements &plan/statements)
+			(let node nodes[index.to-u32])
+			(let expression expressions[index.to-u32])
+			(let statement statements[index.to-u32])
 			(let parts (call form_parts &arena &nodes node))
-			(if
+
+			(if (:or? (:eq? statement/kind 97u32) (:eq? statement/kind 605u32))
 				(@doc "An excluded projected destination still suppresses incidental base reads beneath its checked assignment operand.")
-				((statement/kind.eq 97u32).or (statement/kind.eq 605u32))
 				(then
-					(uses/unsupported.set true)
-					(if parts/operands.not-ltz (then (call claim_binding_operand &nodes parts/operands (&mut uses/claimed))))))
-			(if
+					(:set uses/unsupported true)
+					(if parts/operands.not-ltz?
+						(then
+							(call claim_binding_operand &nodes parts/operands (&mut uses/claimed))))))
+
+			(if (:or? (:eq? statement/kind 17u32) (:eq? statement/kind 170u32))
 				(@doc "Local writes retain a defining-name destination; formal writes retain a checked destination expression.")
-				((statement/kind.eq 17u32).or (statement/kind.eq 170u32))
 				(then
 					(let operand parts/operands)
 					(let-mut binding -1i32)
-					(if (statement/kind.eq 17u32) (then (binding.set (call binding_index &catalog statement/target true))))
-					(if (statement/kind.eq 170u32) (then (binding.set (call expression_binding &catalog expressions[statement/target.to-u32]))))
-					(call append_binding_use &nodes &catalog function instance binding write_role index operand (&mut uses))
-					(if operand.not-ltz (then (call claim_binding_operand &nodes operand (&mut uses/claimed))))))
-			(if
+					(if (:eq? statement/kind 17u32)
+						(then (:set binding (call binding_index &catalog statement/target true))))
+					(if (:eq? statement/kind 170u32)
+						(then
+							(:set
+								binding
+								(call expression_binding
+									&catalog
+									expressions[statement/target.to-u32]))))
+					(call append_binding_use
+						&nodes
+						&catalog
+						function
+						instance
+						binding
+						write_role
+						index
+						operand
+						(&mut uses))
+					(if operand.not-ltz?
+						(then (call claim_binding_operand &nodes operand (&mut uses/claimed))))))
+
+			(if (:eq? expression/kind indirect_call_kind)
 				(@doc "An evaluated callable name is a static invocation reference with no claimed runtime function target.")
-				(expression/kind.eq indirect_call_kind)
 				(then
 					(let operand expression/first)
+
 					(if
+						(:and?
+							operand.not-ltz?
+							(:eq? nodes[operand.to-u32]/kind SourceNodeKind:Atom))
 						(@doc "Compound callable expressions keep their nested reads instead of an invented named invocation.")
-						(operand.not-ltz.and (u32:eq nodes[operand.to-u32]/kind 1u32))
 						(then
-							(let binding (call expression_binding &catalog expressions[operand.to-u32]))
-							(call append_binding_use &nodes &catalog function instance binding invoke_role index operand (&mut uses))
+							(let binding
+								(call expression_binding &catalog expressions[operand.to-u32]))
+							(call append_binding_use
+								&nodes
+								&catalog
+								function
+								instance
+								binding
+								invoke_role
+								index
+								operand
+								(&mut uses))
 							(call claim_binding_operand &nodes operand (&mut uses/claimed))))))
+
 			(let tag (call entry_keyword &arena &nodes parts/head))
-			(let transfer ((tag.eq 43u32).or ((tag.eq 35u32).or (tag.eq 39u32))))
-			(if ((transfer.and expression/kind.gtz).not) (then (return)))
+			(let transfer (:or? (:eq? tag 43u32) (:eq? tag 35u32) (:eq? tag 39u32)))
+			(if (:and?.not? transfer expression/kind.gtz?)
+				(then (return)))
 			(let operand parts/operands)
-			(let local (expression/borrowed_owner.or (expression/kind.eq 6u32)))
+			(let local (:or? expression/borrowed_owner (:eq? expression/kind 6u32)))
 			(let binding (call binding_index &catalog expression/target local))
 			(let-mut role 0u32)
+
 			(if
+				(:and?
+					binding.not-ltz?
+					operand.not-ltz?
+					(:eq? nodes[operand.to-u32]/kind SourceNodeKind:Atom))
 				(@doc "Only an exact named binding can support a named transfer role.")
-				(binding.not-ltz.and (operand.not-ltz.and (u32:eq nodes[operand.to-u32]/kind 1u32)))
 				(then
 					(let bindings &catalog/rows)
-					(role.set (call checked_transfer_role &plan expression bindings[binding.to-u32]/type tag))))
-			(if
-				(@doc "Excluded transfers remain partial and never leak incidental child reads into the supported inventory.")
-				role.eqz
-				(then (uses/unsupported.set true))
-				(else (call append_binding_use &nodes &catalog function instance binding role index operand (&mut uses))))
-			(if operand.not-ltz (then (call claim_binding_operand &nodes operand (&mut uses/claimed))))))
+					(:set
+						role
+						(call checked_transfer_role
+							&plan
+							expression
+							bindings[binding.to-u32]/type
+							tag))))
 
-	(fn unprojected_local_target
+			(if role.eqz?
+				(@doc "Excluded transfers remain partial and never leak incidental child reads into the supported inventory.")
+				(then (:set uses/unsupported true))
+				(else
+					(call append_binding_use
+						&nodes
+						&catalog
+						function
+						instance
+						binding
+						role
+						index
+						operand
+						(&mut uses))))
+
+			(if operand.not-ltz?
+				(then (call claim_binding_operand &nodes operand (&mut uses/claimed))))))
+
+	(fn unprojected_local_target (params (catalog &BindingRows) (statements &[]ScalarStatement) (expression ScalarExpression)) (returns i32)
 		(@doc "Retain an unsupported exact local namespace target for selection without resolving its spelling or publishing a binding row.")
-		(params (catalog &BindingRows) (statements &[]ScalarStatement) (expression ScalarExpression)) (returns i32)
 		(body
-			(let named_view (bool:and expression/borrowed_owner
-				(((expression/kind.eq 35u32).or (expression/kind.eq 39u32)).or
-					((expression/kind.eq 63u32).or ((expression/kind.eq 146u32).or (expression/kind.eq 147u32))))))
-			(if (((expression/kind.eq 6u32).or named_view).not) (then (return -1i32)))
+			(let named_view
+				(:and?
+					expression/borrowed_owner
+					(:or?
+						(:eq? expression/kind 35u32)
+						(:eq? expression/kind 39u32)
+						(:eq? expression/kind 63u32)
+						(:eq? expression/kind 146u32)
+						(:eq? expression/kind 147u32))))
+			(if (:or?.not? (:eq? expression/kind 6u32) named_view)
+				(then (return -1i32)))
 			(let target expression/target)
-			(if (target.ltz.or (target.to-u32.not-lt statements.len)) (then (return -1i32)))
-			(if ((call binding_index &catalog target true).not-ltz) (then (return -1i32)))
+			(if (:or? target.ltz? (:not-lt? target.to-u32 statements.len))
+				(then (return -1i32)))
+			(if (:not-ltz? (call binding_index &catalog target true))
+				(then (return -1i32)))
 			(return target)))
 
-	(fn collect_binding_uses
+	(fn collect_binding_uses (params (arena &[]u8) (plan &FunctionPlan) (catalog &BindingRows) (selected_file i32) (selected_position u32)) (returns BindingUses)
 		(@doc "Publish the closed binding-role inventory only after successful body checking.")
-		(params (arena &[]u8) (plan &FunctionPlan) (catalog &BindingRows) (selected_file i32) (selected_position u32)) (returns BindingUses)
 		(body
 			(let nodes &plan/nodes)
-			(let-mut uses (BindingUses:new (rows ([]BindingUse:alloc nodes.len)) (claimed ([]bool:alloc nodes.len))
-				(count 0u32) (error 0u32) (available false) (unsupported false) (selected_unavailable false) (selected_non_function false)))
-			(if plan/bodies_valid.not (then (return (move uses))))
-			(let functions &plan/functions) (let expressions &plan/expressions) (let statements &plan/statements)
-			(for
+			(let-mut uses
+				(BindingUses:new
+					(rows ([]BindingUse:alloc nodes.len))
+					(claimed ([]bool:alloc nodes.len))
+					(count 0u32)
+					(error 0u32)
+					(available false)
+					(unsupported false)
+					(selected_unavailable false)
+					(selected_non_function false)))
+			(if plan/bodies_valid.not?
+				(then (return (move uses))))
+			(let functions &plan/functions)
+			(let expressions &plan/expressions)
+			(let statements &plan/statements)
+
+			(for (let instance) (range 0i32 plan/signatures/functions)
 				(@doc "Checked instances can share authored spans while retaining distinct semantic bindings.")
-				(let instance) (range 0i32 plan/signatures/functions)
 				(body
 					(let function functions[instance.to-u32])
-					(if function/body.ltz (then (continue)))
+					(if function/body.ltz?
+						(then (continue)))
 					(let-mut index function/body)
-					(while
-						(@doc "Preorder gives checked enclosing writes, loans and moves priority over incidental child reads.")
-						index.not-ltz
-						(body
-							(let node nodes[index.to-u32]) (let expression expressions[index.to-u32])
-							(let statement statements[index.to-u32])
-							(if
-								(@doc "Projected effects and loop binders are excluded even when their base value reads are independently known.")
-								(((statement/kind.eq 97u32).or ((statement/kind.eq 605u32).or (statement/kind.eq 148u32))).or
-									((expression/kind.gtz.and (expression/kind.not-eq 3u32)).and expression/projection.not-ltz))
-								(then (uses/unsupported.set true)))
-							(if
-								(@doc "A function-only projection rejects exact unsupported local operands; individual queries retain their existing iteration fallback guard.")
-								(((node/kind.eq 1u32).and (function/file.eq selected_file)).and
-									((selected_position.not-lt (node/start.sub function/source_base)).and (selected_position.lt (node/end.sub function/source_base))))
-								(then
-									(let target (call unprojected_local_target &catalog &statements expression))
-									(if
-										(@doc "The checked namespace proves a nonfunction selection even when its declaration category is outside the projected catalog.")
-										target.not-ltz
-										(then
-											(uses/selected_non_function.set true)
-											(let kind statements[target.to-u32]/kind)
-											(if ((kind.eq for_binding).or (kind.eq for_mut_binding)) (then (uses/selected_unavailable.set true)))))))
-							(let claimed (call binding_operand_claimed &uses index))
-							(if
-								(@doc "Only unclaimed operands contribute independently to the closed role inventory.")
-								claimed.not
-								(then
-									(if (node/kind.eq 40u32) (then (call collect_binding_form &arena &plan &catalog function instance index (&mut uses))))
-									(if
-										(@doc "Normalized receiver atoms already retain their precise base-name spans and checked identity.")
-										(node/kind.eq 1u32)
-										(then
-											(let binding (call expression_binding &catalog expression))
-											(if binding.not-ltz (then (call append_binding_use &nodes &catalog function instance binding read_role index index (&mut uses))))))
-									(if
-										(@doc "Unsupported binders or projected reads cannot become a complete empty inventory.")
-										(((expression/kind.eq 2u32).or (expression/kind.eq 6u32)).and
-											((call expression_binding &catalog expression).ltz))
-										(then (uses/unsupported.set true)))))
-							(index.set (call next_layout_node &nodes index function/body true))))))
-			(uses/available.set true)
-			(return (move uses))))
 
-)
+					(while index.not-ltz?
+						(@doc "Preorder gives checked enclosing writes, loans and moves priority over incidental child reads.")
+						(body
+							(let node nodes[index.to-u32])
+							(let expression expressions[index.to-u32])
+							(let statement statements[index.to-u32])
+
+							(if
+								(:or?
+									(:eq? statement/kind 97u32)
+									(:eq? statement/kind 605u32)
+									(:eq? statement/kind 148u32)
+									(:and?
+										expression/kind.gtz?
+										(:ne? expression/kind 3u32)
+										expression/projection.not-ltz?))
+								(@doc "Projected effects and loop binders are excluded even when their base value reads are independently known.")
+								(then (:set uses/unsupported true)))
+
+							(if
+								(:and?
+									(:eq? node/kind SourceNodeKind:Atom)
+									(:eq? function/file selected_file)
+									(:not-lt?
+										selected_position
+										(:sub node/start function/source_base))
+									(:lt? selected_position (:sub node/end function/source_base)))
+								(@doc "A function-only projection rejects exact unsupported local operands; individual queries retain their existing iteration fallback guard.")
+								(then
+									(let target
+										(call unprojected_local_target
+											&catalog
+											&statements
+											expression))
+
+									(if target.not-ltz?
+										(@doc "The checked namespace proves a nonfunction selection even when its declaration category is outside the projected catalog.")
+										(then
+											(:set uses/selected_non_function true)
+											(let kind statements[target.to-u32]/kind)
+											(if
+												(:or?
+													(:eq? kind for_binding)
+													(:eq? kind for_mut_binding))
+												(then (:set uses/selected_unavailable true)))))))
+
+							(let claimed (call binding_operand_claimed &uses index))
+
+							(if claimed.not?
+								(@doc "Only unclaimed operands contribute independently to the closed role inventory.")
+								(then
+									(if (:eq? node/kind SourceNodeKind:Form)
+										(then
+											(call collect_binding_form
+												&arena
+												&plan
+												&catalog
+												function
+												instance
+												index
+												(&mut uses))))
+
+									(if (:eq? node/kind SourceNodeKind:Atom)
+										(@doc "Normalized receiver atoms already retain their precise base-name spans and checked identity.")
+										(then
+											(let binding
+												(call expression_binding &catalog expression))
+											(if binding.not-ltz?
+												(then
+													(call append_binding_use
+														&nodes
+														&catalog
+														function
+														instance
+														binding
+														read_role
+														index
+														index
+														(&mut uses))))))
+
+									(if
+										(:and?
+											(:or?
+												(:eq? expression/kind 2u32)
+												(:eq? expression/kind 6u32))
+											(:ltz? (call expression_binding &catalog expression)))
+										(@doc "Unsupported binders or projected reads cannot become a complete empty inventory.")
+										(then (:set uses/unsupported true)))))
+
+							(:set index (call next_layout_node &nodes index function/body true))))))
+
+			(:set uses/available true)
+			(return (move uses)))))

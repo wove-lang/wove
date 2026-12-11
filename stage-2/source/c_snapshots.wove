@@ -1,21 +1,33 @@
 (module source_c_snapshots
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Read native text, terminated byte, record and fixed-array contracts and their exact Wove results.`)
+	(@doc "Read native text, terminated byte, record and fixed-array contracts and their exact Wove results.")
 
-	(use wove-file "./c_bytes.wove" (only read_byte_snapshot))
-	(use wove-file "./c_packed.wove" (only read_packed_snapshot))
-	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
-	(use wove-file "./c_owners.wove" (only is_native_name))
-	(use wove-file "./types.wove" (only source_builtin_type is_array_type_name))
-	(use wove-file "./owned.wove" (only optional_type_operand is_byte_rows_descriptor))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./c_bytes.wove" (only read_byte_snapshot))
+	(use wove-file "./c_owners.wove" (only is_native_name))
+	(use wove-file "./c_packed.wove" (only read_packed_snapshot))
+	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./owned.wove" (only optional_type_operand is_byte_rows_descriptor))
+	(use wove-file "./scan.wove" (only (type SourceNode)))
+	(use wove-file "./types.wove" (only source_builtin_type is_array_type_name))
 
 	(struct CSnapshot
 		(@doc "Collect the owner, source field, and extent needed to copy borrowed native storage into Wove.")
-		(fields (active bool) (drop i32) (field i32) (extent i32) (from i32)
-			(record i32) (array bool) (bytes i32) (packed i32) (start u32) (end u32) (error u32)))
+		(fields
+			(active bool)
+			(drop i32)
+			(field i32)
+			(extent i32)
+			(from i32)
+			(record i32)
+			(array bool)
+			(bytes i32)
+			(packed i32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
 	(let snapshot_keyword "c-ext-snapshot")
 	(let vectors_kind "cstrs")
@@ -35,279 +47,386 @@
 	(let extent_keyword "extent")
 	(let from_keyword "from")
 
-	(fn matches_atom
-		(@doc `Compare a checked bare atom with the entire contract keyword.`)
-		(params (source &[]u8) (node SourceNode) (spelling &[]u8))
-		(returns bool)
-		(body (return ((node/kind.eq 1u32).and
-			(call same_bytes &source node/start node/end
-				&spelling 0u32 spelling.len)))))
-
-	(fn has_head
-		(@doc `Match the head of a descriptor with no metadata and at least one operand.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (form FormParts) (spelling &[]u8))
-		(returns bool)
-		(body (return (((-1i32.lt form/head).and
-			(-1i32.lt form/operands)).and
-			(form/metadata.ltz.and
-				(call matches_atom &source nodes[form/head.to-u32]
-					&spelling))))))
-
-	(fn has_array_type_head
-		(@doc "Match the shared array type grammar while retaining snapshot metadata and arity restrictions.")
-		(params (source &[]u8) (nodes &[]SourceNode) (form FormParts))
-		(returns bool)
+	(fn matches_atom (params (source &[]u8) (node SourceNode) (spelling &[]u8)) (returns bool)
+		(@doc "Compare a checked bare atom with the entire contract keyword.")
 		(body
-			(if
-				(@doc "Protect the head lookup and preserve the existing no-metadata descriptor contract.")
-				((form/head.ltz.or form/operands.ltz).or form/metadata.not-ltz)
-				(then (return false)))
-			(let head nodes[form/head.to-u32])
-			(return ((head/kind.eq 1u32).and
-				(call is_array_type_name &source head/start (head/end.sub head/start))))))
+			(return
+				(:and?
+					(:eq? node/kind SourceNodeKind:Atom)
+					(call same_bytes &source node/start node/end &spelling 0u32 spelling.len)))))
 
-	(fn array_snapshot_element
+	(fn has_head (params (source &[]u8) (nodes &[]SourceNode) (form FormParts) (spelling &[]u8)) (returns bool)
+		(@doc "Match the head of a descriptor with no metadata and at least one operand.")
+		(body
+			(return
+				(:and?
+					(:lt? -1i32 form/head)
+					(:lt? -1i32 form/operands)
+					form/metadata.ltz?
+					(call matches_atom &source nodes[form/head.to-u32] &spelling)))))
+
+	(fn has_array_type_head (params (source &[]u8) (nodes &[]SourceNode) (form FormParts)) (returns bool)
+		(@doc "Match the shared array type grammar while retaining snapshot metadata and arity restrictions.")
+		(body
+			(if (:or? form/head.ltz? form/operands.ltz? form/metadata.not-ltz?)
+				(@doc "Protect the head lookup and preserve the existing no-metadata descriptor contract.")
+				(then (return false)))
+
+			(let head nodes[form/head.to-u32])
+			(return
+				(:and?
+					(:eq? head/kind SourceNodeKind:Atom)
+					(call is_array_type_name &source head/start (:sub head/end head/start))))))
+
+	(fn array_snapshot_element (params (source &[]u8) (nodes &[]SourceNode) (result SourceNode)) (returns i32)
 		(@doc "Read the bare element name of a fixed-array result with one count operand.")
-		(params (source &[]u8) (nodes &[]SourceNode) (result SourceNode))
-		(returns i32)
 		(body
 			(let form (call form_parts &source &nodes result))
-			(if
+
+			(if (:not? (call has_array_type_head &source &nodes form))
 				(@doc "Both the fixed array constructor and its operand list must be present.")
-				((call has_array_type_head &source &nodes form).not)
 				(then (return -1i32)))
+
 			(let element nodes[form/operands.to-u32])
 			(let count element/next_sibling)
+
 			(if
+				(:or?
+					(:ne? element/kind SourceNodeKind:Atom)
+					count.ltz?
+					nodes[count.to-u32]/next_sibling.not-ltz?)
 				(@doc "The native alias is named directly and the count is the final operand.")
-				((element/kind.not-eq 1u32).or (count.ltz.or (i32:not-ltz nodes[count.to-u32]/next_sibling)))
 				(then (return -1i32)))
+
 			(return form/operands)))
 
-	(fn is_optional_byte_owner
-		(@doc `Recognize the snapshot result descriptor (optional (array u8)).`)
-		(params (source &[]u8) (nodes &[]SourceNode) (result SourceNode))
-		(returns bool)
+	(fn is_optional_byte_owner (params (source &[]u8) (nodes &[]SourceNode) (result SourceNode)) (returns bool)
+		(@doc "Recognize the snapshot result descriptor (optional (array u8)).")
 		(body
 			(let operand (call optional_type_operand &source &nodes result))
-			(if operand.ltz (then (return false)))
+			(if operand.ltz?
+				(then (return false)))
 			(let owner nodes[operand.to-u32])
 			(let inner (call form_parts &source &nodes owner))
-			(if
+
+			(if (:not? (call has_array_type_head &source &nodes inner))
 				(@doc "A copied text or byte result uses the exact nullable byte owner.")
-				((call has_array_type_head &source &nodes inner).not)
 				(then (return false)))
+
 			(let element nodes[inner/operands.to-u32])
-			(return (element/next_sibling.ltz.and
-				((call source_builtin_type &source element).eq 10u32)))))
+			(return
+				(:and?
+					element/next_sibling.ltz?
+					(:eq? (call source_builtin_type &source element) 10u32)))))
 
-	(fn snapshot_at
-		(@doc `Retain the snapshot shape, its optional release or field, and the source span.`)
-		(params (node SourceNode) (active bool) (drop i32) (field i32) (error u32))
-		(returns CSnapshot)
-		(body (return (CSnapshot:new (active active) (drop drop) (field field) (extent -1i32) (from -1i32)
-			(record -1i32) (array false) (bytes -1i32) (packed -1i32) (start node/start)
-			(end node/end) (error error)))))
+	(fn snapshot_at (params (node SourceNode) (active bool) (drop i32) (field i32) (error u32)) (returns CSnapshot)
+		(@doc "Retain the snapshot shape, its optional release or field, and the source span.")
+		(body
+			(return
+				(CSnapshot:new
+					(active active)
+					(drop drop)
+					(field field)
+					(extent -1i32)
+					(from -1i32)
+					(record -1i32)
+					(array false)
+					(bytes -1i32)
+					(packed -1i32)
+					(start node/start)
+					(end node/end)
+					(error error)))))
 
-	(fn array_snapshot_at
+	(fn array_snapshot_at (params (node SourceNode)) (returns CSnapshot)
 		(@doc "Retain a fixed native integer array copy at the given source span.")
-		(params (node SourceNode)) (returns CSnapshot)
-		(body (return (CSnapshot:new (active true) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
-			(record -1i32) (array true) (bytes -1i32) (packed -1i32) (start node/start) (end node/end) (error 0u32)))))
+		(body
+			(return
+				(CSnapshot:new
+					(active true)
+					(drop -1i32)
+					(field -1i32)
+					(extent -1i32)
+					(from -1i32)
+					(record -1i32)
+					(array true)
+					(bytes -1i32)
+					(packed -1i32)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
 
-	(fn byte_snapshot_at
+	(fn byte_snapshot_at (params (node SourceNode) (clauses i32)) (returns CSnapshot)
 		(@doc "Keep the explicit byte clauses on the adapted nullable owner result.")
-		(params (node SourceNode) (clauses i32)) (returns CSnapshot)
-		(body (return (CSnapshot:new (active true) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
-			(record -1i32) (array false) (bytes clauses) (packed -1i32) (start node/start) (end node/end) (error 0u32)))))
+		(body
+			(return
+				(CSnapshot:new
+					(active true)
+					(drop -1i32)
+					(field -1i32)
+					(extent -1i32)
+					(from -1i32)
+					(record -1i32)
+					(array false)
+					(bytes clauses)
+					(packed -1i32)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
 
-	(fn packed_snapshot_at
+	(fn packed_snapshot_at (params (node SourceNode) (clauses i32)) (returns CSnapshot)
 		(@doc "Retain the count/bound clauses on the exact nullable owned row result.")
-		(params (node SourceNode) (clauses i32)) (returns CSnapshot)
-		(body (return (CSnapshot:new (active true) (drop -1i32) (field -1i32) (extent -1i32)
-			(from -1i32) (record -1i32) (array false) (bytes -1i32) (packed clauses)
-			(start node/start) (end node/end) (error 0u32)))))
+		(body
+			(return
+				(CSnapshot:new
+					(active true)
+					(drop -1i32)
+					(field -1i32)
+					(extent -1i32)
+					(from -1i32)
+					(record -1i32)
+					(array false)
+					(bytes -1i32)
+					(packed clauses)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
 
-	(fn record_snapshot_at
+	(fn record_snapshot_at (params (node SourceNode) (name i32)) (returns CSnapshot)
 		(@doc "Retain the named mapping on a borrowed record result.")
-		(params (node SourceNode) (name i32))
-		(returns CSnapshot)
-		(body (return (CSnapshot:new (active true) (drop -1i32) (field -1i32) (extent -1i32) (from -1i32)
-			(record name) (array false) (bytes -1i32) (packed -1i32) (start node/start) (end node/end) (error 0u32)))))
+		(body
+			(return
+				(CSnapshot:new
+					(active true)
+					(drop -1i32)
+					(field -1i32)
+					(extent -1i32)
+					(from -1i32)
+					(record name)
+					(array false)
+					(bytes -1i32)
+					(packed -1i32)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
 
-	(fn field_snapshot_at
+	(fn field_snapshot_at (params (node SourceNode) (field i32) (extent i32) (from i32)) (returns CSnapshot)
 		(@doc "Retain the native field and extent and the optional source loan name.")
-		(params (node SourceNode) (field i32) (extent i32) (from i32))
-		(returns CSnapshot)
-		(body (return (CSnapshot:new (active true) (drop -1i32) (field field)
-			(extent extent) (from from) (record -1i32) (array false) (bytes -1i32) (packed -1i32) (start node/start)
-			(end node/end) (error 0u32)))))
+		(body
+			(return
+				(CSnapshot:new
+					(active true)
+					(drop -1i32)
+					(field field)
+					(extent extent)
+					(from from)
+					(record -1i32)
+					(array false)
+					(bytes -1i32)
+					(packed -1i32)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
 
-	(fn snapshot_option_name
+	(fn snapshot_option_name (params (source &[]u8) (nodes &[]SourceNode) (option SourceNode) (keyword &[]u8)) (returns i32)
 		(@doc "Read one checked native member or borrow name from an attached clause.")
-		(params (source &[]u8) (nodes &[]SourceNode) (option SourceNode)
-			(keyword &[]u8)) (returns i32)
 		(body
 			(let parts (call form_parts &source &nodes option))
-			(if
+
+			(if (:not? (call has_head &source &nodes parts &keyword))
 				(@doc "The clause header fixes the role of its sole operand.")
-				((call has_head &source &nodes parts
-					&keyword).not)
 				(then (return -1i32)))
+
 			(let name parts/operands)
 			(let atom nodes[name.to-u32])
-			(if
+
+			(if (:or? atom/next_sibling.not-ltz? (:not? (call is_native_name &source atom)))
 				(@doc "An option takes one identifier suitable for the native field or formal.")
-				(atom/next_sibling.not-ltz.or
-					((call is_native_name &source atom).not))
 				(then (return -1i32)))
+
 			(return name)))
 
-	(fn read_field_snapshot
+	(fn read_field_snapshot (params (source &[]u8) (nodes &[]SourceNode) (directive SourceNode) (field i32) (after_field i32)) (returns CSnapshot)
 		(@doc "Extend a fixed inline field with a native byte extent and an optional source loan.")
-		(params (source &[]u8) (nodes &[]SourceNode) (directive SourceNode)
-			(field i32) (after_field i32)) (returns CSnapshot)
 		(body
-			(if
+			(if after_field.ltz?
 				(@doc "The existing field-only form keeps its nominal C array bound.")
-				after_field.ltz
 				(then (return (call snapshot_at directive true -1i32 field 0u32))))
+
 			(let bound nodes[after_field.to-u32])
-			(let extent (call snapshot_option_name &source &nodes bound
-				&extent_keyword))
-			(if extent.ltz (then (return (call snapshot_at bound false -1i32 -1i32 23u32))))
+			(let extent (call snapshot_option_name &source &nodes bound &extent_keyword))
+			(if extent.ltz?
+				(then (return (call snapshot_at bound false -1i32 -1i32 23u32))))
 			(let after_extent bound/next_sibling)
-			(if after_extent.ltz (then (return (call field_snapshot_at directive field extent -1i32))))
+			(if after_extent.ltz?
+				(then (return (call field_snapshot_at directive field extent -1i32))))
 			(let origin nodes[after_extent.to-u32])
-			(let from (call snapshot_option_name &source &nodes origin
-				&from_keyword))
-			(if
+			(let from (call snapshot_option_name &source &nodes origin &from_keyword))
+
+			(if (:or? from.ltz? origin/next_sibling.not-ltz?)
 				(@doc "The source-loan name is the final clause of the extended field contract.")
-				(from.ltz.or origin/next_sibling.not-ltz)
 				(then (return (call snapshot_at origin false -1i32 -1i32 23u32))))
+
 			(return (call field_snapshot_at directive field extent from))))
 
-	(fn read_snapshot_directive
-		(@doc `Read the snapshot kind and any release allowed at this declaration.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (directive SourceNode) (start i32) (scope u32))
-		(returns CSnapshot)
+	(fn read_snapshot_directive (params (source &[]u8) (nodes &[]SourceNode) (directive SourceNode) (start i32) (scope u32)) (returns CSnapshot)
+		(@doc "Read the snapshot kind and any release allowed at this declaration.")
 		(body
-			(if start.ltz (then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
+			(if start.ltz?
+				(then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
 			(let kind nodes[start.to-u32])
 			(let next kind/next_sibling)
-			(if
+
+			(if (:ne? scope function_result)
 				(@doc "Global storage lends an existing string or vector without a release operand.")
-				(scope.not-eq function_result)
 				(then
 					(if
-						(@doc "The explicit writable contract allows a single C string. Read-only globals retain the vector contract.")
-						(next.ltz.and
-							(((scope.eq readonly_global).and
-									(call matches_atom &source kind &vectors_kind)).or
-								((scope.eq writable_string_global).and
+						(:and?
+							next.ltz?
+							(:or?
+								(:and?
+									(:eq? scope readonly_global)
+									(call matches_atom &source kind &vectors_kind))
+								(:and?
+									(:eq? scope writable_string_global)
 									(call matches_atom &source kind &text_kind))))
+						(@doc "The explicit writable contract allows a single C string. Read-only globals retain the vector contract.")
 						(then (return (call snapshot_at directive true -1i32 -1i32 0u32))))
+
 					(return (call snapshot_at directive false -1i32 -1i32 23u32))))
-			(if
+
+			(if (call matches_atom &source kind &bytes_kind)
 				(@doc "Byte snapshots require their own explicit sentinel and lifetime guarantees.")
-				(call matches_atom &source kind &bytes_kind)
 				(then
 					(let checked (call read_byte_snapshot &source &nodes directive next))
-					(if
+
+					(if checked/error.gtz?
 						(@doc "Keep a malformed byte guarantee at its original authored clause.")
-						checked/error.gtz
-						(then (return (CSnapshot:new (active false) (drop -1i32) (field -1i32) (extent -1i32)
-							(from -1i32) (record -1i32) (array false) (bytes -1i32) (packed -1i32)
-							(start checked/start) (end checked/end) (error checked/error)))))
+						(then
+							(return
+								(CSnapshot:new
+									(active false)
+									(drop -1i32)
+									(field -1i32)
+									(extent -1i32)
+									(from -1i32)
+									(record -1i32)
+									(array false)
+									(bytes -1i32)
+									(packed -1i32)
+									(start checked/start)
+									(end checked/end)
+									(error checked/error)))))
+
 					(return (call byte_snapshot_at directive next))))
 
-			(if
+			(if (call matches_atom &source kind &packed_kind)
 				(@doc "Packed strings require an exact count and the same explicit stable-copy promise as native bytes.")
-				(call matches_atom &source kind &packed_kind)
 				(then
 					(let checked (call read_packed_snapshot &source &nodes directive next))
-					(if
+
+					(if checked/error.gtz?
 						(@doc "Reject malformed counts, bounds and lifetime clauses at their authored spans.")
-						checked/error.gtz
-						(then (return (CSnapshot:new (active false) (drop -1i32) (field -1i32) (extent -1i32)
-							(from -1i32) (record -1i32) (array false) (bytes -1i32) (packed -1i32)
-							(start checked/start) (end checked/end) (error checked/error)))))
+						(then
+							(return
+								(CSnapshot:new
+									(active false)
+									(drop -1i32)
+									(field -1i32)
+									(extent -1i32)
+									(from -1i32)
+									(record -1i32)
+									(array false)
+									(bytes -1i32)
+									(packed -1i32)
+									(start checked/start)
+									(end checked/end)
+									(error checked/error)))))
+
 					(return (call packed_snapshot_at directive next))))
 
-			(if
+			(if (call matches_atom &source kind &array_kind)
 				(@doc "The Wove result type supplies the extent for an array snapshot.")
-				(call matches_atom &source kind &array_kind)
 				(then
-					(if next.not-ltz (then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
-					(return (call array_snapshot_at directive))))
-			(if
-				(@doc "A borrowed record snapshot requires a private mapping and an explicit copy lifetime.")
-				(call matches_atom &source kind &record_kind)
-				(then
-					(if next.ltz (then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
-					(let name nodes[next.to-u32])
-					(if
-						(@doc "The mapping reference must name a record in the enclosing bridge.")
-						((call is_native_name &source name).not)
-						(then (return (call snapshot_at name false -1i32 -1i32 23u32))))
-					(let option name/next_sibling)
-					(if
-						(@doc "Report an omitted lifetime on the original snapshot directive.")
-						option.ltz
+					(if next.not-ltz?
 						(then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
+					(return (call array_snapshot_at directive))))
+
+			(if (call matches_atom &source kind &record_kind)
+				(@doc "A borrowed record snapshot requires a private mapping and an explicit copy lifetime.")
+				(then
+					(if next.ltz?
+						(then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
+					(let name nodes[next.to-u32])
+
+					(if (:not? (call is_native_name &source name))
+						(@doc "The mapping reference must name a record in the enclosing bridge.")
+						(then (return (call snapshot_at name false -1i32 -1i32 23u32))))
+
+					(let option name/next_sibling)
+
+					(if option.ltz?
+						(@doc "Report an omitted lifetime on the original snapshot directive.")
+						(then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
+
 					(let lifetime nodes[option.to-u32])
 					(let parts (call form_parts &source &nodes lifetime))
+
 					(if
+						(:or?
+							lifetime/next_sibling.not-ltz?
+							(:not? (call has_head &source &nodes parts &lifetime_keyword)))
 						(@doc "Record snapshots take exactly one lifetime clause after the mapping.")
-						(lifetime/next_sibling.not-ltz.or
-							((call has_head &source &nodes parts
-								&lifetime_keyword).not))
 						(then (return (call snapshot_at lifetime false -1i32 -1i32 23u32))))
+
 					(let guarantee nodes[parts/operands.to-u32])
+
 					(if
+						(:or?
+							guarantee/next_sibling.not-ltz?
+							(:not? (call matches_atom &source guarantee &thread_local_lifetime)))
 						(@doc "The calling thread's result and nested storage must stay valid through the copy.")
-						(guarantee/next_sibling.not-ltz.or
-							((call matches_atom &source guarantee &thread_local_lifetime).not))
 						(then (return (call snapshot_at guarantee false -1i32 -1i32 23u32))))
+
 					(return (call record_snapshot_at directive next))))
-			(if
+
+			(if (:not? (call matches_atom &source kind &text_kind))
 				(@doc "A function snapshot must select a supported result contract.")
-				((call matches_atom &source kind &text_kind).not)
 				(then (return (call snapshot_at directive false -1i32 -1i32 23u32))))
-			(if
+
+			(if next.ltz?
 				(@doc "An omitted drop contract means the native string is borrowed.")
-				next.ltz
 				(then (return (call snapshot_at directive true -1i32 -1i32 0u32))))
+
 			(let option nodes[next.to-u32])
 			(let parts (call form_parts &source &nodes option))
-			(let field (call has_head &source &nodes parts
-				&field_keyword))
+			(let field (call has_head &source &nodes parts &field_keyword))
+
 			(if
+				(:or?.not?
+					field
+					(:and?
+						option/next_sibling.ltz?
+						(call has_head &source &nodes parts &drop_keyword)))
 				(@doc "A C string snapshot starts with an inline field or a single release symbol.")
-				((field.or
-					(option/next_sibling.ltz.and
-						(call has_head &source &nodes parts
-							&drop_keyword))).not)
 				(then (return (call snapshot_at option false -1i32 -1i32 23u32))))
+
 			(let name parts/operands)
 			(let symbol nodes[name.to-u32])
-			(if
+
+			(if (:or? (:lt? -1i32 symbol/next_sibling) (:not? (call is_native_name &source symbol)))
 				(@doc "Both forms need one portable C identifier at its original source span.")
-				((-1i32.lt symbol/next_sibling).or
-					((call is_native_name &source symbol).not))
 				(then (return (call snapshot_at symbol false -1i32 -1i32 23u32))))
-			(if
+
+			(if field
 				(@doc "Only an inline field can have an explicit native extent and source loan.")
-				field
-				(then (return (call read_field_snapshot &source &nodes
-					directive name option/next_sibling))))
+				(then
+					(return
+						(call read_field_snapshot &source &nodes directive name option/next_sibling))))
+
 			(return (call snapshot_at directive true name -1i32 0u32))))
 
-	(fn read_snapshot_contract
-		(@doc `Read at most one snapshot from a selected declaration and check its Wove type.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts)
-			(result SourceNode) (scope u32))
-		(returns CSnapshot)
+	(fn read_snapshot_contract (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts) (result SourceNode) (scope u32)) (returns CSnapshot)
+		(@doc "Read at most one snapshot from a selected declaration and check its Wove type.")
 		(body
 			(let-mut active false)
 			(let-mut drop -1i32)
@@ -319,122 +438,143 @@
 			(let-mut bytes -1i32)
 			(let-mut packed -1i32)
 			(let-mut entry declaration/metadata)
-			(while
+
+			(while (:lt? -1i32 entry)
 				(@doc "Search the declaration's attached metadata for native snapshot contracts.")
-				(-1i32.lt entry)
 				(body
 					(let node nodes[entry.to-u32])
 					(let head nodes[node/first_child.to-u32])
-					(if
+
+					(if (:eq? (call source_keyword &source head) 3u32)
 						(@doc "A snapshot must appear as a direct pragma directive.")
-						((call source_keyword &source head).eq 3u32)
 						(then
-							(let-mut index (struct:get (call form_parts &source &nodes node) operands))
-							(while
+							(let-mut index (:get (call form_parts &source &nodes node) operands))
+
+							(while (:lt? -1i32 index)
 								(@doc "Find the exact contract and reject a second snapshot on the same declaration.")
-								(-1i32.lt index)
 								(body
 									(let item nodes[index.to-u32])
 									(let parts (call form_parts &source &nodes item))
 									(let tag parts/head)
+
 									(if
-										(@doc "Other pragmas remain handled by their own readers.")
-										((-1i32.lt tag).and
-											(call matches_atom &source nodes[tag.to-u32]
+										(:and?
+											(:lt? -1i32 tag)
+											(call matches_atom
+												&source
+												nodes[tag.to-u32]
 												&snapshot_keyword))
+										(@doc "Other pragmas remain handled by their own readers.")
 										(then
-											(if
+											(if active
 												(@doc "Reject a second C snapshot at the repeated directive.")
-												active
-												(then (return (call snapshot_at item false -1i32 -1i32 23u32))))
-											(let current (call read_snapshot_directive &source &nodes
-												item parts/operands scope))
-											(if current/error.gtz (then (return current)))
-											(active.set true)
-											(drop.set current/drop)
-											(field.set current/field)
-											(extent.set current/extent)
-											(from.set current/from)
-											(record.set current/record)
-											(array.set current/array)
-											(bytes.set current/bytes)
-											(packed.set current/packed)))
-									(index.set item/next_sibling)))))
-					(entry.set (call next_form_metadata &source &nodes
-						declaration node))))
-			(if
+												(then
+													(return
+														(call snapshot_at
+															item
+															false
+															-1i32
+															-1i32
+															23u32))))
+
+											(let current
+												(call read_snapshot_directive
+													&source
+													&nodes
+													item
+													parts/operands
+													scope))
+											(if current/error.gtz?
+												(then (return current)))
+											(:set active true)
+											(:set drop current/drop)
+											(:set field current/field)
+											(:set extent current/extent)
+											(:set from current/from)
+											(:set record current/record)
+											(:set array current/array)
+											(:set bytes current/bytes)
+											(:set packed current/packed)))
+
+									(:set index item/next_sibling)))))
+
+					(:set entry (call next_form_metadata &source &nodes declaration node))))
+
+			(if (:ne? scope function_result)
 				(@doc "A global snapshot needs the exact owned result descriptor for its native storage.")
-				(scope.not-eq function_result)
 				(then
-					(if
+					(if (:eq? scope writable_string_global)
 						(@doc "A writable C string requires the matching snapshot contract and nullable byte owner.")
-						(scope.eq writable_string_global)
 						(then
 							(if
+								(:and?.not?
+									active
+									(call is_optional_byte_owner &source &nodes result))
 								(@doc "The writable marker alone supplies no read contract.")
-								((active.and (call is_optional_byte_owner &source
-									&nodes result)).not)
 								(then (return (call snapshot_at result false -1i32 -1i32 23u32))))
+
 							(return (call snapshot_at result active -1i32 -1i32 0u32))))
-					(if
+
+					(if (:and? active (:not? (call is_byte_rows_descriptor &source &nodes result)))
 						(@doc "A borrowed vector yields an ordinary owned array of byte owners.")
-						(active.and
-							((call is_byte_rows_descriptor &source &nodes result).not))
 						(then (return (call snapshot_at result false -1i32 -1i32 23u32))))
+
 					(return (call snapshot_at result active -1i32 -1i32 0u32))))
-			(if
+
+			(if record.not-ltz?
 				(@doc "The signature pass checks the named owned result of a record snapshot.")
-				record.not-ltz
 				(then (return (call record_snapshot_at result record))))
-			(if
+
+			(if array
 				(@doc "The fixed array gives the exact result shape. Header resolution checks its native alias.")
-				array
 				(then
-					(if
+					(if (:ltz? (call array_snapshot_element &source &nodes result))
 						(@doc "Report the malformed result at the type in the declaring bridge.")
-						((call array_snapshot_element &source &nodes result).ltz)
 						(then (return (call snapshot_at result false -1i32 -1i32 23u32))))
+
 					(return (call array_snapshot_at result))))
-			(if
+
+			(if packed.not-ltz?
 				(@doc "Native absence is distinct from a present count-zero packed sequence.")
-				packed.not-ltz
 				(then
 					(let operand (call optional_type_operand &source &nodes result))
+
 					(if
+						(:or?
+							operand.ltz?
+							(:not?
+								(call is_byte_rows_descriptor &source &nodes nodes[operand.to-u32])))
 						(@doc "The only packed result is optional independent owned byte rows.")
-						(bool:or operand.ltz ((call is_byte_rows_descriptor
-							&source &nodes nodes[operand.to-u32]).not))
 						(then (return (call snapshot_at result false -1i32 -1i32 23u32))))
+
 					(return (call packed_snapshot_at result packed))))
+
 			(let optional (call is_optional_byte_owner &source &nodes result))
-			(if
+
+			(if (:or? (:and? active optional.not?) (:and? optional active.not?))
 				(@doc "The snapshot and the optional byte owner result require each other.")
-				((active.and optional.not).or
-					(optional.and active.not))
 				(then (return (call snapshot_at result false -1i32 -1i32 23u32))))
-			(if bytes.not-ltz (then (return (call byte_snapshot_at result bytes))))
-			(if extent.not-ltz (then (return (call field_snapshot_at result field extent from))))
+
+			(if bytes.not-ltz?
+				(then (return (call byte_snapshot_at result bytes))))
+			(if extent.not-ltz?
+				(then (return (call field_snapshot_at result field extent from))))
 			(return (call snapshot_at result active drop field 0u32))))
 
-	(fn read_c_snapshot
-		(@doc `Check the snapshot on a native function result.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (result SourceNode))
-		(returns CSnapshot)
-		(body (return (call read_snapshot_contract &source &nodes
-			function result function_result))))
+	(fn read_c_snapshot (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (result SourceNode)) (returns CSnapshot)
+		(@doc "Check the snapshot on a native function result.")
+		(body
+			(return (call read_snapshot_contract &source &nodes function result function_result))))
 
-	(fn read_c_value_snapshot
+	(fn read_c_value_snapshot (params (source &[]u8) (nodes &[]SourceNode) (binding FormParts) (type SourceNode) (readonly bool) (writable_string bool)) (returns CSnapshot)
 		(@doc "Check the appropriate global snapshot contract for the declared native storage.")
-		(params (source &[]u8) (nodes &[]SourceNode) (binding FormParts)
-			(type SourceNode) (readonly bool) (writable_string bool))
-		(returns CSnapshot)
 		(body
 			(let-mut scope other_global)
-			(if
+
+			(if readonly
 				(@doc "Only a read-only native let can declare a vector snapshot.")
-				readonly
-				(then (scope.set readonly_global)))
-			(if writable_string (then (scope.set writable_string_global)))
-			(return (call read_snapshot_contract &source &nodes
-				binding type scope))))
-)
+				(then (:set scope readonly_global)))
+
+			(if writable_string
+				(then (:set scope writable_string_global)))
+			(return (call read_snapshot_contract &source &nodes binding type scope)))))

@@ -20,7 +20,6 @@ _Static_assert(_Generic(&scan_token, Token (*)(wvrt_slice, uint32_t): 1, default
 _Static_assert(_Generic(&admit_source, BytePosition (*)(wvrt_slice): 1, default: 0), "source admission type");
 _Static_assert(_Generic(&decode_string, DecodeResult (*)(wvrt_slice, Token, wvrt_mut_slice): 1,
 	default: 0), "source decoder type");
-_Static_assert(_Generic(((Token){0}).wv_field_0, uint32_t: 1, default: 0), "token kind type");
 _Static_assert(_Generic(((Token){0}).wv_field_1, uint32_t: 1, default: 0), "token start type");
 _Static_assert(_Generic(((Token){0}).wv_field_2, uint32_t: 1, default: 0), "token end type");
 _Static_assert(_Generic(((Token){0}).wv_field_3, uint32_t: 1, default: 0), "token error code type");

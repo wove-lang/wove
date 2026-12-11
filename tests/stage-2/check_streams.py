@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage-1"))
 from compiler import metadata_enabled, selected_declarations
 from syntax import TOKEN as SEED_TOKEN, Atom, Form, IndexedReceiver, parse, type_prefix_form
 
-KINDS = {"open": 40, "close": 41, "atom": 1, "string": 2, "character": 4}
 SEED_ATOM = r'(?P<atom>[^\s();"`]+)'
 STAGE2_ATOM = r"""(?P<atom>[^\s();"`']+)"""
 TOKEN = re.compile(
@@ -39,8 +38,8 @@ def expected_stream(view):
 			continue
 		start = offsets[match.start()]
 		end = offsets[match.end()]
-		yield KINDS[match.lastgroup], start, end, view[start:end]
-	yield 0, len(view), len(view), b""
+		yield match.lastgroup, start, end, view[start:end]
+	yield "end", len(view), len(view), b""
 
 
 # Use the decoded prefix to compute file coordinates independently of the scanner.
@@ -59,10 +58,16 @@ def run_probe(executable, mode, path, bounds):
 	return result.stdout, result.returncode
 
 
-# Read numeric rows from a probe mode.
+# Read typed category labels beside unchanged numeric data fields.
 def probe_rows(executable, mode, path, bounds):
 	output, status = run_probe(executable, mode, path, bounds)
-	rows = [tuple(map(int, row.split(b"\t"))) for row in output.splitlines()]
+	rows = []
+	# Keep headers and data numeric; only the declared category column carries a label.
+	for index, row in enumerate(output.splitlines()):
+		category = (0 if mode == "--tokens" else
+			1 if mode in {"--tree", "--semantic-tree", "--metadata"} and index else -1)
+		rows.append(tuple(field.decode("utf-8") if column == category else int(field)
+			for column, field in enumerate(row.split(b"\t"))))
 	return rows, status
 
 
@@ -74,16 +79,16 @@ def read_stream(executable, path, view_length, bounds=()):
 	for index, row in enumerate(rows):
 		kind, start, end, error, _, _ = row
 		assert cursor <= start <= end <= view_length, (path, row)
-		if kind == 0 or error:
+		if kind == "end" or error:
 			assert index == len(rows) - 1, (path, row)
 			if error:
-				assert kind == 3 and end > start and status == 1, (path, row)
+				assert kind == "lexical-error" and end > start and status == 1, (path, row)
 			else:
 				assert start == end == view_length and status == 0, (path, row)
 		else:
-			assert kind != 3 and end > start, (path, row)
+			assert kind != "lexical-error" and end > start, (path, row)
 		cursor = end
-	assert rows[-1][0] == 0 or rows[-1][3], path
+	assert rows[-1][0] == "end" or rows[-1][3], path
 	return rows
 
 
@@ -99,7 +104,7 @@ def compare_stream(executable, path, bounds=()):
 		kind, start, stop, spelling = expected
 		expected_row = (kind, start, stop, 0, *position(source, base + start))
 		assert actual == expected_row, (path, index, actual, expected_row)
-		if kind != 0:
+		if kind != "end":
 			spellings.append((kind, spelling))
 	return spellings
 
@@ -137,7 +142,7 @@ def check_diagnostics(executable, directory, manifest):
 	for label, raw, base, end, *fields in fixture_rows(manifest):
 		source.write_bytes(bytes.fromhex(raw))
 		bounds = (int(base), int(end))
-		expected = tuple(map(int, fields))
+		expected = (fields[0], *map(int, fields[1:]))
 		rows = read_stream(executable, source, bounds[1] - bounds[0], bounds)
 		assert rows[-1] == expected, (label, rows[-1], expected)
 		if expected[3] == 5:
@@ -165,7 +170,11 @@ def check_trees(executable, directory, manifest, mode):
 	source = directory / "tree.wove"
 	for label, raw, base, end, capacity, *fields in fixture_rows(manifest):
 		source.write_bytes(fixture_bytes(raw))
-		expected = [tuple(map(int, row.split())) for row in fields]
+		expected = [tuple(map(int, fields[0].split()))]
+		# Tree rows retain exact spans and links beside their readable structural category.
+		for row in fields[1:]:
+			values = row.split()
+			expected.append((int(values[0]), values[1], *map(int, values[2:])))
 		bounds = (int(base), int(end), int(capacity))
 		rows, status = probe_rows(executable, mode, source, bounds)
 		assert rows == expected, (label, rows, expected)
@@ -179,7 +188,7 @@ def tree_shape(executable, source, bounds=()):
 	raw = source.read_bytes()
 	base = bounds[0] if bounds else 0
 	return [
-		(index, kind, parent, child, sibling, raw[base + start:base + end] if kind not in (0, 40) else None)
+		(index, kind, parent, child, sibling, raw[base + start:base + end] if kind not in ("root", "form") else None)
 		for index, kind, start, end, parent, child, sibling, _, _ in rows[1:]
 	]
 
@@ -200,7 +209,7 @@ def semantic_shape(executable, source, bounds=()):
 		_, kind, start, end, owner, child, sibling, _, _ = nodes[index]
 		assert owner == parent, (source, index, owner, parent)
 		# Forms retain every child in its linked source order, including opaque metadata.
-		if kind in (0, 40):
+		if kind in ("root", "form"):
 			children = []
 			# Link traversal preserves structure without requiring the same allocated row numbers.
 			while child >= 0:
@@ -209,11 +218,11 @@ def semantic_shape(executable, source, bounds=()):
 			return kind, tuple(children)
 		text = raw[base + start:base + end]
 		# Shared and bare prefixes use distinct admission markers but retain the canonical ampersand head.
-		if kind in (128, 129):
-			return 1, b"&"
+		if kind in ("shared-borrow", "shared-type-prefix"):
+			return "atom", b"&"
 		# Array type-operation heads retain the descriptor as their ordinary first operand.
-		if kind == 131:
-			return 1, b"[]" + text
+		if kind == "array-type-operation":
+			return "atom", b"[]" + text
 		return kind, text
 
 	shape = visit(0, -1)
@@ -301,7 +310,7 @@ def check_decodings(executable, directory, manifest):
 		if status == 0:
 			kind, _, _, spelling = next(expected_stream(parent[start:stop]))
 			value, = parse("(value " + spelling.decode("utf-8") + ")").operands
-			assert kind == 2 and value.quoted and prefix == value.text.encode("utf-8"), label
+			assert kind == "string" and value.quoted and prefix == value.text.encode("utf-8"), label
 
 
 # Compare the sibling views with the seed's separated metadata and operand lists.
@@ -315,7 +324,7 @@ def compare_form_parts(view, nodes, parts, form):
 	# Source rows retain interleaved metadata and operands in their original order.
 	def metadata_tag(index):
 		_, kind, _, _, _, head, *_ = nodes[index]
-		if kind == 40:
+		if kind == "form":
 			_, _, start, end, *_ = nodes[head]
 			tag = view[start:end].decode("utf-8")
 			if tag.startswith("@"):
@@ -335,7 +344,7 @@ def compare_form_parts(view, nodes, parts, form):
 	if name >= 0:
 		expected_name, = form.names
 		_, kind, start, end, *_ = nodes[name]
-		assert kind == 1 and not expected_name.quoted
+		assert kind == "atom" and not expected_name.quoted
 		assert view[start:end].decode("utf-8") == expected_name.text
 		assert position(view, start)[0] == expected_name.line
 

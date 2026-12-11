@@ -3,35 +3,31 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Recognize the field path and operation boundaries of a receiver word.")
 
-	(use wove-file "./head_chains.wove" (only head_chain_steps))
-	(use wove-file "./array_receivers.wove" (only (value array_type_operation_head)))
-	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier_start is_c_identifier_byte))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
 	(use wove-file "./field_paths.wove" (only field_path_prefix))
+	(use wove-file "./head_chains.wove" (only head_chain_steps))
 	(use wove-file "./integer_bounds.wove" (only integer_bound_prefix_end))
 	(use wove-file "./integer_words.wove" (only integer_receiver_prefix_end))
-	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 
-	(let receiver_call_head 121u32)
-	(let receiver_chain_head 123u32)
-	(let type_new_head 124u32)
-	(let type_alloc_head 125u32)
-	(let postfix_operation_head 127u32)
 	(let new_suffix "new")
 	(let alloc_suffix "alloc")
 	(let struct_namespace "struct")
 	(let enum_namespace "enum")
 	(let native_namespace "native")
 
-	(fn type_receiver_operation (params (source &[]u8) (start u32) (separator u32) (end u32)) (returns u32)
+	(fn type_receiver_operation (params (source &[]u8) (start u32) (separator u32) (end u32)) (returns SourceNodeKind)
 		(@doc "Recognize nominal colon new/alloc spellings; canonical intrinsic heads retain explicit type operands and their existing handlers.")
 		(body
 			(if
 				(:or?
 					(:not-lt? separator end)
-					(:or? (:ne? source[separator] 58u8) (:not-lt? start separator)))
+					(:ne? source[separator] 58u8)
+					(:not-lt? start separator))
 				(@doc "A complete nonempty type-name prefix and colon must precede the operation.")
-				(then (return 0u32)))
+				(then (return SourceNodeKind:NoNode)))
 
 			(if
 				(:or?
@@ -42,50 +38,54 @@
 						&struct_namespace
 						0u32
 						struct_namespace.len)
-					(:or?
+					(call same_bytes
+						&source
+						start
+						separator
+						&enum_namespace
+						0u32
+						enum_namespace.len)
+					(:and?
 						(call same_bytes
 							&source
 							start
 							separator
-							&enum_namespace
+							&native_namespace
 							0u32
-							enum_namespace.len)
-						(:and?
-							(call same_bytes
-								&source
-								start
-								separator
-								&native_namespace
-								0u32
-								native_namespace.len)
-							(call same_bytes
-								&source
-								separator.inc
-								end
-								&alloc_suffix
-								0u32
-								alloc_suffix.len))))
+							native_namespace.len)
+						(call same_bytes
+							&source
+							separator.inc
+							end
+							&alloc_suffix
+							0u32
+							alloc_suffix.len)))
 				(@doc "Intrinsic constructor heads stay canonical words rather than acquiring an implicit nominal qualifier.")
-				(then (return 0u32)))
+				(then (return SourceNodeKind:NoNode)))
 
 			(if (call same_bytes &source separator.inc end &new_suffix 0u32 new_suffix.len)
-				(then (return type_new_head)))
+				(then (return SourceNodeKind:TypeNew)))
 			(if (call same_bytes &source separator.inc end &alloc_suffix 0u32 alloc_suffix.len)
-				(then (return type_alloc_head)))
-			(return 0u32)))
+				(then (return SourceNodeKind:TypeAlloc)))
+			(return SourceNodeKind:NoNode)))
 
-	(fn is_receiver_head (params (kind u32)) (returns bool)
+	(fn is_receiver_head (params (kind SourceNodeKind)) (returns bool)
 		(@doc "Identify a compiler-only typed receiver head.")
 		(body
 			(return
 				(:or?
-					(:eq? kind receiver_call_head)
-					(:or? (:eq? kind receiver_chain_head) (:eq? kind postfix_operation_head))))))
+					(:eq? kind SourceNodeKind:ReceiverCall)
+					(:eq? kind SourceNodeKind:ReceiverChain)
+					(:eq? kind SourceNodeKind:PostfixOperation)))))
 
-	(fn is_inferred_operation_head (params (source &[]u8) (start u32) (end u32) (kind u32)) (returns bool)
+	(fn is_inferred_operation_head (params (source &[]u8) (start u32) (end u32) (kind SourceNodeKind)) (returns bool)
 		(@doc "Recognize one colon-prefixed operation name on a bare head; metadata keeps its independent at-sign marker.")
 		(body
-			(if (:or? (:ne? kind 1u32) (:or? (:not-gt? end start) (:lt? (:sub end start) 2u32)))
+			(if
+				(:or?
+					(:ne? kind SourceNodeKind:Atom)
+					(:not-gt? end start)
+					(:lt? (:sub end start) 2u32))
 				(@doc "A nonempty operation and a bare token are required before reading its first bytes.")
 				(then (return false)))
 
@@ -110,7 +110,7 @@
 
 			(return true)))
 
-	(fn is_value_receiver_head (params (source &[]u8) (start u32) (end u32) (kind u32)) (returns bool)
+	(fn is_value_receiver_head (params (source &[]u8) (start u32) (end u32) (kind SourceNodeKind)) (returns bool)
 		(@doc "Both receiver suffixes and inferred prefix operations select their family from the existing first operand.")
 		(body
 			(return
@@ -118,12 +118,12 @@
 					(call is_receiver_head kind)
 					(call is_inferred_operation_head &source start end kind)))))
 
-	(fn receiver_operation_start (params (source &[]u8) (start u32) (end u32) (kind u32) (receiver_end u32)) (returns u32)
+	(fn receiver_operation_start (params (source &[]u8) (start u32) (end u32) (kind SourceNodeKind) (receiver_end u32)) (returns u32)
 		(@doc "Keep prefix operation names separate from their explicit first operand while retaining the existing adjacent suffix span.")
 		(body
 			(if
 				(:or?
-					(:eq? kind postfix_operation_head)
+					(:eq? kind SourceNodeKind:PostfixOperation)
 					(call is_inferred_operation_head &source start end kind))
 				(@doc "Postfix operation spans already begin at their dot, including unary suffixes written on a compound head.")
 				(then (return start.inc)))
@@ -138,36 +138,40 @@
 			(steps u32)
 			(fields u32)))
 
-	(fn has_implicit_operand (params (kind u32)) (returns bool)
+	(fn has_implicit_operand (params (kind SourceNodeKind)) (returns bool)
 		(@doc "Typed receivers and constructors both insert one operand before the written operands.")
 		(body
 			(return
 				(:or?
-					(:or? (:eq? kind type_new_head) (:eq? kind type_alloc_head))
-					(:or? (:eq? kind array_type_operation_head) (call is_receiver_head kind))))))
+					(:eq? kind SourceNodeKind:TypeNew)
+					(:eq? kind SourceNodeKind:TypeAlloc)
+					(:eq? kind SourceNodeKind:ArrayTypeOperation)
+					(call is_receiver_head kind)))))
 
-	(fn receiver_head_kind (params (source &[]u8) (end u32) (word ReceiverWord)) (returns u32)
+	(fn receiver_head_kind (params (source &[]u8) (end u32) (word ReceiverWord)) (returns SourceNodeKind)
 		(@doc "Select a colon type constructor or preserve the value receiver dot operation and chain shape.")
 		(body
 			(if (:ne? word/steps 1u32)
 				(@doc "Only a single qualified operation can introduce a nominal constructor.")
-				(then (return receiver_chain_head)))
+				(then (return SourceNodeKind:ReceiverChain)))
 
 			(if
 				(:and?
-					(:and? word/fields.eqz? (:eq? source[word/last] 58u8))
+					word/fields.eqz?
+					(:eq? source[word/last] 58u8)
 					(call same_bytes &source word/last.inc end &new_suffix 0u32 new_suffix.len))
 				(@doc "The complete new suffix introduces a type operand.")
-				(then (return type_new_head)))
+				(then (return SourceNodeKind:TypeNew)))
 
 			(if
 				(:and?
-					(:and? word/fields.eqz? (:eq? source[word/last] 58u8))
+					word/fields.eqz?
+					(:eq? source[word/last] 58u8)
 					(call same_bytes &source word/last.inc end &alloc_suffix 0u32 alloc_suffix.len))
 				(@doc "A complete alloc suffix introduces a type and uses the layout's allocation rules.")
-				(then (return type_alloc_head)))
+				(then (return SourceNodeKind:TypeAlloc)))
 
-			(return receiver_call_head)))
+			(return SourceNodeKind:ReceiverCall)))
 
 	(fn invalid_receiver_word (params) (returns ReceiverWord)
 		(@doc "Leave incomplete or malformed receiver words unexpanded.")
@@ -189,7 +193,9 @@
 			(if
 				(:and?
 					prefix/segments.eqz?
-					(:gtz? (call type_receiver_operation &source start first end)))
+					(:ne?
+						(call type_receiver_operation &source start first end)
+						SourceNodeKind:NoNode))
 				(@doc "A colon constructor reserves its existing implicit type row; the original type authority later resolves exact nominal identity.")
 				(then
 					(return
@@ -221,9 +227,8 @@
 					(if
 						(:and?.not?
 							(:lt? suffix end)
-							(:and?
-								(:eq? source[cursor] 46u8)
-								(call is_c_identifier_start source[suffix])))
+							(:eq? source[cursor] 46u8)
+							(call is_c_identifier_start source[suffix]))
 						(@doc "Reject an empty suffix and any byte that does not start its operation name.")
 						(then (return (call invalid_receiver_word))))
 
@@ -261,14 +266,13 @@
 			(if
 				(:and?.not?
 					(:lt? start separator)
-					(:and?
-						(:eq? source[separator] 58u8)
-						(call same_bytes &source separator.inc end &new_suffix 0u32 new_suffix.len)))
+					(:eq? source[separator] 58u8)
+					(call same_bytes &source separator.inc end &new_suffix 0u32 new_suffix.len))
 				(@doc "Ordinary words and other operations cannot supply a new qualifier.")
 				(then (return (call no_byte_position))))
 
 			(let word (call scan_receiver_word &source start end))
-			(if (:eq? (call receiver_head_kind &source end word) type_new_head)
+			(if (:eq? (call receiver_head_kind &source end word) SourceNodeKind:TypeNew)
 				(then (return (call byte_position separator))))
 			(return (call no_byte_position))))
 
@@ -286,12 +290,12 @@
 			(let separator (call receiver_separator &source start end))
 			(return separator/known)))
 
-	(fn checked_receiver_separator (params (source &[]u8) (start u32) (end u32) (kind u32)) (returns BytePosition)
+	(fn checked_receiver_separator (params (source &[]u8) (start u32) (end u32) (kind SourceNodeKind)) (returns BytePosition)
 		(@doc "A mixed postfix head already records the exact operation span.")
 		(body
 			(if
 				(:or?
-					(:eq? kind postfix_operation_head)
+					(:eq? kind SourceNodeKind:PostfixOperation)
 					(call is_inferred_operation_head &source start end kind))
 				(then (return (call byte_position start))))
 			(return (call receiver_separator &source start end))))

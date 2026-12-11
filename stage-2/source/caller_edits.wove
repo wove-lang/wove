@@ -3,152 +3,162 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Build source edits for active Wove function declarations from one checked call graph.")
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
-	(use wove-file "./paths.wove" (only (type SuppliedFile)))
-	(use wove-file "./edits.wove" (only record_source_edit publish_source_edits (type SourceEdit)))
-	(use wove-file "./graph.wove" (only (type GraphBinding)))
-	(use wove-file "./scan.wove" (only head_matches source_invalid is_metadata_form (type SourceNode)))
-	(use wove-file "./caller_sites.wove" (only order_occurrences (type CallerOccurrence)))
-	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
-	(use wove-file "../scalar/plan.wove" (only (type CallSite)))
 	(use wove-file "../json/text.wove" (only json_quoted (as json_keyword write_fragment)))
+	(use wove-file "../scalar/plan.wove" (only (type CallSite)))
+	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../text/bytes.wove" (only same_bytes write_byte))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
+	(use wove-file "./caller_sites.wove" (only order_occurrences (type CallerOccurrence)))
+	(use wove-file "./edits.wove" (only record_source_edit publish_source_edits (type SourceEdit)))
+	(use wove-file "./graph.wove" (only (type GraphBinding)))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./paths.wove" (only (type SuppliedFile)))
+	(use wove-file "./scan.wove" (only head_matches source_invalid is_metadata_form (type SourceNode)))
 
 	(struct CallerEdits
 		(@doc "Return populated output prefixes or a skipped or failed operation with untouched views.")
-		(fields (count i32) (written u32) (error u32) (skipped bool)))
+		(fields
+			(count i32)
+			(written u32)
+			(error u32)
+			(skipped bool)))
 
 	(let callers_head "@callers")
 	(let callers_start "(@callers")
 	(let caller_group_start " (")
 
-	(fn callers_failure
+	(fn callers_failure (params (error u32)) (returns CallerEdits)
 		(@doc "Publish neither a replacement nor an edit row after a failure.")
-		(params (error u32)) (returns CallerEdits)
-		(body (return (CallerEdits:new (count 0i32) (written 0u32) (error error) (skipped false)))))
+		(body
+			(return (CallerEdits:new (count 0i32) (written 0u32) (error error) (skipped false)))))
 
-	(fn project_contains
+	(fn project_contains (params (arena &[]u8) (file SuppliedFile) (project &[]u8)) (returns bool)
 		(@doc "Require an original UTF-8 path below the supplied absolute directory prefix.")
-		(params (arena &[]u8) (file SuppliedFile) (project &[]u8)) (returns bool)
 		(body
 			(let start file/path_start)
 			(let end file/path_end)
-			(if (project.len.not-lt (end.sub start)) (then (return false)))
-			(let relative (start.add project.len))
-			(return ((call same_bytes &arena start relative
-				&project 0u32 project.len).and
-				((call source_invalid &arena[relative..end]).not)))))
+			(if (:not-lt? project.len (:sub end start))
+				(then (return false)))
+			(let relative (:add start project.len))
+			(return
+				(:and?
+					(call same_bytes &arena start relative &project 0u32 project.len)
+					(:not? (call source_invalid &arena[relative..end]))))))
 
-	(fn mark_caller_targets
+	(fn mark_caller_targets (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (bindings &[]GraphBinding) (project &[]u8) (targets (mut []u8))) (returns bool)
 		(@doc "Mark selected defining Wove functions, including uncalled generic definitions.")
-		(params (arena &[]u8) (files &[]SuppliedFile)
-			(trees &[]ScalarTree) (bindings &[]GraphBinding)
-			(project &[]u8) (targets (mut []u8))) (returns bool)
 		(body
-			(for
+			(for (let binding) &bindings
 				(@doc "The resolver supplies one local definition independently of its imported aliases.")
-				(let binding) &bindings
 				(body
 					(if
+						(:and?
+							(:eq? binding/provider 3u32)
+							binding/namespace.eqz?
+							(:eq? binding/owner binding/file))
 						(@doc "Only local Wove function bindings name editable authored declarations.")
-						((binding/provider.eq 3u32).and
-							(bool:and binding/namespace.eqz (binding/owner.eq binding/file)))
 						(then
 							(let file binding/file)
 							(let input files[file.to-u32])
-							(if input/bundled (then (continue)))
-							(if
+							(if input/bundled
+								(then (continue)))
+
+							(if (:not? (call project_contains &arena input &project))
 								(@doc "A project boundary that excludes an active definition cannot describe this graph.")
-								((call project_contains &arena input &project).not)
 								(then (return false)))
-							(targets.set (trees[file.to-u32]/base.add binding/declaration).to-u32 1u8)))))
+
+							(:set
+								targets
+								(:add.to-u32 trees[file.to-u32]/base binding/declaration)
+								1u8)))))
+
 			(return true)))
 
-	(fn gather_occurrences
+	(fn gather_occurrences (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (sites &[]CallSite) (site_count i32) (project &[]u8) (targets &[]u8) (occurrences (mut []CallerOccurrence))) (returns i32)
 		(@doc "Translate the original declaration identities for all calls to editable definitions.")
-		(params (arena &[]u8) (files &[]SuppliedFile)
-			(trees &[]ScalarTree) (sites &[]CallSite) (site_count i32)
-			(project &[]u8) (targets &[]u8)
-			(occurrences (mut []CallerOccurrence))) (returns i32)
 		(body
 			(let-mut count 0i32)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index site_count)
 				(@doc "Use the callee definition, even when the call uses an import alias.")
-				(index.lt site_count)
 				(body
 					(let site sites[index.to-u32])
-					(index.set index.inc)
-					(if
+					(:set index index.inc)
+
+					(if (:or? site/callee_file.ltz? site/callee.ltz?)
 						(@doc "A synthetic callee has no defining source row.")
-						(site/callee_file.ltz.or site/callee.ltz)
 						(then (continue)))
-					(let callee (i32:add trees[site/callee_file.to-u32]/base site/callee))
-					(if targets[callee.to-u32].eqz (then (continue)))
+
+					(let callee (:add trees[site/callee_file.to-u32]/base site/callee))
+					(if targets[callee.to-u32].eqz?
+						(then (continue)))
 					(let file site/caller_file)
-					(if
+
+					(if (:not? (call project_contains &arena files[file.to-u32] &project))
 						(@doc "All published locators need a project-relative caller path.")
-						((call project_contains &arena files[file.to-u32] &project).not)
 						(then (return -1i32)))
-					(occurrences.set count.to-u32 (CallerOccurrence:new (callee callee) (file file)
-						(caller (i32:add trees[file.to-u32]/base site/caller)) (start site/start) (end site/end)))
-					(count.set count.inc)))
+
+					(:set
+						occurrences
+						count.to-u32
+						(CallerOccurrence:new
+							(callee callee)
+							(file file)
+							(caller (:add trees[file.to-u32]/base site/caller))
+							(start site/start)
+							(end site/end)))
+					(:set count count.inc)))
+
 			(return count)))
 
-	(fn next_callers_entry
+	(fn next_callers_entry (params (arena &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
 		(@doc "Find only directly attached callers metadata, including interleaved or duplicate entries.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
 		(body
 			(let-mut index first)
-			(while
+
+			(while index.not-ltz?
 				(@doc "Nested forms belong to their own source and are never scanned.")
-				index.not-ltz
 				(body
 					(let node nodes[index.to-u32])
+
 					(if
+						(:and?
+							(:eq? node/kind SourceNodeKind:Form)
+							(call head_matches &arena nodes[node/first_child.to-u32] &callers_head))
 						(@doc "Match the metadata head exactly.")
-						((node/kind.eq 40u32).and
-							(call head_matches &arena nodes[node/first_child.to-u32]
-								&callers_head))
 						(then (return index)))
-					(index.set node/next_sibling)))
+
+					(:set index node/next_sibling)))
+
 			(return -1i32)))
 
-	(fn write_caller_file
+	(fn write_caller_file (params (arena &[]u8) (file SuppliedFile) (prefix u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Open one file group with its quoted project-relative path.")
-		(params (arena &[]u8) (file SuppliedFile) (prefix u32)
-			(output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
-			(let start (file/path_start.add prefix))
+			(let start (:add file/path_start prefix))
 			(let open (call write_fragment (&mut output) offset &caller_group_start))
 			(return (call json_quoted (&mut output) open &arena[start..file/path_end]))))
 
-	(fn write_call_occurrence
+	(fn write_call_occurrence (params (arena &[]u8) (nodes &[]SourceNode) (site CallerOccurrence) (ordinal i32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Write one authored function name and ordinal within its caller file group.")
-		(params (arena &[]u8) (nodes &[]SourceNode)
-			(site CallerOccurrence) (ordinal i32) (output (mut []u8)) (offset WriteResult))
-		(returns WriteResult)
 		(body
 			(let head nodes[site/caller.to-u32]/first_child)
 			(let name nodes[nodes[head.to-u32]/next_sibling.to-u32])
 			(let open (call write_fragment (&mut output) offset &caller_group_start))
-			(let named (call write_fragment (&mut output) open
-				&arena[name/start..name/end]))
+			(let named (call write_fragment (&mut output) open &arena[name/start..name/end]))
 			(let space (call write_byte (&mut output) named 32u8))
 			(let number (call write_decimal_i32 (&mut output) space ordinal))
 			(return (call write_byte (&mut output) number 41u8))))
 
-	(fn write_callers_entry
+	(fn write_callers_entry (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (sites &[]CallerOccurrence) (first i32) (limit i32) (prefix u32) (insert bool) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Write one complete caller list from the callee's sorted occurrence range.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode)
-			(sites &[]CallerOccurrence) (first i32) (limit i32)
-			(prefix u32) (insert bool) (output (mut []u8)) (offset WriteResult))
-		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(if insert (then (cursor.set (call write_byte (&mut output) cursor 32u8))))
-			(cursor.set (call write_fragment (&mut output) cursor &callers_start))
+			(if insert
+				(then (:set cursor (call write_byte (&mut output) cursor 32u8))))
+			(:set cursor (call write_fragment (&mut output) cursor &callers_start))
 			(let-mut file -1i32)
 			(let-mut caller -1i32)
 			(let-mut start 0u32)
@@ -156,61 +166,71 @@
 			(let-mut site_seen false)
 			(let-mut ordinal 0i32)
 			(let-mut index first)
-			(while
+
+			(while (:lt? index limit)
 				(@doc "Assign ordinals after sorting, counting an authored generic call span once per callee.")
-				(index.lt limit)
 				(body
 					(let site sites[index.to-u32])
-					(index.set index.inc)
-					(if
+					(:set index index.inc)
+
+					(if (:ne? site/caller caller)
 						(@doc "Each caller has its own sequence of calls to this callee.")
-						(site/caller.not-eq caller)
 						(then
-							(caller.set site/caller)
-							(site_seen.set false)
-							(ordinal.set 0i32)))
-					(if
+							(:set caller site/caller)
+							(:set site_seen false)
+							(:set ordinal 0i32)))
+
+					(if (:and? site_seen (:eq? site/start start) (:eq? site/end end))
 						(@doc "Several concrete bodies can resolve the exact same original site.")
-						(site_seen.and ((site/start.eq start).and (site/end.eq end)))
 						(then (continue)))
-					(site_seen.set true)
-					(start.set site/start)
-					(end.set site/end)
-					(ordinal.set ordinal.inc)
-					(if
+
+					(:set site_seen true)
+					(:set start site/start)
+					(:set end site/end)
+					(:set ordinal ordinal.inc)
+
+					(if (:ne? site/file file)
 						(@doc "Sorted paths keep every caller from the same file in one group, including multiple functions and repeated calls.")
-						(site/file.not-eq file)
 						(then
-							(if file.not-ltz (then (cursor.set (call write_byte (&mut output) cursor 41u8))))
-							(file.set site/file)
-							(cursor.set (call write_caller_file &arena files[file.to-u32] prefix (&mut output) cursor))))
-					(cursor.set (call write_call_occurrence &arena &nodes
-						site ordinal (&mut output) cursor))
-					(if cursor/complete.not (then (return cursor)))))
-			(if file.not-ltz (then (cursor.set (call write_byte (&mut output) cursor 41u8))))
+							(if file.not-ltz?
+								(then (:set cursor (call write_byte (&mut output) cursor 41u8))))
+							(:set file site/file)
+							(:set
+								cursor
+								(call write_caller_file
+									&arena
+									files[file.to-u32]
+									prefix
+									(&mut output)
+									cursor))))
+
+					(:set
+						cursor
+						(call write_call_occurrence &arena &nodes site ordinal (&mut output) cursor))
+					(if cursor/complete.not?
+						(then (return cursor)))))
+
+			(if file.not-ltz?
+				(then (:set cursor (call write_byte (&mut output) cursor 41u8))))
 			(return (call write_byte (&mut output) cursor 41u8))))
 
-	(fn caller_insertion_offset
+	(fn caller_insertion_offset (params (arena &[]u8) (nodes &[]SourceNode) (name SourceNode)) (returns u32)
 		(@doc "Keep the existing leading metadata prefix, including the function's purpose notes.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (name SourceNode)) (returns u32)
 		(body
 			(let-mut offset name/end)
 			(let-mut index name/next_sibling)
-			(while
+
+			(while (:and? index.not-ltz? (call is_metadata_form &arena &nodes nodes[index.to-u32]))
 				(@doc "Insert after the last metadata entry before the first ordinary operand.")
-				(bool:and index.not-ltz (call is_metadata_form &arena
-					&nodes nodes[index.to-u32]))
 				(body
 					(let entry nodes[index.to-u32])
-					(offset.set entry/end)
-					(index.set entry/next_sibling)))
+					(:set offset entry/end)
+					(:set index entry/next_sibling)))
+
 			(return offset)))
 
-	(fn edit_function_callers
+	(fn edit_function_callers (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (file i32) (declaration i32) (sites &[]CallerOccurrence) (site_start i32) (site_end i32) (prefix u32) (edits (mut []SourceEdit)) (output (mut []u8)) (state CallerEdits)) (returns CallerEdits)
 		(@doc "Replace saved callers in place, or insert after the existing leading metadata.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode)
-			(file i32) (declaration i32) (sites &[]CallerOccurrence) (site_start i32) (site_end i32) (prefix u32)
-			(edits (mut []SourceEdit)) (output (mut []u8)) (state CallerEdits)) (returns CallerEdits)
 		(body
 			(let base files[file.to-u32]/source_start)
 			(let head nodes[declaration.to-u32]/first_child)
@@ -219,117 +239,195 @@
 			(let-mut start name/end)
 			(let-mut end start)
 			(let-mut next -1i32)
-			(if
+
+			(if existing.not-ltz?
 				(@doc "Reuse the original attachment position when saved callers are present.")
-				existing.not-ltz
 				(then
 					(let entry nodes[existing.to-u32])
-					(start.set entry/start)
-					(end.set entry/end)
-					(next.set entry/next_sibling))
+					(:set start entry/start)
+					(:set end entry/end)
+					(:set next entry/next_sibling))
 				(else
-					(start.set (call caller_insertion_offset &arena &nodes name))
-					(end.set start)))
+					(:set start (call caller_insertion_offset &arena &nodes name))
+					(:set end start)))
+
 			(let first state/written)
-			(let written (call write_callers_entry &arena &files
-				&nodes &sites site_start site_end prefix existing.ltz (&mut output) (call written_offset first)))
-			(if written/complete.not (then (return (call callers_failure 16u32))))
+			(let written
+				(call write_callers_entry
+					&arena
+					&files
+					&nodes
+					&sites
+					site_start
+					site_end
+					prefix
+					existing.ltz?
+					(&mut output)
+					(call written_offset first)))
+			(if written/complete.not?
+				(then (return (call callers_failure 16u32))))
 			(let-mut last written/next)
 			(let-mut count state/count)
-			(if
+
+			(if (call same_bytes &arena start end &output first last)
 				(@doc "Byte-identical entries need no edit and release their private replacement space.")
-				(call same_bytes &arena start end &output first last)
-				(then (last.set first))
+				(then (:set last first))
 				(else
-					(count.set (call record_source_edit file base start end first last (&mut edits) count))
-					(if count.ltz (then (return (call callers_failure 16u32))))))
+					(:set
+						count
+						(call record_source_edit file base start end first last (&mut edits) count))
+					(if count.ltz?
+						(then (return (call callers_failure 16u32))))))
+
 			(let-mut duplicate (call next_callers_entry &arena &nodes next))
-			(while
+
+			(while duplicate.not-ltz?
 				(@doc "Remove duplicate generated forms without touching surrounding bytes.")
-				duplicate.not-ltz
 				(body
 					(let entry nodes[duplicate.to-u32])
-					(count.set (call record_source_edit file base entry/start entry/end last last (&mut edits) count))
-					(if count.ltz (then (return (call callers_failure 16u32))))
-					(duplicate.set (call next_callers_entry &arena &nodes
-						entry/next_sibling))))
+					(:set
+						count
+						(call record_source_edit
+							file
+							base
+							entry/start
+							entry/end
+							last
+							last
+							(&mut edits)
+							count))
+					(if count.ltz?
+						(then (return (call callers_failure 16u32))))
+					(:set duplicate (call next_callers_entry &arena &nodes entry/next_sibling))))
+
 			(return (CallerEdits:new (count count) (written last) (error 0u32) (skipped false)))))
 
-	(fn stage_caller_edits
+	(fn stage_caller_edits (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (targets &[]u8) (sites &[]CallerOccurrence) (site_count i32) (prefix u32) (edits (mut []SourceEdit)) (output (mut []u8))) (returns CallerEdits)
 		(@doc "Visit canonical files and their selected declarations in source order.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree)
-			(nodes &[]SourceNode) (targets &[]u8) (sites &[]CallerOccurrence) (site_count i32)
-			(prefix u32) (edits (mut []SourceEdit)) (output (mut []u8))) (returns CallerEdits)
 		(body
-			(let-mut state CallerEdits:alloc)
+			(let-mut state (struct:alloc CallerEdits))
 			(let-mut site 0i32)
-			(for
+
+			(for (let file tree) &trees
 				(@doc "Trees are packed in file order, with no extra rows for aliases.")
-				(let file tree) &trees
 				(body
 					(let-mut declaration tree/base)
-					(let limit (declaration.add tree/rows))
-					(while
+					(let limit (:add declaration tree/rows))
+
+					(while (:lt? declaration limit)
 						(@doc "Only marked definitions get edits, including an empty caller list.")
-						(declaration.lt limit)
 						(body
-							(if
+							(if targets[declaration.to-u32].nez?
 								(@doc "Consume each sorted callee group only once.")
-								targets[declaration.to-u32].not-eqz
 								(then
 									(let first site)
+
 									(while
+										(:and?
+											(:lt? site site_count)
+											(:eq? sites[site.to-u32]/callee declaration))
 										(@doc "The slice contains all sites for this defining declaration.")
-										((site.lt site_count).and (i32:eq sites[site.to-u32]/callee declaration))
-										(body (site.set site.inc)))
-									(state.set (call edit_function_callers &arena
-										&files &nodes file.to-i32 declaration
-										&sites first site prefix
-										(&mut edits) (&mut output) state))
-									(if state/error.gtz (then (return state)))))
-							(declaration.set declaration.inc)))))
+										(body
+											(:set site site.inc)))
+
+									(:set
+										state
+										(call edit_function_callers
+											&arena
+											&files
+											&nodes
+											file.to-i32
+											declaration
+											&sites
+											first
+											site
+											prefix
+											(&mut edits)
+											(&mut output)
+											state))
+									(if state/error.gtz?
+										(then (return state)))))
+
+							(:set declaration declaration.inc)))))
+
 			(return state)))
 
-	(fn write_caller_edits
+	(fn write_caller_edits (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (bindings &[]GraphBinding) (sites &[]CallSite) (site_count i32) (project &[]u8) (complete bool) (checked_error u32) (edits (mut []SourceEdit)) (output (mut []u8))) (returns CallerEdits)
 		(@doc "Publish source edits only after all checked graph facts and replacements are available.")
-		(@expect (tests "stage-2/caller_edits.tsv") (issues "gh:wove-lang/wove:106"))
-		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree)
-			(nodes &[]SourceNode) (bindings &[]GraphBinding) (sites &[]CallSite) (site_count i32)
-			(project &[]u8) (complete bool) (checked_error u32)
-			(edits (mut []SourceEdit)) (output (mut []u8))) (returns CallerEdits)
+		(@expect
+			(tests "stage-2/caller_edits.tsv")
+			(issues "gh:wove-lang/wove:106"))
 		(body
-			(if
+			(if (:or? complete.not? checked_error.gtz?)
 				(@doc "A partial or failed graph leaves every saved callers list untouched.")
-				(complete.not.or checked_error.gtz)
-				(then (return (CallerEdits:new (count 0i32) (written 0u32) (error checked_error) (skipped true)))))
+				(then
+					(return
+						(CallerEdits:new
+							(count 0i32)
+							(written 0u32)
+							(error checked_error)
+							(skipped true)))))
+
 			(if
+				(:or?
+					project.len.eqz?
+					(:ne? project[0u32] 47u8)
+					(:ne? project[project.len.dec] 47u8))
 				(@doc "The project prefix is an absolute directory spelling ending at a slash boundary.")
-				(bool:or project.len.eqz ((project[0].not-eq 47u8).or
-					(project[project.len.dec].not-eq 47u8)))
 				(then (return (call callers_failure 27u32))))
-			(if
+
+			(if (:or? site_count.ltz? (:lt? sites.len.to-i32 site_count))
 				(@doc "Only the populated prefix from the successful body plan contributes facts.")
-				(site_count.ltz.or (sites.len.to-i32.lt site_count))
 				(then (return (call callers_failure 16u32))))
+
 			(let-mut targets ([]u8:alloc nodes.len))
+
 			(if
+				(:not?
+					(call mark_caller_targets
+						&arena
+						&files
+						&trees
+						&bindings
+						&project
+						(&mut targets)))
 				(@doc "Validate every editable declaration path before staging any metadata.")
-				((call mark_caller_targets &arena &files
-					&trees &bindings &project (&mut targets)).not)
 				(then (return (call callers_failure 27u32))))
+
 			(let-mut occurrences ([]CallerOccurrence:alloc site_count.to-u32))
-			(let count (call gather_occurrences &arena &files
-				&trees &sites site_count &project
-				&targets (&mut occurrences)))
-			(if count.ltz (then (return (call callers_failure 27u32))))
-			(call order_occurrences &arena &files
-				(&mut occurrences) count)
+			(let count
+				(call gather_occurrences
+					&arena
+					&files
+					&trees
+					&sites
+					site_count
+					&project
+					&targets
+					(&mut occurrences)))
+			(if count.ltz?
+				(then (return (call callers_failure 27u32))))
+			(call order_occurrences &arena &files (&mut occurrences) count)
 			(let-mut scratch ([]u8:alloc output.len))
 			(let-mut pending ([]SourceEdit:alloc edits.len))
-			(let result (call stage_caller_edits &arena &files &trees
-				&nodes &targets &occurrences count
-				project.len (&mut pending) (&mut scratch)))
-			(if result/error.gtz (then (return result)))
-			(call publish_source_edits &pending result/count
-				&scratch[0..result/written] (&mut edits) (&mut output))
+			(let result
+				(call stage_caller_edits
+					&arena
+					&files
+					&trees
+					&nodes
+					&targets
+					&occurrences
+					count
+					project.len
+					(&mut pending)
+					(&mut scratch)))
+			(if result/error.gtz?
+				(then (return result)))
+			(call publish_source_edits
+				&pending
+				result/count
+				&scratch[0u32..result/written]
+				(&mut edits)
+				(&mut output))
 			(return result))))

@@ -3,86 +3,164 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Project a checked nominal descriptor's retained defining source without searching names or reading another snapshot.")
 
-	(use wove-file "../context/index.wove" (only (type InspectContext)))
-	(use wove-file "../context/render.wove" (only write_inspect_context))
-	(use wove-file "../presentation.wove" (only (type InspectPresentation)))
-	(use wove-file "../render.wove" (only write_navigation_span))
-	(use wove-file "../fields.wove" (only field_string))
+	(use
+		(@pragma (test))
+		c-header "<stdlib.h>" (only abort))
 	(use wove-file "../../../diagnostics/context.wove" (only (type SourceLocation) no_source_location))
+	(use wove-file "../../../json/writer.wove" (only (type JsonWriter) json_key json_null json_begin_object json_end_object))
+	(use wove-file "../../../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../../scalar/records.wove" (only (type ScalarRecord)))
-	(use wove-file "../../../json/writer.wove" (only (type JsonWriter) json_key json_null json_begin_object json_end_object))
-
-	(use (@pragma (test)) wove-file "../../../source/scan.wove" (only new_source_node))
-	(use (@pragma (test)) c-header "<stdlib.h>" (only abort))
+	(use
+		(@pragma (test))
+		wove-file "../../../source/scan.wove" (only new_source_node))
+	(use wove-file "../context/index.wove" (only (type InspectContext)))
+	(use wove-file "../context/render.wove" (only write_inspect_context))
+	(use wove-file "../fields.wove" (only field_string))
+	(use wove-file "../presentation.wove" (only (type InspectPresentation)))
+	(use wove-file "../render.wove" (only write_navigation_span))
 
 	(let target_key "target")
 	(let path_key "path")
 	(let name_span_key "name_span")
 
-	(fn nominal_source_location
+	(fn nominal_source_location (params (files &[]SuppliedFile) (file i32) (declaration i32) (source_base u32) (name SourceNode)) (returns SourceLocation)
 		(@doc "Use the recorded defining file and name span; synthetic origins, foreign source bases and unavailable canonical rows stay absent.")
-		(params (files &[]SuppliedFile) (file i32) (declaration i32) (source_base u32) (name SourceNode)) (returns SourceLocation)
 		(body
-			(if (file.ltz.or declaration.ltz) (then (return (call no_source_location))))
-			(if (file.to-u32.not-lt files.len) (then (return (call no_source_location))))
+			(if (:or? file.ltz? declaration.ltz?)
+				(then (return (call no_source_location))))
+			(if (:not-lt? file.to-u32 files.len)
+				(then (return (call no_source_location))))
 			(let identity files[file.to-u32]/identity)
-			(if identity.ltz (then (return (call no_source_location))))
-			(if (identity.to-u32.not-lt files.len) (then (return (call no_source_location))))
+			(if identity.ltz?
+				(then (return (call no_source_location))))
+			(if (:not-lt? identity.to-u32 files.len)
+				(then (return (call no_source_location))))
 			(let original files[identity.to-u32])
-			(if
-				(@doc "Canonical source ownership comes from the captured file table, never from matching a type's spelling.")
-				((original/identity.not-eq identity).or (original/source_start.not-eq source_base))
-				(then (return (call no_source_location))))
-			(if
-				(@doc "Only the retained identifier bytes inside that defining source can provide a selectable half-open name span.")
-				((name/kind.not-eq 1u32).or ((name/start.lt source_base).or
-					((name/end.le name/start).or (name/end.gt original/source_end))))
-				(then (return (call no_source_location))))
-			(return (SourceLocation:new (file identity) (start (name/start.sub source_base)) (end (name/end.sub source_base))))))
 
-	(fn write_nominal_source_target
+			(if (:or? (:ne? original/identity identity) (:ne? original/source_start source_base))
+				(@doc "Canonical source ownership comes from the captured file table, never from matching a type's spelling.")
+				(then (return (call no_source_location))))
+
+			(if
+				(:or?
+					(:ne? name/kind SourceNodeKind:Atom)
+					(:lt? name/start source_base)
+					(:lte? name/end name/start)
+					(:gt? name/end original/source_end))
+				(@doc "Only the retained identifier bytes inside that defining source can provide a selectable half-open name span.")
+				(then (return (call no_source_location))))
+
+			(return
+				(SourceLocation:new
+					(file identity)
+					(start (:sub name/start source_base))
+					(end (:sub name/end source_base))))))
+
+	(fn write_nominal_source_target (params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (context &InspectContext) (layout ScalarRecord)) (returns JsonWriter)
 		(@doc "Keep the defining target compact and separate from specialization context; reuse the current request's coordinate index with no repeated file reads.")
-		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (arena &[]u8)
-			(nodes &[]SourceNode) (files &[]SuppliedFile) (context &InspectContext) (layout ScalarRecord)) (returns JsonWriter)
 		(body
 			(let-mut writer (call json_key initial (&mut output) (&mut stack) &target_key))
-			(if (layout/name.ltz.or (layout/name.to-u32.not-lt nodes.len)) (then (return (call json_null writer (&mut output) (&mut stack)))))
-			(let origin (call nominal_source_location &files layout/file layout/declaration layout/source_base nodes[layout/name.to-u32]))
+			(if (:or? layout/name.ltz? (:not-lt? layout/name.to-u32 nodes.len))
+				(then (return (call json_null writer (&mut output) (&mut stack)))))
+			(let origin
+				(call nominal_source_location
+					&files
+					layout/file
+					layout/declaration
+					layout/source_base
+					nodes[layout/name.to-u32]))
 			(let offsets &context/files)
-			(if (origin/file.ltz.or (offsets.len.not-eq files.len.inc)) (then (return (call json_null writer (&mut output) (&mut stack)))))
+			(if (:or? origin/file.ltz? (:ne? offsets.len files.len.inc))
+				(then (return (call json_null writer (&mut output) (&mut stack)))))
 			(let file files[origin/file.to-u32])
-			(writer.set (call json_begin_object writer (&mut output) (&mut stack)))
-			(writer.set (call field_string writer (&mut output) (&mut stack) &path_key &arena[file/path_start..file/path_end]))
-			(writer.set (call json_key writer (&mut output) (&mut stack) &name_span_key))
-			(writer.set (call write_navigation_span writer (&mut output) (&mut stack) origin/start origin/end))
-			(writer.set (call write_inspect_context writer (&mut output) (&mut stack) &arena &files &context origin/file origin/start
-				(InspectPresentation:new (context_lines 0u32) (evidence false))))
+			(:set writer (call json_begin_object writer (&mut output) (&mut stack)))
+			(:set
+				writer
+				(call field_string
+					writer
+					(&mut output)
+					(&mut stack)
+					&path_key
+					&arena[file/path_start..file/path_end]))
+			(:set writer (call json_key writer (&mut output) (&mut stack) &name_span_key))
+			(:set
+				writer
+				(call write_navigation_span
+					writer
+					(&mut output)
+					(&mut stack)
+					origin/start
+					origin/end))
+			(:set
+				writer
+				(call write_inspect_context
+					writer
+					(&mut output)
+					(&mut stack)
+					&arena
+					&files
+					&context
+					origin/file
+					origin/start
+					(InspectPresentation:new (context_lines 0u32) (evidence false))))
 			(return (call json_end_object writer (&mut output) &stack))))
 
-	(fn test_nominal_source_ownership
+	(fn test_nominal_source_ownership (params) (returns void)
 		(@doc "A captured canonical origin is selectable; aliases preserve it, and missing declarations or foreign ranges cannot invent a target.")
 		(@pragma (test))
-		(params) (returns void)
 		(body
 			(let-mut files ([]SuppliedFile:alloc 2))
-			(files.set 0 (SuppliedFile:new (identity 0i32) (path_start 0u32) (path_end 9u32) (source_start 10u32) (source_end 30u32)
-				(source_kind 0u32) (bundled false) (c_header_exclusions 0u64)))
-			(files.set 1 (SuppliedFile:new (identity 0i32) (path_start 31u32) (path_end 40u32) (source_start 0u32) (source_end 0u32)
-				(source_kind 0u32) (bundled false) (c_header_exclusions 0u64)))
-			(let name (call new_source_node 1u32 12u32 15u32 -1i32))
+			(:set
+				files
+				0
+				(SuppliedFile:new
+					(identity 0i32)
+					(path_start 0u32)
+					(path_end 9u32)
+					(source_start 10u32)
+					(source_end 30u32)
+					(source_kind 0u32)
+					(bundled false)
+					(c_header_exclusions 0u64)))
+			(:set
+				files
+				1
+				(SuppliedFile:new
+					(identity 0i32)
+					(path_start 31u32)
+					(path_end 40u32)
+					(source_start 0u32)
+					(source_end 0u32)
+					(source_kind 0u32)
+					(bundled false)
+					(c_header_exclusions 0u64)))
+			(let name (call new_source_node SourceNodeKind:Atom 12u32 15u32 -1i32))
 			(let origin (call nominal_source_location &files 0i32 1i32 10u32 name))
-			(if ((origin/file.not-eq 0i32).or ((origin/start.not-eq 2u32).or (origin/end.not-eq 5u32))) (then (call abort)))
+			(if
+				(:or
+					(:not-eq origin/file 0i32)
+					(:not-eq origin/start 2u32)
+					(:not-eq origin/end 5u32))
+				(then (call abort)))
 			(let alias (call nominal_source_location &files 1i32 1i32 10u32 name))
-			(if ((alias/file.not-eq origin/file).or ((alias/start.not-eq origin/start).or (alias/end.not-eq origin/end))) (then (call abort)))
+			(if
+				(:or
+					(:not-eq alias/file origin/file)
+					(:not-eq alias/start origin/start)
+					(:not-eq alias/end origin/end))
+				(then (call abort)))
 			(let missing_0 (call nominal_source_location &files -1i32 1i32 10u32 name))
-			(if missing_0/file.not-ltz (then (call abort)))
+			(if missing_0/file.not-ltz
+				(then (call abort)))
 			(let missing_1 (call nominal_source_location &files 0i32 -1i32 10u32 name))
-			(if missing_1/file.not-ltz (then (call abort)))
+			(if missing_1/file.not-ltz
+				(then (call abort)))
 			(let missing_2 (call nominal_source_location &files 0i32 1i32 11u32 name))
-			(if missing_2/file.not-ltz (then (call abort)))
-			(let outside (call new_source_node 1u32 29u32 32u32 -1i32))
+			(if missing_2/file.not-ltz
+				(then (call abort)))
+			(let outside (call new_source_node SourceNodeKind:Atom 29u32 32u32 -1i32))
 			(let missing_3 (call nominal_source_location &files 0i32 1i32 10u32 outside))
-			(if missing_3/file.not-ltz (then (call abort)))))
-)
+			(if missing_3/file.not-ltz
+				(then (call abort))))))

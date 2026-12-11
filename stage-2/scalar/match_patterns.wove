@@ -1,109 +1,136 @@
 (module scalar_match_patterns
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Read constant integer match patterns and compare their exact values across source spellings.`)
+	(@doc "Read constant integer match patterns and compare their exact values across source spellings.")
 
-	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../source/types.wove" (only builtin_type_keyword is_128bit_integer))
 	(use wove-file "../source/integer_words.wove" (only integer_atom))
 	(use wove-file "../source/literals.wove" (only read_integer_magnitude integer_bound_type))
-	(use wove-file "./syntax.wove" (only entry_at entry_form (type EntryRead)))
-
+	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only builtin_type_keyword is_128bit_integer))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "./integer_literals.wove" (only plan_integer_value))
+	(use wove-file "./syntax.wove" (only entry_at entry_form (type EntryRead)))
 
 	(struct MatchKey
 		(@doc "Preserve the signed magnitude of an integer pattern for full-width duplicate detection.")
-		(fields (highest u32) (upper u32) (high u32) (low u32) (negative bool)))
+		(fields
+			(highest u32)
+			(upper u32)
+			(high u32)
+			(low u32)
+			(negative bool)))
 
-	(fn is_match_fallback
-		(@doc `A bare underscore is the single wildcard pattern.`)
-		(params (source &[]u8) (node SourceNode))
-		(returns bool)
+	(fn is_match_fallback (params (source &[]u8) (node SourceNode)) (returns bool)
+		(@doc "A bare underscore is the single wildcard pattern.")
 		(body
 			(let start node/start)
-			(return ((node/kind.eq 1u32).and
-				((node/end.eq start.inc).and
-					(source[start].eq 95u8))))))
+			(return
+				(:and?
+					(:eq? node/kind SourceNodeKind:Atom)
+					(:eq? node/end start.inc)
+					(:eq? source[start] 95u8)))))
 
-	(fn read_integer_pattern
-		(@doc `An unsuffixed pattern takes the subject type. An explicit suffix or literal form must match it exactly.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (type u32)
-			(expressions (mut []ScalarExpression)))
-		(returns EntryRead)
+	(fn read_integer_pattern (params (source &[]u8) (nodes &[]SourceNode) (index i32) (type u32) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(@doc "An unsuffixed pattern takes the subject type. An explicit suffix or literal form must match it exactly.")
 		(body
 			(let pattern nodes[index.to-u32])
 			(let-mut start pattern/start)
 			(let-mut end pattern/end)
-			(if
+
+			(if (:eq? pattern/kind SourceNodeKind:Atom)
 				(@doc "A bare pattern may specify a width immediately after its magnitude.")
-				(pattern/kind.eq 1u32)
 				(then
 					(let bound_type (call integer_bound_type &source start end))
-					(if
+
+					(if bound_type.gtz?
 						(@doc "A named bound pattern must keep the subject's exact integer type.")
-						bound_type.gtz
 						(then
-							(if (bound_type.not-eq type) (then (return (call entry_at pattern -1i32 24u32))))
-							(return (call plan_integer_value &source pattern start end type index (&mut expressions)))))
+							(if (:ne? bound_type type)
+								(then (return (call entry_at pattern -1i32 24u32))))
+							(return
+								(call plan_integer_value
+									&source
+									pattern
+									start
+									end
+									type
+									index
+									(&mut expressions)))))
+
 					(let atom (call integer_atom &source start end))
 					(let suffix atom/end)
-					(if
+
+					(if (:lt? suffix end)
 						(@doc "A typed pattern cannot use a conversion or mix integer widths.")
-						(suffix.lt end)
 						(then
-							(let actual (call builtin_type_keyword &source suffix
-								(end.sub suffix)))
-							(if (actual.not-eq type) (then (return (call entry_at pattern -1i32 24u32))))
-							(end.set suffix))))
+							(let actual
+								(call builtin_type_keyword &source suffix (:sub end suffix)))
+							(if (:ne? actual type)
+								(then (return (call entry_at pattern -1i32 24u32))))
+							(:set end suffix))))
 				(else
-					(let form (call entry_form &source &nodes
-						pattern type 24u32))
-					(if form/error.gtz (then (return form)))
+					(let form (call entry_form &source &nodes pattern type 24u32))
+					(if form/error.gtz?
+						(then (return form)))
 					(let operand form/operand)
-					(if operand.ltz (then (return (call entry_at pattern -1i32 24u32))))
-					(let literal nodes[operand.to-u32])
-					(if
-						(@doc "A literal form has one bare magnitude operand.")
-						((literal/kind.not-eq 1u32).or
-							(-1i32.lt literal/next_sibling))
+					(if operand.ltz?
 						(then (return (call entry_at pattern -1i32 24u32))))
-					(start.set literal/start)
-					(end.set literal/end)))
-			(return (call plan_integer_value &source pattern
-				start end type index (&mut expressions)))))
+					(let literal nodes[operand.to-u32])
 
-	(fn match_key
+					(if
+						(:or?
+							(:ne? literal/kind SourceNodeKind:Atom)
+							(:lt? -1i32 literal/next_sibling))
+						(@doc "A literal form has one bare magnitude operand.")
+						(then (return (call entry_at pattern -1i32 24u32))))
+
+					(:set start literal/start)
+					(:set end literal/end)))
+
+			(return
+				(call plan_integer_value &source pattern start end type index (&mut expressions)))))
+
+	(fn match_key (params (source &[]u8) (row ScalarExpression)) (returns MatchKey)
 		(@doc "Use the validated magnitude and sign as the key regardless of its source spelling.")
-		(params (source &[]u8) (row ScalarExpression)) (returns MatchKey)
 		(body
-			(let magnitude (call read_integer_magnitude &source
-				row/start row/end (0i32.sub row/target)
-				(call is_128bit_integer row/type)))
-			(return (MatchKey:new (highest magnitude/highest)
-				(upper magnitude/upper) (high magnitude/high)
-				(low magnitude/low) (negative row/negative)))))
+			(let magnitude
+				(call read_integer_magnitude
+					&source
+					row/start
+					row/end
+					(:sub 0i32 row/target)
+					(call is_128bit_integer row/type)))
+			(return
+				(MatchKey:new
+					(highest magnitude/highest)
+					(upper magnitude/upper)
+					(high magnitude/high)
+					(low magnitude/low)
+					(negative row/negative)))))
 
-	(fn has_match_key
-		(@doc `Sign and magnitude uniquely identify every checked pattern. The literal reader already normalizes negative zero.`)
-		(params (keys &[]MatchKey) (count i32) (key MatchKey))
-		(returns bool)
+	(fn has_match_key (params (keys &[]MatchKey) (count i32) (key MatchKey)) (returns bool)
+		(@doc "Sign and magnitude uniquely identify every checked pattern. The literal reader already normalizes negative zero.")
 		(body
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index count)
 				(@doc "Only earlier literal cases contribute keys.")
-				(index.lt count)
 				(body
 					(let prior keys[index.to-u32])
+
 					(if
+						(:and?
+							(:eq? key/highest prior/highest)
+							(:eq? key/upper prior/upper)
+							(:eq? key/high prior/high)
+							(:eq? key/low prior/low)
+							(:or?
+								(:and? key/negative prior/negative)
+								(:and? key/negative.not? prior/negative.not?)))
 						(@doc "Equal sign and matching words mean the cases overlap at any width.")
-						(((key/highest.eq prior/highest).and
-							(key/upper.eq prior/upper)).and
-							((key/high.eq prior/high).and
-							((key/low.eq prior/low).and
-								((key/negative.and prior/negative).or
-									(key/negative.not.and prior/negative.not)))))
 						(then (return true)))
-					(index.set index.inc)))
-			(return false)))
-)
+
+					(:set index index.inc)))
+
+			(return false))))

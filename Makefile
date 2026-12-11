@@ -692,6 +692,12 @@ test-stage-2-self-host: self-host test-stage-2-version
 test-stage-2-self-host-incremental: $(BUILD_VERSION)
 	sh "$(SELF_HOST_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(BUILD_VERSION)" "$(PYTHON)"
 
+# Structural source kinds reject both numeric tags and unrelated lexical enum values.
+.PHONY: test-native-source-node-kinds
+test-stage-2-source: test-native-source-node-kinds
+test-native-source-node-kinds: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "tests/stage-2/source_node_kind/cases.jsonc" --value source_root "$(CURDIR)"
+
 # Preserve quoting in compiler settings until the runner splits them into arguments.
 test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
