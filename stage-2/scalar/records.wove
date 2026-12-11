@@ -34,6 +34,7 @@
 	(use wove-file "../source/types.wove" (only builtin_type_keyword is_reserved_type_name is_builtin_integer is_builtin_scalar (value i256_type) (value worker_pool_type) (value worker_pool_reference_word) is_array_type_name))
 	(use wove-file "./array/extents.wove" (only extent_check (type ArrayExtentRead)))
 	(use wove-file "./array/types.wove" (only is_array_owner is_array_storage_owner array_owner_type array_slot_code is_optional_owner optional_owner_type optional_owner_payload))
+	(use wove-file "./arrays/witness.wove" (only (type ArraySyntaxWitness) completed_empty_array_syntax))
 	(use wove-file "./callable_types.wove" (only read_callable_type (type CallableShape)))
 	(use wove-file "./callables/leaves.wove" (only (type CallableLeaf)))
 	(use wove-file "./constants.wove" (only fold_u32))
@@ -2492,9 +2493,32 @@
 		Layout discovery skips disabled statements and metadata. Malformed
 		types remain for the signature, field, or expression checker to report.`)
 		(body
+			(return
+				(call register_fixed_arrays_with_capture
+					&source
+					&nodes
+					declaration
+					(&mut records)
+					start
+					(&mut bindings)
+					file
+					source_base
+					record_elements
+					(optional:none (mut ([] ArraySyntaxWitness)))
+					0u32))))
+
+	(fn register_fixed_arrays_with_capture (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (file i32) (source_base u32) (record_elements bool) (capture (optional (mut []ArraySyntaxWitness))) (slot u32)) (returns EntryRead)
+		(@doc `Intern array shapes in one selected declaration before its types are checked.
+
+		The body of a function can also infer a layout from an endian encoder.
+		Layout discovery skips disabled statements and metadata. Malformed
+		types remain for the signature, field, or expression checker to report.`)
+		(body
 			(let-mut index nodes[declaration.to-u32]/first_child)
 			(let-mut next start)
 			(let-mut in_body false)
+			(let capture_enabled capture.is-none.not?)
+			(let-mut first_witness -1i32)
 
 			(while (:lt? -1i32 index)
 				(@doc "Visit only descendants of the selected declaration.")
@@ -2608,7 +2632,13 @@
 										(@doc "Retain the original layout capacity failure before any further discovery work.")
 										(then (return (call entry_at node -1i32 16u32))))))
 
-							(if (call is_member_array &source &nodes node)
+							(let array_form (call is_member_array &source &nodes node))
+
+							(if (:and? capture_enabled first_witness.ltz? array_form)
+								(@doc "Every explicit array spelling is a positive syntax witness even if its type is unresolved now.")
+								(then (:set first_witness index)))
+
+							(if array_form
 								(@doc "An explicit array type supplies its element and extent.")
 								(then
 									(let arrays
@@ -2662,6 +2692,25 @@
 																	(&mut records)
 																	next))))))))))))
 
+					(if (:and? capture_enabled first_witness.ltz? ordinary)
+						(@doc "Record every possible nominal-only output or body-allocation gate using the same body and disabled-form interpretation.")
+						(then
+							(if in_body
+								(@doc "Allocation heads remain positive even when native or nominal classification is unavailable.")
+								(then
+									(let tag (call entry_keyword &source &nodes head))
+
+									(if
+										(:or?
+											(:eq? tag type_alloc_head)
+											(:eq? tag array_alloc_kind))
+										(@doc "The later nominal stage must retain its live allocation classifier.")
+										(then (:set first_witness index))))
+								(else
+									(if (call is_output_parameter_form &source &nodes index)
+										(@doc "Output roles are syntax candidates before payload resolution and exact-extent admission.")
+										(then (:set first_witness index)))))))
+
 					(if next.ltz?
 						(@doc "Specializations may have consumed the remaining layout slots before this type was checked.")
 						(then (return (call entry_at node -1i32 16u32))))
@@ -2675,6 +2724,22 @@
 						(then (:set index (call next_layout_node &nodes head declaration false)))
 						(else
 							(:set index (call next_layout_node &nodes index declaration ordinary))))))
+
+			(if capture.is-none.not?
+				(@doc "Only the successful complete traversal publishes; all earlier error returns leave the slot unknown.")
+				(then
+					(let rows capture.unwrap)
+
+					(if (:lt? slot rows.len)
+						(@doc "A refused or undersized optional directory cannot change scanner results.")
+						(then
+							(:set
+								rows
+								slot
+								(ArraySyntaxWitness:new
+									(declaration declaration)
+									(first first_witness)
+									(completed true)))))))
 
 			(return (call entry_at nodes[declaration.to-u32] next 0u32))))
 
@@ -7149,6 +7214,64 @@
 					(fixed_extent 0u32)))
 			(return (call entry_at node next.inc 0u32))))
 
+	(fn register_selected_record (params (source &[]u8) (nodes &[]SourceNode) (form i32) (base i32) (source_base u32) (file i32) (module u32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (capture (optional (mut []ArraySyntaxWitness))) (slot u32)) (returns EntryRead)
+		(@doc "Share original declaration eligibility, scalar layout registration and nominal diagnostics across the two capture adapters.")
+		(body
+			(let-mut next start)
+			(let kind (call declaration_kind &source &nodes form))
+
+			(if
+				(:or?
+					(:eq? kind enum_declaration)
+					(:and?
+						(:eq? kind 1u32)
+						(:ltz? (call function_generic_list &source &nodes nodes[form.to-u32])))
+					(:and?
+						(:eq? kind 48u32)
+						(:ltz? (call declaration_generic_list &source &nodes form))))
+				(@doc "Checked function, struct, and enum declarations can mention anonymous fixed layouts.")
+				(then
+					(let arrays
+						(call register_fixed_arrays_with_capture
+							&source
+							&nodes
+							form
+							(&mut records)
+							next
+							(&mut bindings)
+							file
+							source_base
+							false
+							(move capture)
+							slot))
+					(if arrays/error.gtz?
+						(then (return arrays)))
+					(:set next arrays/operand)))
+
+			(if (:or? (:eq? kind 48u32) (:eq? kind enum_declaration))
+				(@doc "Structs and enums populate the shared nominal type namespace.")
+				(then
+					(let checked
+						(call register_nominal_type
+							&source
+							&nodes
+							form
+							(:eq? kind enum_declaration)
+							file
+							base
+							source_base
+							module
+							(&mut records)
+							next))
+
+					(if checked/error.gtz?
+						(@doc "Preserve the original invalid type or field span.")
+						(then (return checked)))
+
+					(:set next checked/operand)))
+
+			(return (call entry_at nodes[form.to-u32] next 0u32))))
+
 	(fn register_module_records (params (source &[]u8) (nodes &[]SourceNode) (declarations &[]SelectedDeclaration) (count i32) (base i32) (source_base u32) (file i32) (module u32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView))) (returns EntryRead)
 		(@doc `Register every active type in a file before any of its signatures are read.
 
@@ -7162,57 +7285,26 @@
 				(@doc "Use the selected declarations in source order to preserve layout diagnostics.")
 				(body
 					(let form declarations[(:add.to-u32 base index)]/node)
-					(let kind (call declaration_kind &source &nodes form))
+					(let checked
+						(call register_selected_record
+							&source
+							&nodes
+							form
+							base
+							source_base
+							file
+							module
+							(&mut records)
+							next
+							(&mut bindings)
+							(optional:none (mut ([] ArraySyntaxWitness)))
+							0u32))
 
-					(if
-						(:or?
-							(:eq? kind enum_declaration)
-							(:and?
-								(:eq? kind 1u32)
-								(:ltz?
-									(call function_generic_list &source &nodes nodes[form.to-u32])))
-							(:and?
-								(:eq? kind 48u32)
-								(:ltz? (call declaration_generic_list &source &nodes form))))
-						(@doc "Checked function, struct, and enum declarations can mention anonymous fixed layouts.")
-						(then
-							(let arrays
-								(call register_fixed_arrays
-									&source
-									&nodes
-									form
-									(&mut records)
-									next
-									(&mut bindings)
-									file
-									source_base
-									false))
-							(if arrays/error.gtz?
-								(then (return arrays)))
-							(:set next arrays/operand)))
+					(if checked/error.gtz?
+						(@doc "Keep the exact selected declaration's original failure.")
+						(then (return checked)))
 
-					(if (:or? (:eq? kind 48u32) (:eq? kind enum_declaration))
-						(@doc "Structs and enums populate the shared nominal type namespace.")
-						(then
-							(let checked
-								(call register_nominal_type
-									&source
-									&nodes
-									form
-									(:eq? kind enum_declaration)
-									file
-									base
-									source_base
-									module
-									(&mut records)
-									next))
-
-							(if checked/error.gtz?
-								(@doc "Preserve the original invalid type or field span.")
-								(then (return checked)))
-
-							(:set next checked/operand)))
-
+					(:set next checked/operand)
 					(:set index index.inc)))
 
 			(return
@@ -7232,6 +7324,128 @@
 					(declaration_location (call no_source_location))
 					(resolved_mismatch (call no_resolved_type_mismatch))))))
 
+	(fn register_module_records_with_capture (params (source &[]u8) (nodes &[]SourceNode) (declarations &[]SelectedDeclaration) (count i32) (base i32) (source_base u32) (file i32) (module u32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (capture (mut []ArraySyntaxWitness)) (offset u32)) (returns EntryRead)
+		(@doc `Register every active type in a file before any of its signatures are read.
+
+		The declaration table already holds arena-wide node indices. The
+		file base is used only when recording nominal identity.`)
+		(body
+			(let-mut index 0i32)
+			(let-mut next start)
+
+			(while (:lt? index count)
+				(@doc "Use the selected declarations in source order to preserve layout diagnostics.")
+				(body
+					(let form declarations[(:add.to-u32 base index)]/node)
+					(let slot (:add offset index.to-u32))
+
+					(if (:lt? slot capture.len)
+						(@doc "Revisiting or failing this declaration cannot leave a previous successful completion behind.")
+						(then
+							(:set
+								capture
+								slot
+								(ArraySyntaxWitness:new
+									(declaration form)
+									(first -1i32)
+									(completed false)))))
+
+					(let checked
+						(call register_selected_record
+							&source
+							&nodes
+							form
+							base
+							source_base
+							file
+							module
+							(&mut records)
+							next
+							(&mut bindings)
+							(optional:some (&mut capture))
+							(:add offset index.to-u32)))
+
+					(if checked/error.gtz?
+						(@doc "Keep the exact selected declaration's original failure.")
+						(then (return checked)))
+
+					(:set next checked/operand)
+					(:set index index.inc)))
+
+			(return
+				(EntryRead:new
+					(nominal_types (call no_nominal_type_facts))
+					(operand next)
+					(start 0u32)
+					(end 0u32)
+					(error 0u32)
+					(related -1i32)
+					(reason DiagnosticReason:None)
+					(borrow_permission BorrowPermission:None)
+					(binding -1i32)
+					(arity (call no_call_arity))
+					(mismatch (call no_builtin_mismatch))
+					(integer_type 0u32)
+					(declaration_location (call no_source_location))
+					(resolved_mismatch (call no_resolved_type_mismatch))))))
+
+	(fn register_fixed_arrays_if_required (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (file i32) (source_base u32) (record_elements bool) (witness ArraySyntaxWitness)) (returns EntryRead)
+		(@doc "Skip only proven current empty original syntax after ordinary declaration eligibility; positive, unknown and negative-prefix inputs use the public full walker.")
+		(body
+			(if (call completed_empty_array_syntax witness declaration start)
+				(@doc "The private owning driver supplies this exact attempt's selected source tables. This syntax fact conveys no earlier resolution or capacity success.")
+				(then (return (call entry_at nodes[declaration.to-u32] start 0u32))))
+
+			(return
+				(call register_fixed_arrays
+					&source
+					&nodes
+					declaration
+					(&mut records)
+					start
+					(&mut bindings)
+					file
+					source_base
+					record_elements))))
+
+	(fn register_selected_record_arrays (params (source &[]u8) (nodes &[]SourceNode) (form i32) (file i32) (source_base u32) (bindings (mut BindingView)) (records (mut []ScalarRecord)) (start i32) (witness ArraySyntaxWitness)) (returns EntryRead)
+		(@doc "Preserve the single nominal declaration eligibility and live registration policy; an unknown syntax fact requests the original walker.")
+		(body
+			(let-mut next start)
+			(let kind (call declaration_kind &source &nodes form))
+
+			(if
+				(:or?
+					(:eq? kind enum_declaration)
+					(:and?
+						(:eq? kind 1u32)
+						(:ltz? (call function_generic_list &source &nodes nodes[form.to-u32])))
+					(:and?
+						(:eq? kind 48u32)
+						(:ltz? (call declaration_generic_list &source &nodes form))))
+				(@doc "Functions, record fields, and enum payloads can contain arrays of nominal types.")
+				(then
+					(let arrays
+						(call register_fixed_arrays_if_required
+							&source
+							&nodes
+							form
+							(&mut records)
+							next
+							(&mut bindings)
+							file
+							source_base
+							true
+							witness))
+
+					(if arrays/error.gtz?
+						(@doc "An invalid named extent retains its defining source position.")
+						(then (return arrays)))
+
+					(:set next arrays/operand)))
+
+			(return (call entry_at nodes[form.to-u32] next 0u32))))
+
 	(fn register_module_record_arrays (params (source &[]u8) (nodes &[]SourceNode) (declarations &[]SelectedDeclaration) (count i32) (base i32) (file i32) (source_base u32) (bindings (mut BindingView)) (records (mut []ScalarRecord)) (start i32)) (returns EntryRead)
 		(@doc "Intern selected fixed arrays once local and imported nominal types have defining layouts.")
 		(body
@@ -7242,38 +7456,80 @@
 				(@doc "Use the already rebased nodes of the active declaration list.")
 				(body
 					(let form declarations[(:add.to-u32 base index)]/node)
-					(let kind (call declaration_kind &source &nodes form))
+					(let checked
+						(call register_selected_record_arrays
+							&source
+							&nodes
+							form
+							file
+							source_base
+							(&mut bindings)
+							(&mut records)
+							next
+							(ArraySyntaxWitness:new
+								(declaration -1i32)
+								(first -1i32)
+								(completed false))))
 
-					(if
-						(:or?
-							(:eq? kind enum_declaration)
-							(:and?
-								(:eq? kind 1u32)
-								(:ltz?
-									(call function_generic_list &source &nodes nodes[form.to-u32])))
-							(:and?
-								(:eq? kind 48u32)
-								(:ltz? (call declaration_generic_list &source &nodes form))))
-						(@doc "Functions, record fields, and enum payloads can contain arrays of nominal types.")
-						(then
-							(let arrays
-								(call register_fixed_arrays
-									&source
-									&nodes
-									form
-									(&mut records)
-									next
-									(&mut bindings)
-									file
-									source_base
-									true))
+					(if checked/error.gtz?
+						(@doc "The shared nominal reader retains the original error and source span.")
+						(then (return checked)))
 
-							(if arrays/error.gtz?
-								(@doc "An invalid named extent retains its defining source position.")
-								(then (return arrays)))
+					(:set next checked/operand)
+					(:set index index.inc)))
 
-							(:set next arrays/operand)))
+			(return
+				(EntryRead:new
+					(nominal_types (call no_nominal_type_facts))
+					(operand next)
+					(start 0u32)
+					(end 0u32)
+					(error 0u32)
+					(related -1i32)
+					(reason DiagnosticReason:None)
+					(borrow_permission BorrowPermission:None)
+					(binding -1i32)
+					(arity (call no_call_arity))
+					(mismatch (call no_builtin_mismatch))
+					(integer_type 0u32)
+					(declaration_location (call no_source_location))
+					(resolved_mismatch (call no_resolved_type_mismatch))))))
 
+	(fn register_module_record_arrays_with_witnesses (params (source &[]u8) (nodes &[]SourceNode) (declarations &[]SelectedDeclaration) (count i32) (base i32) (file i32) (source_base u32) (bindings (mut BindingView)) (records (mut []ScalarRecord)) (start i32) (witnesses &[]ArraySyntaxWitness) (offset u32)) (returns EntryRead)
+		(@doc "Intern selected fixed arrays once local and imported nominal types have defining layouts.")
+		(body
+			(let-mut index 0i32)
+			(let-mut next start)
+
+			(while (:lt? index count)
+				(@doc "Use the already rebased nodes of the active declaration list.")
+				(body
+					(let form declarations[(:add.to-u32 base index)]/node)
+					(let slot (:add offset index.to-u32))
+					(let-mut witness
+						(ArraySyntaxWitness:new (declaration -1i32) (first -1i32) (completed false)))
+
+					(if (:lt? slot witnesses.len)
+						(@doc "A partial or mismatched directory supplies an unknown fact without touching registration policy.")
+						(then (:set witness witnesses[slot])))
+
+					(let checked
+						(call register_selected_record_arrays
+							&source
+							&nodes
+							form
+							file
+							source_base
+							(&mut bindings)
+							(&mut records)
+							next
+							witness))
+
+					(if checked/error.gtz?
+						(@doc "The shared nominal reader retains the original error and source span.")
+						(then (return checked)))
+
+					(:set next checked/operand)
 					(:set index index.inc)))
 
 			(return
