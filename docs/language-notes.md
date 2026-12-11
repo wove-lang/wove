@@ -1292,6 +1292,19 @@ keep separate namespaces. Callable and mutable-global imports remain outside
 this bridge-local constant rule.
 
 
+### Retained static character inputs
+
+`(@pragma (c-ext-static-cstr text))` passes a direct, NUL-free string literal
+as immutable, terminated static storage that native code may retain. Named
+strings, borrowed views and temporary or local storage remain ineligible.
+Present retained strings require an executable image.
+
+Adding `(c-ext-nullable text)` to the same fixed bridge formal allows literal
+`null` and native null constants such as `NULL`. Absence passes a native null
+pointer without creating backing storage or a loan. The formal remains
+`&[]u8`, and every present argument keeps the same static-storage restrictions.
+The contract does not apply to macros, variadic calls or mutable formals.
+
 ### Terminated original character inputs
 
 `(@pragma (c-ext-cstr-view text))` on a fixed synchronous bridge function lends
