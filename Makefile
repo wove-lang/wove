@@ -1678,6 +1678,9 @@ $(addprefix test-native-header/$(1)/,$(NATIVE_HEADER_SHARDS)): $(wildcard $(NATI
 endef
 $(foreach group,$(NATIVE_HEADER_GROUPS),$(eval $(call native_header_prerequisites,$(group))))
 
+# Native temporary creators run only inside this checkout's private build staging.
+test-native-temporary-paths $(addprefix test-native-header/temporary-paths/,$(NATIVE_HEADER_SHARDS)): export TMPDIR := $(abspath $(BUILD_DIR))
+
 # Read the fixture directory from a header/shard target stem.
 native_header_group = $(word 1,$(subst /, ,$(1)))
 # Read the selected shard index from the same stem.
