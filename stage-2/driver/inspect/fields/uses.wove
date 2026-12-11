@@ -4,10 +4,11 @@
 	(@doc "Project checked ordinary field selections, destinations and explicit initializers without resolving names or types again.")
 
 	(use wove-file "../../../ir/expression/kinds.wove" (only (value record_initializer_kind) (value field_projection_kind) (value owned_field_view_kind)))
-	(use wove-file "./rows.wove" (only (type FieldRows) ordinary_field_layout))
-	(use wove-file "../plan.wove" (only (type FunctionPlan)))
-	(use wove-file "../../../scalar/records.wove" (only record_receiver_type is_record_type record_index next_layout_node))
 	(use wove-file "../../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../../scalar/flow.wove" (only (value field_assignment) (value owner_field_assignment)))
+	(use wove-file "../../../scalar/records.wove" (only record_receiver_type is_record_type record_index next_layout_node))
+	(use wove-file "../plan.wove" (only (type FunctionPlan)))
+	(use wove-file "./rows.wove" (only (type FieldRows) ordinary_field_layout))
 
 	(let field_selection_role 1u32)
 	(let field_write_role 2u32)
@@ -15,133 +16,225 @@
 
 	(struct FieldUse
 		(@doc "A concrete checked site retains its authored member span and its function/specialization context.")
-		(fields (field i32) (member_instance i32) (role u32) (file i32) (instance i32) (function i32)
-			(start u32) (end u32) (operand_start u32) (operand_end u32) (expression_type u32)))
+		(fields
+			(field i32)
+			(member_instance i32)
+			(role u32)
+			(file i32)
+			(instance i32)
+			(function i32)
+			(start u32)
+			(end u32)
+			(operand_start u32)
+			(operand_end u32)
+			(expression_type u32)))
 
 	(struct FieldUses
 		(@doc "Completed bodies alone publish sites; declared member types come from exact field-selection rows, never inferred initializer coercions.")
-		(fields (rows ([] FieldUse)) (types ([] u32)) (seen ([] bool)) (conflicts ([] bool))
-			(count u32) (available bool) (origin_gap bool) (error u32)))
+		(fields
+			(rows []FieldUse)
+			(types []u32)
+			(seen []bool)
+			(conflicts []bool)
+			(count u32)
+			(available bool)
+			(origin_gap bool)
+			(error u32)))
 
-	(fn field_use_capacity
+	(fn field_use_capacity (params (expressions &[]ScalarExpression)) (returns u32)
 		(@doc "Measure only retained field rows rather than allocating one large use record for every expression slot.")
-		(params (expressions &([] ScalarExpression))) (returns u32)
 		(body
 			(let-mut count 0u32)
-			(for (@doc "Native rows may overmeasure; their declarations remain outside the ordinary-field projection.")
-				(let row) &expressions
-				(body (if ((row/kind.eq record_initializer_kind).or ((row/kind.eq field_projection_kind).or (row/kind.eq owned_field_view_kind))) (then (count.set count.inc)))))
+
+			(for (let row) &expressions
+				(@doc "Native rows may overmeasure; their declarations remain outside the ordinary-field projection.")
+				(body
+					(if
+						(:or?
+							(:eq? row/kind record_initializer_kind)
+							(:eq? row/kind field_projection_kind)
+							(:eq? row/kind owned_field_view_kind))
+						(then (:set count count.inc)))))
+
 			(return count)))
 
-	(fn checked_field_instance
+	(fn checked_field_instance (params (catalog &FieldRows) (layout i32) (ordinal i32)) (returns i32)
 		(@doc "Index the existing layout/member relation by checked ordinal; absent original provenance stays a gap.")
-		(params (catalog &FieldRows) (layout i32) (ordinal i32)) (returns i32)
 		(body
 			(let layouts &catalog/layouts)
 			(let first layouts[layout.to-u32])
-			(if (first.ltz.or ordinal.ltz) (then (return -1i32)))
-			(let result (first.add ordinal))
-			(if (result.not-lt catalog/instance_count) (then (return -1i32)))
+			(if (:or? first.ltz? ordinal.ltz?)
+				(then (return -1i32)))
+			(let result (:add first ordinal))
+			(if (:not-lt? result catalog/instance_count)
+				(then (return -1i32)))
 			(return result)))
 
-	(fn store_field_use
+	(fn store_field_use (params (rows (mut []FieldUse)) (index u32) (row FieldUse)) (returns bool)
 		(@doc "Bound the unsigned output cursor before storing; field identities retain their separate signed domain.")
-		(params (rows (mut ([] FieldUse))) (index u32) (row FieldUse)) (returns bool)
 		(body
-			(if (index.not-lt rows.len) (then (return false)))
-			(rows.set index row) (return true)))
+			(if (:not-lt? index rows.len)
+				(then (return false)))
+			(:set rows index row)
+			(return true)))
 
-	(fn retain_field_type
+	(fn retain_field_type (params (types (mut []u32)) (seen (mut []bool)) (conflicts (mut []bool)) (index u32) (type u32)) (returns void)
 		(@doc "Retain the normal selection's exact declared member type separately for every concrete layout.")
-		(params (types (mut ([] u32))) (seen (mut ([] bool))) (conflicts (mut ([] bool))) (index u32) (type u32)) (returns void)
 		(body
-			(if
+			(if seen[index]
 				(@doc "Later observations may confirm an established type but cannot silently replace contradictory facts.")
-				seen[index]
-				(then (if (u32:not-eq types[index] type) (then (conflicts.set index true))))
-				(else (types.set index type) (seen.set index true)))))
+				(then (if (:ne? types[index] type)
+					(then (:set conflicts index true))))
+				(else
+					(:set types index type)
+					(:set seen index true)))))
 
-	(fn field_instance_type
+	(fn field_instance_type (params (uses &FieldUses) (instance i32)) (returns u32)
 		(@doc "A missing or inconsistent retained declared-type fact is explicitly unavailable.")
-		(params (uses &FieldUses) (instance i32)) (returns u32)
 		(body
-			(let seen &uses/seen) (let conflicts &uses/conflicts) (let types &uses/types)
-			(if ((bool:not seen[instance.to-u32]).or conflicts[instance.to-u32]) (then (return 0u32)))
+			(let seen &uses/seen)
+			(let conflicts &uses/conflicts)
+			(let types &uses/types)
+			(if (:or? seen[instance.to-u32].not? conflicts[instance.to-u32])
+				(then (return 0u32)))
 			(return types[instance.to-u32])))
 
-	(fn collect_field_uses
+	(fn collect_field_uses (params (plan &FunctionPlan) (catalog &FieldRows)) (returns FieldUses)
 		(@doc "Reuse one completed body plan and preserve each checked instance at repeated authored generic spans.")
-		(params (plan &FunctionPlan) (catalog &FieldRows)) (returns FieldUses)
 		(body
-			(let nodes &plan/nodes) (let expressions &plan/expressions)
-			(let capacity (if plan/bodies_valid (then (call field_use_capacity &expressions)) (else 0u32)))
-			(let-mut uses (FieldUses:new (rows ([]FieldUse:alloc capacity)) (types ([]u32:alloc catalog/instance_count.to-u32))
-				(seen ([]bool:alloc catalog/instance_count.to-u32)) (conflicts ([]bool:alloc catalog/instance_count.to-u32))
-				(count 0u32) (available false) (origin_gap false) (error 0u32)))
-			(if (plan/bodies_valid.not.or catalog/available.not) (then (return (move uses))))
-			(let statements &plan/statements) (let functions &plan/functions) (let records &plan/records)
+			(let nodes &plan/nodes)
+			(let expressions &plan/expressions)
+			(let capacity
+				(if plan/bodies_valid
+					(then (call field_use_capacity &expressions))
+					(else 0u32)))
+			(let-mut uses
+				(FieldUses:new
+					(rows ([]FieldUse:alloc capacity))
+					(types ([]u32:alloc catalog/instance_count.to-u32))
+					(seen ([]bool:alloc catalog/instance_count.to-u32))
+					(conflicts ([]bool:alloc catalog/instance_count.to-u32))
+					(count 0u32)
+					(available false)
+					(origin_gap false)
+					(error 0u32)))
+			(if (:or? plan/bodies_valid.not? catalog/available.not?)
+				(then (return (move uses))))
+			(let statements &plan/statements)
+			(let functions &plan/functions)
+			(let records &plan/records)
 			(let members &catalog/instances)
 			(let-mut written ([]bool:alloc nodes.len))
-			(for
+
+			(for (let statement) &statements
 				(@doc "Only the exact retained field destination is a whole-field write; indexing the field's contents is still a selection.")
-				(let statement) &statements
 				(body
 					(if
+						(:or?
+							(:eq? statement/kind field_assignment)
+							(:eq? statement/kind owner_field_assignment))
 						(@doc "The normal assignment row identifies only its final projected destination.")
-						((statement/kind.eq 97u32).or (statement/kind.eq 605u32))
-						(then (written.set statement/target.to-u32 true)))))
-			(for
+						(then
+							(match
+								(@doc "Only ordinary field destinations participate in the existing Wove field-use catalog.")
+								statement/field_destination
+								(case Ordinary (let place) (:set written place.to-u32 true))
+								(case NativePreparation (let _)))))))
+
+			(for (let instance) (range 0i32 plan/signatures/functions)
 				(@doc "Uninstantiated templates have no checked body and remain an explicit declaration/coverage boundary.")
-				(let instance) (range 0i32 plan/signatures/functions)
 				(body
 					(let function functions[instance.to-u32])
-					(if function/body.ltz (then (continue)))
+					(if function/body.ltz?
+						(then (continue)))
 					(let-mut next function/body)
-					(while
+
+					(while next.not-ltz?
 						(@doc "Preorder preserves source evaluation order while each concrete function keeps its own semantic rows.")
-						next.not-ltz
 						(body
 							(let index next)
-							(next.set (call next_layout_node &nodes index function/body true))
+							(:set next (call next_layout_node &nodes index function/body true))
 							(let expression expressions[index.to-u32])
-							(let initializer (expression/kind.eq record_initializer_kind))
-							(let selection ((expression/kind.eq field_projection_kind).or (expression/kind.eq owned_field_view_kind)))
-							(if ((initializer.or selection).not) (then (continue)))
+							(let initializer (:eq? expression/kind record_initializer_kind))
+							(let selection
+								(:or?
+									(:eq? expression/kind field_projection_kind)
+									(:eq? expression/kind owned_field_view_kind)))
+							(if (:or?.not? initializer selection)
+								(then (continue)))
 							(let node nodes[index.to-u32])
-							(let receiver_row (if initializer (then node/parent) (else expression/first)))
+							(let receiver_row
+								(if initializer
+									(then node/parent)
+									(else expression/first)))
 							(let receiver expressions[receiver_row.to-u32])
-							(if (initializer.and (receiver/kind.not-eq 50u32)) (then (continue)))
+							(if (:and? initializer (:ne? receiver/kind 50u32))
+								(then (continue)))
 							(let type (call record_receiver_type receiver/type))
-							(if ((call is_record_type type).not) (then (continue)))
+							(if (:not? (call is_record_type type))
+								(then (continue)))
 							(let layout (call record_index type))
-							(if ((call ordinary_field_layout records[layout.to-u32]).not) (then (continue)))
-							(let member (call checked_field_instance &catalog layout expression/target))
-							(if member.ltz (then (uses/origin_gap.set true) (continue)))
+							(if (:not? (call ordinary_field_layout records[layout.to-u32]))
+								(then (continue)))
+							(let member
+								(call checked_field_instance &catalog layout expression/target))
+							(if member.ltz?
+								(then
+									(:set uses/origin_gap true)
+									(continue)))
 							(let selected members[member.to-u32])
-							(if selected/field.ltz (then (uses/origin_gap.set true) (continue)))
-							(let operand_row (if initializer (then node/first_child) (else nodes[expression/first.to-u32]/next_sibling)))
+							(if selected/field.ltz?
+								(then
+									(:set uses/origin_gap true)
+									(continue)))
+							(let operand_row
+								(if initializer
+									(then node/first_child)
+									(else nodes[expression/first.to-u32]/next_sibling)))
 							(let operand nodes[operand_row.to-u32])
-							(let role (if
-								(@doc "Explicit initialization, whole-field destinations and selections remain separate checked roles.")
-								initializer (then field_initializer_role)
-								(else (if written[index.to-u32] (then field_write_role) (else field_selection_role)))))
-							(let value_type (if initializer (then expressions[expression/first.to-u32]/type) (else expression/type)))
-							(let row (FieldUse:new (field selected/field) (member_instance member) (role role) (file function/file)
-								(instance instance) (function (function/origin.sub function/tree_base))
-								(start (node/start.sub function/source_base)) (end (node/end.sub function/source_base))
-								(operand_start (operand/start.sub function/source_base)) (operand_end (operand/end.sub function/source_base))
-								(expression_type value_type)))
-							(if
-								(@doc "An exhausted projection buffer cannot claim a complete partial prefix.")
-								((call store_field_use (&mut uses/rows) uses/count row).not)
-								(then (uses/error.set 16u32) (return (move uses))))
-							(uses/count.set uses/count.inc)
-							(if
-								(@doc "Only an original selection retains the declared type; initializer coercions and lowered mutable owner views cannot substitute for it.")
-								(expression/kind.eq field_projection_kind)
-								(then (call retain_field_type (&mut uses/types) (&mut uses/seen) (&mut uses/conflicts)
-									member.to-u32 expression/type)))))))
-			(uses/available.set true)
-			(return (move uses))))
+							(let role
+								(if initializer
+									(@doc "Explicit initialization, whole-field destinations and selections remain separate checked roles.")
+									(then field_initializer_role)
+									(else
+										(if written[index.to-u32]
+											(then field_write_role)
+											(else field_selection_role)))))
+							(let value_type
+								(if initializer
+									(then expressions[expression/first.to-u32]/type)
+									(else expression/type)))
+							(let row
+								(FieldUse:new
+									(field selected/field)
+									(member_instance member)
+									(role role)
+									(file function/file)
+									(instance instance)
+									(function (:sub function/origin function/tree_base))
+									(start (:sub node/start function/source_base))
+									(end (:sub node/end function/source_base))
+									(operand_start (:sub operand/start function/source_base))
+									(operand_end (:sub operand/end function/source_base))
+									(expression_type value_type)))
 
-)
+							(if (:not? (call store_field_use (&mut uses/rows) uses/count row))
+								(@doc "An exhausted projection buffer cannot claim a complete partial prefix.")
+								(then
+									(:set uses/error 16u32)
+									(return (move uses))))
+
+							(:set uses/count uses/count.inc)
+
+							(if (:eq? expression/kind field_projection_kind)
+								(@doc "Only an original selection retains the declared type; initializer coercions and lowered mutable owner views cannot substitute for it.")
+								(then
+									(call retain_field_type
+										(&mut uses/types)
+										(&mut uses/seen)
+										(&mut uses/conflicts)
+										member.to-u32
+										expression/type)))))))
+
+			(:set uses/available true)
+			(return (move uses)))))

@@ -16,6 +16,7 @@
 	(use wove-file "../scalar/borrowed_places.wove" (only is_temporary_carrier_borrow))
 	(use wove-file "../scalar/descriptor/types.wove" (only descriptor_payload is_optional_descriptor))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) is_static_array_view is_indexed_record_place is_reference_element_value))
+	(use wove-file "../scalar/fields/destination.wove" (only (type NativePreparationDestination)))
 	(use wove-file "../scalar/flow.wove" (only after_block is_loop_exit (value break_statement) (value for_statement) (value for_source_owner) (value for_element_assignment) (type ScalarStatement) is_c_value_expression (value c_value_assignment) (value field_assignment) (value parameter_assignment) (value owner_assignment) (value owner_field_assignment)))
 	(use wove-file "../scalar/function_refs.wove" (only register_callable_references))
 	(use wove-file "../scalar/function_rows.wove" (only is_foreign_entry checked_function_count (type ScalarFunction) (type ScalarParameter)))
@@ -523,6 +524,8 @@
 					(:get.gtz? (call scalar_operator kind) result)))))
 
 	(let byte_cursor_call "wvrt_native_byte_cursor(")
+	(let storage_prepare_open "((__typeof__(")
+	(let storage_prepare_data ") *)wvrt_c_storage_prepare_data(")
 	(let storage_field_open "((const __typeof__(")
 	(let storage_field_data ") *)wvrt_c_storage_active_data(")
 	(let storage_field_member ")->")
@@ -4277,6 +4280,40 @@
 					&name_plan
 					writing))))
 
+	(fn write_native_preparation_destination (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (destination NativePreparationDestination) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Name only the typed write-only canonical member after its original owner and RHS have been captured; no member value or address is manufactured.")
+		(body
+			(let receiver expressions[destination/receiver.to-u32])
+			(let owner (call native_owner_contract &source &nodes receiver/type))
+			(let open (call c_literal_text &storage_prepare_open (&mut output) offset writing))
+			(let type
+				(call write_native_type
+					&source
+					nodes[owner/native.to-u32]
+					(&mut output)
+					open
+					writing))
+			(let guard (call c_literal_text &storage_prepare_data (&mut output) type writing))
+			(let captured
+				(call write_temporary_name
+					&nodes
+					destination/receiver
+					(&mut output)
+					guard
+					&name_plan
+					writing))
+			(let closed
+				(call close_runtime_call
+					(&mut output)
+					captured
+					destination/location/file
+					destination/location/start
+					destination/location/end
+					writing))
+			(let member (call c_literal_text &storage_field_member (&mut output) closed writing))
+			(let name nodes[destination/field.to-u32])
+			(return (call c_span &source name/start name/end (&mut output) member writing))))
+
 	(fn write_statement (params (source &[]u8) (nodes &[]SourceNode) (index i32) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Write one checked statement after evaluating its nested values.")
 		(body
@@ -4364,6 +4401,71 @@
 							writing))
 					(let keyword (call c_text_fragment (&mut output) cleaned 11u32 writing))
 					(return (call c_byte (&mut output) keyword 59u8 writing))))
+
+			(if (:eq? kind field_assignment)
+				(@doc "The authoritative destination enum selects the once-captured native preparation store; ordinary places continue through their existing emitter.")
+				(then
+					(match
+						(@doc "Native preparation never enters general readable value or field-address emission.")
+						statement/field_destination
+						(case NativePreparation
+							(let destination)
+							(let owner destination/receiver)
+							(let target
+								(call write_value_capture
+									&source
+									&nodes
+									owner
+									owner
+									caller
+									&functions
+									&parameters
+									&statements
+									&records
+									&members
+									&expressions
+									(&mut output)
+									offset
+									&name_plan
+									writing))
+							(let captured
+								(call write_value_capture
+									&source
+									&nodes
+									root
+									index
+									caller
+									&functions
+									&parameters
+									&statements
+									&records
+									&members
+									&expressions
+									(&mut output)
+									target
+									&name_plan
+									writing))
+							(let member
+								(call write_native_preparation_destination
+									&source
+									&nodes
+									&expressions
+									destination
+									(&mut output)
+									captured
+									&name_plan
+									writing))
+							(let assign (call c_byte (&mut output) member 61u8 writing))
+							(let value
+								(call write_temporary_name
+									&nodes
+									index
+									(&mut output)
+									assign
+									&name_plan
+									writing))
+							(return (call c_byte (&mut output) value 59u8 writing)))
+						(case Ordinary (let _)))))
 
 			(if (:or? (:eq? kind owner_assignment) (:eq? kind owner_field_assignment))
 				(@doc "Capture the replacement completely before the original slot is evaluated or retired.")
@@ -4772,7 +4874,17 @@
 							writing))
 					(return (call c_byte (&mut output) cursor 59u8 writing))))
 
-			(let target statement/target)
+			(let-mut target statement/target)
+
+			(if (:eq? kind field_assignment)
+				(@doc "Only the Ordinary payload supplies the checked expression index used by ordinary field emission.")
+				(then
+					(match
+						(@doc "Preparation has already emitted and returned; it cannot fall through as a place-expression index.")
+						statement/field_destination
+						(case Ordinary (let place) (set target place))
+						(case NativePreparation (let _) (return (call write_failed))))))
+
 			(let declaring (:or? (:eq? kind 15u32) (:eq? kind 16u32)))
 			(let conditional (:or? loop (:eq? kind 22u32)))
 

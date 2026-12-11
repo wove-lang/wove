@@ -184,7 +184,7 @@ class Record:
 	c_name: str
 	fields: dict[str, RecordField]
 	native: bool = False
-	worker_variants: tuple[tuple[str, bool], ...] | None = None
+	worker_variants: tuple[tuple[str, str | None], ...] | None = None
 	tag_variants: tuple[str, ...] | None = None
 
 
@@ -675,6 +675,14 @@ def record_definition(record: Record) -> list[str]:
 	# A fieldless enum retains nominal identity without adding record or payload storage.
 	if record.tag_variants is not None:
 		return [f"typedef int32_t {record.c_name};", ""]
+	# Several copyable alternatives share one native union derived from their authored payload schema.
+	if record.worker_variants is not None:
+		payloads = [record.fields[key] for _, key in record.worker_variants if key is not None]
+		# Keep the existing single-payload outcome layout; multiple alternatives occupy one active union member.
+		if len(payloads) > 1:
+			members = [f"        {c_type(member.kind)} {member.c_name.rsplit('.', 1)[-1]};" for member in payloads]
+			return ["typedef struct {", "    uint32_t wv_tag;", "    union {", *members,
+				"    } wv_payload;", f"}} {record.c_name};", ""]
 	fields = [
 		f"    {c_type(field.kind)} {field.c_name};"
 		for field in record.fields.values()
@@ -694,15 +702,20 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 	elif isinstance(kind, Record):
 		# Only the selected payload owns storage; empty variants never inspect their inactive field.
 		if kind.worker_variants is not None:
-			payload = kind.fields["payload"]
-			statements = list(drop_statements(payload.kind, f"{expression}.{payload.c_name}"))
-			# Copyable outcomes need no discriminator or cleanup work.
-			if statements:
-				tag = next(index for index, (_, present) in enumerate(kind.worker_variants) if present)
-				yield f"if ({expression}.wv_tag == {tag}) {{"
-				yield from (f"    {statement}" for statement in statements)
-				yield "}"
+			# Actual declaration ordinals select their own payload; inactive union members never acquire cleanup.
+			for ordinal, (_, key) in enumerate(kind.worker_variants):
+				# A unit alternative has no owned payload to release.
+				if key is None:
+					continue
+				payload = kind.fields[key]
+				statements = list(drop_statements(payload.kind, f"{expression}.{payload.c_name}"))
+				# Copyable alternatives require no destructor or tag-specific cleanup code.
+				if statements:
+					yield f"if ({expression}.wv_tag == {ordinal}) {{"
+					yield from (f"    {statement}" for statement in statements)
+					yield "}"
 			return
+
 		# Each member recursively drops any owned values still in its slot.
 		for member in reversed(kind.fields.values()):
 			yield from drop_statements(member.kind, f"{expression}.{member.c_name}")
@@ -2471,10 +2484,11 @@ class FunctionEmitter:
 		if isinstance(value.kind, Record) and value.kind.tag_variants is not None:
 			from tag_enums import emit_match
 			return emit_match(self, self.temporary(value.kind, value.c), written, node)
-		# Empty-or-record outcomes share exhaustive arms and ordinary lexical payload cleanup.
+		# Payload outcomes retain their actual slot when owning and capture a copyable scrutinee once.
 		if isinstance(value.kind, Record) and value.kind.worker_variants is not None:
 			from worker_outcomes import emit_match
-			return emit_match(self, value, written, node)
+			subject = self.temporary(value.kind, value.c) if copyable(value.kind) else value
+			return emit_match(self, subject, written, node)
 		# This fixed slice reuses the seed's existing integer values and literal patterns.
 		if value.kind not in SCALAR_LIMITS:
 			raise SourceError(subject_node.line)
@@ -3778,11 +3792,18 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 				raise SourceError(member.line, sources[record])
 		# The trusted source needs ordinary records with copyable or safely detachable owned fields.
 		if record.worker_variants is not None:
-			payload = record.fields["payload"]
-			# The case query uses an ordinary u32; existing owning-record guards remain intact.
-			if payload.kind != U32 and (not isinstance(payload.kind, Record) or payload.kind.native
-				or not (copyable(payload.kind) or detached_owner_field(payload.kind))):
-				raise SourceError(payload.line, sources[record])
+			payloads = [record.fields[key] for _, key in record.worker_variants if key is not None]
+			# The generic multiple-payload slice is copyable; existing single owning outcomes keep their established detach contract.
+			for payload in payloads:
+				kind = payload.kind
+				# Existing scalar types and ordinary copyable records need no new payload ownership semantics.
+				if (isinstance(kind, str) and kind in SCALAR_LIMITS) or kind == BOOL:
+					continue
+				# Native, noncopyable multi-payload, and unsupported single owning shapes remain outside this seed slice.
+				if (not isinstance(kind, Record) or kind.native
+					or not (copyable(kind) or (len(payloads) == 1 and detached_owner_field(kind)))):
+					raise SourceError(payload.line, sources[record])
+
 		active.remove(record)
 		emitted.add(record)
 		yield record

@@ -1,0 +1,228 @@
+(module scalar_original_native_allocations
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Complete genuine native allocations independently of preparation opt-ins, retaining exact resources and original initializer loans.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value native_alloc_kind)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../native_allocations.wove" (only native_allocation_witness))
+	(use wove-file "../owners.wove" (only native_storage_init_borrow_kind))
+	(use wove-file "../places.wove" (only (type PlaceOrigin)))
+	(use wove-file "../preparation/witnesses.wove" (only preparation_allocation_witness))
+	(use wove-file "./capture.wove" (only capture_value_loans))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance provenance_temporary))
+	(use wove-file "./flow.wove" (only provenance_binding provenance_storage register_native_resource_fact))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "./loans.wove" (only register_provenance_loan))
+	(use wove-file "./native_resources.wove" (only exact_native_resource))
+	(use wove-file "./preparation_rows.wove" (only (type NativePreparation) (type NativePreparationFact) (type NativeAllocationPreparation) native_preparation_owner put_native_preparation invalidate_native_preparation_fields))
+	(use wove-file "./scope.wove" (only live_storage_origins storage_origin_member))
+	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set join_origin_sets))
+	(use wove-file "./values.wove" (only (type StorageOrigins) (type LoanOrigins) (type ValueComponent) provenance_value intern_provenance_value retain_checked_shape))
+
+	(fn live_preparation_resources (params (context (mut ProvenanceContext))) (returns StorageOrigins)
+		(@doc "Retained operands join current bindings before a recurrent allocation site can prove its previous original owner retired.")
+		(body
+			(let-mut retained 0u32)
+
+			(for (let index) (range 0u32 context/evaluation/retained)
+				(@doc "A moved original owner can remain alive only as an operand; that holder must not be erased by allocation replay.")
+				(body
+					(let temporary (call provenance_temporary &context/evaluation index))
+					(let value (call provenance_value &context/values temporary/value))
+					(set
+						retained
+						(call join_origin_sets
+							(&mut context/values/storage_sets)
+							retained
+							value/storage/identity))))
+
+			(return
+				(call live_storage_origins
+					(&mut context/values)
+					&context/flow
+					(StorageOrigins:new (identity retained))))))
+
+	(fn completed_original_native_allocation (params (context (mut ProvenanceContext)) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Only an explicitly recorded genuine allocation producer supplies the resource; preparation eligibility is a separate typed opt-in.")
+		(body
+			(if (:ne? row/kind native_alloc_kind)
+				(@doc "Other native producers retain their existing owning-result and move witnesses.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let original (call native_allocation_witness &context/call_shapes/allocations site))
+
+			(match
+				(@doc "Type shape and absent preparation state never manufacture a genuine allocation producer.")
+				original
+				(case Original
+					(let allocation)
+
+					(if (:ne? allocation/owner row/type)
+						(@doc "A replayed allocation must retain its exact canonical native owner.")
+						(then (return (call unknown_provenance_transfer)))))
+				(case Unknown (return (call unknown_provenance_transfer))))
+
+			(let resource site.to-u32.inc)
+			(let opt_in
+				(call preparation_allocation_witness &context/call_shapes/preparations site))
+
+			(match
+				(@doc "Only the explicit preparation alternative creates allocation facts or imposes preparation-specific recurrence restrictions.")
+				opt_in
+				(case Allocation
+					(let allocation)
+
+					(if (:ne? allocation/owner row/type)
+						(@doc "An opt-in cannot be transplanted onto another nominal allocation.")
+						(then (return (call unknown_provenance_transfer))))
+
+					(let previous (call provenance_storage &context/flow resource))
+
+					(if previous/identity.nez?
+						(@doc "A preparation allocation site cannot replay while its previous exact resource remains live or unproved.")
+						(then
+							(let live (call live_preparation_resources (&mut context)))
+
+							(if
+								(:or?
+									(:not?
+										(call known_origin_set
+											&context/values/storage_sets
+											live/identity))
+									(call storage_origin_member &context/values live resource))
+								(@doc "Retained operands and unknown aliases cannot be assumed disjoint from a new physical preparation allocation.")
+								(then (return (call unknown_provenance_transfer))))))
+
+					(let witness
+						(call native_preparation_owner &context/flow/preparations/rows resource))
+					(let-mut fact
+						(NativeAllocationPreparation:new
+							(definite true)
+							(participated false)
+							(retained (StorageOrigins:new (identity 0u32)))))
+
+					(match
+						(@doc "A repeated genuine allocation preserves every historical participation and backing restriction.")
+						witness/fact
+						(case Allocation
+							(let previous)
+
+							(if (:ne? witness/owner row/type)
+								(@doc "Poisoned owner identity cannot recover allocation authority.")
+								(then (return (call unknown_provenance_transfer))))
+
+							(set fact previous)
+							(set fact/definite true))
+						(case Unknown)
+						(case Member (let _) (return (call unknown_provenance_transfer))))
+
+					(let published
+						(call put_native_preparation
+							(&mut context/flow/preparations)
+							(NativePreparation:new
+								(resource resource)
+								(owner row/type)
+								(fact (NativePreparationFact:Allocation fact)))))
+
+					(if
+						(:or?
+							published.not?
+							(:not?
+								(call invalidate_native_preparation_fields
+									(&mut context/flow/preparations)
+									resource)))
+						(@doc "A partial preparation publication cannot grant allocation or member authority.")
+						(then (return (call unknown_provenance_transfer)))))
+				(case Unknown)
+				(case _ (return (call unknown_provenance_transfer))))
+
+			(if (:not? (call register_native_resource_fact (&mut context/flow) resource row/type))
+				(@doc "Generic allocation registration retains opaque resource history without claiming native contents, lifecycle state or physical disjointness.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let roots (call singleton_origin_set (&mut context/values/storage_sets) resource))
+			(let components ([]ValueComponent:alloc 0u32))
+			(let value
+				(call intern_provenance_value
+					(&mut context/values)
+					row/type
+					(LoanOrigins:new (identity 0u32))
+					(StorageOrigins:new (identity roots))
+					&components))
+			(let checked (call retain_checked_shape (&mut context/values) value true))
+			(return (call known_origin_transfer &context checked))))
+
+	(fn completed_original_native_init_loan (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Represent the existing exclusive initializer argument over one genuine original allocation, keeping actual resource and lender roots while granting no initialized native contents or lifecycle state.")
+		(body
+			(if (:or? (:ne? row/kind (call native_storage_init_borrow_kind)) row/first.ltz?)
+				(@doc "Only the canonical inactive-storage initializer loan has this completion producer.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let owner expressions[row/first.to-u32])
+
+			(if (:or? (:ne? owner/kind 6u32) owner/target.ltz?)
+				(@doc "Aliases and helper formals retain their existing unavailable original-allocation representation.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let original (call evaluated_provenance &context/evaluation row/first))
+			(let resource (call exact_native_resource &context original owner/type))
+			(let current (call provenance_binding &context/flow owner/target.to-u32.inc))
+
+			(if
+				(:or?
+					resource.eqz?
+					current/has_value.not?
+					(:ne? (call exact_native_resource &context current/value owner/type) resource))
+				(@doc "A current exact original association is mandatory; the nominal owner type and old resource history cannot manufacture one.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let allocation
+				(call native_allocation_witness
+					&context/call_shapes/allocations
+					resource.to-i32.dec))
+
+			(match
+				(@doc "Only the original allocation producer grants this direct initializer loan; owning native call results retain their separate existing contract.")
+				allocation
+				(case Original
+					(let original)
+
+					(if (:ne? original/owner owner/type)
+						(@doc "The exact original producer must retain its canonical native owner.")
+						(then (return (call unknown_provenance_transfer)))))
+				(case Unknown (return (call unknown_provenance_transfer))))
+
+			(let identity site.to-u32.inc)
+
+			(if
+				(:not?
+					(call register_provenance_loan
+						(&mut context/loans)
+						identity
+						site
+						(PlaceOrigin:new (target owner/target) (local true) (path -1i32))
+						true))
+				(@doc "The original whole-owner exclusive lease must be registered before publishing its checked call-scoped value.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(let loans
+				(call capture_value_loans
+					(&mut context/values)
+					&context/flow
+					original
+					(LoanOrigins:new (identity lease))))
+			(let roots (call singleton_origin_set (&mut context/values/storage_sets) resource))
+			(let components ([]ValueComponent:alloc 0u32))
+			(let value
+				(call intern_provenance_value
+					(&mut context/values)
+					row/type
+					loans
+					(StorageOrigins:new (identity roots))
+					&components))
+			(let checked (call retain_checked_shape (&mut context/values) value true))
+			(return (call known_origin_transfer &context checked)))))

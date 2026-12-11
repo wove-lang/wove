@@ -338,6 +338,8 @@ void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing
 void wvrt_c_storage_init_read_access(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void *wvrt_c_storage_data(wvrt_c_storage *wvrt_storage);
+void *wvrt_c_storage_prepare_data(wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 const void *wvrt_c_storage_active_data(wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage);

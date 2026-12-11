@@ -15,9 +15,10 @@
 	(use wove-file "../source/c_counts.wove" (only is_c_count_request))
 	(use wove-file "../source/c_extents.wove" (only resolve_c_extent))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
-	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_parameter_with_effects read_c_named_field_type find_c_borrowed_owner))
+	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_parameter_with_effects read_c_named_field_type read_c_scoped_type find_c_borrowed_owner))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_owners.wove" (only read_c_type c_type_exact (value c_exact_long_double) (value c_exact_nullptr) (value c_exact_scoped_pointer)))
+	(use wove-file "../source/c_preparation.wove" (only next_c_preparation_field c_preparation_names_field))
 	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge))
 	(use wove-file "../source/module.wove" (only next_form_operand form_parts))
@@ -26,7 +27,7 @@
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "./callable_types.wove" (only read_callable_syntax))
-	(use wove-file "./records.wove" (only find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
+	(use wove-file "./records.wove" (only find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only no_builtin_mismatch scalar_type entry_at (type EntryRead) no_resolved_type_mismatch))
 	(use wove-file "./trees.wove" (only tree_owner (type ScalarTree)))
 
@@ -375,6 +376,40 @@
 						field
 						(:get (call read_c_record &arena &nodes nodes[declaration.to-u32]) first))))
 
+			(let declaration_parts (call form_parts &arena &nodes nodes[declaration.to-u32]))
+
+			(if (:eq? row/native native_storage_owner_tag)
+				(@doc "Every explicit preparation field must name a direct authored member of this original managed struct.")
+				(then
+					(let fields (call read_c_record &arena &nodes nodes[declaration.to-u32]))
+					(let-mut prepared
+						(call next_c_preparation_field &arena &nodes declaration_parts -1i32))
+
+					(while prepared/directive.not-ltz?
+						(@doc "An unknown field cannot create a synthetic native member or bypass its declared nominal type.")
+						(body
+							(let found
+								(call find_member
+									&arena
+									&nodes
+									fields/first
+									fields/count
+									nodes[prepared/field.to-u32]))
+
+							(if found/ordinal.ltz?
+								(@doc "Keep the exact unknown preparation field at its own authored operand.")
+								(then
+									(return
+										(call entry_at nodes[prepared/field.to-u32] -1i32 23u32))))
+
+							(set
+								prepared
+								(call next_c_preparation_field
+									&arena
+									&nodes
+									declaration_parts
+									prepared/directive))))))
+
 			(let-mut next start)
 
 			(while (:lt? -1i32 field)
@@ -385,6 +420,14 @@
 					(let-mut operand parts/operands)
 					(let builtin (call scalar_type &arena &nodes operand))
 					(let inline (call read_c_inline_field &arena &nodes nodes[operand.to-u32]))
+					(let preparing
+						(:and?
+							(:eq? row/native native_storage_owner_tag)
+							(call c_preparation_names_field
+								&arena
+								&nodes
+								declaration_parts
+								nodes[parts/head.to-u32])))
 
 					(if
 						(:and?
@@ -450,6 +493,7 @@
 
 					(if
 						(:or?
+							preparing
 							inline/native_element
 							(:and?
 								builtin.eqz?
@@ -459,13 +503,45 @@
 						(@doc "Native inline aliases add the same dependency as an ordinary named scalar member; byte arrays do not.")
 						(then
 							(let type
-								(call read_c_named_field_type
-									&arena
-									&nodes
-									nodes[operand.to-u32]
-									bridge
-									context
-									&flags))
+								(if preparing
+									(@doc "Only this explicit managed field role resolves an opaque scoped value without admitting it to ordinary native fields.")
+									(then
+										(call read_c_scoped_type
+											&arena
+											&nodes
+											nodes[parts/operands.to-u32]
+											bridge
+											context
+											&flags))
+									(else
+										(call read_c_named_field_type
+											&arena
+											&nodes
+											nodes[operand.to-u32]
+											bridge
+											context
+											&flags))))
+
+							(if (:and? preparing type/error.eqz?)
+								(@doc "The selected field must have the separately authored exact pointer role, not an opaque aggregate or integer representation.")
+								(then
+									(let alias
+										(call read_c_type
+											&arena
+											&nodes
+											nodes[type/declaration.to-u32]))
+
+									(if
+										(:ne?
+											(call c_type_exact &arena &nodes alias)
+											c_exact_scoped_pointer)
+										(@doc "Native spelling supplies no inferred pointer preparation authority.")
+										(then
+											(return
+												(call entry_at
+													nodes[parts/operands.to-u32]
+													-1i32
+													23u32))))))
 
 							(if type/error.gtz?
 								(@doc "Keep the defining provider span when a native field type cannot be resolved.")

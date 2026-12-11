@@ -1857,11 +1857,49 @@ Allocation and a failed-only initialization do not authorize ordinary field read
 A moved or consumed binding remains unusable, and a declaration permitting a
 native diagnostic consumer to inspect failed initialization does not grant field
 access. Field reads do not activate the owner or change destructor obligations.
-Pointer and inline-array fields, nested record values, member addresses, member
-writes and pre-initialization preparation retain their separate unsupported
-contracts. Managed native storage remains unavailable as an implicitly copyable
+Pointer reads, inline-array fields, nested record values, member addresses and
+ordinary member writes retain their separate unsupported contracts. Managed native storage remains unavailable as an implicitly copyable
 native aggregate or ordinary owning array element. Clang owns native field
 existence, type compatibility and representation; Wove trusts the authored bridge.
+
+A managed native storage `struct` may explicitly name a direct borrowed pointer
+member with `(@pragma (c-ext-prepare-field endpoint))`. Its declared field type
+must be an exact `c-ext-scoped pointer` alias. For example:
+
+```wove
+(type Cursor (@pragma (c-ext-scoped pointer) (c-ext-byte-cursor))
+  (c-type "const unsigned char *"))
+(struct Item
+  (@pragma (c-ext-owned (drop item_drop) storage)
+           (c-ext-prepare-field endpoint))
+  (c-type "item_t") (fields (endpoint Cursor)))
+
+(let-mut item (native:alloc Item))
+(set item/endpoint (Cursor:at &input input.len))
+```
+
+This assignment requires an exclusive, available local original allocation and
+an inactive runtime object. It captures the target before evaluating the RHS,
+then rechecks the same current resource before writing. It never loads an old,
+potentially uninitialized member. Preparation does not activate storage, record
+an initialization attempt, change tail bounds or create a destructor obligation.
+The ordinary initializer and diagnostic guards retain those responsibilities.
+
+Every source captured by a preparation write must survive the owner's cleanup.
+Overwriting a pointer, storing null or calling an initializer preserves all
+previous source restrictions. Local whole-owner moves and replacement retain
+those obligations and the native object's original address. An allocation site
+reached again cannot erase a still-live prior resource or its history.
+
+A participating owner may be passed directly to its declared fixed native
+initializer or a declared nonretaining scalar/void `c-ext-init-read` diagnostic.
+The complete call must use supported argument modes; a callback, consuming or
+ordinary owner loan cannot accompany an initializer as an implicit escape.
+Initializer calls invalidate current member knowledge while retaining all source
+obligations. Helper, formal, return, container and nested-owner transport remain
+unavailable for participating owners, including null-only preparation. These
+restrictions do not narrow ordinary unprepared owners. Preparation adds no
+pointer-member reads, member addresses, pointee mutation or nested field writes.
 
 Checked function signatures and exact formal queries expose shared and mutable
 native storage parameters as `reference` descriptors with a canonical

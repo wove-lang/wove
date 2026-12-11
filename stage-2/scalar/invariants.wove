@@ -3,24 +3,18 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check record field predicates at declarations, writes, and allocations in a Wove graph.")
 
-	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
 	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
-
-	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../source/scan.wove" (only head_matches (type SourceNode)))
+	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
-
-	(use wove-file "./records.wove" (only fixed_array_element record_index record_receiver_type is_record_type is_enum_layout is_fixed_array
-		member_value_type layout_count is_generic_template (type ScalarRecord)))
+	(use wove-file "../source/scan.wove" (only head_matches (type SourceNode)))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "./flow.wove" (only (type ScalarStatement) (value field_assignment) (value owner_field_assignment)))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
-	(use wove-file "./trees.wove" (only (type ScalarTree)))
 	(use wove-file "./invariant_bounds.wove" (only read_field_bound))
-	(use wove-file "./invariant_values.wove" (only known_field_integer invariant_length small_integer unsigned_integer
-		invariant_integer_lt invariant_allocation (type InvariantInteger)))
-
 	(use wove-file "./invariant_utf8.wove" (only known_field_utf8 (value utf8_valid) (value utf8_invalid)))
+	(use wove-file "./invariant_values.wove" (only known_field_integer invariant_length small_integer unsigned_integer invariant_integer_lt invariant_allocation (type InvariantInteger)))
+	(use wove-file "./records.wove" (only fixed_array_element record_index record_receiver_type is_record_type is_enum_layout is_fixed_array member_value_type layout_count is_generic_template (type ScalarRecord)))
+	(use wove-file "./trees.wove" (only (type ScalarTree)))
 
 	(let invariant_violation 95u32)
 	(let invariant_utf8_violation 97u32)
@@ -36,465 +30,677 @@
 
 	(struct InvariantFinding
 		(@doc "Track whether a field predicate was observed and retain the value that supports its result.")
-		(fields (state u8) (value i32)))
+		(fields
+			(state u8)
+			(value i32)))
+
 	(struct InvariantViolation
 		(@doc "Store the diagnostic code associated with a failed invariant check.")
-		(fields (code u32)))
+		(fields
+			(code u32)))
 
 	(struct InvariantCheck
 		(@doc "Summarize failed, proved, and unchecked predicates after invariant analysis.")
-		(fields (violations i32) (verified i32) (unchecked i32)))
+		(fields
+			(violations i32)
+			(verified i32)
+			(unchecked i32)))
 
-	(fn is_invariant
+	(fn is_invariant (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Recognize an attached invariant form by its exact head.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
 			(let head node/first_child)
-			(return ((head.not-ltz.and (node/kind.eq 40u32)).and
-				(call head_matches &source nodes[head.to-u32] &invariant_head)))))
+			(return
+				(:and?
+					head.not-ltz?
+					(:eq? node/kind 40u32)
+					(call head_matches &source nodes[head.to-u32] &invariant_head)))))
 
-	(fn has_invariant_metadata
+	(fn has_invariant_metadata (params (source &[]u8) (nodes &[]SourceNode)) (returns bool)
 		(@doc "Skip the invariant pass and extra graph setup in sources without invariant metadata.")
-		(params (source &[]u8) (nodes &[]SourceNode)) (returns bool)
 		(body
-			(for
+			(for (let node) &nodes
 				(@doc "A lexical match is only a routing hint. The checked layouts determine which declarations apply.")
-				(let node) &nodes
 				(body
-					(if
+					(if (call is_invariant &source &nodes node)
 						(@doc "The first annotation is enough to require a checked graph.")
-						(call is_invariant &source &nodes node)
 						(then (return true)))))
+
 			(return false)))
 
-	(fn next_predicate
+	(fn next_predicate (params (source &[]u8) (nodes &[]SourceNode) (scope i32) (previous i32)) (returns i32)
 		(@doc "Walk the predicates of successive invariant metadata forms attached to one declaration or field.")
-		(params (source &[]u8) (nodes &[]SourceNode) (scope i32) (previous i32)) (returns i32)
 		(body
 			(let-mut entry nodes[scope.to-u32]/first_child)
-			(if
+
+			(if previous.not-ltz?
 				(@doc "Finish the preceding metadata form before advancing to the next one.")
-				previous.not-ltz
 				(then
 					(let sibling nodes[previous.to-u32]/next_sibling)
-					(if sibling.not-ltz (then (return sibling)))
-					(entry.set nodes[nodes[previous.to-u32]/parent.to-u32]/next_sibling)))
-			(while
+					(if sibling.not-ltz?
+						(then (return sibling)))
+					(:set entry nodes[nodes[previous.to-u32]/parent.to-u32]/next_sibling)))
+
+			(while entry.not-ltz?
 				(@doc "Only immediate children can attach metadata to this scope.")
-				entry.not-ltz
 				(body
 					(let node nodes[entry.to-u32])
-					(if
+
+					(if (call is_invariant &source &nodes node)
 						(@doc "An empty annotation has no predicate to tally.")
-						(call is_invariant &source &nodes node)
 						(then
 							(let first nodes[node/first_child.to-u32]/next_sibling)
-							(if first.not-ltz (then (return first)))))
-					(entry.set node/next_sibling)))
+							(if first.not-ltz?
+								(then (return first)))))
+
+					(:set entry node/next_sibling)))
+
 			(return -1i32)))
 
-	(fn mark_predicates
+	(fn mark_predicates (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (scope i32) (type u32) (findings (mut []InvariantFinding)) (violations (mut []InvariantViolation)) (count i32)) (returns i32)
 		(@doc "Tally declarations and record malformed bounds when a concrete field type is available.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(scope i32) (type u32) (findings (mut []InvariantFinding)) (violations (mut []InvariantViolation))
-			(count i32)) (returns i32)
 		(body
 			(let-mut total count)
 			(let-mut predicate (call next_predicate &source &nodes scope -1i32))
-			(while
+
+			(while predicate.not-ltz?
 				(@doc "Specialized layouts share their defining predicate rows.")
-				predicate.not-ltz
 				(body
-					(findings.set predicate.to-u32 (InvariantFinding:new (state unseen_predicate) (value -1i32)))
-					(if
+					(:set
+						findings
+						predicate.to-u32
+						(InvariantFinding:new (state unseen_predicate) (value -1i32)))
+
+					(if type.gtz?
 						(@doc "Type-level and otherwise unresolved predicates only contribute to the tally.")
-						type.gtz
 						(then
-							(let bound (call read_field_bound &source &nodes
-								&records predicate type))
-							(total.set (call remember_violation (&mut violations) total bound/site bound/error))))
-					(predicate.set (call next_predicate &source &nodes scope predicate))))
+							(let bound
+								(call read_field_bound &source &nodes &records predicate type))
+							(:set
+								total
+								(call remember_violation
+									(&mut violations)
+									total
+									bound/site
+									bound/error))))
+
+					(:set predicate (call next_predicate &source &nodes scope predicate))))
+
 			(return total)))
 
-	(fn has_wove_layout
+	(fn has_wove_layout (params (layout ScalarRecord)) (returns bool)
 		(@doc "Select named Wove declarations and exclude anonymous layouts, native rows and unused capacity.")
-		(params (layout ScalarRecord)) (returns bool)
-		(body (return (layout/name.gtz.and (layout/native.not-gtz.and layout/count.not-ltz)))))
+		(body
+			(return (:and? layout/name.gtz? layout/native.not-gtz? layout/count.not-ltz?))))
 
-	(fn mark_layout_predicates
+	(fn mark_layout_predicates (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (trees &[]ScalarTree) (bindings (mut BindingView)) (findings (mut []InvariantFinding)) (violations (mut []InvariantViolation))) (returns i32)
 		(@doc "Check predicates on selected layouts even when their fields have no observed writes.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(trees &[]ScalarTree) (bindings (mut BindingView))
-			(findings (mut []InvariantFinding)) (violations (mut []InvariantViolation))) (returns i32)
 		(body
 			(let-mut count 0i32)
-			(for
+
+			(for (let layout) &records
 				(@doc "Ignore synthetic layouts and follow only real Wove source declarations.")
-				(let layout) &records
 				(body
-					(if
+					(if (call has_wove_layout layout)
 						(@doc "Aggregate and enum requirements are tracked even when there is no field proof.")
-						(call has_wove_layout layout)
 						(then
-							(let declaration (i32:add trees[layout/file.to-u32]/base layout/declaration))
-							(count.set (call mark_predicates &source &nodes &records
-								declaration 0u32 (&mut findings) (&mut violations) count))
-							(let validate (((call is_enum_layout layout).or (call is_generic_template layout)).not))
+							(let declaration
+								(:add trees[layout/file.to-u32]/base layout/declaration))
+							(:set
+								count
+								(call mark_predicates
+									&source
+									&nodes
+									&records
+									declaration
+									0u32
+									(&mut findings)
+									(&mut violations)
+									count))
+							(let validate
+								(:or?.not?
+									(call is_enum_layout layout)
+									(call is_generic_template layout)))
 							(let-mut field layout/first)
 							(let-mut index 0i32)
-							(while
+
+							(while (:lt? index layout/count)
 								(@doc "Each checked field keeps its original sibling order.")
-								(index.lt layout/count)
 								(body
 									(let member nodes[field.to-u32])
 									(let-mut type 0u32)
+
 									(if
+										(:and?
+											validate
+											(:not-ltz?
+												(call next_predicate &source &nodes field -1i32)))
 										(@doc "Only annotated fields of concrete records need an exact type.")
-										(bool:and validate ((call next_predicate &source
-											&nodes field -1i32).not-ltz))
-										(then (type.set (call member_value_type &source &nodes
-											&records (&mut bindings) layout member))))
-									(count.set (call mark_predicates &source &nodes &records
-										field type (&mut findings) (&mut violations) count))
-									(field.set member/next_sibling)
-									(index.set index.inc)))))))
+										(then
+											(:set
+												type
+												(call member_value_type
+													&source
+													&nodes
+													&records
+													(&mut bindings)
+													layout
+													member))))
+
+									(:set
+										count
+										(call mark_predicates
+											&source
+											&nodes
+											&records
+											field
+											type
+											(&mut findings)
+											(&mut violations)
+											count))
+									(:set field member/next_sibling)
+									(:set index index.inc)))))))
+
 			(return count)))
 
-	(fn check_predicate
+	(fn check_predicate (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (predicate i32) (type u32) (integer InvariantInteger) (length ArrayExtent)) (returns u8)
 		(@doc "Return unchecked, verified, or violated for a single exact value and inclusive bound.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(predicate i32) (type u32) (integer InvariantInteger) (length ArrayExtent))
-		(returns u8)
 		(body
-			(let bound (call read_field_bound &source &nodes
-				&records predicate type))
+			(let bound (call read_field_bound &source &nodes &records predicate type))
 			(let limit bound/limit)
-			(if limit/known.not (then (return unchecked_predicate)))
+			(if limit/known.not?
+				(then (return unchecked_predicate)))
 			(let-mut actual integer)
-			(if
+
+			(if bound/length
 				(@doc "Lengths retain the full unsigned count and an explicit knowledge flag.")
-				bound/length
-				(then (actual.set (call unsigned_integer length/value length/known))))
-			(if actual/known.not (then (return unchecked_predicate)))
+				(then (:set actual (call unsigned_integer length/value length/known))))
+
+			(if actual/known.not?
+				(then (return unchecked_predicate)))
+
 			(if
+				(:or?
+					(:and? bound/minimum (call invariant_integer_lt actual limit))
+					(:and? bound/minimum.not? (call invariant_integer_lt limit actual)))
 				(@doc "Only strict comparisons outside the inclusive bound are violations.")
-				((bound/minimum.and (call invariant_integer_lt actual limit)).or
-					(bound/minimum.not.and (call invariant_integer_lt limit actual)))
 				(then (return violated_predicate)))
+
 			(return verified_predicate)))
 
-	(fn is_utf8_predicate
+	(fn is_utf8_predicate (params (source &[]u8) (nodes &[]SourceNode) (predicate i32)) (returns bool)
 		(@doc "Match the format predicate with exactly one bare utf8 operand.")
-		(params (source &[]u8) (nodes &[]SourceNode) (predicate i32)) (returns bool)
 		(body
 			(let head nodes[predicate.to-u32]/first_child)
-			(if head.ltz (then (return false)))
-			(if
-				(@doc "Only the format predicate can name a concrete byte validator.")
-				((call head_matches &source nodes[head.to-u32] &format_head).not)
+			(if head.ltz?
 				(then (return false)))
+
+			(if (:not? (call head_matches &source nodes[head.to-u32] &format_head))
+				(@doc "Only the format predicate can name a concrete byte validator.")
+				(then (return false)))
+
 			(let operand nodes[head.to-u32]/next_sibling)
-			(return ((operand.not-ltz.and (i32:ltz nodes[operand.to-u32]/next_sibling)).and
-				(call head_matches &source nodes[operand.to-u32] &utf8_format)))))
+			(return
+				(:and?
+					operand.not-ltz?
+					nodes[operand.to-u32]/next_sibling.ltz?
+					(call head_matches &source nodes[operand.to-u32] &utf8_format)))))
 
-	(fn remember_predicate
+	(fn remember_predicate (params (findings (mut []InvariantFinding)) (predicate i32) (result u8) (value i32)) (returns void)
 		(@doc "Keep the first site at the strongest reporting state, including the first unchecked write.")
-		(params (findings (mut []InvariantFinding)) (predicate i32) (result u8) (value i32)) (returns void)
 		(body
-			(if
+			(if (:lt? findings[predicate.to-u32]/state result)
 				(@doc "Unchecked takes precedence over verified across writes, preserving its original value site.")
-				(findings[predicate.to-u32]/state.lt result)
-				(then (findings.set predicate.to-u32 (InvariantFinding:new (state result) (value value)))))))
+				(then
+					(:set
+						findings
+						predicate.to-u32
+						(InvariantFinding:new (state result) (value value)))))))
 
-	(fn remember_violation
+	(fn remember_violation (params (violations (mut []InvariantViolation)) (count i32) (value i32) (error u32)) (returns i32)
 		(@doc "Keep the first invariant diagnostic at each original source site.")
-		(params (violations (mut []InvariantViolation)) (count i32) (value i32) (error u32)) (returns i32)
 		(body
-			(if error.eqz (then (return count)))
+			(if error.eqz?
+				(then (return count)))
 			(let previous violations[value.to-u32])
-			(if previous/code.gtz (then (return count)))
-			(violations.set value.to-u32 (InvariantViolation:new (code error)))
+			(if previous/code.gtz?
+				(then (return count)))
+			(:set violations value.to-u32 (InvariantViolation:new (code error)))
 			(return count.inc)))
 
-	(fn check_field
+	(fn check_field (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (bindings (mut BindingView)) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (findings (mut []InvariantFinding)) (layout ScalarRecord) (ordinal i32) (value i32)) (returns u32)
 		(@doc "Check a write against the exact defining field, retaining unchecked status across writes.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (findings (mut []InvariantFinding))
-			(layout ScalarRecord) (ordinal i32) (value i32))
-		(returns u32)
 		(body
 			(if
+				(:or?
+					(:not? (call has_wove_layout layout))
+					(call is_enum_layout layout)
+					ordinal.ltz?
+					(:not-lt? ordinal layout/count))
 				(@doc "Only Wove record field ordinals address these predicates.")
-				(((call has_wove_layout layout).not).or
-					((call is_enum_layout layout).or (ordinal.ltz.or (ordinal.not-lt layout/count))))
 				(then (return 0u32)))
+
 			(let-mut field layout/first)
 			(let-mut offset 0i32)
-			(while
+
+			(while (:lt? offset ordinal)
 				(@doc "Follow the checked member ordinal through the defining layout.")
-				(offset.lt ordinal)
 				(body
-					(field.set nodes[field.to-u32]/next_sibling)
-					(offset.set offset.inc)))
-			(let-mut predicate (call next_predicate &source &nodes
-				field -1i32))
-			(if predicate.ltz (then (return 0u32)))
+					(:set field nodes[field.to-u32]/next_sibling)
+					(:set offset offset.inc)))
+
+			(let-mut predicate (call next_predicate &source &nodes field -1i32))
+			(if predicate.ltz?
+				(then (return 0u32)))
 			(let row expressions[value.to-u32])
-			(let integer (call known_field_integer &source &nodes
-				&files (&mut bindings) &statements &expressions value))
-			(let length (call invariant_length &source &nodes &files
-				(&mut bindings) &parameters &records &statements &expressions value))
-			(while
+			(let integer
+				(call known_field_integer
+					&source
+					&nodes
+					&files
+					(&mut bindings)
+					&statements
+					&expressions
+					value))
+			(let length
+				(call invariant_length
+					&source
+					&nodes
+					&files
+					(&mut bindings)
+					&parameters
+					&records
+					&statements
+					&expressions
+					value))
+
+			(while predicate.not-ltz?
 				(@doc "A dynamic write keeps the declaration unchecked even if another write has a proof.")
-				predicate.not-ltz
 				(body
 					(let-mut result unchecked_predicate)
-					(if
+
+					(if (call is_utf8_predicate &source &nodes predicate)
 						(@doc "A named UTF-8 format checks the exact byte sequence of this write.")
-						(call is_utf8_predicate &source &nodes predicate)
 						(then
-							(let proof (call known_field_utf8 &source &nodes
-								&records &statements &expressions value))
-							(if (proof.eq utf8_invalid) (then (return invariant_utf8_violation)))
-							(if (proof.eq utf8_valid) (then (result.set verified_predicate))))
+							(let proof
+								(call known_field_utf8
+									&source
+									&nodes
+									&records
+									&statements
+									&expressions
+									value))
+							(if (:eq? proof utf8_invalid)
+								(then (return invariant_utf8_violation)))
+							(if (:eq? proof utf8_valid)
+								(then (:set result verified_predicate))))
 						(else
-							(result.set (call check_predicate &source &nodes
-								&records predicate row/type integer length))
-							(if (result.eq violated_predicate) (then (return invariant_violation)))))
+							(:set
+								result
+								(call check_predicate
+									&source
+									&nodes
+									&records
+									predicate
+									row/type
+									integer
+									length))
+							(if (:eq? result violated_predicate)
+								(then (return invariant_violation)))))
+
 					(call remember_predicate (&mut findings) predicate result value)
-					(predicate.set (call next_predicate &source &nodes field predicate))))
+					(:set predicate (call next_predicate &source &nodes field predicate))))
+
 			(return 0u32)))
 
-	(fn queue_zeroed_layout
+	(fn queue_zeroed_layout (params (records &[]ScalarRecord) (seen (mut []u8)) (pending (mut []i32)) (size i32) (type u32) (flag u32)) (returns i32)
 		(@doc "Visit a copyable layout at most once per extent proof, regardless of nesting or allocation count.")
-		(params (records &[]ScalarRecord) (seen (mut []u8)) (pending (mut []i32))
-			(size i32) (type u32) (flag u32)) (returns i32)
 		(body
-			(if ((call is_record_type type).not) (then (return size)))
+			(if (:not? (call is_record_type type))
+				(then (return size)))
 			(let index (call record_index type))
 			(let previous seen[index.to-u32].to-u32)
-			(if ((u32:and previous flag).not-eqz) (then (return size)))
-			(let layout records[index.to-u32])
-			(if
-				(@doc "Owning slots and scoped records have no live default value. Only structs and inline arrays have fields here.")
-				((layout/owns_arrays.or layout/borrows_bytes).or
-					(((call is_fixed_array layout).or
-						((call has_wove_layout layout).and ((call is_enum_layout layout).not))).not))
+			(if (:and.nez? previous flag)
 				(then (return size)))
-			(seen.set index.to-u32 (previous.or flag).to-u8)
-			(pending.set size.to-u32 index)
+			(let layout records[index.to-u32])
+
+			(if
+				(:or?
+					layout/owns_arrays
+					layout/borrows_bytes
+					(:or?.not?
+						(call is_fixed_array layout)
+						(:and? (call has_wove_layout layout) (:not? (call is_enum_layout layout)))))
+				(@doc "Owning slots and scoped records have no live default value. Only structs and inline arrays have fields here.")
+				(then (return size)))
+
+			(:set seen index.to-u32 (:or.to-u8 previous flag))
+			(:set pending size.to-u32 index)
 			(return size.inc)))
 
-	(fn check_zeroed_field
+	(fn check_zeroed_field (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (findings (mut []InvariantFinding)) (field i32) (type u32) (known_extent bool) (value i32)) (returns u32)
 		(@doc "Use the exact numeric zero, inline extent, or all-NUL bytes of an initialized copyable field.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(findings (mut []InvariantFinding)) (field i32) (type u32) (known_extent bool) (value i32)) (returns u32)
 		(body
 			(let-mut predicate (call next_predicate &source &nodes field -1i32))
-			(if predicate.ltz (then (return 0u32)))
+			(if predicate.ltz?
+				(then (return 0u32)))
 			(let integer (call small_integer 0i32 known_extent))
 			(let-mut length (call no_array_extent))
 			(let-mut utf8 false)
-			(if
+
+			(if (:and? known_extent (call is_record_type type))
 				(@doc "Only a proven element exposes the extent and bytes stored inline in its fields.")
-				(bool:and known_extent (call is_record_type type))
 				(then
-					(let layout records[(call record_index type).to-u32])
-					(if
+					(let layout records[(:to-u32 (call record_index type))])
+
+					(if (call is_fixed_array layout)
 						(@doc "Every fixed byte array initialized to zero is valid UTF-8.")
-						(call is_fixed_array layout)
 						(then
-							(length.set (call array_extent layout/fixed_extent))
-							(utf8.set (layout/first.eq 10i32))))))
-			(while
+							(:set length (call array_extent layout/fixed_extent))
+							(:set utf8 (:eq? layout/first 10i32))))))
+
+			(while predicate.not-ltz?
 				(@doc "An unknown count leaves the predicates unchecked even if another site initializes this layout.")
-				predicate.not-ltz
 				(body
 					(let-mut result unchecked_predicate)
-					(if
+
+					(if (call is_utf8_predicate &source &nodes predicate)
 						(@doc "Format predicates and scalar bounds use their respective checked facts.")
-						(call is_utf8_predicate &source &nodes predicate)
-						(then
-							(if utf8 (then (result.set verified_predicate))))
+						(then (if utf8
+							(then (:set result verified_predicate))))
 						(else
-							(result.set (call check_predicate &source &nodes
-								&records predicate type integer length))))
-					(if (result.eq violated_predicate) (then (return invariant_violation)))
+							(:set
+								result
+								(call check_predicate
+									&source
+									&nodes
+									&records
+									predicate
+									type
+									integer
+									length))))
+
+					(if (:eq? result violated_predicate)
+						(then (return invariant_violation)))
 					(call remember_predicate (&mut findings) predicate result value)
-					(predicate.set (call next_predicate &source &nodes field predicate))))
+					(:set predicate (call next_predicate &source &nodes field predicate))))
+
 			(return 0u32)))
 
-	(fn check_allocation_layout
+	(fn check_allocation_layout (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (records &[]ScalarRecord) (findings (mut []InvariantFinding)) (seen (mut []u8)) (pending (mut []i32)) (failed (mut []InvariantViolation)) (type u32) (known_extent bool) (value i32)) (returns u32)
 		(@doc "Check one zeroed layout and its inline children, sharing complete proofs across allocation sites.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(records &[]ScalarRecord) (findings (mut []InvariantFinding))
-			(seen (mut []u8)) (pending (mut []i32)) (failed (mut []InvariantViolation))
-			(type u32) (known_extent bool) (value i32)) (returns u32)
 		(body
 			(let-mut flag seen_unknown_extent)
-			(if known_extent (then (flag.set seen_known_extent)))
-			(let-mut size (call queue_zeroed_layout &records (&mut seen)
-				(&mut pending) 0i32 type flag))
+			(if known_extent
+				(then (:set flag seen_known_extent)))
+			(let-mut size
+				(call queue_zeroed_layout &records (&mut seen) (&mut pending) 0i32 type flag))
 			(let-mut cursor 0i32)
 			(let-mut error 0u32)
-			(while
+
+			(while (:and? error.eqz? (:lt? cursor size))
 				(@doc "The queue retains every layout first visited at this allocation until its proof completes.")
-				(bool:and error.eqz (cursor.lt size))
 				(body
 					(let index pending[cursor.to-u32])
-					(cursor.set cursor.inc)
-					(if
+					(:set cursor cursor.inc)
+
+					(if known_extent
 						(@doc "A cached violation applies to every allocation with a known live element.")
-						known_extent
-						(then (error.set failed[index.to-u32]/code)))
-					(if error.gtz (then (break)))
+						(then (:set error failed[index.to-u32]/code)))
+
+					(if error.gtz?
+						(then (break)))
 					(let layout records[index.to-u32])
-					(if
+
+					(if (call is_fixed_array layout)
 						(@doc "An inline array contributes its element layout only when its length is positive.")
-						(call is_fixed_array layout)
 						(then
-							(if
+							(if layout/fixed_extent.gtz?
 								(@doc "One element layout accounts for every zero-initialized element.")
-								layout/fixed_extent.gtz
-								(then (size.set (call queue_zeroed_layout &records (&mut seen)
-									(&mut pending) size (call fixed_array_element &records layout) flag)))))
+								(then
+									(:set
+										size
+										(call queue_zeroed_layout
+											&records
+											(&mut seen)
+											(&mut pending)
+											size
+											(call fixed_array_element &records layout)
+											flag)))))
 						(else
 							(let-mut field layout/first)
 							(let-mut remaining layout/count)
-							(while
+
+							(while (:and? error.eqz? remaining.gtz?)
 								(@doc "Resolve each field’s concrete type before checking its initial value.")
-								(error.eqz.and remaining.gtz)
 								(body
 									(let member nodes[field.to-u32])
-									(let member_type (call member_value_type &source &nodes
-										&records (&mut bindings) layout member))
-									(error.set (call check_zeroed_field &source &nodes
-										&records (&mut findings) field member_type known_extent value))
-									(if
+									(let member_type
+										(call member_value_type
+											&source
+											&nodes
+											&records
+											(&mut bindings)
+											layout
+											member))
+									(:set
+										error
+										(call check_zeroed_field
+											&source
+											&nodes
+											&records
+											(&mut findings)
+											field
+											member_type
+											known_extent
+											value))
+
+									(if error.eqz?
 										(@doc "A successful field can contribute a nested layout to the same proof.")
-										error.eqz
-										(then (size.set (call queue_zeroed_layout &records (&mut seen)
-											(&mut pending) size member_type flag))))
-									(field.set member/next_sibling)
-									(remaining.set remaining.dec)))))))
-			(if
+										(then
+											(:set
+												size
+												(call queue_zeroed_layout
+													&records
+													(&mut seen)
+													(&mut pending)
+													size
+													member_type
+													flag))))
+
+									(:set field member/next_sibling)
+									(:set remaining remaining.dec)))))))
+
+			(if error.gtz?
 				(@doc "Retain the root failure, and let later sites revisit layouts whose proofs stopped early.")
-				error.gtz
 				(then
-					(failed.set (call record_index type).to-u32 (InvariantViolation:new (code error)))
-					(while
+					(:set
+						failed
+						(:to-u32 (call record_index type))
+						(InvariantViolation:new (code error)))
+
+					(while size.gtz?
 						(@doc "Only entries queued at this allocation carry this visit’s uncommitted flag.")
-						size.gtz
 						(body
-							(size.set size.dec)
+							(:set size size.dec)
 							(let index pending[size.to-u32])
-							(seen.set index.to-u32 (seen[index.to-u32].to-u32.sub flag).to-u8)))))
+							(:set seen index.to-u32 (:sub.to-u8 seen[index.to-u32].to-u32 flag))))))
+
 			(return error)))
 
-	(fn check_allocations
+	(fn check_allocations (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (findings (mut []InvariantFinding)) (violations (mut []InvariantViolation)) (count i32)) (returns i32)
 		(@doc "Record failed zero-initialization proofs at each checked allocation expression.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (records &[]ScalarRecord)
-			(expressions &[]ScalarExpression) (findings (mut []InvariantFinding))
-			(violations (mut []InvariantViolation)) (count i32)) (returns i32)
 		(body
 			(let layouts (call layout_count &records))
 			(let-mut seen ([]u8:alloc layouts.to-u32))
 			(let-mut pending ([]i32:alloc layouts.to-u32))
 			(let-mut failed ([]InvariantViolation:alloc layouts.to-u32))
 			(let-mut total count)
-			(for
+
+			(for (let index expression) &expressions
 				(@doc "Each expression row identifies a distinct allocation site.")
-				(let index expression) &expressions
 				(body
-					(let allocation (call invariant_allocation &source &nodes
-						&files (&mut bindings) &records
-						&expressions expression))
-					(if
+					(let allocation
+						(call invariant_allocation
+							&source
+							&nodes
+							&files
+							(&mut bindings)
+							&records
+							&expressions
+							expression))
+
+					(if allocation/type.gtz?
 						(@doc "Only allocations that could initialize a live record need a layout proof.")
-						allocation/type.gtz
 						(then
-							(let error (call check_allocation_layout &source &nodes
-								(&mut bindings) &records (&mut findings)
-								(&mut seen) (&mut pending) (&mut failed)
-								allocation/type allocation/known_extent index.to-i32))
-							(total.set (call remember_violation (&mut violations) total index.to-i32 error))))))
+							(let error
+								(call check_allocation_layout
+									&source
+									&nodes
+									(&mut bindings)
+									&records
+									(&mut findings)
+									(&mut seen)
+									(&mut pending)
+									(&mut failed)
+									allocation/type
+									allocation/known_extent
+									index.to-i32))
+							(:set
+								total
+								(call remember_violation (&mut violations) total index.to-i32 error))))))
+
 			(return total)))
 
-	(fn check_invariants
+	(fn check_invariants (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (bindings (mut BindingView)) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (trees &[]ScalarTree) (findings (mut []InvariantFinding)) (violations (mut []InvariantViolation))) (returns InvariantCheck)
 		(@doc "Check initializers, assignments and allocations using the exact types in the checked graph.")
-		(params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile)
-			(bindings (mut BindingView)) (parameters &[]ScalarParameter)
-			(records &[]ScalarRecord) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (trees &[]ScalarTree)
-			(findings (mut []InvariantFinding)) (violations (mut []InvariantViolation)))
-		(returns InvariantCheck)
 		(body
 			(let empty (InvariantCheck:new (violations 0i32) (verified 0i32) (unchecked 0i32)))
-			(if
+
+			(if findings.len.eqz?
 				(@doc "Projects without metadata need no additional check workspace.")
-				findings.len.eqz
 				(then (return empty)))
-			(let-mut count (call mark_layout_predicates &source &nodes
-				&records &trees (&mut bindings)
-				(&mut findings) (&mut violations)))
-			(for
+
+			(let-mut count
+				(call mark_layout_predicates
+					&source
+					&nodes
+					&records
+					&trees
+					(&mut bindings)
+					(&mut findings)
+					(&mut violations)))
+
+			(for (let expression) &expressions
 				(@doc "Each checked initializer is stored at its source row, independently of declaration or member order.")
-				(let expression) &expressions
 				(body
-					(if
+					(if (:eq? expression/kind 50u32)
 						(@doc "A struct constructor retains its layout row and the checked first initializer.")
-						(expression/kind.eq 50u32)
 						(then
 							(let layout records[expression/target.to-u32])
 							(let-mut initializer expression/first)
-							(while
+
+							(while initializer.not-ltz?
 								(@doc "Each initializer records the defining field ordinal and the checked value expression.")
-								initializer.not-ltz
 								(body
 									(let item expressions[initializer.to-u32])
 									(let value item/first)
-									(let error (call check_field &source &nodes
-										&files (&mut bindings) &parameters
-										&records &statements
-										&expressions (&mut findings) layout item/target value))
-									(count.set (call remember_violation (&mut violations) count value error))
-									(initializer.set nodes[initializer.to-u32]/next_sibling)))))))
-			(for
+									(let error
+										(call check_field
+											&source
+											&nodes
+											&files
+											(&mut bindings)
+											&parameters
+											&records
+											&statements
+											&expressions
+											(&mut findings)
+											layout
+											item/target
+											value))
+									(:set
+										count
+										(call remember_violation
+											(&mut violations)
+											count
+											value
+											error))
+									(:set initializer nodes[initializer.to-u32]/next_sibling)))))))
+
+			(for (let statement) &statements
 				(@doc "Assignments carry a checked place whose receiver preserves the nominal layout.")
-				(let statement) &statements
 				(body
 					(if
+						(:or?
+							(:eq? statement/kind field_assignment)
+							(:eq? statement/kind owner_field_assignment))
 						(@doc "Only ordinary and owner-replacing field assignments supply a complete field value.")
-						((statement/kind.eq field_assignment).or (statement/kind.eq owner_field_assignment))
 						(then
-							(let target expressions[statement/target.to-u32])
-							(if
-								(@doc "Only a checked field projection carries a Wove field ordinal.")
-								(target/kind.eq 52u32)
-								(then
-									(let receiver expressions[target/first.to-u32])
-									(let type (call record_receiver_type receiver/type))
-									(let layout records[(call record_index type).to-u32])
-									(let value statement/value)
-									(let error (call check_field &source &nodes
-										&files (&mut bindings) &parameters
-										&records &statements
-										&expressions (&mut findings) layout target/target value))
-									(count.set (call remember_violation (&mut violations) count value error))))))))
-			(count.set (call check_allocations &source &nodes
-				&files (&mut bindings) &records
-				&expressions (&mut findings) (&mut violations) count))
-			(if (count.gtz) (then (return (InvariantCheck:new (violations count) (verified 0i32) (unchecked 0i32)))))
+							(match
+								(@doc "Only Ordinary owns a readable Wove field projection for invariant checking.")
+								statement/field_destination
+								(case Ordinary
+									(let place)
+									(let target expressions[place.to-u32])
+
+									(if (:eq? target/kind 52u32)
+										(@doc "Only a checked field projection carries a Wove field ordinal.")
+										(then
+											(let receiver expressions[target/first.to-u32])
+											(let type (call record_receiver_type receiver/type))
+											(let layout records[(:to-u32 (call record_index type))])
+											(let value statement/value)
+											(let error
+												(call check_field
+													&source
+													&nodes
+													&files
+													(&mut bindings)
+													&parameters
+													&records
+													&statements
+													&expressions
+													(&mut findings)
+													layout
+													target/target
+													value))
+											(:set
+												count
+												(call remember_violation
+													(&mut violations)
+													count
+													value
+													error)))))
+								(case NativePreparation (let _)))))))
+
+			(:set
+				count
+				(call check_allocations
+					&source
+					&nodes
+					&files
+					(&mut bindings)
+					&records
+					&expressions
+					(&mut findings)
+					(&mut violations)
+					count))
+			(if count.gtz?
+				(then
+					(return
+						(InvariantCheck:new (violations count) (verified 0i32) (unchecked 0i32)))))
 			(let-mut verified 0i32)
 			(let-mut unchecked 0i32)
-			(for
+
+			(for (let finding) &findings
 				(@doc "Count each source predicate once, including declarations with no direct write.")
-				(let finding) &findings
 				(body
 					(let state finding/state)
-					(if (state.eq verified_predicate) (then (verified.set verified.inc)))
-					(if ((state.eq unseen_predicate).or (state.eq unchecked_predicate)) (then (unchecked.set unchecked.inc)))))
-			(return (InvariantCheck:new (violations 0i32) (verified verified) (unchecked unchecked))))))
+					(if (:eq? state verified_predicate)
+						(then (:set verified verified.inc)))
+					(if (:or? (:eq? state unseen_predicate) (:eq? state unchecked_predicate))
+						(then (:set unchecked unchecked.inc)))))
+
+			(return
+				(InvariantCheck:new (violations 0i32) (verified verified) (unchecked unchecked))))))
