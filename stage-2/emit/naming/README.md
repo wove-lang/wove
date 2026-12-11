@@ -5,11 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Prepared C names
 
-Generated C name format **v2** uses `wg`, the existing role byte, `_`, a
+Generated C name format **v3** uses `wg`, the existing role byte, a
 cached module token, `_`, and the admitted original C identifier unchanged:
 
 ```text
-wgf_<module-token>_store_probe_totals
+wgf<module-token>_store_probe_totals
 ```
 
 Prepare each reached canonical module once. Compute the existing BLAKE2b-256
