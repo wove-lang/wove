@@ -1,0 +1,273 @@
+(module scalar_owned_value_capture
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Capture finite owner-only schemas in the original defining namespaces before ordered checking, preserving actual ordinary call and original formal associations.")
+
+	(use wove-file "../../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../array/types.wove" (only is_array_owner))
+	(use wove-file "../../flow.wove" (only (type ScalarStatement) (value owned_parameter_binding)))
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_record_type record_index is_payload_enum is_generic_template member_value_type read_enum_variant array_owner_element))
+	(use wove-file "../types.wove" (only origin_free_value_type))
+	(use wove-file "./schema.wove" (only (type OwnedValues) (type OwnedShape) (type OwnedSource) owned_node_count owned_node pending_owned_node owned_source_is_call))
+
+	(fn owning_aggregate_candidate (params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Only ordinary finite Wove aggregates with owned arrays can request this additional schema. Native, borrowed and exclusive payloads retain their existing roles.")
+		(body
+			(if (:not? (call is_record_type type))
+				(@doc "Scalar and descriptor results retain their original producers.")
+				(then (return false)))
+
+			(let index (call record_index type))
+
+			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
+				(@doc "An unresolved nominal code has no declaration authority.")
+				(then (return false)))
+
+			(let row records[index.to-u32])
+			(return
+				(:and?
+					row/owns_arrays
+					row/borrows_bytes.not?
+					row/exclusive_borrows.not?
+					row/name.gtz?
+					row/declaration.not-ltz?
+					(:or? row/native.eqz? (call is_payload_enum row))
+					(:not? (call is_generic_template row))))))
+
+	(fn capture_owned_call_candidate (params (values (mut OwnedValues)) (site i32) (producer i32) (type u32)) (returns bool)
+		(@doc "The selected ordinary-call planner supplies this exact producer and canonical result; this pending capture alone grants no complete schema or received value.")
+		(body
+			(if (:or? values/complete site.ltz? producer.ltz?)
+				(@doc "Published registries and nonordinary producers cannot be amended.")
+				(then (return false)))
+
+			(for (let row) &values/rows
+				(@doc "A repeated canonical visit must retain the identical actual producer and result.")
+				(body
+					(if (:and? (call owned_source_is_call row/source) (:eq? row/site site))
+						(@doc "Another producer at the same site is inconsistent, never a cache hit.")
+						(then (return (:and? (:eq? row/producer producer) (:eq? row/type type)))))))
+
+			(:push
+				values/rows
+				(call pending_owned_node OwnedSource:Call site producer type 0u32 -1i32))
+			(return true)))
+
+	(fn capture_owned_node (params (values (mut OwnedValues)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (index u32) (remaining u32)) (returns bool)
+		(@doc "Resolve one exact finite canonical shape. Arrays stop at complete origin-free elements; enum variants retain unit versus payload explicitly, with no borrowed or native-owner widening.")
+		(body
+			(if (:or? remaining.eqz? (:not-lt? index (call owned_node_count &values)))
+				(@doc "Exhausted or malformed recursion cannot publish a partially complete root.")
+				(then (return false)))
+
+			(let-mut row (call owned_node &values index))
+
+			(if (call origin_free_value_type &records row/type)
+				(@doc "Existing complete nonretaining representations need no backing source path.")
+				(then
+					(set row/shape OwnedShape:Leaf)
+					(set row/complete true)
+					(:set values/rows index row)
+					(return true)))
+
+			(if (call is_array_owner row/type)
+				(@doc "Reuse the established owned-array return and parameter element contract without inventing nested retaining contents.")
+				(then
+					(let element (call array_owner_element &records row/type))
+
+					(if (:not? (call origin_free_value_type &records element))
+						(@doc "Retaining or nested owned elements remain outside this bounded independent aggregate producer.")
+						(then (return false)))
+
+					(set row/shape OwnedShape:Array)
+					(set row/element element)
+					(set row/complete true)
+					(:set values/rows index row)
+					(return true)))
+
+			(if (:not? (call owning_aggregate_candidate &records row/type))
+				(@doc "Every recursive owned node must satisfy the complete owner-only layout boundary.")
+				(then (return false)))
+
+			(let layout records[(:to-u32 (call record_index row/type))])
+
+			(if layout/count.not-gtz?
+				(@doc "An owning aggregate cannot be certified by an empty or negative schema.")
+				(then (return false)))
+
+			(let first (call owned_node_count &values))
+			(let count layout/count.to-u32)
+
+			(if (:gt? count (:sub u32:MAX first))
+				(@doc "An overflowing registry interval retains unknown capture.")
+				(then (return false)))
+
+			(let-mut member layout/first)
+			(let enumeration (call is_payload_enum layout))
+
+			(for (let ordinal) (range 0u32 count)
+				(@doc "Reserve all immediate child slots in declaration order before descending, keeping exact parent/ordinal associations stable through vector growth.")
+				(body
+					(if (:or? member.ltz? (:not-lt? member.to-u32 nodes.len))
+						(@doc "A missing canonical member cannot silently become an absent enum payload.")
+						(then (return false)))
+
+					(let original nodes[member.to-u32])
+					(let-mut unit false)
+
+					(if enumeration
+						(@doc "Only the actual checked variant reader can distinguish payloadless syntax from a failed type resolution.")
+						(then
+							(let variant (call read_enum_variant &source &nodes original))
+
+							(if variant/error.nez?
+								(@doc "Invalid original variant metadata cannot supply schema.")
+								(then (return false)))
+
+							(set unit variant/operand.ltz?)))
+
+					(let-mut type 0u32)
+
+					(if unit.not?
+						(@doc "Resolve every real field or payload through the original exact defining namespace and specialization.")
+						(then
+							(set
+								type
+								(call member_value_type
+									&source
+									&nodes
+									&records
+									(&mut bindings)
+									layout
+									original))
+
+							(if type.eqz?
+								(@doc "Unresolved payloads remain unknown, never known empty.")
+								(then (return false)))))
+
+					(let-mut child
+						(call pending_owned_node
+							OwnedSource:Nested
+							-1i32
+							-1i32
+							type
+							index.inc
+							ordinal.to-i32))
+
+					(if unit
+						(@doc "A declared unit has no descriptor/backing child.")
+						(then
+							(set child/shape OwnedShape:Unit)
+							(set child/complete true)))
+
+					(:push values/rows child)
+					(set member original/next_sibling)))
+
+			(if member.not-ltz?
+				(@doc "The original finite member count must exactly delimit the captured schema.")
+				(then (return false)))
+
+			(for (let offset) (range 0u32 count)
+				(@doc "Every nonunit descendant must complete before this containing node can publish its shape.")
+				(body
+					(let child (call owned_node &values (:add first offset)))
+
+					(if child/complete.not?
+						(@doc "Only explicit genuine units were completed by reservation.")
+						(then
+							(if
+								(:not?
+									(call capture_owned_node
+										(&mut values)
+										&source
+										&nodes
+										&records
+										(&mut bindings)
+										(:add first offset)
+										remaining.dec))
+								(@doc "A failed nested shape leaves the containing source incomplete.")
+								(then (return false)))))))
+
+			(set row/first first)
+			(set row/count count)
+			(set row/shape (if enumeration
+				(@doc "The exact declared nominal layout selects its record or enum component domain.")
+				(then OwnedShape:Enum)
+				(else OwnedShape:Record)))
+			(set row/complete true)
+			(:set values/rows index row)
+			(return true)))
+
+	(fn finalize_owned_values (params (values (mut OwnedValues)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (statements &[]ScalarStatement) (body i32)) (returns bool)
+		(@doc "Finalize only this completed flow-required function: genuine original transferred formals and canonical direct-call candidates, before any current flow facts are created.")
+		(body
+			(if (:or? values/complete body.ltz? (:not-lt? body.to-u32 statements.len))
+				(@doc "An unrelated, repeated or unfinished body cannot publish a registry.")
+				(then (return false)))
+
+			(set values/source_limit nodes.len)
+			(let-mut name statements[body.to-u32]/previous_owner)
+			(let-mut remaining statements.len)
+
+			(while name.not-ltz?
+				(@doc "Follow the canonical bounded cleanup chain to retain only genuine original owned parameters.")
+				(body
+					(if (:or? remaining.eqz? (:not-lt? name.to-u32 statements.len))
+						(@doc "Malformed/cyclic cleanup metadata cannot publish entry facts.")
+						(then (return false)))
+
+					(set remaining remaining.dec)
+					(let original statements[name.to-u32])
+
+					(if
+						(:and?
+							(:eq? original/kind owned_parameter_binding)
+							(:eq? original/first body)
+							(call owning_aggregate_candidate &records original/type))
+						(@doc "The original transfer declaration, not a later local or use, identifies an incoming aggregate owner.")
+						(then
+							(if (:or? (:ne? original/target name) (:ne? original/value -1i32))
+								(@doc "Inconsistent original formal identity is not repaired from a type.")
+								(then (return false)))
+
+							(:push
+								values/rows
+								(call pending_owned_node
+									OwnedSource:Formal
+									name
+									body
+									original/type
+									0u32
+									-1i32))))
+
+					(set name original/previous_owner)))
+
+			(let roots (call owned_node_count &values))
+
+			(for (let index) (range 0u32 roots)
+				(@doc "Every root candidate is finalized before publication; appended descendants are visited only by the shared recursive shape algorithm.")
+				(body
+					(let complete
+						(call capture_owned_node
+							(&mut values)
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							index
+							(:add records.len 1u32)))
+
+					(if complete.not?
+						(@doc "An unsupported complete schema stays unknown; it supplies no new semantic authority or fabricated source.")
+						(then
+							(let-mut row (call owned_node &values index))
+							(set row/complete false)
+							(:set values/rows index row)))))
+
+			(if (:gt? (call owned_node_count &values) (:sub u32:MAX nodes.len))
+				(@doc "Source and schema association namespaces must not collide or wrap.")
+				(then (return false)))
+
+			(set values/complete true)
+			(return true))))
