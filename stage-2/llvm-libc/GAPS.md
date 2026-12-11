@@ -31,7 +31,6 @@ that capability is not a policy for bundled standard header APIs.
 | `locale.h` | `newlocale` with a hidden null base. The actual base parameter needs nullable handle representation and correct ownership transitions for existing locales. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. Actual-name type-generic declarations need supported native operand/result selection without renamed APIs. |
 | `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. |
-| `sys/time.h` | Fixed-null `gettimeofday` and renamed timezone companion. Raw nullable output and timezone arguments must retain their native types and target-specific contract. |
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
 | `wordexp.h` | Fresh `wordexp` with hidden `WRDE_DOOFFS`. Raw flags require correct offsets, callback-free native execution semantics, partial-result ownership and append/reuse transitions. Existing release/type declarations do not imply an available initializer. |
 
@@ -44,6 +43,19 @@ and genuine native null removes the selected class without backing storage.
 Borrowed, local and temporary strings remain ineligible. Default classes and
 invalid or nonexistent severity values retain native error behavior. Native
 declaration availability selects supported target and feature contexts.
+
+## Read-only wall-clock queries
+
+`gettimeofday(sample, timezone)` retains both caller-supplied native record
+operands and its native integer status. `Timeval` preserves `time_t` and
+`suseconds_t`; `Timezone` preserves the legacy record identity. Existing generic
+nullable record loans represent absence without a replacement API, hidden null
+or erased Wove type. Native headers retain their requirements for present time
+output and whether a complete timezone record is exposed. Linux requires a
+present time output; macOS also admits a null time output. A null timezone needs
+no materialized timezone record. Runtime qualification compares native field,
+status and errno observations while respecting target timezone behavior; it does
+not promise a monotonic wall clock or perform clock adjustments.
 
 ## Native loader paths and explicit stream locks
 
