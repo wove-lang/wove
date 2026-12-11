@@ -3,180 +3,362 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Instantiate one resolved selected-slot route against the unchanged post-operand actual source. Keep physical target backing, inline offsets, containing-selector access and accumulated lifetime parents separate.")
 
-	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target is_exclusive_carrier))
 	(use wove-file "../../../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target is_exclusive_carrier))
 	(use wove-file "../../context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../../values.wove" (only provenance_value lookup_component_value))
-	(use wove-file "../places.wove" (only (type CarrierPlace) unknown_carrier_place))
-	(use wove-file "../paths.wove" (only grant_child_path grant_path))
 	(use wove-file "../backing_paths.wove" (only intern_backing_edge))
-	(use wove-file "../selectors.wove" (only original_carrier_selector))
-	(use wove-file "../outer_references.wove" (only carrier_reference_parents carrier_reference_parents_in_access))
 	(use wove-file "../flow.wove" (only seen_grant_dependency))
+	(use wove-file "../outer_references.wove" (only carrier_reference_parents carrier_reference_parents_in_access))
+	(use wove-file "../paths.wove" (only grant_child_path grant_path))
+	(use wove-file "../places.wove" (only (type CarrierPlace) unknown_carrier_place))
+	(use wove-file "../selectors.wove" (only original_carrier_selector))
+	(use wove-file "./access.wove" (only (type ReferenceAccesses) checked_reference_target reference_current_access))
 	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) (value contract_formal) (value contract_field) (value contract_dereference)))
 	(use wove-file "./routes.wove" (only (type ReferenceRouteBindings) (type ReferenceRouteCursor) (type ReferenceRouteStep) reference_route_steps reference_route_step_count reference_route_step_at))
-	(use wove-file "./access.wove" (only (type ReferenceAccesses) checked_reference_target reference_current_access))
 
 	(struct ActualReferenceSlot
 		(@doc "Representation zero is a real value/pointer, one a checked virtual address/result target payload, and two a permission-reduced real pointer. A real hop resets primary backing and inline path; containing and selector/access keep exact mediation. No pointee owner transfers.")
-		(fields (known bool) (representation u8) (value u32) (type u32) (parent u32) (containing u32) (relative u32) (selector u32) (access u32) (place CarrierPlace)))
+		(fields
+			(known bool)
+			(representation u8)
+			(value u32)
+			(type u32)
+			(parent u32)
+			(containing u32)
+			(relative u32)
+			(selector u32)
+			(access u32)
+			(place CarrierPlace)))
 
 	(struct ActualRouteParents
 		(@doc "A single actual selected-route query owns its accumulated lifetime frontier. Access frames may stop at a shared copy without removing any row from this separate parent set.")
-		(fields (rows []u32)))
+		(fields
+			(rows []u32)))
 
-	(fn absent_actual_reference_slot
+	(fn absent_actual_reference_slot (params) (returns ActualReferenceSlot)
 		(@doc "An unknown current source, component, target or canonical occurrence cannot supply a selected-slot certificate.")
-		(params) (returns ActualReferenceSlot)
 		(body
-			(return (ActualReferenceSlot:new (known false) (representation 0u8) (value 0u32) (type 0u32) (parent 0u32) (containing 0u32) (relative 0u32)
-				(selector 0u32) (access 0u32) (place (call unknown_carrier_place))))))
+			(return
+				(ActualReferenceSlot:new
+					(known false)
+					(representation 0u8)
+					(value 0u32)
+					(type 0u32)
+					(parent 0u32)
+					(containing 0u32)
+					(relative 0u32)
+					(selector 0u32)
+					(access 0u32)
+					(place (call unknown_carrier_place))))))
 
-	(fn retain_actual_route_parent
+	(fn retain_actual_route_parent (params (parents (mut ActualRouteParents)) (identity u32)) (returns bool)
 		(@doc "Accumulate every actual crossed slot or field lender independently of access-frame truncation. These are caller grant identities only; canonical template and acquisition-site IDs cannot enter this set.")
-		(params (parents (mut ActualRouteParents)) (identity u32)) (returns bool)
 		(body
-			(if identity.eqz (then (return false)))
-			(if ((call seen_grant_dependency &parents/rows identity).not) (then (parents/rows.push identity)))
+			(if identity.eqz?
+				(then (return false)))
+			(if (:not? (call seen_grant_dependency &parents/rows identity))
+				(then (:push parents/rows identity)))
 			(return true)))
 
-	(fn retain_actual_route_fields
+	(fn retain_actual_route_fields (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (accesses &ReferenceAccesses) (slot ActualReferenceSlot) (exclusive bool) (parents (mut ActualRouteParents))) (returns bool)
 		(@doc "The existing complete Carrier occurrence query checks each selected current field owner and intrinsic capability under the exact product access. Its lifetime parents survive later shared-copy boundaries.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(accesses &ReferenceAccesses) (slot ActualReferenceSlot) (exclusive bool) (parents (mut ActualRouteParents))) (returns bool)
 		(body
-			(if slot/place/known.not (then (return false)))
+			(if slot/place/known.not?
+				(then (return false)))
 			(let access (call reference_current_access &accesses slot/selector slot/access))
-			(if (slot/selector.not-eqz.and access/known.not) (then (return false)))
-			(let retained (if
-				(@doc "A preflight-only owned place has no physical selector; its existing field ownership is checked directly without inventing a virtual slot lease.")
-				slot/selector.eqz
-				(then (call carrier_reference_parents (&mut context) &records &expressions slot/place 0u32 exclusive))
-				(else (call carrier_reference_parents_in_access (&mut context) &records &expressions slot/place slot/selector exclusive &access))))
-			(if retained/known.not (then (return false)))
-			(for
+			(if (:and? slot/selector.nez? access/known.not?)
+				(then (return false)))
+			(let retained
+				(if slot/selector.eqz?
+					(@doc "A preflight-only owned place has no physical selector; its existing field ownership is checked directly without inventing a virtual slot lease.")
+					(then
+						(call carrier_reference_parents
+							(&mut context)
+							&records
+							&expressions
+							slot/place
+							0u32
+							exclusive))
+					(else
+						(call carrier_reference_parents_in_access
+							(&mut context)
+							&records
+							&expressions
+							slot/place
+							slot/selector
+							exclusive
+							&access))))
+			(if retained/known.not?
+				(then (return false)))
+
+			(for (let identity) &retained/rows
 				(@doc "All represented intrinsic occurrences have already been checked before set union; deduplication retains lifetime only and proves no occurrence separation.")
-				(let identity) &retained/rows
-				(body (if ((call retain_actual_route_parent (&mut parents) identity).not) (then (return false)))))
+				(body
+					(if (:not? (call retain_actual_route_parent (&mut parents) identity))
+						(then (return false)))))
+
 			(return true)))
 
-	(fn apply_actual_reference_step
+	(fn apply_actual_reference_step (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (accesses (mut ReferenceAccesses)) (parents (mut ActualRouteParents)) (original ActualReferenceSlot) (step ReferenceRouteStep) (exclusive bool)) (returns ActualReferenceSlot)
 		(@doc "Apply one typed physical field or pointer edge to an already established current slot. A virtual address or helper-result wrapper cancels only its own dereference; permission reduction preserves the actual pointer hop.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(accesses (mut ReferenceAccesses)) (parents (mut ActualRouteParents)) (original ActualReferenceSlot)
-			(step ReferenceRouteStep) (exclusive bool)) (returns ActualReferenceSlot)
 		(body
 			(let-mut parent original)
-			(if
+
+			(if (:eq? step/kind contract_field)
 				(@doc "An inline field uses the exact current initialized component and canonical occurrence/backing edge. The current source pointer remains primary until a real stored-pointer hop occurs.")
-				(step/kind.eq contract_field)
 				(then
-					(if ((parent/representation.not-eqz.or (call is_place_reference parent/type)).or step/ordinal.ltz) (then (return (call absent_actual_reference_slot))))
-					(let value (call lookup_component_value &context/values parent/value step/ordinal))
-					(let fact (call provenance_value &context/values value))
-					(if (fact/checked_shape.not.or (fact/type.not-eq step/type)) (then (return (call absent_actual_reference_slot))))
-					(let relative (call intern_backing_edge (&mut context/backing_paths) parent/relative parent/type step/ordinal.to-u32 step/type))
-					(if relative.eqz (then (return (call absent_actual_reference_slot))))
-					(let-mut place (call unknown_carrier_place))
 					(if
-						(@doc "A selected inline Carrier preserves its real whole owner and shape while advancing only its canonical subtree prefix.")
-						parent/place/known
-						(then
-							(let field (call grant_child_path &context/carrier_shapes/paths parent/place/prefix step/ordinal.to-u32))
-							(let typed (call grant_path &context/carrier_shapes/paths field))
-							(if (field.eqz.or (typed/type.not-eq step/type)) (then (return (call absent_actual_reference_slot))))
-							(set place (CarrierPlace:new (known true) (owner parent/place/owner) (shape parent/place/shape) (prefix field)
-								(payload value) (selector parent/selector) (exclusive exclusive)))))
-					(set parent/value value)
-					(set parent/type step/type)
-					(set parent/relative relative)
-					(set parent/place place)
-					(if
-						(@doc "Every selected inline Carrier field keeps its complete current intrinsic field parents, including fields not projected by the eventual consumer.")
-						(call is_exclusive_carrier &records step/type)
-						(then (if ((call retain_actual_route_fields (&mut context) &records &expressions &accesses parent exclusive (&mut parents)).not) (then (return (call absent_actual_reference_slot))))))
-					(return parent)))
+						(:or?
+							parent/representation.nez?
+							(call is_place_reference parent/type)
+							step/ordinal.ltz?)
+						(then (return (call absent_actual_reference_slot))))
+
+					(match
+						(@doc "Only the actual current child payload can advance the existing physical reference route.")
+						(call lookup_component_value &context/values parent/value step/ordinal)
+						(case Payload
+							(let value)
+							(let fact (call provenance_value &context/values value))
+							(if (:or? fact/checked_shape.not? (:ne? fact/type step/type))
+								(then (return (call absent_actual_reference_slot))))
+							(let relative
+								(call intern_backing_edge
+									(&mut context/backing_paths)
+									parent/relative
+									parent/type
+									step/ordinal.to-u32
+									step/type))
+							(if relative.eqz?
+								(then (return (call absent_actual_reference_slot))))
+							(let-mut place (call unknown_carrier_place))
+
+							(if parent/place/known
+								(@doc "A selected inline Carrier preserves its real whole owner and shape while advancing only its canonical subtree prefix.")
+								(then
+									(let field
+										(call grant_child_path
+											&context/carrier_shapes/paths
+											parent/place/prefix
+											step/ordinal.to-u32))
+									(let typed
+										(call grant_path &context/carrier_shapes/paths field))
+									(if (:or? field.eqz? (:ne? typed/type step/type))
+										(then (return (call absent_actual_reference_slot))))
+									(set
+										place
+										(CarrierPlace:new
+											(known true)
+											(owner parent/place/owner)
+											(shape parent/place/shape)
+											(prefix field)
+											(payload value)
+											(selector parent/selector)
+											(exclusive exclusive)))))
+
+							(set parent/value value)
+							(set parent/type step/type)
+							(set parent/relative relative)
+							(set parent/place place)
+
+							(if (call is_exclusive_carrier &records step/type)
+								(@doc "Every selected inline Carrier field keeps its complete current intrinsic field parents, including fields not projected by the eventual consumer.")
+								(then
+									(if
+										(:not?
+											(call retain_actual_route_fields
+												(&mut context)
+												&records
+												&expressions
+												&accesses
+												parent
+												exclusive
+												(&mut parents)))
+										(then (return (call absent_actual_reference_slot))))))
+
+							(return parent))
+						(case _ (return (call absent_actual_reference_slot))))))
+
 			(if
+				(:or?
+					(:ne? step/kind contract_dereference)
+					(:not? (call is_place_reference parent/type))
+					(:ne? (call place_reference_target &records parent/type) step/type))
 				(@doc "Only a real typed pointer boundary or its exact checked virtual representation can select the requested target.")
-				((step/kind.not-eq contract_dereference).or
-				(((call is_place_reference parent/type).not).or ((call place_reference_target &records parent/type).not-eq step/type)))
 				(then (return (call absent_actual_reference_slot))))
-			(if
+
+			(if (:eq? parent/representation 1u8)
 				(@doc "An already checked address or selected helper result holds its target payload and exact slot facts. Cancelling this logical representation does not erase any earlier stored-pointer validation or lifetime parent.")
-				(parent/representation.eq 1u8)
 				(then
 					(set parent/type step/type)
 					(set parent/representation 0u8)
-					(if
+
+					(if (call is_exclusive_carrier &records step/type)
 						(@doc "Virtual Carrier targets still require the complete current occurrence proof; an absent physical place cannot be invented from a type or payload.")
-						(call is_exclusive_carrier &records step/type)
-						(then (if
-							(@doc "Cancelling a virtual pointer preserves the complete current target field proof rather than supplying authority from its tag.")
-							((call retain_actual_route_fields (&mut context) &records &expressions &accesses parent exclusive (&mut parents)).not)
-							(then (return (call absent_actual_reference_slot))))))
+						(then
+							(if
+								(:not?
+									(call retain_actual_route_fields
+										(&mut context)
+										&records
+										&expressions
+										&accesses
+										parent
+										exclusive
+										(&mut parents)))
+								(@doc "Cancelling a virtual pointer preserves the complete current target field proof rather than supplying authority from its tag.")
+								(then (return (call absent_actual_reference_slot))))))
+
 					(return parent)))
 
-			(let selected (call checked_reference_target (&mut context) &records &expressions (&mut accesses) parent/value step/type exclusive parent/selector parent/access))
-			(if selected/payload.eqz (then (return (call absent_actual_reference_slot))))
-			(if ((call retain_actual_route_parent (&mut parents) selected/selector).not) (then (return (call absent_actual_reference_slot))))
-			(if
+			(let selected
+				(call checked_reference_target
+					(&mut context)
+					&records
+					&expressions
+					(&mut accesses)
+					parent/value
+					step/type
+					exclusive
+					parent/selector
+					parent/access))
+			(if selected/payload.eqz?
+				(then (return (call absent_actual_reference_slot))))
+			(if (:not? (call retain_actual_route_parent (&mut parents) selected/selector))
+				(then (return (call absent_actual_reference_slot))))
+
+			(if parent/selector.nez?
 				(@doc "The containing physical slot remains a lifetime parent even when a shared pointer copy ends the current access mediation spine.")
-				parent/selector.not-eqz
-				(then (if ((call retain_actual_route_parent (&mut parents) parent/selector).not) (then (return (call absent_actual_reference_slot))))))
-			(let containing (if (call is_mutable_place_reference parent/type) (then parent/selector) (else 0u32)))
+				(then
+					(if (:not? (call retain_actual_route_parent (&mut parents) parent/selector))
+						(then (return (call absent_actual_reference_slot))))))
+
+			(let containing
+				(if (call is_mutable_place_reference parent/type)
+					(then parent/selector)
+					(else 0u32)))
 			(let-mut place (call unknown_carrier_place))
-			(if
+
+			(if (call is_exclusive_carrier &records step/type)
 				(@doc "Only an actual checked Carrier target supplies a selector owner and complete shape. A nonaffine shared wrapper retains its real source-slot parent without acquiring movable Carrier ownership.")
-				(call is_exclusive_carrier &records step/type)
 				(then
 					(let selector (call original_carrier_selector &context selected/selector))
-					(set place (CarrierPlace:new (known true) (owner selector/owner) (shape selector/shape) (prefix selector/prefix)
-						(payload selected/payload) (selector selected/selector) (exclusive exclusive)))))
-			(let slot (ActualReferenceSlot:new (known true) (representation 0u8) (value selected/payload) (type step/type) (parent selected/selector) (containing containing)
-				(relative 1u32) (selector selected/selector) (access selected/access) (place place)))
-			(if
+					(set
+						place
+						(CarrierPlace:new
+							(known true)
+							(owner selector/owner)
+							(shape selector/shape)
+							(prefix selector/prefix)
+							(payload selected/payload)
+							(selector selected/selector)
+							(exclusive exclusive)))))
+
+			(let slot
+				(ActualReferenceSlot:new
+					(known true)
+					(representation 0u8)
+					(value selected/payload)
+					(type step/type)
+					(parent selected/selector)
+					(containing containing)
+					(relative 1u32)
+					(selector selected/selector)
+					(access selected/access)
+					(place place)))
+
+			(if place/known
 				(@doc "Each real pointer resets primary backing and inline path to this actual pointee. All earlier S0/S1 and field parents remain in the independent accumulated lifetime set.")
-				place/known
-				(then (if ((call retain_actual_route_fields (&mut context) &records &expressions &accesses slot exclusive (&mut parents)).not) (then (return (call absent_actual_reference_slot))))))
+				(then
+					(if
+						(:not?
+							(call retain_actual_route_fields
+								(&mut context)
+								&records
+								&expressions
+								&accesses
+								slot
+								exclusive
+								(&mut parents)))
+						(then (return (call absent_actual_reference_slot))))))
+
 			(return slot)))
 
-	(fn checked_actual_reference_route_in_slot
+	(fn checked_actual_reference_route_in_slot (params (context (mut ProvenanceContext)) (graph &ReferenceContractGraph) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (environments (mut ReferenceRouteBindings)) (accesses (mut ReferenceAccesses)) (parents (mut ActualRouteParents)) (cursor ReferenceRouteCursor) (parameter i32) (source ActualReferenceSlot) (lender u32) (exclusive bool)) (returns ActualReferenceSlot)
 		(@doc "Instantiate a resolved route from one exact current product state. The query-local continuation applies physical operations iteratively without imposing shared graph size as a route-depth limit.")
-		(params (context (mut ProvenanceContext)) (graph &ReferenceContractGraph) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(environments (mut ReferenceRouteBindings)) (accesses (mut ReferenceAccesses)) (parents (mut ActualRouteParents))
-			(cursor ReferenceRouteCursor) (parameter i32) (source ActualReferenceSlot) (lender u32) (exclusive bool)) (returns ActualReferenceSlot)
 		(body
 			(let steps (call reference_route_steps &graph &records (&mut environments) cursor))
-			(if steps/known.not (then (return (call absent_actual_reference_slot))))
+			(if steps/known.not?
+				(then (return (call absent_actual_reference_slot))))
 			(let-mut count (call reference_route_step_count &steps))
-			(if count.eqz (then (return (call absent_actual_reference_slot))))
+			(if count.eqz?
+				(then (return (call absent_actual_reference_slot))))
 			(let root (call reference_route_step_at &steps count.dec))
+
 			(if
+				(:or?
+					(:ne? root/kind contract_formal)
+					(:ne? root/parameter parameter)
+					(:ne? root/type lender)
+					source/known.not?
+					(:ne? source/type lender))
 				(@doc "The continuation must terminate at this exact declared formal and the supplied current semantic source type.")
-				((root/kind.not-eq contract_formal).or ((root/parameter.not-eq parameter).or
-				((root/type.not-eq lender).or (source/known.not.or (source/type.not-eq lender))))) (then (return (call absent_actual_reference_slot))))
+				(then (return (call absent_actual_reference_slot))))
+
 			(let-mut slot source)
 			(set count count.dec)
-			(while
+
+			(while count.nez?
 				(@doc "Every selected continuation uses the immediately preceding exact value, owner, occurrence and access spine. No helper body or alias is revisited.")
-				count.not-eqz
 				(body
 					(set count count.dec)
 					(let step (call reference_route_step_at &steps count))
-					(set slot (call apply_actual_reference_step (&mut context) &records &expressions (&mut accesses) (&mut parents) slot step exclusive))
-					(if slot/known.not (then (return (call absent_actual_reference_slot))))))
+					(set
+						slot
+						(call apply_actual_reference_step
+							(&mut context)
+							&records
+							&expressions
+							(&mut accesses)
+							(&mut parents)
+							slot
+							step
+							exclusive))
+					(if slot/known.not?
+						(then (return (call absent_actual_reference_slot))))))
+
 			(return slot)))
 
-	(fn checked_actual_reference_route
+	(fn checked_actual_reference_route (params (context (mut ProvenanceContext)) (graph &ReferenceContractGraph) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (environments (mut ReferenceRouteBindings)) (accesses (mut ReferenceAccesses)) (parents (mut ActualRouteParents)) (cursor ReferenceRouteCursor) (parameter i32) (source u32) (lender u32) (exclusive bool)) (returns ActualReferenceSlot)
 		(@doc "The caller publication route starts only from the fully evaluated real pointer operand. Product-local virtual states use the separate explicit entry and cannot fabricate a publication parent.")
-		(params (context (mut ProvenanceContext)) (graph &ReferenceContractGraph) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(environments (mut ReferenceRouteBindings)) (accesses (mut ReferenceAccesses)) (parents (mut ActualRouteParents))
-			(cursor ReferenceRouteCursor) (parameter i32) (source u32) (lender u32) (exclusive bool)) (returns ActualReferenceSlot)
 		(body
 			(let fact (call provenance_value &context/values source))
-			(if (fact/checked_shape.not.or (fact/type.not-eq lender)) (then (return (call absent_actual_reference_slot))))
-			(let slot (ActualReferenceSlot:new (known true) (representation 0u8) (value source) (type lender) (parent 0u32) (containing 0u32)
-				(relative 0u32) (selector 0u32) (access 0u32) (place (call unknown_carrier_place))))
-			(return (call checked_actual_reference_route_in_slot (&mut context) &graph &records &expressions (&mut environments) (&mut accesses) (&mut parents)
-				cursor parameter slot lender exclusive))))
-)
+			(if (:or? fact/checked_shape.not? (:ne? fact/type lender))
+				(then (return (call absent_actual_reference_slot))))
+			(let slot
+				(ActualReferenceSlot:new
+					(known true)
+					(representation 0u8)
+					(value source)
+					(type lender)
+					(parent 0u32)
+					(containing 0u32)
+					(relative 0u32)
+					(selector 0u32)
+					(access 0u32)
+					(place (call unknown_carrier_place))))
+			(return
+				(call checked_actual_reference_route_in_slot
+					(&mut context)
+					&graph
+					&records
+					&expressions
+					(&mut environments)
+					(&mut accesses)
+					(&mut parents)
+					cursor
+					parameter
+					slot
+					lender
+					exclusive)))))

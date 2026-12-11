@@ -3,49 +3,69 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Write origin-free elements through actual borrowed buffer authority without fabricating a callee-owned allocation. Retaining stores remain on the existing storage capture and lifetime path.")
 
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_writable_slice slice_element_type))
-
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
-
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_writable_slice slice_element_type))
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
-	(use wove-file "../types.wove" (only origin_free_value_type))
-
-	(use wove-file "../values.wove" (only provenance_value))
-
-	(use wove-file "../sets.wove" (only known_origin_set origin_set_row))
-
 	(use wove-file "../leaf.wove" (only known_origin_transfer))
-
+	(use wove-file "../sets.wove" (only known_origin_set origin_set_row))
+	(use wove-file "../types.wove" (only origin_free_value_type))
+	(use wove-file "../values.wove" (only provenance_value))
+	(use wove-file "./backing.wove" (only checked_grant_backing))
+	(use wove-file "./backing_access.wove" (only normalized_grant_access))
 	(use wove-file "./source_values.wove" (only evaluated_raw_grant_source))
 
-	(use wove-file "./backing.wove" (only checked_grant_backing))
-
-	(use wove-file "./backing_access.wove" (only normalized_grant_access))
-
-	(fn borrowed_scalar_store
+	(fn borrowed_scalar_store (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (receiver u32) (incoming u32)) (returns bool)
 		(@doc "Only an actual current mutable descriptor with complete initialized element shape and no allocation captures may use this boundary. Recheck its occupied owner, exact backing and every competing lease after all store operands have evaluated; origin-free input introduces no lender or heap capture to record.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(site i32) (receiver u32) (incoming u32)) (returns bool)
 		(body
-			(if context/raw_formals/enabled.not (then (return false)))
+			(if context/raw_formals/enabled.not?
+				(then (return false)))
 			(let array (call provenance_value &context/values receiver))
 			(let value (call provenance_value &context/values incoming))
+
 			(if
+				(:or?
+					array/checked_shape.not?
+					value/checked_shape.not?
+					(:not? (call is_writable_slice array/type))
+					(:ne? (call slice_element_type &records array/type) value/type)
+					(:not? (call origin_free_value_type &records value/type))
+					(:not?
+						(call known_origin_set
+							&context/values/storage_sets
+							array/direct_storage/identity)))
 				(@doc "This exception does not replace genuine allocation capture updates or admit unknown, retaining, readonly or mismatched element representations.")
-				((array/checked_shape.not.or value/checked_shape.not).or
-					((((call is_writable_slice array/type).not).or ((array/element.not-eq value/type).or
-						((call slice_element_type &records array/type).not-eq value/type))).or
-						(((call origin_free_value_type &records value/type).not).or
-							((call known_origin_set &context/values/storage_sets array/direct_storage/identity).not))))
 				(then (return false)))
-			(let roots (call origin_set_row &context/values/storage_sets array/direct_storage/identity))
-			(if roots/count.not-eqz (then (return false)))
+
+			(match
+				(@doc "The already checked mutable descriptor must also retain its actual array classification and nominal element.")
+				array/shape
+				(case Array (let element)
+
+					(if (:ne? element value/type)
+						(@doc "A raw or mismatched shape cannot authorize even an origin-free scalar store.")
+						(then (return false))))
+				(case _ (return false)))
+
+			(let roots
+				(call origin_set_row &context/values/storage_sets array/direct_storage/identity))
+			(if roots/count.nez?
+				(then (return false)))
 			(let checked (call known_origin_transfer &context receiver))
 			(let input (call known_origin_transfer &context incoming))
-			(if (checked/known.not.or input/known.not) (then (return false)))
+			(if (:or? checked/known.not? input/known.not?)
+				(then (return false)))
 			(let source (call evaluated_raw_grant_source &context &expressions site))
-			(if ((source/known.not.or source/identity.eqz).or (source/value.not-eq receiver)) (then (return false)))
-			(let backing (call checked_grant_backing (&mut context) &records &expressions source/identity))
-			(return (call normalized_grant_access (&mut context) &records &expressions source/identity source/owner backing true 0u32))))
-)
+			(if (:or? source/known.not? source/identity.eqz? (:ne? source/value receiver))
+				(then (return false)))
+			(let backing
+				(call checked_grant_backing (&mut context) &records &expressions source/identity))
+			(return
+				(call normalized_grant_access
+					(&mut context)
+					&records
+					&expressions
+					source/identity
+					source/owner
+					backing
+					true
+					0u32)))))

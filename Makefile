@@ -478,6 +478,11 @@ test-stage-2-provenance-sets: test-native-provenance-kind-types
 test-native-provenance-kind-types: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "tests/stage-2/provenance_sets/inline_refusals/cases.jsonc" --value source_root "$(CURDIR)"
 
+# Shared semantic case assertions are part of each importing provenance root.
+$(STAGE2)/provenance/values $(STAGE2)/provenance/capture $(STAGE2)/provenance/record \
+$(STAGE2)/provenance/inline $(STAGE2)/provenance/complete $(STAGE2)/provenance/walk \
+$(STAGE2)/provenance/leaf $(STAGE2)/provenance/partial-record $(STAGE2)/provenance/backing: tests/stage-2/provenance_sets/component_cases.wove
+
 # Check exact immutable provenance unions, unknown facts, hash collisions, and finite convergence.
 .PHONY: test-stage-2-provenance-sets
 test-stage-2-language: test-stage-2-provenance-sets
