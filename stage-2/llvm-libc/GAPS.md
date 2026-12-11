@@ -243,6 +243,23 @@ base lender, with null-state inspection only. Readable result projection remains
 and composite-receiver sorting/search APIs retain their separate missing
 capabilities; no callback context, wrapper or hidden native operand is added.
 
+## Native linear search
+
+`<search.h>` exposes `lfind<K,T>` with its complete five-operand native
+contract: independent key, readonly base, original mutable native `Size`
+count pointer, native element width and synchronous comparator. COUNT is
+snapshotted once for the initial array bound; native mutation does not resize
+the view or grant additional DATA access. Positive counts require the target
+native element size. Zero count invokes no comparator or element access;
+native pointer validity remains the caller's obligation.
+
+The opaque nullable `SearchResult` retains only the original base lender.
+It supports presence checks, with no readable projection or ownership.
+See the [native lfind contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/lfind.3.html).
+`lsearch` insertion still needs a separate spare-capacity/initialization
+contract and remains unsupported; no selector, wrapper or hidden operand is
+added to `lfind`.
+
 <a id="archived-disabled-material"></a>
 
 ## Other unsupported native contracts
