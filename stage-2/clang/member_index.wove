@@ -7,83 +7,112 @@
 	with half the parsed row count plus one therefore keeps an empty slot.
 	All storage and keys belong to one immutable Clang capture.`)
 
-	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals (value clang_kind_key)))
-	(use wove-file "../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "../hashing/fnv1a.wove" (only fnv1a_span (value fnv1a_seed)))
+	(use wove-file "../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals (value clang_kind_key)))
 
 	(let member_id_key "id")
 	(let member_field_kind "\"FieldDecl\"")
 
 	(struct NativeMember
 		(@doc "Keep a field's raw identity row and enclosing record without copying AST strings; identity zero marks an empty slot.")
-		(fields (identity i32) (record i32) (field i32)))
+		(fields
+			(identity i32)
+			(record i32)
+			(field i32)))
 
-	(fn member_slot
+	(fn member_slot (params (ast &[]u8) (nodes &[]JsonNode) (identity i32) (entries &[]NativeMember)) (returns i32)
 		(@doc "Find the exact raw identity or an empty slot, with a bounded probe sequence even for a full table.")
-		(params (ast &[]u8) (nodes &[]JsonNode) (identity i32)
-			(entries &[]NativeMember)) (returns i32)
 		(body
-			(if (identity.ltz.or entries.len.eqz) (then (return -1i32)))
+			(if (:or? identity.ltz? entries.len.eqz?)
+				(@doc "An absent identity or empty table cannot provide a member slot.")
+				(then (return -1i32)))
+
 			(let key nodes[identity.to-u32])
 			(let hash (call fnv1a_span fnv1a_seed &ast key/start key/end))
-			(let hashed_slot (u32:rem hash entries.len))
+			(let hashed_slot (:rem hash entries.len))
 			(let-mut slot hashed_slot.to-i32)
 			(let-mut checked 0i32)
-			(while
+
+			(while (:lt? checked entries.len.to-i32)
 				(@doc "Hash collisions compare complete identity bytes within this immutable capture.")
-				(checked.lt entries.len.to-i32)
 				(body
 					(let entry entries[slot.to-u32])
-					(if entry/identity.eqz (then (return slot)))
-					(let candidate nodes[entry/identity.to-u32])
-					(if
-						(@doc "Process-local Clang addresses are keys only within their original AST.")
-						(call same_bytes &ast key/start key/end
-							&ast candidate/start candidate/end)
+
+					(if entry/identity.eqz?
+						(@doc "The first empty probe slot is the insertion position for this identity.")
 						(then (return slot)))
-					(checked.set checked.inc)
-					(slot.set slot.inc)
-					(if (slot.eq entries.len.to-i32) (then (slot.set 0i32)))))
+
+					(let candidate nodes[entry/identity.to-u32])
+
+					(if (call same_bytes &ast key/start key/end &ast candidate/start candidate/end)
+						(@doc "Process-local Clang addresses are keys only within their original AST.")
+						(then (return slot)))
+
+					(:set checked checked.inc)
+					(:set slot slot.inc)
+
+					(if (:eq? slot entries.len.to-i32)
+						(@doc "Wrap the bounded linear probe back to the first table entry.")
+						(then (:set slot 0i32)))))
+
 			(return -1i32)))
 
-	(fn index_member_record
+	(fn index_member_record (params (ast &[]u8) (nodes &[]JsonNode) (record i32) (entries (mut []NativeMember)) (scratch (mut []u8))) (returns bool)
 		(@doc "Index each direct field as its top-level record is visited, before any valid C field-use expression.")
-		(params (ast &[]u8) (nodes &[]JsonNode) (record i32)
-			(entries (mut []NativeMember)) (scratch (mut []u8))) (returns bool)
 		(body
 			(let-mut row (call clang_inner &ast 0u32 &nodes record (&mut scratch)))
-			(while
+
+			(while row.not-ltz?
 				(@doc "Nested records and metadata do not establish a direct member of this translation-unit record.")
-				row.not-ltz
 				(body
-					(let kind (call clang_field &ast 0u32 &nodes row
-						&clang_kind_key (&mut scratch)))
-					(if
+					(let kind
+						(call clang_field &ast 0u32 &nodes row &clang_kind_key (&mut scratch)))
+
+					(if (call field_equals &ast &nodes kind &member_field_kind)
 						(@doc "Only a complete field identity can be used by a later member reference.")
-						(call field_equals &ast &nodes kind &member_field_kind)
 						(then
-							(let identity (call clang_field &ast 0u32 &nodes row
-								&member_id_key (&mut scratch)))
-							(if
+							(let identity
+								(call clang_field
+									&ast
+									0u32
+									&nodes
+									row
+									&member_id_key
+									(&mut scratch)))
+
+							(if identity.not-ltz?
 								(@doc "An identity-less field cannot match a referenced member and remains absent.")
-								identity.not-ltz
 								(then
 									(let slot (call member_slot &ast &nodes identity &entries))
-									(if slot.ltz (then (return false)))
-									(if
+
+									(if slot.ltz?
+										(@doc "A full or invalid member table cannot accept another field identity.")
+										(then (return false)))
+
+									(if entries[slot.to-u32]/identity.eqz?
 										(@doc "Preserve the first declaration in root order when the same raw identity is repeated.")
-										(i32:eqz entries[slot.to-u32]/identity)
-										(then (entries.set slot.to-u32 (NativeMember:new (identity identity) (record record) (field row)))))))))
-					(row.set nodes[row.to-u32]/next_sibling)))
+										(then
+											(:set
+												entries
+												slot.to-u32
+												(NativeMember:new
+													(identity identity)
+													(record record)
+													(field row)))))))))
+
+					(:set row nodes[row.to-u32]/next_sibling)))
+
 			(return true)))
 
-	(fn indexed_member
+	(fn indexed_member (params (ast &[]u8) (nodes &[]JsonNode) (identity i32) (entries &[]NativeMember)) (returns NativeMember)
 		(@doc "Resolve a member reference through retained field facts without revisiting root declarations.")
-		(params (ast &[]u8) (nodes &[]JsonNode) (identity i32)
-			(entries &[]NativeMember)) (returns NativeMember)
 		(body
 			(let slot (call member_slot &ast &nodes identity &entries))
-			(if slot.not-ltz (then (return entries[slot.to-u32])))
-			(return (NativeMember:new (identity 0i32) (record 0i32) (field 0i32)))))
-)
+
+			(if slot.not-ltz?
+				(@doc "Return the retained member only when its identity resolves to a table slot.")
+				(then (return entries[slot.to-u32])))
+
+			(return (NativeMember:new (identity 0i32) (record 0i32) (field 0i32))))))

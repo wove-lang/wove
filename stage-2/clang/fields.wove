@@ -3,11 +3,10 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Find direct Clang AST fields without revisiting nested declaration bodies.")
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
-	(use wove-file "../text/copy.wove" (only write_bytes))
-	(use wove-file "../text/bytes.wove" (only write_byte))
 	(use wove-file "../json/reader.wove" (only (type JsonNode) json_decode_string))
-	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/bytes.wove" (only write_byte same_bytes))
+	(use wove-file "../text/copy.wove" (only write_bytes))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
 
 	(let clang_inner_key "inner")
 	(let clang_kind_key "kind")
@@ -15,105 +14,112 @@
 	(let clang_value_key "value")
 	(let clang_field_key_capacity 5i32)
 
-	(fn field_equals
+	(fn field_equals (params (source &[]u8) (nodes &[]JsonNode) (row i32) (value &[]u8)) (returns bool)
 		(@doc "Compare Clang's simple ASCII JSON fields including their delimiters.")
-		(params (source &[]u8) (nodes &[]JsonNode) (row i32) (value &[]u8))
-		(returns bool)
 		(body
-			(if row.ltz (then (return false)))
-			(let item nodes[row.to-u32])
-			(return (call same_bytes &source item/start item/end
-				&value 0u32 value.len))))
+			(if row.ltz?
+				(@doc "An absent JSON field cannot equal the requested spelling.")
+				(then (return false)))
 
-	(fn field_in
+			(let item nodes[row.to-u32])
+			(return (call same_bytes &source item/start item/end &value 0u32 value.len))))
+
+	(fn field_in (params (ast &[]u8) (nodes &[]JsonNode) (field i32) (words &[]u8)) (returns bool)
 		(@doc "Match a JSON string field against exact NUL-delimited spellings.")
-		(params (ast &[]u8) (nodes &[]JsonNode) (field i32) (words &[]u8))
-		(returns bool)
 		(body
-			(if field.ltz (then (return false)))
+			(if field.ltz?
+				(@doc "An absent JSON field cannot match a member of the admitted spelling list.")
+				(then (return false)))
+
 			(let token nodes[field.to-u32])
 			(let-mut start 0u32)
-			(for
+
+			(for (let end) (range 0u32 words.len)
 				(@doc "Only whole words name approved operations or type conversions.")
-				(let end) (range 0u32 words.len)
 				(body
-					(if
+					(if words[end].eqz?
 						(@doc "Each delimiter ends one exact AST spelling.")
-						words[end].eqz
 						(then
-							(if
+							(if (call same_bytes &ast token/start token/end &words start end)
 								(@doc "Compare the quoted JSON spelling without decoding arbitrary escapes.")
-								(call same_bytes &ast token/start token/end
-									&words start end)
 								(then (return true)))
-							(start.set end.inc)))))
+
+							(:set start end.inc)))))
+
 			(return false)))
 
-	(fn clang_field
+	(fn clang_field (params (source &[]u8) (base u32) (nodes &[]JsonNode) (object i32) (key &[]u8) (scratch (mut []u8))) (returns i32)
 		(@doc "Find the first matching field in an object, using scratch only for the current decoded key.")
-		(params (source &[]u8) (base u32) (nodes &[]JsonNode) (object i32)
-			(key &[]u8) (scratch (mut []u8)))
-		(returns i32)
 		(body
 			(let width key.len)
-			(if
+
+			(if (:or? object.ltz? (:lt? scratch.len width))
 				(@doc "An absent object or a scratch view too short for the decoded key cannot supply a match.")
-				(object.ltz.or (scratch.len.lt width))
 				(then (return -1i32)))
+
 			(let owner nodes[object.to-u32])
-			(if
+
+			(if (:ne? owner/kind 1u32)
 				(@doc "Only object members have key spans.")
-				(owner/kind.not-eq 1u32)
 				(then (return -1i32)))
+
 			(let-mut row owner/first_child)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Visit direct siblings in original order, accepting the first exact decoded key.")
-				row.not-ltz
 				(body
 					(let value nodes[row.to-u32])
-					(let text (call json_decode_string &source
-						(base.add value/key_start)
-						(base.add value/key_end)
-						(&mut scratch[0..width])))
+					(let text
+						(call json_decode_string
+							&source
+							(:add base value/key_start)
+							(:add base value/key_end)
+							(&mut scratch[0u32..width])))
+
 					(if
+						(:and?
+							text/error.eqz?
+							(call same_bytes &scratch 0u32 text/written &key 0u32 width))
 						(@doc "A complete decoded key must equal the requested spelling and length.")
-						(text/error.eqz.and
-							(call same_bytes &scratch 0u32 text/written
-								&key 0u32 width))
 						(then (return row)))
-					(row.set value/next_sibling)))
+
+					(:set row value/next_sibling)))
+
 			(return -1i32)))
 
-	(fn clang_inner
+	(fn clang_inner (params (source &[]u8) (base u32) (nodes &[]JsonNode) (object i32) (scratch (mut []u8))) (returns i32)
 		(@doc "Return the first child row of the first inner array, or -1 for an absent or empty array.")
-		(params (source &[]u8) (base u32) (nodes &[]JsonNode) (object i32)
-			(scratch (mut []u8)))
-		(returns i32)
 		(body
-			(let row (call clang_field &source base
-				&nodes object &clang_inner_key
-				(&mut scratch)))
-			(if
+			(let row (call clang_field &source base &nodes object &clang_inner_key (&mut scratch)))
+
+			(if row.ltz?
 				(@doc "An absent field has no children.")
-				row.ltz
 				(then (return -1i32)))
+
 			(let member nodes[row.to-u32])
-			(if
+
+			(if (:ne? member/kind 2u32)
 				(@doc "A non-array first inner field still takes precedence over later duplicate fields.")
-				(member/kind.not-eq 2u32)
 				(then (return -1i32)))
+
 			(return member/first_child)))
 
-	(fn append_identity_span
+	(fn append_identity_span (params (ast &[]u8) (start u32) (end u32) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Append a complete identity field and its delimiter, keeping byte bounds unsigned and failure explicit.")
-		(params (ast &[]u8) (start u32) (end u32) (output (mut []u8)) (offset WriteResult))
-		(returns WriteResult)
 		(body
-			(if offset/complete.not (then (return offset)))
+			(if offset/complete.not?
+				(@doc "Preserve a failed identity-prefix write instead of appending the remaining identity bytes.")
+				(then (return offset)))
+
 			(if
+				(:or?
+					(:lte? end start)
+					(:gt? end ast.len)
+					(:lt?
+						output.len.to-u64
+						(:add offset/next.to-u64 (:sub.inc end.to-u64 start.to-u64))))
 				(@doc "Require an in-range nonempty source and room for the delimiter before mutation.")
-				((end.le start).or ((end.gt ast.len).or
-					(output.len.to-u64.lt (offset/next.to-u64.add ((end.to-u64.sub start.to-u64).inc)))))
 				(then (return (call write_failed))))
+
 			(let at (call write_bytes &ast[start..end] (&mut output) offset))
 			(return (call write_byte (&mut output) at 0u8)))))

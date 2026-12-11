@@ -14,167 +14,165 @@
 	(use wove-file "../json/reader.wove" (only (type JsonNode) json_decode_string))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
-	(use wove-file "./fields.wove"
-		(only clang_field clang_inner (value clang_field_key_capacity) (value clang_name_key) (value clang_value_key)))
+	(use wove-file "./fields.wove" (only clang_field clang_inner (value clang_field_key_capacity) (value clang_name_key) (value clang_value_key)))
 	(use wove-file "./index.wove" (only (type ClangIndex) (type ClangDeclaration) clang_declaration))
 
 	(struct ProbeValue
 		(@doc "Locate a verified AST value spelling or the byte span of its invalid representation.")
-		(fields (error u32) (start u32) (end u32)))
+		(fields
+			(error u32)
+			(start u32)
+			(end u32)))
+
 	(struct ProbeWord
 		(@doc "Carry a native probe value admitted as an unsigned 32-bit word or its parse diagnostic.")
-		(fields (error u32) (start u32) (end u32) (value u32)))
+		(fields
+			(error u32)
+			(start u32)
+			(end u32)
+			(value u32)))
 
 	(let enum_kind "EnumDecl")
 	(let fallback_enum "wvpr_c_probe")
 
-	(fn clang_probe_enum
+	(fn clang_probe_enum (params (index ClangIndex) (entries &[]ClangDeclaration) (names &[]u8) (name &[]u8)) (returns ClangDeclaration)
 		(@doc "Return the top-level enum named by the probe, or fall back to the shared ABI enum.")
-		(params (index ClangIndex) (entries &[]ClangDeclaration) (names &[]u8) (name &[]u8))
-		(returns ClangDeclaration)
 		(body
-			(let selected (call clang_declaration index &entries &names
-				&enum_kind &name))
-			(if
+			(let selected (call clang_declaration index &entries &names &enum_kind &name))
+
+			(if selected/node.not-ltz?
 				(@doc "An explicit named enum remains authoritative even if the member is absent.")
-				selected/node.not-ltz
 				(then (return selected)))
-			(return (call clang_declaration index &entries &names
-				&enum_kind &fallback_enum))))
 
-	(fn probe_name_matches
+			(return (call clang_declaration index &entries &names &enum_kind &fallback_enum))))
+
+	(fn probe_name_matches (params (source &[]u8) (base u32) (nodes &[]JsonNode) (field i32) (name &[]u8) (scratch (mut []u8))) (returns bool)
 		(@doc "Match a direct field's complete decoded string against the requested spelling.")
-		(params (source &[]u8) (base u32) (nodes &[]JsonNode) (field i32)
-			(name &[]u8) (scratch (mut []u8)))
-		(returns bool)
 		(body
-			(if
+			(if field.ltz?
 				(@doc "Missing field rows cannot name a probe constant.")
-				field.ltz
 				(then (return false)))
+
 			(let value nodes[field.to-u32])
-			(if
+
+			(if (:ne? value/kind 3u32)
 				(@doc "Clang supplies names as JSON strings.")
-				(value/kind.not-eq 3u32)
 				(then (return false)))
-			(let decoded (call json_decode_string &source
-				(base.add value/start)
-				(base.add value/end)
-				(&mut scratch[0..name.len])))
-			(return (decoded/error.eqz.and
-				(call same_bytes &scratch 0u32 decoded/written
-					&name 0u32 name.len)))))
 
-	(fn probe_span
+			(let decoded
+				(call json_decode_string
+					&source
+					(:add base value/start)
+					(:add base value/end)
+					(&mut scratch[0u32..name.len])))
+			(return
+				(:and?
+					decoded/error.eqz?
+					(call same_bytes &scratch 0u32 decoded/written &name 0u32 name.len)))))
+
+	(fn probe_span (params (error u32) (start u32) (end u32)) (returns ProbeValue)
 		(@doc "Retain the absolute span of a selected JSON value or diagnostic.")
-		(params (error u32) (start u32) (end u32))
-		(returns ProbeValue)
-		(body (return (ProbeValue:new (error error) (start start) (end end)))))
+		(body
+			(return (ProbeValue:new (error error) (start start) (end end)))))
 
-	(fn folded_probe_value
+	(fn folded_probe_value (params (source &[]u8) (base u32) (nodes &[]JsonNode) (member i32) (scratch (mut []u8))) (returns ProbeValue)
 		(@doc "Follow at most sixteen expression wrappers to the member's folded string value.")
-		(params (source &[]u8) (base u32) (nodes &[]JsonNode) (member i32)
-			(scratch (mut []u8)))
-		(returns ProbeValue)
 		(body
 			(let constant nodes[member.to-u32])
-			(let-mut expression (call clang_inner &source base &nodes
-				member (&mut scratch)))
+			(let-mut expression (call clang_inner &source base &nodes member (&mut scratch)))
 			(let-mut depth 0i32)
-			(while
+
+			(while (:and? expression.not-ltz? (:lt? depth 17i32))
 				(@doc "As in the archive, only the first expression child can supply the selected constant.")
-				(expression.not-ltz.and (depth.lt 17i32))
 				(body
-					(let selected (call clang_field &source base
-						&nodes expression &clang_value_key
-						(&mut scratch)))
-					(if
+					(let selected
+						(call clang_field
+							&source
+							base
+							&nodes
+							expression
+							&clang_value_key
+							(&mut scratch)))
+
+					(if selected.not-ltz?
 						(@doc "A reported value must be a nonempty JSON string.")
-						selected.not-ltz
 						(then
 							(let value nodes[selected.to-u32])
-							(let start (base.add value/start))
-							(let end (base.add value/end))
-							(if
-								(@doc "Retain the original string span for exact text and bounded numeric consumers.")
-								((value/kind.eq 3u32).and
-									(2u32.lt (end.sub start)))
-								(then (return (call probe_span 0u32 start end))))
-							(return (call probe_span 18u32 start end))))
-					(expression.set (call clang_inner &source base
-						&nodes expression (&mut scratch)))
-					(depth.set depth.inc)))
-			(return (call probe_span 18u32
-				(base.add constant/start)
-				(base.add constant/end)))))
+							(let start (:add base value/start))
+							(let end (:add base value/end))
 
-	(fn clang_enum_value
+							(if (:and? (:eq? value/kind 3u32) (:lt? 2u32 (:sub end start)))
+								(@doc "Retain the original string span for exact text and bounded numeric consumers.")
+								(then (return (call probe_span 0u32 start end))))
+
+							(return (call probe_span 18u32 start end))))
+
+					(:set
+						expression
+						(call clang_inner &source base &nodes expression (&mut scratch)))
+					(:set depth depth.inc)))
+
+			(return (call probe_span 18u32 (:add base constant/start) (:add base constant/end)))))
+
+	(fn clang_enum_value (params (source &[]u8) (index ClangIndex) (nodes &[]JsonNode) (selected ClangDeclaration) (name &[]u8)) (returns ProbeValue)
 		(@doc "Read the exact member's folded value from a previously selected enum.")
-		(params (source &[]u8) (index ClangIndex) (nodes &[]JsonNode)
-			(selected ClangDeclaration) (name &[]u8))
-		(returns ProbeValue)
 		(body
 			(let base index/start)
 			(let enum selected/node)
-			(if
+
+			(if enum.ltz?
 				(@doc "An absent enum is reported at the indexed document span.")
-				enum.ltz
 				(then (return (call probe_span 16u32 base index/end))))
+
 			(let-mut capacity name.len)
-			(if
+
+			(if (:lt? capacity clang_field_key_capacity.to-u32)
 				(@doc "One buffer must fit both the requested member name and the fixed AST field keys.")
-				(capacity.lt clang_field_key_capacity.to-u32)
-				(then (capacity.set clang_field_key_capacity.to-u32)))
+				(then (:set capacity clang_field_key_capacity.to-u32)))
+
 			(let-mut scratch ([]u8:alloc capacity))
-			(let-mut row (call clang_inner &source base &nodes
-				enum (&mut scratch)))
-			(while
+			(let-mut row (call clang_inner &source base &nodes enum (&mut scratch)))
+
+			(while row.not-ltz?
 				(@doc "Select only a direct, exact member name without decoding unrelated values.")
-				row.not-ltz
 				(body
-					(let label (call clang_field &source base
-						&nodes row &clang_name_key
-						(&mut scratch)))
-					(if
+					(let label
+						(call clang_field &source base &nodes row &clang_name_key (&mut scratch)))
+
+					(if (call probe_name_matches &source base &nodes label &name (&mut scratch))
 						(@doc "Use the first matching member of the selected enum.")
-						(call probe_name_matches &source base &nodes label
-							&name (&mut scratch))
-						(then (return (call folded_probe_value &source base
-							&nodes row (&mut scratch)))))
+						(then
+							(return
+								(call folded_probe_value &source base &nodes row (&mut scratch)))))
+
 					(let child nodes[row.to-u32])
-					(row.set child/next_sibling)))
+					(:set row child/next_sibling)))
+
 			(return (call probe_span 17u32 selected/start selected/end))))
 
-	(fn clang_probe_value
+	(fn clang_probe_value (params (source &[]u8) (index ClangIndex) (nodes &[]JsonNode) (entries &[]ClangDeclaration) (names &[]u8) (name &[]u8)) (returns ProbeValue)
 		(@doc "Find the probe enum using the archive's name preference and read its exact member.")
-		(params (source &[]u8) (index ClangIndex) (nodes &[]JsonNode)
-			(entries &[]ClangDeclaration) (names &[]u8) (name &[]u8))
-		(returns ProbeValue)
 		(body
-			(let selected (call clang_probe_enum index &entries &names
-				&name))
-			(return (call clang_enum_value &source index &nodes
-				selected &name))))
+			(let selected (call clang_probe_enum index &entries &names &name))
+			(return (call clang_enum_value &source index &nodes selected &name))))
 
-	(fn clang_probe_u32
+	(fn clang_probe_u32 (params (source &[]u8) (probe ProbeValue)) (returns ProbeWord)
 		(@doc "Decode a valid probe string as a decimal u32 with the same absolute source span.")
-		(params (source &[]u8) (probe ProbeValue))
-		(returns ProbeWord)
 		(body
 			(let start probe/start)
 			(let end probe/end)
 			(let code probe/error)
-			(if
+
+			(if code.gtz?
 				(@doc "Carry a missing enum or value error without reading its diagnostic span as data.")
-				code.gtz
 				(then (return (ProbeWord:new (error code) (start start) (end end) (value 0u32)))))
-			(let-mut text ([]u8:alloc 10))
+
+			(let-mut text ([]u8:alloc 10u32))
 			(let decoded (call json_decode_string &source start end (&mut text)))
-			(let value (call read_decimal_digits &text 0u32 decoded/written
-				429496729u32 5u32))
-			(if
+			(let value (call read_decimal_digits &text 0u32 decoded/written 429496729u32 5u32))
+
+			(if (:or? decoded/error.gtz? value/valid.not?)
 				(@doc "Reject malformed, oversized, signed, and overflowing decimal values.")
-				(decoded/error.gtz.or value/valid.not)
 				(then (return (ProbeWord:new (error 19u32) (start start) (end end) (value 0u32)))))
-			(return (ProbeWord:new (error 0u32) (start start) (end end)
-				(value value/magnitude))))))
+
+			(return (ProbeWord:new (error 0u32) (start start) (end end) (value value/magnitude))))))

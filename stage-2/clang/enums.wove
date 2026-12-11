@@ -3,155 +3,222 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Index visible enum names once from a complete parsed C translation unit.")
 
-	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals
-		(value clang_kind_key) (value clang_name_key)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode) (type JsonParseResult) json_decode_string))
+	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals (value clang_kind_key) (value clang_name_key)))
 
 	(struct EnumConstant
 		(@doc "Retain an enumerator's declaration node and decoded native name without interpreting its value.")
-		(fields (node i32) (name_start u32) (name_end u32)))
+		(fields
+			(node i32)
+			(name_start u32)
+			(name_end u32)))
+
 	(struct EnumConstants
 		(@doc "Own the complete enum name table or an explicit observation error.")
-		(fields (entries []EnumConstant) (names []u8) (error u32)))
+		(fields
+			(entries []EnumConstant)
+			(names []u8)
+			(error u32)))
+
 	(struct EnumCapacity
 		(@doc "Bound declaration rows and decoded names before allocating the enum table.")
-		(fields (entries i32) (names u32)))
+		(fields
+			(entries i32)
+			(names u32)))
+
 	(let enum_kind "\"EnumDecl\"")
 	(let constant_kind "\"EnumConstantDecl\"")
 	(let record_kind "\"RecordDecl\"")
 
-	(fn empty_enum_constants
+	(fn empty_enum_constants (params (error u32)) (returns EnumConstants)
 		(@doc "A failed or non-AST observation cannot publish partial enum names.")
-		(params (error u32)) (returns EnumConstants)
-		(body (return (EnumConstants:new (entries ([]EnumConstant:alloc 0))
-			(names ([]u8:alloc 0)) (error error)))))
+		(body
+			(return
+				(EnumConstants:new
+					(entries ([]EnumConstant:alloc 0u32))
+					(names ([]u8:alloc 0u32))
+					(error error)))))
 
-	(fn enum_kind_field
+	(fn enum_kind_field (params (ast &[]u8) (nodes &[]JsonNode) (node i32) (scratch (mut []u8))) (returns i32)
 		(@doc "Find the direct AST kind using one bounded scratch buffer.")
-		(params (ast &[]u8) (nodes &[]JsonNode)
-			(node i32) (scratch (mut []u8))) (returns i32)
-		(body (return (call clang_field &ast 0u32 &nodes
-			node &clang_kind_key (&mut scratch)))))
+		(body
+			(return (call clang_field &ast 0u32 &nodes node &clang_kind_key (&mut scratch)))))
 
-	(fn enum_walk_next
+	(fn enum_walk_next (params (ast &[]u8) (nodes &[]JsonNode) (node i32) (scratch (mut []u8))) (returns i32)
 		(@doc "Descend only into file and record enum scopes, never function, parameter, or expression bodies.")
-		(params (ast &[]u8) (nodes &[]JsonNode)
-			(node i32) (scratch (mut []u8))) (returns i32)
 		(body
 			(let kind (call enum_kind_field &ast &nodes node (&mut scratch)))
+
 			(if
-				(@doc "C record members and enumerator lists are the only nested declaration scopes admitted here.")
-				((call field_equals &ast &nodes kind &enum_kind).or
+				(:or?
+					(call field_equals &ast &nodes kind &enum_kind)
 					(call field_equals &ast &nodes kind &record_kind))
+				(@doc "C record members and enumerator lists are the only nested declaration scopes admitted here.")
 				(then
 					(let child (call clang_inner &ast 0u32 &nodes node (&mut scratch)))
-					(if child.not-ltz (then (return child)))))
+
+					(if child.not-ltz?
+						(@doc "Visit the admitted declaration's first child before resuming its siblings.")
+						(then (return child)))))
+
 			(let-mut current node)
-			(while
+
+			(while current.gtz?
 				(@doc "An exhausted inner array resumes at the containing declaration's next sibling.")
-				current.gtz
 				(body
 					(let next nodes[current.to-u32]/next_sibling)
-					(if next.not-ltz (then (return next)))
+
+					(if next.not-ltz?
+						(@doc "Resume at the next declaration in the current scope before ascending.")
+						(then (return next)))
+
 					(let container nodes[current.to-u32]/parent)
-					(if container.ltz (then (return -1i32)))
-					(current.set nodes[container.to-u32]/parent)))
+
+					(if container.ltz?
+						(@doc "An exhausted node without an enclosing container ends the scope walk.")
+						(then (return -1i32)))
+
+					(:set current nodes[container.to-u32]/parent)))
+
 			(return -1i32)))
 
-	(fn enum_constant_name
+	(fn enum_constant_name (params (ast &[]u8) (nodes &[]JsonNode) (node i32) (scratch (mut []u8))) (returns i32)
 		(@doc "Require an enumerator directly owned by an admitted EnumDecl before returning its name field.")
-		(params (ast &[]u8) (nodes &[]JsonNode)
-			(node i32) (scratch (mut []u8))) (returns i32)
 		(body
 			(let kind (call enum_kind_field &ast &nodes node (&mut scratch)))
-			(if
+
+			(if (:not? (call field_equals &ast &nodes kind &constant_kind))
 				(@doc "Other declaration kinds and marker objects cannot provide an integer constant name.")
-				((call field_equals &ast &nodes kind &constant_kind).not)
 				(then (return -1i32)))
+
 			(let container nodes[node.to-u32]/parent)
-			(if container.ltz (then (return -1i32)))
-			(let owner nodes[container.to-u32]/parent)
-			(if owner.ltz (then (return -1i32)))
-			(let parent_kind (call enum_kind_field &ast &nodes owner (&mut scratch)))
-			(if
-				(@doc "A same-kind decoy outside an enum's member list has no declaration scope.")
-				((call field_equals &ast &nodes parent_kind &enum_kind).not)
+
+			(if container.ltz?
+				(@doc "An enumerator without a containing member list has no admitted declaration scope.")
 				(then (return -1i32)))
-			(let name (call clang_field &ast 0u32 &nodes
-				node &clang_name_key (&mut scratch)))
-			(if name.ltz (then (return -1i32)))
-			(if (u32:not-eq nodes[name.to-u32]/kind 3u32) (then (return -1i32)))
+
+			(let owner nodes[container.to-u32]/parent)
+
+			(if owner.ltz?
+				(@doc "The member list must have an owning enum declaration.")
+				(then (return -1i32)))
+
+			(let parent_kind (call enum_kind_field &ast &nodes owner (&mut scratch)))
+
+			(if (:not? (call field_equals &ast &nodes parent_kind &enum_kind))
+				(@doc "A same-kind decoy outside an enum's member list has no declaration scope.")
+				(then (return -1i32)))
+
+			(let name (call clang_field &ast 0u32 &nodes node &clang_name_key (&mut scratch)))
+
+			(if name.ltz?
+				(@doc "An unnamed enumerator cannot supply an indexed constant key.")
+				(then (return -1i32)))
+
+			(if (:ne? nodes[name.to-u32]/kind 3u32)
+				(@doc "Only a JSON string can supply the enumerator's name.")
+				(then (return -1i32)))
+
 			(return name)))
 
-	(fn enum_capacity
+	(fn enum_capacity (params (ast &[]u8) (nodes &[]JsonNode)) (returns EnumCapacity)
 		(@doc "Count visible enumerators and bound decoded names by their distinct JSON string spans.")
-		(params (ast &[]u8) (nodes &[]JsonNode)) (returns EnumCapacity)
 		(body
-			(let-mut scratch ([]u8:alloc 5))
+			(let-mut scratch ([]u8:alloc 5u32))
 			(let-mut node (call clang_inner &ast 0u32 &nodes 0i32 (&mut scratch)))
 			(let-mut count 0i32)
 			(let-mut names 0u32)
-			(while
+
+			(while node.not-ltz?
 				(@doc "A scope-limited traversal never visits local enum definitions inside native functions.")
-				node.not-ltz
 				(body
 					(let name (call enum_constant_name &ast &nodes node (&mut scratch)))
-					(if
+
+					(if name.not-ltz?
 						(@doc "Each retained name has a raw width that bounds its UTF-8 decoding.")
-						name.not-ltz
 						(then
-							(let width (u32:sub nodes[name.to-u32]/end nodes[name.to-u32]/start))
-							(if
+							(let width (:sub nodes[name.to-u32]/end nodes[name.to-u32]/start))
+
+							(if (:lt? (:sub ast.len names) width)
 								(@doc "Overlapping or saturated input evidence cannot produce a partial name table.")
-								((ast.len.sub names).lt width)
 								(then (return (EnumCapacity:new (entries -1i32) (names 0u32)))))
-							(count.set count.inc)
-							(names.set (names.add width))))
-					(node.set (call enum_walk_next &ast &nodes node (&mut scratch)))))
+
+							(:set count count.inc)
+							(:set names (:add names width))))
+
+					(:set node (call enum_walk_next &ast &nodes node (&mut scratch)))))
+
 			(return (EnumCapacity:new (entries count) (names names)))))
 
-	(fn index_enum_constants
+	(fn index_enum_constants (params (ast &[]u8) (nodes &[]JsonNode) (parsed JsonParseResult)) (returns EnumConstants)
 		(@doc "Build the complete private enum table from the cached parsed AST without changing ClangIndex.")
-		(params (ast &[]u8) (nodes &[]JsonNode) (parsed JsonParseResult)) (returns EnumConstants)
 		(body
-			(if
+			(if parsed/error.gtz?
 				(@doc "A truncated or capacity-limited tree cannot prove the absence of any enumerator.")
-				parsed/error.gtz
-				(then (return (call empty_enum_constants
-					(if (parsed/error.eq 11u32) (then 7u32) (else 6u32))))))
+				(then
+					(return
+						(call empty_enum_constants
+							(if (:eq? parsed/error 11u32)
+								(@doc "Preserve the distinction between exhausted AST workspace and malformed structured input.")
+								(then 7u32)
+								(else 6u32))))))
+
 			(let capacity (call enum_capacity &ast &nodes))
-			(if capacity/entries.ltz (then (return (call empty_enum_constants 7u32))))
+
+			(if capacity/entries.ltz?
+				(@doc "A failed capacity measurement cannot publish a partial enum table.")
+				(then (return (call empty_enum_constants 7u32))))
+
 			(let allocation ([]EnumConstant:try-alloc capacity/entries.to-u32))
 			(let key_allocation ([]u8:try-alloc capacity/names))
-			(if
+
+			(if (:or? allocation.is-null key_allocation.is-null)
 				(@doc "Workspace exhaustion remains a probe error rather than evidence that every name is absent.")
-				(allocation.is-null.or key_allocation.is-null)
 				(then (return (call empty_enum_constants 7u32))))
+
 			(let-mut entries (move allocation.unwrap))
 			(let-mut names (move key_allocation.unwrap))
 			(let names_limit names.len)
-			(let-mut scratch ([]u8:alloc 5))
+			(let-mut scratch ([]u8:alloc 5u32))
 			(let-mut node (call clang_inner &ast 0u32 &nodes 0i32 (&mut scratch)))
 			(let-mut count 0i32)
 			(let-mut cursor 0u32)
-			(while
+
+			(while node.not-ltz?
 				(@doc "Only names are indexed; Clang remains responsible for zero, implicit, signed, and typed values.")
-				node.not-ltz
 				(body
 					(let name (call enum_constant_name &ast &nodes node (&mut scratch)))
-					(if
+
+					(if name.not-ltz?
 						(@doc "Every enumerator is decoded once into the owned context table.")
-						name.not-ltz
 						(then
-							(if (count.eq entries.len.to-i32) (then (return (call empty_enum_constants 7u32))))
-							(let decoded (call json_decode_string &ast
-								nodes[name.to-u32]/start nodes[name.to-u32]/end (&mut names[cursor..names_limit])))
-							(if decoded/error.gtz (then (return (call empty_enum_constants 6u32))))
-							(let end (cursor.add decoded/written))
-							(entries.set count.to-u32 (EnumConstant:new (node node) (name_start cursor) (name_end end)))
-							(cursor.set end)
-							(count.set count.inc)))
-					(node.set (call enum_walk_next &ast &nodes node (&mut scratch)))))
-			(if (count.not-eq entries.len.to-i32) (then (return (call empty_enum_constants 7u32))))
-			(return (EnumConstants:new (entries (move entries)) (names (move names)) (error 0u32)))))
-)
+							(if (:eq? count entries.len.to-i32)
+								(@doc "Stop before writing an enumerator beyond the measured table capacity.")
+								(then (return (call empty_enum_constants 7u32))))
+
+							(let decoded
+								(call json_decode_string
+									&ast
+									nodes[name.to-u32]/start
+									nodes[name.to-u32]/end
+									(&mut names[cursor..names_limit])))
+
+							(if decoded/error.gtz?
+								(@doc "A failed name decode invalidates the complete enum observation.")
+								(then (return (call empty_enum_constants 6u32))))
+
+							(let end (:add cursor decoded/written))
+							(:set
+								entries
+								count.to-u32
+								(EnumConstant:new (node node) (name_start cursor) (name_end end)))
+							(:set cursor end)
+							(:set count count.inc)))
+
+					(:set node (call enum_walk_next &ast &nodes node (&mut scratch)))))
+
+			(if (:ne? count entries.len.to-i32)
+				(@doc "The collected enum table must exactly fill its measured entry count.")
+				(then (return (call empty_enum_constants 7u32))))
+
+			(return (EnumConstants:new (entries (move entries)) (names (move names)) (error 0u32))))))

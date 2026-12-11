@@ -3,29 +3,31 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Stage one C translation unit and capture bounded Clang frontend output.")
 
+	(use c-header "<unistd.h>" (only close unlink rmdir))
 	(use wove-file "../c/probe.wove" (only capture_probe_to_stderr probe_options_complete))
+	(use wove-file "../driver/tool/tool.wove" (only selected_context_tool))
 	(use wove-file "../io/capture/descriptors.wove" (only move_above_stdio))
 	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
 	(use wove-file "../io/write.wove" (only write_new_file open_new_output))
 	(use wove-file "../text/copy.wove" (only append_bytes))
-	(use wove-file "./trace.wove" (only read_trace relay_trace_diagnostics))
 	(use wove-file "./observation.wove" (only (type ClangObservation) capture_observation_in_at failed_observation))
-
-	(use wove-file "../driver/tool/tool.wove" (only selected_context_tool))
-	(use c-header "<unistd.h>" (only close unlink rmdir))
+	(use wove-file "./trace.wove" (only read_trace relay_trace_diagnostics))
 
 	(struct ClangRun
 		(@doc "Retain the frontend process status and bounded stdout length for separating transport and parse errors.")
-		(fields (error u32) (status i32) (length u32)))
+		(fields
+			(error u32)
+			(status i32)
+			(length u32)))
 
 	(let directory_suffix "/wove-clang.XXXXXX")
 	(let source_suffix "/probe.c")
+
 	(let header_capture_limit
 		(@doc "Structured header observations use a bounded AST budget for required native facts.")
 		67108864i32)
+
 	(let ast_flags "-Wno-everything\0-Xclang\0-ast-dump=json\0-fsyntax-only\0-x\0c\0--\0")
-
-
 	(let trace_suffix ".stderr")
 	(let native_output_flags "-Xclang\0-dependency-file\0-Xclang\0/dev/null\0-Xclang\0-MT\0-Xclang\0wove-probe\0-MJ\0/dev/null\0-Xclang\0-dependency-dot\0-Xclang\0/dev/null\0-Xclang\0-header-include-file\0-Xclang\0/dev/null\0")
 	(let include_trace_flags "-H\0-fshow-skipped-includes\0")
@@ -33,301 +35,367 @@
 	(let private_probe 1u8)
 	(let traced_probe 2u8)
 
-	(fn clang_run_at
+	(fn clang_run_at (params (error u32) (status i32) (length u32)) (returns ClangRun)
 		(@doc "Present the shared capture status in the Clang launcher result.")
-		(params (error u32) (status i32) (length u32))
-		(returns ClangRun)
-		(body (return (ClangRun:new (error error) (status status) (length length)))))
-
-	(fn clang_arguments
-		(@doc "Pack the same ordered frontend arguments for bounded and measured captures.")
-		(params (options &[]u8) (flags &[]u8) (path &[]u8) (mode u8))
-		(returns (optional []u8))
 		(body
-			(let restricted (mode.not-eq ordinary_probe))
-			(let traced (mode.eq traced_probe))
-			(let native_width (if restricted (then native_output_flags.len) (else 0u32)))
-			(let trace_width (if traced (then include_trace_flags.len) (else 0u32)))
-			(let capacity (u64:add flags.len.to-u64
-				(native_width.to-u64.add (trace_width.to-u64.add
-					(path.len.to-u64.add options.len.to-u64.inc)))))
-			(if
+			(return (ClangRun:new (error error) (status status) (length length)))))
+
+	(fn clang_arguments (params (options &[]u8) (flags &[]u8) (path &[]u8) (mode u8)) (returns (optional []u8))
+		(@doc "Pack the same ordered frontend arguments for bounded and measured captures.")
+		(body
+			(let restricted (:ne? mode ordinary_probe))
+			(let traced (:eq? mode traced_probe))
+			(let native_width (if restricted
+				(@doc "Private probe modes reserve space for their native-output restrictions.")
+				(then native_output_flags.len)
+				(else 0u32)))
+			(let trace_width (if traced
+				(@doc "Only traced probes reserve the include-tree argument prefix.")
+				(then include_trace_flags.len)
+				(else 0u32)))
+			(let capacity
+				(:add
+					flags.len.to-u64
+					native_width.to-u64
+					trace_width.to-u64
+					path.len.to-u64
+					options.len.to-u64.inc))
+
+			(if (:gt? capacity u64:MAX-U32)
 				(@doc "Reserve the complete argv and terminator in the full unsigned byte domain.")
-				(capacity.gt u64:MAX-U32)
-				(then (return (optional:none []u8))))
+				(then (return (optional:none ([] u8)))))
+
 			(let allocated ([]u8:try-alloc capacity.to-u32))
-			(if allocated.is-null (then (return (move allocated))))
+
+			(if allocated.is-null
+				(@doc "Preserve argument-buffer allocation failure without launching a partial command.")
+				(then (return (move allocated))))
+
 			(let-mut arguments (move allocated.unwrap))
 			(let-mut options_end (call append_bytes &options (&mut arguments) 0u32))
-			(if
+
+			(if restricted
 				(@doc "Append the output restrictions after the caller's options and response-file references.")
-				restricted
-				(then (options_end.set (call append_bytes &native_output_flags
-					(&mut arguments) options_end))))
-			(if
+				(then
+					(:set
+						options_end
+						(call append_bytes &native_output_flags (&mut arguments) options_end))))
+
+			(if traced
 				(@doc "Only a header comparison needs to capture the actual include tree.")
-				traced
-				(then (options_end.set (call append_bytes &include_trace_flags
-					(&mut arguments) options_end))))
+				(then
+					(:set
+						options_end
+						(call append_bytes &include_trace_flags (&mut arguments) options_end))))
+
 			(let flag_end (call append_bytes &flags (&mut arguments) options_end))
 			(let path_end (call append_bytes &path (&mut arguments) flag_end))
-			(arguments.set path_end 0u8)
+			(:set arguments path_end 0u8)
 			(return (optional:some (move arguments)))))
 
-	(fn invoke_clang
+	(fn invoke_clang (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (diagnostics i32) (output (mut []u8))) (returns ClangRun)
 		(@doc "Forward complete frontend arguments before the required probe flags.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8)
-			(diagnostics i32) (output (mut []u8)))
-		(returns ClangRun)
 		(body
-			(let mode (if (-1i32.lt diagnostics) (then traced_probe) (else ordinary_probe)))
-			(let packed (call clang_arguments &options &flags
-				&path mode))
-			(if packed.is-null (then (return (call clang_run_at 2u32 -1i32 0u32))))
-			(let arguments (move packed.unwrap))
-			(let capture (call capture_probe_to_stderr &program &arguments
-				diagnostics (&mut output)))
-			(return (call clang_run_at capture/error
-				capture/status capture/length))))
+			(let mode (if (:lt? -1i32 diagnostics)
+				(@doc "A supplied diagnostic descriptor selects include tracing; inherited diagnostics keep the ordinary probe mode.")
+				(then traced_probe)
+				(else ordinary_probe)))
+			(let packed (call clang_arguments &options &flags &path mode))
 
-	(fn invoke_with_trace
+			(if packed.is-null
+				(@doc "A failed argument pack prevents the bounded frontend invocation.")
+				(then (return (call clang_run_at 2u32 -1i32 0u32))))
+
+			(let arguments (move packed.unwrap))
+			(let capture
+				(call capture_probe_to_stderr &program &arguments diagnostics (&mut output)))
+			(return (call clang_run_at capture/error capture/status capture/length))))
+
+	(fn invoke_with_trace (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
 		(@doc "Capture the native include tree separately from the probe's stdout.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8)
-			(output (mut []u8)) (trace (mut []u8)))
-		(returns ClangRun)
 		(body
-			(if
+			(if trace.len.eqz?
 				(@doc "Standalone queries inherit diagnostics and keep their original probe arguments.")
-				trace.len.eqz
-				(then (return (call invoke_clang &program &options
-					&flags &path -1i32 (&mut output)))))
+				(then
+					(return (call invoke_clang &program &options &flags &path -1i32 (&mut output)))))
+
 			(let size path.len)
 			(let suffix trace_suffix.len)
-			(if
+
+			(if (:lt? (:sub u32:MAX size) suffix)
 				(@doc "Reserve a representable sibling path in the caller's private stage.")
-				((u32:MAX.sub size).lt suffix)
 				(then (return (call clang_run_at 3u32 -1i32 0u32))))
-			(let-mut diagnostics ([]u8:alloc (size.add suffix)))
+
+			(let-mut diagnostics ([]u8:alloc (:add size suffix)))
 			(let next (call append_bytes &path (&mut diagnostics) 0u32))
 			(let end (call append_bytes &trace_suffix (&mut diagnostics) next))
-			(return (call invoke_traced &program &options
-				&flags &path &diagnostics
-				(&mut output) (&mut trace)))))
+			(return
+				(call invoke_traced
+					&program
+					&options
+					&flags
+					&path
+					&diagnostics
+					(&mut output)
+					(&mut trace)))))
 
-	(fn invoke_traced
+	(fn invoke_traced (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (diagnostics &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
 		(@doc "Keep the caller's selected stderr path private and retain the complete include trace.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8)
-			(diagnostics &[]u8) (output (mut []u8)) (trace (mut []u8)))
-		(returns ClangRun)
 		(body
 			(let created (call open_new_output &diagnostics))
-			(if
+
+			(if created.ltz?
 				(@doc "A failed exclusive open leaves the existing path alone.")
-				created.ltz
 				(then (return (call clang_run_at 3u32 -1i32 0u32))))
+
 			(let descriptor (call move_above_stdio created))
-			(if
+
+			(if descriptor.ltz?
 				(@doc "The private descriptor may occupy a closed standard stream in the parent.")
-				descriptor.ltz
 				(then
 					(let removed (call unlink &diagnostics))
 					(return (call clang_run_at 3u32 -1i32 0u32))))
-			(let run (call invoke_clang &program &options
-				&flags &path descriptor (&mut output)))
+
+			(let run (call invoke_clang &program &options &flags &path descriptor (&mut output)))
 			(let closed (call close descriptor))
 			(let-mut error run/error)
-			(if
+
+			(if (:and? error.eqz? closed.nez?)
 				(@doc "The parent finishes writing before reopening the trace for reading.")
-				(error.eqz.and closed.not-eqz)
-				(then (error.set 3u32)))
-			(if
+				(then (:set error 3u32)))
+
+			(if (:or? error.eqz? (:eq? error 4u32))
 				(@doc "Successful and failed frontends both produce private trace data that can be read.")
-				(error.eqz.or (error.eq 4u32))
 				(then
 					(let traced (call read_trace &diagnostics (&mut trace)))
-					(if
+
+					(if error.eqz?
 						(@doc "A successful native probe keeps the complete include trace.")
-						error.eqz
-						(then (error.set traced))
-						(else
-							(if
-								(@doc "Preserve Clang's actual diagnostics when its invocation failed.")
-								traced.eqz
-								(then (call relay_trace_diagnostics &trace)))))))
+						(then (:set error traced))
+						(else (if traced.eqz?
+							(@doc "Preserve Clang's actual diagnostics when its invocation failed.")
+							(then (call relay_trace_diagnostics &trace)))))))
+
 			(let removed (call unlink &diagnostics))
-			(if
+
+			(if (:and? error.eqz? removed.nez?)
 				(@doc "Report removal failures when no earlier error explains the probe.")
-				(error.eqz.and removed.not-eqz)
-				(then (error.set 3u32)))
+				(then (:set error 3u32)))
+
 			(return (call clang_run_at error run/status run/length))))
 
-	(fn write_probe
+	(fn write_probe (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (source &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
 		(@doc "Write and close the private source before launching, then remove it on every return.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8)
-			(source &[]u8) (output (mut []u8)) (trace (mut []u8)))
-		(returns ClangRun)
 		(body
-			(if
+			(if (:not? (call write_new_file &path &source))
 				(@doc "Only start the frontend after the exclusive source file is complete and closed.")
-				((call write_new_file &path &source).not)
 				(then (return (call clang_run_at 3u32 -1i32 0u32))))
-			(let result (call invoke_with_trace &program &options
-				&flags &path (&mut output) (&mut trace)))
+
+			(let result
+				(call invoke_with_trace &program &options &flags &path (&mut output) (&mut trace)))
 			(let removed (call unlink &path))
-			(if
+
+			(if (:and? removed.nez? result/error.eqz?)
 				(@doc "A failed cleanup is reported when no earlier error explains the failure.")
-				(removed.not-eqz.and result/error.eqz)
 				(then (return (call clang_run_at 3u32 result/status result/length))))
+
 			(return result)))
 
-	(fn run_in_directory
+	(fn run_in_directory (params (program &[]u8) (options &[]u8) (flags &[]u8) (directory &[]u8) (source &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
 		(@doc "Write the probe beside the caller's C unit in the supplied private directory.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8) (directory &[]u8)
-			(source &[]u8) (output (mut []u8)) (trace (mut []u8)))
-		(returns ClangRun)
 		(body
 			(let parent directory.len)
 			(let suffix source_suffix.len)
-			(if
+
+			(if (:or? parent.eqz? (:lt? (:sub u32:MAX suffix) parent))
 				(@doc "Check the directory and reserve space for the source basename.")
-				(parent.eqz.or
-					((u32:MAX.sub suffix).lt parent))
 				(then (return (call clang_run_at 3u32 -1i32 0u32))))
-			(let-mut path ([]u8:alloc (parent.add suffix)))
+
+			(let-mut path ([]u8:alloc (:add parent suffix)))
 			(let next (call append_bytes &directory (&mut path) 0u32))
 			(let end (call append_bytes &source_suffix (&mut path) next))
-			(return (call write_probe &program &options
-				&flags &path &source
-				(&mut output) (&mut trace)))))
+			(return
+				(call write_probe &program &options &flags &path &source (&mut output) (&mut trace)))))
 
-	(fn run_in_temporary_directory
+	(fn run_in_temporary_directory (params (program &[]u8) (options &[]u8) (flags &[]u8) (source &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
 		(@doc "Remove the temporary directory owned by a standalone or retained-C query.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8)
-			(source &[]u8) (output (mut []u8)) (trace (mut []u8)))
-		(returns ClangRun)
 		(body
 			(let directory (call create_temporary_directory &directory_suffix))
-			(let result (call run_in_directory &program &options
-				&flags &directory &source
-				(&mut output) (&mut trace)))
+			(let result
+				(call run_in_directory
+					&program
+					&options
+					&flags
+					&directory
+					&source
+					(&mut output)
+					(&mut trace)))
 			(let removed (call rmdir &directory))
-			(if
+
+			(if (:and? removed.nez? result/error.eqz?)
 				(@doc "Report removal failure once the completed capture has no earlier error.")
-				(removed.not-eqz.and result/error.eqz)
 				(then (return (call clang_run_at 3u32 result/status result/length))))
+
 			(return result)))
 
-	(fn capture_clang_source
+	(fn capture_clang_source (params (program &[]u8) (options &[]u8) (flags &[]u8) (directory &[]u8) (source &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
 		(@doc "Capture the selected frontend output using the caller's options and private directory.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8) (directory &[]u8)
-			(source &[]u8) (output (mut []u8)) (trace (mut []u8)))
-		(returns ClangRun)
 		(body
-			(if
+			(if (:not? (call probe_options_complete &options))
 				(@doc "Reject a missing separator before mandatory flags can join the caller's argument.")
-				((call probe_options_complete &options).not)
 				(then (return (call clang_run_at 2u32 -1i32 0u32))))
-			(if
-				(@doc "A binary build shares its source directory and quote-include search with the probe.")
-				directory.len.gtz
-				(then (return (call run_in_directory &program &options
-					&flags &directory &source
-					(&mut output) (&mut trace)))))
-			(return (call run_in_temporary_directory &program &options
-				&flags &source (&mut output) (&mut trace)))))
 
-	(fn run_clang_probe
+			(if directory.len.gtz?
+				(@doc "A binary build shares its source directory and quote-include search with the probe.")
+				(then
+					(return
+						(call run_in_directory
+							&program
+							&options
+							&flags
+							&directory
+							&source
+							(&mut output)
+							(&mut trace)))))
+
+			(return
+				(call run_in_temporary_directory
+					&program
+					&options
+					&flags
+					&source
+					(&mut output)
+					(&mut trace)))))
+
+	(fn run_clang_probe (params (program &[]u8) (options &[]u8) (directory &[]u8) (source &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
 		(@doc "Capture the translation unit's JSON AST using the existing probe contract.")
-		(params (program &[]u8) (options &[]u8) (directory &[]u8)
-			(source &[]u8) (output (mut []u8)) (trace (mut []u8))) (returns ClangRun)
-		(body (return (call capture_clang_source &program &options
-			&ast_flags &directory &source
-			(&mut output) (&mut trace)))))
+		(body
+			(return
+				(call capture_clang_source
+					&program
+					&options
+					&ast_flags
+					&directory
+					&source
+					(&mut output)
+					(&mut trace)))))
 
 	(let inherited_directory "")
 
-	(fn observe_clang_path_in_at
+	(fn observe_clang_path_in_at (params (executable &[]u8) (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (limit i32) (trace_limit i32) (native_directory &[]u8)) (returns ClangObservation)
 		(@doc "Run the selected evidence kind with exactly the staged input path and ordered frontend arguments.")
-		(params (executable &[]u8) (program &[]u8) (options &[]u8) (flags &[]u8)
-			(path &[]u8) (limit i32) (trace_limit i32) (native_directory &[]u8)) (returns ClangObservation)
 		(body
-			(if
+			(if (:not? (call probe_options_complete &options))
 				(@doc "Require a complete option block before appending the mandatory evidence flags.")
-				((call probe_options_complete &options).not)
 				(then (return (call failed_observation 2u32))))
-			(let packed (call clang_arguments &options &flags
-				&path traced_probe))
-			(if packed.is-null (then (return (call failed_observation 2u32))))
-			(let arguments (move packed.unwrap))
-			(return (call capture_observation_in_at &executable &program &arguments limit trace_limit true &native_directory))))
 
-	(fn observe_clang_path_in
+			(let packed (call clang_arguments &options &flags &path traced_probe))
+
+			(if packed.is-null
+				(@doc "A failed argument pack cannot establish a source-path observation.")
+				(then (return (call failed_observation 2u32))))
+
+			(let arguments (move packed.unwrap))
+			(return
+				(call capture_observation_in_at
+					&executable
+					&program
+					&arguments
+					limit
+					trace_limit
+					true
+					&native_directory))))
+
+	(fn observe_clang_path_in (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (limit i32) (trace_limit i32) (native_directory &[]u8)) (returns ClangObservation)
 		(@doc "Bind the configured compiler image before observing the planned source from the owned native cwd.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8)
-			(path &[]u8) (limit i32) (trace_limit i32) (native_directory &[]u8)) (returns ClangObservation)
 		(body
 			(let tool (call selected_context_tool &program))
-			(return (call observe_clang_path_in_at &tool/path &program &options &flags &path limit trace_limit &native_directory))))
+			(return
+				(call observe_clang_path_in_at
+					&tool/path
+					&program
+					&options
+					&flags
+					&path
+					limit
+					trace_limit
+					&native_directory))))
 
-	(fn observe_clang_path
+	(fn observe_clang_path (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (limit i32) (trace_limit i32)) (returns ClangObservation)
 		(@doc "Preserve inherited execution cwd for direct path observations outside the explicit native pipeline.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8)
-			(path &[]u8) (limit i32) (trace_limit i32)) (returns ClangObservation)
-		(body (return (call observe_clang_path_in_at &program &program &options &flags &path limit trace_limit &inherited_directory))))
+		(body
+			(return
+				(call observe_clang_path_in_at
+					&program
+					&program
+					&options
+					&flags
+					&path
+					limit
+					trace_limit
+					&inherited_directory))))
 
-
-	(fn observe_header_in_directory
+	(fn observe_header_in_directory (params (program &[]u8) (options &[]u8) (flags &[]u8) (directory &[]u8) (source &[]u8)) (returns ClangObservation)
 		(@doc "Keep the probe at its private source location while its unchanged options run from the caller working directory.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8)
-			(directory &[]u8) (source &[]u8)) (returns ClangObservation)
 		(body
 			(let parent directory.len)
-			(if
+
+			(if (:or? parent.eqz? (:lt? (:sub u32:MAX source_suffix.len) parent))
 				(@doc "The complete input filename must fit before staging starts.")
-				(parent.eqz.or ((u32:MAX.sub source_suffix.len).lt parent))
 				(then (return (call failed_observation 3u32))))
-			(let-mut path ([]u8:alloc (parent.add source_suffix.len)))
+
+			(let-mut path ([]u8:alloc (:add parent source_suffix.len)))
 			(let next (call append_bytes &directory (&mut path) 0u32))
 			(let end (call append_bytes &source_suffix (&mut path) next))
-			(if
+
+			(if (:not? (call write_new_file &path &source))
 				(@doc "The input must be written and closed before Clang starts.")
-				((call write_new_file &path &source).not)
 				(then (return (call failed_observation 3u32))))
-			(let result (call observe_clang_path_in &program &options
-				&flags &path header_capture_limit header_capture_limit.dec &inherited_directory))
+
+			(let result
+				(call observe_clang_path_in
+					&program
+					&options
+					&flags
+					&path
+					header_capture_limit
+					header_capture_limit.dec
+					&inherited_directory))
 			(let removed (call unlink &path))
-			(if
+
+			(if (:and? removed.nez? result/error.eqz?)
 				(@doc "A failed cleanup prevents the next source from taking this private path.")
-				(removed.not-eqz.and result/error.eqz)
 				(then (return (call failed_observation 3u32))))
+
 			(return (move result))))
 
-	(fn observe_header_with_flags
+	(fn observe_header_with_flags (params (program &[]u8) (options &[]u8) (directory &[]u8) (source &[]u8) (flags &[]u8)) (returns ClangObservation)
 		(@doc "Keep the caller's private input directory or stage a temporary probe with the same basename.")
-		(params (program &[]u8) (options &[]u8) (directory &[]u8)
-			(source &[]u8) (flags &[]u8)) (returns ClangObservation)
 		(body
-			(if
+			(if directory.len.gtz?
 				(@doc "A native build's planned directory participates in quote lookup and builtin filename expansion.")
-				directory.len.gtz
-				(then (return (call observe_header_in_directory &program &options
-					&flags &directory &source))))
+				(then
+					(return
+						(call observe_header_in_directory
+							&program
+							&options
+							&flags
+							&directory
+							&source))))
+
 			(let temporary (call create_temporary_directory &directory_suffix))
-			(let result (call observe_header_in_directory &program &options
-				&flags &temporary &source))
+			(let result
+				(call observe_header_in_directory &program &options &flags &temporary &source))
 			(let removed (call rmdir &temporary))
-			(if
+
+			(if (:and? removed.nez? result/error.eqz?)
 				(@doc "Report failure to remove the private source directory after a complete capture.")
-				(removed.not-eqz.and result/error.eqz)
 				(then (return (call failed_observation 3u32))))
+
 			(return (move result))))
 
-	(fn observe_header
+	(fn observe_header (params (program &[]u8) (options &[]u8) (directory &[]u8) (source &[]u8)) (returns ClangObservation)
 		(@doc "Observe native declarations only as structured Clang JSON.")
-		(params (program &[]u8) (options &[]u8) (directory &[]u8)
-			(source &[]u8)) (returns ClangObservation)
 		(body
-
-			(return (call observe_header_with_flags &program &options
-				&directory &source &ast_flags))))
-)
+			(return
+				(call observe_header_with_flags &program &options &directory &source &ast_flags)))))
