@@ -310,3 +310,30 @@ narrowed `newlocale` initializer. Full locale acquisition and ambient-locale
 invalidation remain separate native contracts.
 
 [Native member coverage tracker](https://github.com/wove-lang/wove/issues/318)
+
+## Destination string follow-ons
+
+Optional `strlcpy(destination, source, capacity)` preserves the original mutable
+destination, original terminated source and full native `Size` capacity/result.
+The destination need not initially terminate. Positive capacity terminates the
+truncated copy; the result remains the complete source length. Both pointers
+require non-null backing even at zero capacity, and the source still requires
+a terminator within its view. No source copy or destination scratch adapter is
+introduced. Native headers select availability.
+
+Linux optional `memfrob(buffer, count)` preserves the original binary storage,
+native-width count and exact opaque `MemoryCursor (from buffer)` result. Its
+exclusive lender and non-null backing rules include zero count. NUL bytes have
+no special meaning. Runtime controls use the real GNU symbol where declared.
+
+`strlcat(destination, source, capacity)` and `strfry(text)` still need a generic
+original **mutable terminated view** contract: `c-ext-cstr-view` currently admits
+shared views only. `strlcat` additionally needs the destination's termination
+check independent of its supplied capacity; an existing destination terminator
+may validly lie beyond that prefix, including capacity zero. Requiring a NUL
+inside capacity would narrow the native contract. `strfry` needs its original
+mutable terminated storage and opaque original `char *` result without adding
+a count operand. Byte extents alone omit these termination requirements, and
+a copied adapter would lose original storage identity. These declarations stay
+absent until that shared boundary supports the complete contracts; see
+[the mutable terminated-view capability issue](https://github.com/wove-lang/wove/issues/2904).
