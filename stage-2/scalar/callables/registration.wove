@@ -17,6 +17,7 @@
 	(use wove-file "../callback_borrows.wove" (only callback_borrow_signature callback_borrow_row callback_borrow_leaf_row callback_borrow_identity read_callback_borrow_abi))
 	(use wove-file "../foreign_calls.wove" (only foreign_scalar_with_facts))
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../native_records.wove" (only is_plain_native_record))
 	(use wove-file "../records.wove" (only value_type find_native_node native_value_type callable_leaf_row callable_layout_row callable_type find_callable_mapping callable_mapping_row callable_source_failure callable_failure_row next_layout_node is_disabled_statement (type ScalarRecord) place_reference_type is_readonly_scalar_type))
 	(use wove-file "../syntax.wove" (only scalar_type entry_at entry_keyword callable_keyword (value fn_type_kind) (type EntryRead)))
 	(use wove-file "./signatures.wove" (only find_checked_callable_type checked_callable_identity))
@@ -51,14 +52,14 @@
 				(body
 					(:set records index.to-u32 (struct:alloc ScalarRecord))))))
 
-	(fn read_callable_leaf (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (bridge i32) (context SelectionContext) (flags &[]u8) (index i32)) (returns EntryRead)
+	(fn resolve_callable_leaf (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (bridge i32) (context SelectionContext) (flags &[]u8) (index i32)) (returns EntryRead)
 		(@doc "Use the existing checked namespace or C bridge resolver; never compare authored declarations with native headers.")
 		(body
 			(let node nodes[index.to-u32])
 			(let-mut type (call scalar_type &source &nodes index))
 
 			(if type.eqz?
-				(@doc "A nonbuiltin leaf resolves in its original semantic scope after native scalar categories are established.")
+				(@doc "A nonbuiltin leaf resolves in its original semantic scope after native declaration categories are established.")
 				(then
 					(if (:or? bridge.ltz? (:eq? node/generic_kind checked_type_operand))
 						(@doc "Wove aliases and concrete generic operands retain their canonical checked declaration identities.")
@@ -75,7 +76,9 @@
 									index)))
 						(else
 							(if (:ne? node/kind 1u32)
+								(@doc "A declaring C bridge resolves only a native name operand.")
 								(then (return (call entry_at node -1i32 23u32))))
+
 							(let native
 								(call read_c_native_parameter
 									&source
@@ -84,21 +87,54 @@
 									bridge
 									context
 									&flags))
+
 							(if native/error.gtz?
+								(@doc "Preserve the native resolver failure at the authored leaf.")
 								(then (return (call entry_at node -1i32 native/error))))
+
 							(if native/declaration.ltz?
+								(@doc "A missing native declaration cannot supply a canonical leaf.")
 								(then (return (call entry_at node -1i32 23u32))))
+
 							(let definition
 								(call form_parts &source &nodes nodes[native/declaration.to-u32]))
 							(let row (call find_native_node &records definition/name))
+
 							(if row.not-ltz?
+								(@doc "Retain the registered native declaration identity without inferring representation from its spelling.")
 								(then (:set type (call native_value_type &records row))))))))
 
-			(if (:not? (call foreign_scalar_with_facts &records type true))
-				(@doc "Only already representable by-value scalar categories enter the callable model; owners, descriptors and adapters stay excluded.")
+			(if (:gt? type (:to-u32 i32:MAX))
+				(@doc "The leaf result carries only bounded scalar or record identities; high owner/storage encodings remain unsupported and must fail before the checked signed slot conversion.")
 				(then (return (call entry_at node -1i32 23u32))))
 
 			(return (call entry_at node type.to-i32 0u32))))
+
+	(fn read_callable_leaf (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (bridge i32) (context SelectionContext) (flags &[]u8) (index i32)) (returns EntryRead)
+		(@doc "Keep ordinary callable value leaves limited to their existing scalar categories after shared canonical resolution.")
+		(body
+			(let checked
+				(call resolve_callable_leaf
+					&source
+					&nodes
+					&records
+					(&mut bindings)
+					file
+					source_base
+					bridge
+					context
+					&flags
+					index))
+
+			(if checked/error.gtz?
+				(@doc "Preserve the original canonical resolver diagnostic.")
+				(then (return checked)))
+
+			(if (:not? (call foreign_scalar_with_facts &records checked/operand.to-u32 true))
+				(@doc "Resolving a record identity grants no by-value callable admission.")
+				(then (return (call entry_at nodes[index.to-u32] -1i32 23u32))))
+
+			(return checked)))
 
 	(fn finish_callable_signature (params (records (mut []ScalarRecord)) (shape CallableShape) (start i32) (end i32)) (returns CallableRead)
 		(@doc "Reuse the exact checked signature or publish one complete canonical layout after its leaves are retained.")
@@ -358,7 +394,7 @@
 			(return (call retain_callable_mapping (&mut records) completed key true))))
 
 	(fn read_callback_borrow_leaf (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (bridge i32) (context SelectionContext) (flags &[]u8) (index i32)) (returns EntryRead)
-		(@doc "Resolve a readonly native-scalar reference in the authored C scope; scalar value leaves keep the ordinary callable resolver.")
+		(@doc "Resolve a readonly scalar or plain native-record reference in the authored C scope; scalar value leaves keep the ordinary callable resolver.")
 		(body
 			(let node nodes[index.to-u32])
 
@@ -389,7 +425,7 @@
 				(then (return (call entry_at node -1i32 23u32))))
 
 			(let checked
-				(call read_callable_leaf
+				(call resolve_callable_leaf
 					&source
 					&nodes
 					&records
@@ -404,8 +440,10 @@
 			(if
 				(:or?
 					checked/error.gtz?
-					(:not? (call is_readonly_scalar_type &records checked/operand.to-u32)))
-				(@doc "The exact readonly pointee is a bool/numeric primitive or an existing observed native scalar; callable and owning categories remain excluded.")
+					(:and?
+						(:not? (call is_readonly_scalar_type &records checked/operand.to-u32))
+						(:not? (call is_plain_native_record &records checked/operand.to-u32))))
+				(@doc "The readonly pointee retains the existing primitive/native scalar admission or a separate complete independent native-record identity; scoped, owning and borrowed aggregates remain excluded.")
 				(then (return (call entry_at node -1i32 23u32))))
 
 			(return
@@ -415,7 +453,7 @@
 					0u32))))
 
 	(fn register_callback_borrow_signature (params (source &[]u8) (nodes &[]SourceNode) (index i32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (file i32) (source_base u32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns EntryRead)
-		(@doc "Publish a native-only signature only when every input is scalar or a readonly native scalar reference and at least one such reference exists. No ordinary callable mapping is created.")
+		(@doc "Publish a native-only signature only when every input is scalar or a readonly native scalar or plain-record reference and at least one such reference exists. No ordinary callable mapping is created.")
 		(body
 			(let node nodes[index.to-u32])
 

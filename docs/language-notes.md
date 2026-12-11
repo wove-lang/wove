@@ -112,6 +112,24 @@ This provides no collection element-size, base/lender relationship or insertion
 capacity contract.
 
 
+Readonly synchronous native callback inputs also accept complete independent native
+records declared with `struct` and `c-type`, for example `(fn-type (params
+&Record &Record) (returns i32))`. Each reference promises an initialized object
+of that exact nominal record type, aligned and live for the invocation. The
+receiver can read its ordinary declared native fields, retain bounded readonly
+aliases, and forward them to synchronous helpers. Typed pointers and explicit
+`c-ext-void-ptr` leaves preserve the original object addresses, including aliasing
+and nested callbacks. Generic and concrete declarations use the same eligibility
+and exact type matching. Native member access and layout remain with Clang.
+
+This record role grants no mutation, move, ownership, stored-reference or escape
+permission. Owning and scoped native values, records with owned or borrowed field
+dependencies, Wove aggregates, retained callbacks and dynamic callback selection
+keep their existing restrictions. Native records remain excluded from ordinary
+by-value callable signatures. A copied origin-free field value can outlive the
+callback; its record reference cannot.
+
+
 ## Generic struct fields
 
 A field application can use the enclosing struct's generic parameters. For
@@ -1127,7 +1145,7 @@ admission rules as concrete native arrays; specialization does not turn owners,
 scoped values or Wove aggregates into plain native elements.
 
 Existing synchronous native callback leaves also accept checked substitutions:
-by-value and readonly native-alias inputs keep the same concrete type admission,
+by-value native-alias and readonly native-alias or plain native-record inputs keep the same concrete type admission,
 nominal identity and callback ABI. Readonly callback inputs remain invocation
 loans for a fixed receiver; specialization does not make them storable, retained,
 mutable, worker-safe or dynamically selected.

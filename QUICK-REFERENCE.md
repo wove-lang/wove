@@ -240,6 +240,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
 | Non-null byte backing | `(c-ext-nonnull buffer)` or `(c-ext-nonnull left right)` requires original bounded `u8` backing even at zero count; extent and permissions stay unchanged. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
+| Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
 | Terminated original input | `(@pragma (c-ext-cstr-view text))`; shared `u8` or authored native `char` view contains NUL within its extent. Add `c-ext-nullable` for explicit absence. |
 | Owned handle | `(type File (@pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |

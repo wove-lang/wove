@@ -623,7 +623,7 @@ $(STAGE2)/provenance/order: tests/stage-2/provenance_sets/order.wove stage-2/sca
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Preserve checked fixed/record operand snapshots and live allocation identities at completion.
-$(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove tests/stage-2/provenance_sets/owned_inputs.wove tests/stage-2/provenance_sets/native_scalar_formals.wove stage-2/scalar/provenance/complete.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove tests/stage-2/provenance_sets/owned_inputs.wove tests/stage-2/provenance_sets/native_scalar_formals.wove tests/stage-2/provenance_sets/native_record_formals.wove stage-2/scalar/provenance/complete.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
