@@ -45,6 +45,7 @@
 	(use wove-file "../source/tree_copy.wove" (only copy_tree rebase_tree))
 	(use wove-file "../source/types.wove" (only is_builtin_integer source_builtin_type void_type))
 	(use wove-file "./array/types.wove" (only optional_byte_owner_type optional_owner_type))
+	(use wove-file "./arrays/witness.wove" (only (type ArraySyntaxWitness) (type ArraySyntaxCapture) new_array_syntax_capture))
 	(use wove-file "./binding_names.wove" (only binding_name_key))
 	(use wove-file "./c_generics.wove" (only read_instantiated_c_result))
 	(use wove-file "./c_packed.wove" (only invalid_packed_dimension))
@@ -71,7 +72,7 @@
 	(use wove-file "./optional/types.wove" (only register_optional_records))
 	(use wove-file "./plan.wove" (only register_function_with_sections register_concrete_function_with_sections read_parameters register_module_bindings (type FunctionScope)))
 	(use wove-file "./prepared.wove" (only matching_prepared_tree))
-	(use wove-file "./records.wove" (only is_scoped_native_pointer is_scoped_native_value is_output_slot_reference register_native_output_slots storage_value_type record_option_type layout_count scope_at specialization_first read_checked_template_parameters register_callable_alias declaration_generic_list (value callable_alias_kind) register_module_records register_module_record_arrays register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_scalar_kind native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (value native_storage_owner_tag) (type ScalarRecord)))
+	(use wove-file "./records.wove" (only is_scoped_native_pointer is_scoped_native_value is_output_slot_reference register_native_output_slots storage_value_type record_option_type layout_count scope_at specialization_first read_checked_template_parameters register_callable_alias declaration_generic_list (value callable_alias_kind) register_module_records register_module_records_with_capture register_module_record_arrays register_module_record_arrays_with_witnesses register_owned_rows order_record_layouts validate_record_array_fields declaration_kind find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_scalar_kind native_exact_scalar_type is_native_record is_record_type record_type record_index buffered_record_type optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (value native_storage_owner_tag) (type ScalarRecord)))
 	(use wove-file "./retention.wove" (only complete_retained_records))
 	(use wove-file "./scoped_native/types.wove" (only scoped_native_source scoped_native_result_source))
 	(use wove-file "./signature_sections.wove" (only function_section_context))
@@ -103,6 +104,68 @@
 			(integer_type u32)
 			(declaration_location SourceLocation)
 			(context DiagnosticContext)))
+
+	(struct CapturedGraphSignatures
+		(@doc "Move the attempt-local syntax directory with the completed scalar preparation without changing public result types.")
+		(fields
+			(signatures GraphSignatures)
+			(capture ArraySyntaxCapture)))
+
+	(fn uncaptured_graph_signatures (params (signatures GraphSignatures)) (returns CapturedGraphSignatures)
+		(@doc "Preserve errors and public preparation without allocating or certifying a directory.")
+		(body
+			(return
+				(CapturedGraphSignatures:new
+					(signatures signatures)
+					(capture ArraySyntaxCapture:Unavailable)))))
+
+	(fn array_module_active (params (modules &[]GraphModule) (file u32)) (returns bool)
+		(@doc "Share the original active-module iteration eligibility across unavailable and allocated adapters.")
+		(body
+			(return modules[file]/active)))
+
+	(fn graph_record_read (params (checked EntryRead) (next i32) (file i32) (source_base u32) (nominal bool)) (returns GraphSignatures)
+		(@doc "Translate the original module reader's diagnostics once; adapters only propagate this shared result.")
+		(body
+			(if checked/error.gtz?
+				(@doc "Retain the original first failure and authored source-relative primary.")
+				(then
+					(let-mut rejected
+						(call signatures_result
+							0i32
+							0i32
+							next
+							-1i32
+							file
+							(:sub checked/start source_base)
+							(:sub checked/end source_base)
+							checked/error))
+
+					(if nominal.not?
+						(@doc "Only defining-type registration carries its existing admission and duplicate-field evidence.")
+						(then
+							(:set
+								rejected
+								(call signatures_with_admission_reason rejected checked/reason))
+
+							(if
+								(:and?
+									(:eq? checked/error 33u32)
+									(:or?
+										(call reason_is_duplicate_struct_field_declaration
+											checked/reason)
+										(call reason_is_duplicate_enum_variant_declaration
+											checked/reason)))
+								(@doc "Preserve the complete original duplicate nominal-name context at its first rejecting check.")
+								(then
+									(let-mut context (call no_diagnostic_context))
+									(:set context/reason checked/reason)
+									(:set context/binding checked/declaration_location)
+									(:set rejected/context context)))))
+
+					(return rejected)))
+
+			(return (call signatures_result 0i32 0i32 checked/operand -1i32 -1i32 0u32 0u32 0u32))))
 
 	(fn graph_form_matches (params (module GraphModule) (input SuppliedFile) (file i32) (length u32) (context SelectionContext)) (returns bool)
 		(@doc "Accept only resolver-produced facts for the same canonical source range and target context in the live CLI snapshot.")
@@ -748,7 +811,7 @@
 			(while (:lt? file files.len.to-i32)
 				(@doc "Each file uses its own checked selections and definition namespace.")
 				(body
-					(if modules[file.to-u32]/active
+					(if (call array_module_active &modules file.to-u32)
 						(@doc "Only an active Wove module contributes nominal declarations.")
 						(then
 							(let tree trees[file.to-u32])
@@ -770,39 +833,143 @@
 									(&mut bindings)))
 
 							(if checked/error.gtz?
-								(@doc "Translate the layout diagnostic back to its original file coordinates.")
+								(@doc "Translate only a rejected file; successful files retain their original scalar next-row result.")
 								(then
-									(let-mut rejected
-										(call signatures_result
-											0i32
-											0i32
-											next
-											-1i32
-											file
-											(:sub checked/start source_base)
-											(:sub checked/end source_base)
-											checked/error))
-									(:set
-										rejected
-										(call signatures_with_admission_reason
-											rejected
-											checked/reason))
-									(if
-										(:and?
-											(:eq? checked/error 33u32)
-											(:or?
-												(call reason_is_duplicate_struct_field_declaration
-													checked/reason)
-												(call reason_is_duplicate_enum_variant_declaration
-													checked/reason)))
-										(then
-											(let-mut context (call no_diagnostic_context))
-											(:set context/reason checked/reason)
-											(:set context/binding checked/declaration_location)
-											(:set rejected/context context)))
-									(return rejected)))
+									(return
+										(call graph_record_read checked next file source_base false))))
 
 							(:set next checked/operand)))
+
+					(:set file file.inc)))
+
+			(return (call signatures_result 0i32 0i32 next -1i32 -1i32 0u32 0u32 0u32))))
+
+	(fn register_graph_module_records_with_capture (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (modules &[]GraphModule) (trees &[]ScalarTree) (bindings (mut BindingView)) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (records (mut []ScalarRecord)) (requested bool)) (returns CapturedGraphSignatures)
+		(@doc "Match optional owning storage once for the scalar stage; allocate only dense original selection slots and never change errors on refusal.")
+		(body
+			(if requested.not?
+				(@doc "Public and standalone preparation retain the original walker and make no optional allocation.")
+				(then
+					(return
+						(call uncaptured_graph_signatures
+							(call register_graph_module_records
+								&arena
+								&files
+								&nodes
+								&modules
+								&trees
+								(&mut bindings)
+								&views
+								&selected
+								(&mut records))))))
+
+			(let-mut count 0u32)
+
+			(for (let file view) &views
+				(@doc "Use the same original module eligibility and selected declaration order as both stage adapters.")
+				(body
+					(if (:not? (call array_module_active &modules file))
+						(@doc "Inactive providers contribute no Wove witness slots.")
+						(then (continue)))
+
+					(if (:or? view/count.ltz? (:gt? view/count.to-u32 (:sub 4294967295u32 count)))
+						(@doc "An unrepresentable optional directory requests full registration, without introducing a semantic error.")
+						(then
+							(return
+								(call uncaptured_graph_signatures
+									(call register_graph_module_records
+										&arena
+										&files
+										&nodes
+										&modules
+										&trees
+										(&mut bindings)
+										&views
+										&selected
+										(&mut records))))))
+
+					(:set count (:add count view/count.to-u32))))
+
+			(let capture
+				(call new_array_syntax_capture count (:to-u32 (call original_tree_rows &trees))))
+
+			(match
+				(@doc "Unavailable has no backing; allocated buffers are borrowed only for this stage then returned to their owning attempt.")
+				(move capture)
+				(case Unavailable
+					(return
+						(call uncaptured_graph_signatures
+							(call register_graph_module_records
+								&arena
+								&files
+								&nodes
+								&modules
+								&trees
+								(&mut bindings)
+								&views
+								&selected
+								(&mut records)))))
+				(case Allocated
+					(let captured)
+					(let-mut buffers (move captured))
+					(let signatures
+						(call register_graph_module_records_capturing
+							&arena
+							&files
+							&nodes
+							&modules
+							&trees
+							(&mut bindings)
+							&views
+							&selected
+							(&mut records)
+							(&mut buffers/rows)))
+					(return
+						(CapturedGraphSignatures:new
+							(signatures signatures)
+							(capture (ArraySyntaxCapture:Allocated (move buffers)))))))))
+
+	(fn register_graph_module_records_capturing (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (modules &[]GraphModule) (trees &[]ScalarTree) (bindings (mut BindingView)) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (records (mut []ScalarRecord)) (capture (mut []ArraySyntaxWitness))) (returns GraphSignatures)
+		(@doc "Register nominal and scalar fixed layouts in file order after resolving module constants.")
+		(body
+			(let-mut next 0i32)
+			(let-mut file 0i32)
+			(let-mut offset 0u32)
+
+			(while (:lt? file files.len.to-i32)
+				(@doc "Each file uses its own checked selections and definition namespace.")
+				(body
+					(if (call array_module_active &modules file.to-u32)
+						(@doc "Only an active Wove module contributes nominal declarations.")
+						(then
+							(let tree trees[file.to-u32])
+							(let base tree/base)
+							(let source_base files[file.to-u32]/source_start)
+							(let count views[file.to-u32]/count)
+							(let checked
+								(call register_module_records_with_capture
+									&arena
+									&nodes
+									&selected
+									count
+									base
+									source_base
+									file
+									tree/module_id
+									(&mut records)
+									next
+									(&mut bindings)
+									(&mut capture)
+									offset))
+
+							(if checked/error.gtz?
+								(@doc "Translate only a rejected file; successful files retain their original scalar next-row result.")
+								(then
+									(return
+										(call graph_record_read checked next file source_base false))))
+
+							(:set next checked/operand)
+							(:set offset (:add offset count.to-u32))))
 
 					(:set file file.inc)))
 
@@ -2532,7 +2699,7 @@
 			(while (:lt? file files.len.to-i32)
 				(@doc "Each active file contributes layouts in its own type and value namespaces.")
 				(body
-					(if modules[file.to-u32]/active
+					(if (call array_module_active &modules file.to-u32)
 						(@doc "Inactive files have no selected Wove array forms.")
 						(then
 							(let base trees[file.to-u32]/base)
@@ -2552,20 +2719,56 @@
 									next))
 
 							(if checked/error.gtz?
-								(@doc "Report an invalid extent in its original defining file.")
+								(@doc "Translate only a rejected file; successful files retain their original scalar next-row result.")
 								(then
 									(return
-										(call signatures_result
-											0i32
-											0i32
-											next
-											-1i32
-											file
-											(:sub checked/start source_base)
-											(:sub checked/end source_base)
-											checked/error))))
+										(call graph_record_read checked next file source_base true))))
 
 							(:set next checked/operand)))
+
+					(:set file file.inc)))
+
+			(return (call signatures_result 0i32 0i32 next -1i32 -1i32 0u32 0u32 0u32))))
+
+	(fn register_graph_record_arrays_witnessed (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (modules &[]GraphModule) (trees &[]ScalarTree) (bindings (mut BindingView)) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (records (mut []ScalarRecord)) (start_record i32) (witnesses &[]ArraySyntaxWitness)) (returns GraphSignatures)
+		(@doc "Resolve fixed array elements after all active modules have registered their nominal types.")
+		(body
+			(let-mut next start_record)
+			(let-mut file 0i32)
+			(let-mut offset 0u32)
+
+			(while (:lt? file files.len.to-i32)
+				(@doc "Each active file contributes layouts in its own type and value namespaces.")
+				(body
+					(if (call array_module_active &modules file.to-u32)
+						(@doc "Inactive files have no selected Wove array forms.")
+						(then
+							(let base trees[file.to-u32]/base)
+							(let source_base files[file.to-u32]/source_start)
+							(let count views[file.to-u32]/count)
+							(let checked
+								(call register_module_record_arrays_with_witnesses
+									&arena
+									&nodes
+									&selected
+									count
+									base
+									file
+									source_base
+									(&mut bindings)
+									(&mut records)
+									next
+									&witnesses
+									offset))
+
+							(if checked/error.gtz?
+								(@doc "Translate only a rejected file; successful files retain their original scalar next-row result.")
+								(then
+									(return
+										(call graph_record_read checked next file source_base true))))
+
+							(:set next checked/operand)
+							(:set offset (:add offset count.to-u32))))
 
 					(:set file file.inc)))
 
@@ -2941,6 +3144,26 @@
 					(&mut syntax)))))
 
 	(fn prepare_graph_types_with_syntax (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (trees (mut []ScalarTree)) (bindings (mut BindingView)) (context SelectionContext) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (selected (mut []SelectedDeclaration)) (views (mut []ModuleRead)) (flags &[]u8) (syntax (mut SourceFacts))) (returns GraphSignatures)
+		(@doc "Preserve public preparation and its full fallback without a witness allocation.")
+		(body
+			(let prepared
+				(call prepare_graph_types_with_capture
+					&arena
+					&files
+					&modules
+					(&mut trees)
+					(&mut bindings)
+					context
+					(&mut nodes)
+					(&mut records)
+					(&mut selected)
+					(&mut views)
+					&flags
+					(&mut syntax)
+					false))
+			(return prepared/signatures)))
+
+	(fn prepare_graph_types_with_capture (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (trees (mut []ScalarTree)) (bindings (mut BindingView)) (context SelectionContext) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (selected (mut []SelectedDeclaration)) (views (mut []ModuleRead)) (flags &[]u8) (syntax (mut SourceFacts)) (capture_requested bool)) (returns CapturedGraphSignatures)
 		(@doc "Parse the active graph and close native type dependencies before assigning value categories.")
 		(body
 			(let-mut file 0i32)
@@ -2973,7 +3196,7 @@
 
 							(if checked/error.gtz?
 								(@doc "Stop at the originating file if its tree or selection fails.")
-								(then (return checked)))
+								(then (return (call uncaptured_graph_signatures checked))))
 
 							(if active
 								(@doc "Cache one key for definitions and specializations in the module.")
@@ -3010,10 +3233,10 @@
 							constants/error))
 					(:set rejected/literal_reason constants/literal_reason)
 					(:set rejected/integer_type 3u32)
-					(return rejected)))
+					(return (call uncaptured_graph_signatures rejected))))
 
-			(let module_records
-				(call register_graph_module_records
+			(let registered
+				(call register_graph_module_records_with_capture
 					&arena
 					&files
 					&nodes
@@ -3022,11 +3245,14 @@
 					(&mut bindings)
 					&views
 					&selected
-					(&mut records)))
+					(&mut records)
+					capture_requested))
+			(let module_records registered/signatures)
+			(let capture (move registered/capture))
 
 			(if module_records/error.gtz?
 				(@doc "Fixed layouts may use any already evaluated constant in the file's namespace.")
-				(then (return module_records)))
+				(then (return (call uncaptured_graph_signatures module_records))))
 
 			(let-mut next_record module_records/records)
 			(call install_bridge_overlays &trees &bindings (&mut nodes))
@@ -3055,9 +3281,9 @@
 
 			(if views_checked/error.gtz?
 				(@doc "Resolve all native field types before planning functions that read them.")
-				(then (return views_checked)))
+				(then (return (call uncaptured_graph_signatures views_checked))))
 
-			(return
+			(let final
 				(call register_graph_shared_native_results
 					&arena
 					&files
@@ -3068,7 +3294,8 @@
 					&views
 					(&mut bindings)
 					(&mut records)
-					views_checked/records))))
+					views_checked/records))
+			(return (CapturedGraphSignatures:new (signatures final) (capture (move capture))))))
 
 	(fn register_graph_callable_types (params (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (modules &[]GraphModule) (trees &[]ScalarTree) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (bindings (mut BindingView)) (records (mut []ScalarRecord)) (start i32) (context SelectionContext) (flags &[]u8)) (returns GraphSignatures)
 		(@doc "Resolve written callable signatures only after imported nominal rows and observed native scalar categories exist.")
@@ -3239,6 +3466,31 @@
 					(&mut captured)))))
 
 	(fn prepare_graph_signatures_with_facts (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (trees (mut []ScalarTree)) (bindings (mut BindingView)) (root i32) (context SelectionContext) (nodes (mut []SourceNode)) (functions (mut []ScalarFunction)) (parameters (mut []ScalarParameter)) (records (mut []ScalarRecord)) (statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)) (selected &[]SelectedDeclaration) (views &[]ModuleRead) (count i32) (flags &[]u8) (captured (mut CapturedDiagnosticFacts))) (returns GraphSignatures)
+		(@doc "Keep public and standalone signature preparation on the complete original nominal walker.")
+		(body
+			(return
+				(call prepare_graph_signatures_with_capture
+					&arena
+					&files
+					&modules
+					(&mut trees)
+					(&mut bindings)
+					root
+					context
+					(&mut nodes)
+					(&mut functions)
+					(&mut parameters)
+					(&mut records)
+					(&mut statements)
+					(&mut expressions)
+					&selected
+					&views
+					count
+					&flags
+					(&mut captured)
+					ArraySyntaxCapture:Unavailable))))
+
+	(fn prepare_graph_signatures_with_capture (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (trees (mut []ScalarTree)) (bindings (mut BindingView)) (root i32) (context SelectionContext) (nodes (mut []SourceNode)) (functions (mut []ScalarFunction)) (parameters (mut []ScalarParameter)) (records (mut []ScalarRecord)) (statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)) (selected &[]SelectedDeclaration) (views &[]ModuleRead) (count i32) (flags &[]u8) (captured (mut CapturedDiagnosticFacts)) (capture ArraySyntaxCapture)) (returns GraphSignatures)
 		(@doc "Register values and signatures after native scalar categories are established.")
 		(body
 			(let callable_types
@@ -3338,18 +3590,63 @@
 					option_rows))
 			(if early_owners/error.gtz?
 				(then (return early_owners)))
-			(let arrays
-				(call register_graph_record_arrays
-					&arena
-					&files
-					&nodes
-					&modules
-					&trees
-					(&mut bindings)
-					&views
-					&selected
-					(&mut records)
-					early_owners/records))
+			(let-mut arrays
+				(call signatures_result 0i32 0i32 early_owners/records -1i32 -1i32 0u32 0u32 0u32))
+
+			(match
+				(@doc "Consume optional storage once at the nominal stage. Only this same owner's current original prefix may expose completed witnesses.")
+				(move capture)
+				(case Unavailable
+					(:set
+						arrays
+						(call register_graph_record_arrays
+							&arena
+							&files
+							&nodes
+							&modules
+							&trees
+							(&mut bindings)
+							&views
+							&selected
+							(&mut records)
+							early_owners/records)))
+				(case Allocated
+					(let buffers)
+
+					(if
+						(:and?
+							(:not-lt? nodes.len buffers/prefix)
+							(:eq? (:to-u32 (call original_tree_rows &trees)) buffers/prefix))
+						(@doc "Extent equality is only a guard inside the joint owning attempt; no unrelated table or clone receives its completion.")
+						(then
+							(:set
+								arrays
+								(call register_graph_record_arrays_witnessed
+									&arena
+									&files
+									&nodes
+									&modules
+									&trees
+									(&mut bindings)
+									&views
+									&selected
+									(&mut records)
+									early_owners/records
+									&buffers/rows)))
+						(else
+							(:set
+								arrays
+								(call register_graph_record_arrays
+									&arena
+									&files
+									&nodes
+									&modules
+									&trees
+									(&mut bindings)
+									&views
+									&selected
+									(&mut records)
+									early_owners/records))))))
 
 			(if arrays/error.gtz?
 				(@doc "Resolve every record element and extent before scheduling layout dependencies.")
