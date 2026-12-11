@@ -5,9 +5,11 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 # Prove inventory-backed call groups reject missing, extra and mismatched native work.
@@ -88,14 +90,24 @@ def main():
 	for label, encoded in runner.manifest_rows(fixtures / "controls.tsv"):
 		control = json.loads(encoded)
 		observations.clear()
-		with TemporaryDirectory(prefix="native-phase-control-") as directory:
+		with TemporaryDirectory(prefix="native-phase-control-") as directory, \
+			patch.dict(os.environ, control.get("environment", {})):
+			root = Path(directory).resolve()
+			inherited = dict(os.environ)
+			# Shared compile transport preserves wrapper values and its unmodified base.
+			if "compile" in control:
+				actual = runner.phase_environment(root, control["compile"], inherited)
+				assert all(actual.get(key) == value for key, value in control["compile_environment"].items()), label
+				assert inherited == dict(os.environ), label
 			for expected in control["runs"]:
 				try:
-					runner.run_program(Path(directory), sys.executable, label, fixtures, expected)
+					runner.run_program(root, sys.executable, label, fixtures, expected)
 				except AssertionError as error:
 					assert list(error.args[0][:2]) == control["failure"], (label, error)
 				else:
 					assert "failure" not in control, label
+				# No run may mutate its parent or supply settings to a later sibling.
+				assert dict(os.environ) == inherited, label
 		assert len(observations) == len(control["runs"]), label
 		# PID-emitting controls prove repeated checks do not reuse a process.
 		if control.get("distinct_stdout"):
