@@ -1591,6 +1591,37 @@ history. Testing null does not release loans on either branch or grant ownership
 conversion, dereference, bounds or a readable uninitialized slot. Repeated,
 unknown or conflicting pointer qualifiers are Wove pragma errors.
 
+A synchronous native bridge may additionally declare
+`(@pragma (c-ext-interior-result input))` on a pointer-qualified scoped result,
+or `(@pragma (c-ext-interior-output output input))` for a native cursor output.
+The ordinary `(from input)` and output `(writes always|maybe)` declarations
+remain required and independent. The input must be an original readonly byte
+or native `char` window passed directly through a bounded byte or string-view
+transport; copied or terminated adapters do not qualify.
+
+This is a trusted native promise: every non-null returned or written cursor is
+an element boundary in that actual input window, or one-past, with the same
+array backing. Wove does not inspect the native implementation or verify that
+promise by comparing pointer addresses. Violating it is outside the bridge
+contract.
+
+`(native:position cursor &input)` returns `(optional u32)`. NULL yields None;
+a valid non-null empty boundary yields Some(0), and one-past yields Some(length).
+Before typed pointer subtraction, the runtime checks that the original window
+length fits the target's `PTRDIFF_MAX`; an oversized window yields None without
+subtraction or changing the native call's arguments. The helper neither scans
+storage nor dereferences the cursor.
+
+The operation requires the exact original shared window. Immutable whole-view
+and cursor copies retain that relation; joins retain it only when every possible
+value has the same exact relation. A maybe-write preserves both old and new
+possibilities, so unknown or different prior relations remain unavailable even
+when a pointer happened to be NULL. Lifetime loans remain independent and keep
+all original lenders restricted. Narrowed windows, range-derived local views,
+mutable windows, erased element recovery and unproved ordinary helper transfers
+are outside this slice. An optional position is an independent scalar; an
+ordinary later slice borrow still checks the source's availability and bounds.
+
 A mutable local may hold a scoped alias after initialization from a checked
 producer or exact scoped copy. Same-type assignment replaces its current value;
 existing copies keep their captured lenders, and overwritten values retain the

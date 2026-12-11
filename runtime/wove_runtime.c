@@ -607,6 +607,62 @@ static bool wvrt_c_end_position(const void *wvrtinput, const void *wvrtend, size
 	return true;
 }
 
+// Trust the bridge's original same-array/window promise; never dereference the cursor.
+uint32_t wvrt_native_byte_position(const void *cursor, wvrt_slice source, bool *present) {
+	*present = false;
+	// Prove every valid distance representable before any pointer subtraction.
+	if (cursor == NULL || (uintmax_t)source.wvrt_length > (uintmax_t)PTRDIFF_MAX) {
+		return 0;
+	}
+	const unsigned char *base = (const unsigned char *)source.wvrt_items;
+	const unsigned char *end = (const unsigned char *)cursor;
+	// Empty non-null windows use equality only; never perform arithmetic on NULL.
+	if (source.wvrt_length == 0) {
+		*present = base != NULL && end == base;
+		return 0;
+	}
+	// A null original descriptor supplies no valid subtraction premise.
+	if (base == NULL) {
+		return 0;
+	}
+	const ptrdiff_t distance = end - base;
+	// The trusted contract permits one-past; retain signed bounds before conversion.
+	if (distance < 0 || (uintmax_t)distance > (uintmax_t)source.wvrt_length ||
+		(uintmax_t)distance > (uintmax_t)UINT32_MAX) {
+		return 0;
+	}
+	*present = true;
+	return (uint32_t)distance;
+}
+
+// Trust the bridge's original same-array/window promise; never dereference the cursor.
+uint32_t wvrt_native_char_position(const void *cursor, wvrt_slice source, bool *present) {
+	*present = false;
+	// Prove every valid distance representable before any pointer subtraction.
+	if (cursor == NULL || (uintmax_t)source.wvrt_length > (uintmax_t)PTRDIFF_MAX) {
+		return 0;
+	}
+	const char *base = (const char *)source.wvrt_items;
+	const char *end = (const char *)cursor;
+	// Empty non-null windows use equality only; never perform arithmetic on NULL.
+	if (source.wvrt_length == 0) {
+		*present = base != NULL && end == base;
+		return 0;
+	}
+	// A null original descriptor supplies no valid subtraction premise.
+	if (base == NULL) {
+		return 0;
+	}
+	const ptrdiff_t distance = end - base;
+	// The trusted contract permits one-past; retain signed bounds before conversion.
+	if (distance < 0 || (uintmax_t)distance > (uintmax_t)source.wvrt_length ||
+		(uintmax_t)distance > (uintmax_t)UINT32_MAX) {
+		return 0;
+	}
+	*present = true;
+	return (uint32_t)distance;
+}
+
 // Return the distance into the prepared input, including its terminating byte's position.
 uint32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrtinput, const char *wvrtend) {
 	uint32_t wvrt_position;

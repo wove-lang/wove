@@ -28,6 +28,10 @@ typedef struct WvrtArray {
 } wvrt_array;
 typedef struct { const void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_slice;
 typedef struct { void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_mut_slice;
+// A trusted original-window projection reports presence separately from every u32 position.
+uint32_t wvrt_native_byte_position(const void *cursor, wvrt_slice source, bool *present);
+uint32_t wvrt_native_char_position(const void *cursor, wvrt_slice source, bool *present);
+
 // Optional views keep presence separate from every valid payload length.
 typedef struct { bool wvrt_present; wvrt_slice wvrt_value; } wvrt_optional_slice;
 typedef struct { bool wvrt_present; wvrt_mut_slice wvrt_value; } wvrt_optional_mut_slice;

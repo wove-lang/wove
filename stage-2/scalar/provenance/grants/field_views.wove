@@ -4,73 +4,112 @@
 	(@doc "Reborrow actual stored mutable descriptors through their current Carrier place, without copying stored exclusive authority or conflating its backing with the outer slot.")
 
 	(use wove-file "../../../ir/expression/kinds.wove" (only (value borrowed_field_view_kind) (value scoped_field_loan)))
-
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier record_receiver_type is_readable_slice is_writable_slice))
-
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
-
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier record_receiver_type is_readable_slice is_writable_slice))
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
 	(use wove-file "../leaf.wove" (only known_origin_transfer))
-
+	(use wove-file "./derived.wove" (only acquire_derived_grant_with_carrier_access))
 	(use wove-file "./places.wove" (only current_carrier_field))
-
+	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
+	(use wove-file "./raw_views.wove" (only retag_raw_view))
 	(use wove-file "./recipes.wove" (only (type GrantRecipe) register_grant_recipe))
-
 	(use wove-file "./types.wove" (only (type GrantOwner) (value temporary_grant_owner)))
 
-	(use wove-file "./derived.wove" (only acquire_derived_grant_with_carrier_access))
-
-	(use wove-file "./raw_views.wove" (only retag_raw_view))
-
-	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
-
-	(fn completed_carrier_field_view
+	(fn completed_carrier_field_view (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
 		(@doc "A canonical implicit descriptor row retains its original declared type in word; an explicit loan retains a separate checked field-place row. Both require the actual current field owner, outer permission and selected backing before publishing one fresh child.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
 		(body
-			(if (site.ltz.or (site.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
+			(if (:or? site.ltz? (:not-lt? site.to-u32 expressions.len))
+				(then (return (call incomplete_raw_borrow false))))
 			(let row expressions[site.to-u32])
-			(let implicit (row/kind.eq borrowed_field_view_kind))
-			(if (implicit.not.and (row/kind.not-eq scoped_field_loan)) (then (return (call incomplete_raw_borrow false))))
+			(let implicit (:eq? row/kind borrowed_field_view_kind))
+			(if (:and? implicit.not? (:ne? row/kind scoped_field_loan))
+				(then (return (call incomplete_raw_borrow false))))
 			(let-mut field row)
-			(if
+
+			(if implicit.not?
 				(@doc "An explicit loan's field operand is a checked storage selection, never an evaluated copy of its stored mutable descriptor.")
-				implicit.not
 				(then
-					(if (row/projection.ltz.or (row/projection.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow false))))
+					(if (:or? row/projection.ltz? (:not-lt? row/projection.to-u32 expressions.len))
+						(then (return (call incomplete_raw_borrow false))))
 					(set field expressions[row/projection.to-u32])
-					(if (field/kind.not-eq 52u32) (then (return (call incomplete_raw_borrow false)))))
+					(if (:ne? field/kind 52u32)
+						(then (return (call incomplete_raw_borrow false)))))
 				(else (set field/type row/word)))
-			(if (field/first.ltz.or (field/first.to-u32.not-lt expressions.len)) (then (return (call incomplete_raw_borrow implicit))))
-			(if ((call is_writable_slice field/type).not) (then (return (call incomplete_raw_borrow implicit))))
-			(let receiver expressions[field/first.to-u32])
-			(if
-				(@doc "Only an actual affine receiver enters this producer. Existing nonaffine shared descriptor fields retain their original copy and history semantics.")
-				((call is_exclusive_carrier &records (call record_receiver_type receiver/type)).not)
+
+			(if (:or? field/first.ltz? (:not-lt? field/first.to-u32 expressions.len))
 				(then (return (call incomplete_raw_borrow implicit))))
+			(if (:not? (call is_writable_slice field/type))
+				(then (return (call incomplete_raw_borrow implicit))))
+			(let receiver expressions[field/first.to-u32])
+
 			(if
+				(:not?
+					(call is_exclusive_carrier &records (call record_receiver_type receiver/type)))
+				(@doc "Only an actual affine receiver enters this producer. Existing nonaffine shared descriptor fields retain their original copy and history semantics.")
+				(then (return (call incomplete_raw_borrow implicit))))
+
+			(if
+				(:or?
+					context/raw_formals/enabled.not?
+					(:not? (call is_writable_slice field/type))
+					(:not? (call is_readable_slice row/type)))
 				(@doc "A known Carrier operation has no legacy-copy fallback when flow authority, exact field type or its original mutable representation is absent.")
-				(context/raw_formals/enabled.not.or (((call is_writable_slice field/type).not).or ((call is_readable_slice row/type).not)))
 				(then (return (call incomplete_raw_borrow true))))
-			(let selected (call current_carrier_field &context &records &expressions field/first field/target field/type))
+
+			(let selected
+				(call current_carrier_field
+					&context
+					&records
+					&expressions
+					field/first
+					field/target
+					field/type))
 			(let exclusive (call is_writable_slice row/type))
-			(if (selected/known.not.or (exclusive.and selected/exclusive.not)) (then (return (call incomplete_raw_borrow true))))
-			(let identity site.to-u32.inc)
-			(let recipe (GrantRecipe:new (identity identity) (site site) (source field/first) (type row/type) (exclusive exclusive) (relative 1u32)))
-			(if ((call register_grant_recipe (&mut context/grant_recipes) &context/backing_paths context/formal_grants/source_limit recipe).not)
+			(if (:or? selected/known.not? (:and? exclusive selected/exclusive.not?))
 				(then (return (call incomplete_raw_borrow true))))
-			(let value (call retag_raw_view (&mut context) &records selected/value row/type identity))
+			(let identity site.to-u32.inc)
+			(let recipe
+				(GrantRecipe:new
+					(identity identity)
+					(site site)
+					(source field/first)
+					(type row/type)
+					(exclusive exclusive)
+					(relative 1u32)))
+			(if
+				(:not?
+					(call register_grant_recipe
+						(&mut context/grant_recipes)
+						&context/backing_paths
+						context/formal_grants/source_limit
+						recipe))
+				(then (return (call incomplete_raw_borrow true))))
+			(let value
+				(call retag_raw_view (&mut context) &records selected/value row/type identity true))
 			(let result (call known_origin_transfer &context value))
-			(if result/known.not (then (return (call incomplete_raw_borrow true))))
-			(let-mut requirements ([]u32:alloc 0))
-			(if selected/selector.not-eqz (then (requirements.push selected/selector)))
+			(if result/known.not?
+				(then (return (call incomplete_raw_borrow true))))
+			(let-mut requirements ([]u32:alloc 0u32))
+			(if selected/selector.nez?
+				(then (:push requirements selected/selector)))
 			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
 			(let scope context/function_body)
+
 			(if
+				(:not?
+					(call acquire_derived_grant_with_carrier_access
+						(&mut context)
+						&records
+						&expressions
+						identity
+						selected/backing
+						owner
+						selected/owner
+						scope
+						selected/selector
+						&requirements
+						field/first))
 				(@doc "The stored capability remains owned by its Carrier field. Its fresh child retains both the actual backing parent and any selected physical outer lease, so a later move, replacement, end or competing access cannot bypass it.")
-				((call acquire_derived_grant_with_carrier_access (&mut context) &records &expressions identity selected/backing owner selected/owner
-					scope selected/selector &requirements field/first).not)
 				(then (return (call incomplete_raw_borrow true))))
-			(return (RawBorrowCompletion:new (handled true) (result result)))))
-)
+
+			(return (RawBorrowCompletion:new (handled true) (result result))))))
