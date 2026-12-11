@@ -4,282 +4,265 @@
 	(@doc "Scan JSON values and JSONC trivia while retaining their original byte spans.")
 
 	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
-
-	(use wove-file "./keywords.wove" (only (value true_keyword) (value false_keyword) (value null_keyword)))
 	(use wove-file "../text/quoted.wove" (only scan_double_quoted validate_double_quoted_scalars))
+	(use wove-file "./keywords.wove" (only (value true_keyword) (value false_keyword) (value null_keyword)))
 
 	(struct JsonToken
 		(@doc "Locate a JSON lexeme in the original byte stream or mark the range of a lexical error.")
-		(fields (kind u32) (start u32) (end u32) (error u32)))
+		(fields
+			(kind u32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
-	(fn json_peek
+	(fn json_peek (params (source &[]u8) (at u32)) (returns u8)
 		(@doc "Read a byte or return zero at the end of the view.")
-		(params (source &[]u8) (at u32))
-		(returns u8)
 		(body
-			(if
+			(if (:not-lt? at source.len)
 				(@doc "The virtual end byte is neither trivia nor valid JSON punctuation.")
-				(at.not-lt source.len)
 				(then (return 0u8)))
+
 			(return source[at])))
 
-	(fn json_token
+	(fn json_token (params (kind u32) (start u32) (end u32)) (returns JsonToken)
 		(@doc "Create a successful token with its original byte span.")
-		(params (kind u32) (start u32) (end u32))
-		(returns JsonToken)
-		(body (return (JsonToken:new (kind kind) (start start) (end end) (error 0u32)))))
-
-	(fn json_lex_error
-		(@doc "Retain the source span that caused a lexical or syntax error.")
-		(params (error u32) (start u32) (end u32))
-		(returns JsonToken)
-		(body (return (JsonToken:new (kind 0u32) (start start) (end end) (error error)))))
-
-	(fn json_error_at
-		(@doc "Locate an unexpected byte, or use an empty span at end of input.")
-		(params (source &[]u8) (error u32) (at u32))
-		(returns JsonToken)
 		(body
-			(if
+			(return (JsonToken:new (kind kind) (start start) (end end) (error 0u32)))))
+
+	(fn json_lex_error (params (error u32) (start u32) (end u32)) (returns JsonToken)
+		(@doc "Retain the source span that caused a lexical or syntax error.")
+		(body
+			(return (JsonToken:new (kind 0u32) (start start) (end end) (error error)))))
+
+	(fn json_error_at (params (source &[]u8) (error u32) (at u32)) (returns JsonToken)
+		(@doc "Locate an unexpected byte, or use an empty span at end of input.")
+		(body
+			(if (:eq? at source.len)
 				(@doc "At EOF the span has no byte to cover.")
-				(at.eq source.len)
 				(then (return (call json_lex_error error at at))))
+
 			(return (call json_lex_error error at at.inc))))
 
-	(fn json_whitespace
+	(fn json_whitespace (params (byte u8)) (returns bool)
 		(@doc "Recognize exactly the four ASCII bytes that JSON treats as whitespace.")
-		(params (byte u8))
-		(returns bool)
 		(body
-			(return
-				(((byte.eq 32u8).or (byte.eq 9u8)).or
-					((byte.eq 10u8).or (byte.eq 13u8))))))
+			(return (:or? (:eq? byte 32u8) (:eq? byte 9u8) (:eq? byte 10u8) (:eq? byte 13u8)))))
 
-	(fn line_comment_end
+	(fn line_comment_end (params (source &[]u8) (start u32)) (returns u32)
 		(@doc "Skip a line comment up to a physical line ending or EOF.")
-		(params (source &[]u8) (start u32))
-		(returns u32)
 		(body
 			(let-mut cursor start)
-			(while
+
+			(while (:lt? cursor source.len)
 				(@doc "Only actual CR and LF bytes end a line comment.")
-				(cursor.lt source.len)
 				(body
 					(let byte source[cursor])
-					(if
+
+					(if (:or? (:eq? byte 10u8) (:eq? byte 13u8))
 						(@doc "Leave the line break for the whitespace check.")
-						((byte.eq 10u8).or (byte.eq 13u8))
 						(then (return cursor)))
-					(cursor.set cursor.inc)))
+
+					(:set cursor cursor.inc)))
+
 			(return cursor)))
 
-	(fn block_comment_end
+	(fn block_comment_end (params (source &[]u8) (start u32)) (returns BytePosition)
 		(@doc "Find the byte after the first block-comment closer, with absence for an unterminated comment.")
-		(params (source &[]u8) (start u32))
-		(returns BytePosition)
 		(body
 			(let-mut cursor start)
-			(while
+
+			(while (:and? (:lt? cursor source.len) (:lt? 1u32 (:sub source.len cursor)))
 				(@doc "A closer needs room for both bytes.")
-				((cursor.lt source.len).and (1u32.lt (source.len.sub cursor)))
 				(body
-					(if
+					(if (:and? (:eq? source[cursor] 42u8) (:eq? source[cursor.inc] 47u8))
 						(@doc "The first star followed by slash terminates the comment.")
-						((source[cursor].eq 42u8).and
-							(source[cursor.inc].eq 47u8))
-						(then (return (call byte_position (cursor.add 2u32)))))
-					(cursor.set cursor.inc)))
+						(then (return (call byte_position (:add cursor 2u32)))))
+
+					(:set cursor cursor.inc)))
+
 			(return (call no_byte_position))))
 
-	(fn json_skip_trivia
+	(fn json_skip_trivia (params (source &[]u8) (start u32)) (returns JsonToken)
 		(@doc "Advance through JSON whitespace and both JSONC comment forms.")
-		(params (source &[]u8) (start u32))
-		(returns JsonToken)
 		(body
 			(let-mut cursor start)
 			(let length source.len)
-			(while
+
+			(while (:lt? cursor length)
 				(@doc "Stop at the first significant byte or retain an unterminated comment's span.")
-				(cursor.lt length)
 				(body
 					(let byte source[cursor])
 					(let next cursor.inc)
-					(if
+
+					(if (call json_whitespace byte)
 						(@doc "ASCII whitespace advances one byte. Only slash can introduce a comment.")
-						(call json_whitespace byte)
-						(then (cursor.set next))
+						(then (:set cursor next))
 						(else
-							(if
+							(if (:ne? byte 47u8)
 								(@doc "A slash with no comment marker is significant input.")
-								(byte.not-eq 47u8)
 								(then (return (call json_token 0u32 start cursor))))
+
 							(let marker (call json_peek &source next))
-							(if
+
+							(if (:eq? marker 47u8)
 								(@doc "A second slash begins a line comment.")
-								(marker.eq 47u8)
-								(then
-									(cursor.set (call line_comment_end &source
-										next.inc)))
+								(then (:set cursor (call line_comment_end &source next.inc)))
 								(else
-									(if
+									(if (:ne? marker 42u8)
 										(@doc "Any marker other than slash or star leaves the slash unconsumed.")
-										(marker.not-eq 42u8)
 										(then (return (call json_token 0u32 start cursor))))
-									(let end (call block_comment_end &source
-										next.inc))
-									(if
+
+									(let end (call block_comment_end &source next.inc))
+
+									(if end/known.not?
 										(@doc "An open block comment consumes the remaining view in its diagnostic.")
-										end/known.not
 										(then (return (call json_lex_error 6u32 cursor length))))
-									(cursor.set end/value)))))))
+
+									(:set cursor end/value)))))))
+
 			(return (call json_token 0u32 start cursor))))
 
-	(fn json_scan_string
+	(fn json_scan_string (params (source &[]u8) (start u32)) (returns JsonToken)
 		(@doc "Scan a JSON string and validate its decoded Unicode scalar values.")
-		(params (source &[]u8) (start u32))
-		(returns JsonToken)
 		(body
 			(let span (call scan_double_quoted &source start false))
 			(let end span/end)
-			(if
+
+			(if span/error.gtz?
 				(@doc "Every quoted spelling error maps to a malformed JSON string.")
-				span/error.gtz
 				(then (return (call json_lex_error 3u32 start end))))
+
 			(let validated (call validate_double_quoted_scalars &source start end))
-			(if
+
+			(if validated/error.gtz?
 				(@doc "Use the shared validator's exact escape span for an unpaired surrogate.")
-				validated/error.gtz
-				(then (return (call json_lex_error 3u32
-					validated/start validated/end))))
+				(then (return (call json_lex_error 3u32 validated/start validated/end))))
+
 			(return (call json_token 3u32 start end))))
 
-	(fn is_json_digit
+	(fn is_json_digit (params (byte u8)) (returns bool)
 		(@doc "Recognize a base-ten digit in the original view.")
-		(params (byte u8))
-		(returns bool)
-		(body (return ((byte.not-lt 48u8).and (byte.lt 58u8)))))
+		(body
+			(return (:and? (:not-lt? byte 48u8) (:lt? byte 58u8)))))
 
-	(fn digit_end
+	(fn digit_end (params (source &[]u8) (start u32)) (returns u32)
 		(@doc "Advance past a run of decimal digits.")
-		(params (source &[]u8) (start u32))
-		(returns u32)
 		(body
 			(let-mut cursor start)
-			(while
+
+			(while (call is_json_digit (call json_peek &source cursor))
 				(@doc "The virtual byte returned at EOF cannot extend a number.")
-				(call is_json_digit (call json_peek &source cursor))
-				(body (cursor.set cursor.inc)))
+				(body
+					(:set cursor cursor.inc)))
+
 			(return cursor)))
 
-	(fn json_scan_number
+	(fn json_scan_number (params (source &[]u8) (start u32)) (returns JsonToken)
 		(@doc "Recognize the JSON number grammar and keep the unconverted lexeme.")
-		(params (source &[]u8) (start u32))
-		(returns JsonToken)
 		(body
 			(let-mut cursor start)
-			(if
+
+			(if (:eq? (call json_peek &source cursor) 45u8)
 				(@doc "The integer part can have a single leading minus.")
-				((call json_peek &source cursor).eq 45u8)
-				(then (cursor.set cursor.inc)))
+				(then (:set cursor cursor.inc)))
+
 			(let first (call json_peek &source cursor))
-			(if
+
+			(if (:not? (call is_json_digit first))
 				(@doc "A sign alone has no integer part.")
-				((call is_json_digit first).not)
 				(then (return (call json_error_at &source 4u32 cursor))))
-			(if
+
+			(if (:eq? first 48u8)
 				(@doc "Zero is the entire integer part when it starts with zero.")
-				(first.eq 48u8)
 				(then
-					(cursor.set cursor.inc)
-					(if
+					(:set cursor cursor.inc)
+
+					(if (call is_json_digit (call json_peek &source cursor))
 						(@doc "A second consecutive digit would be a forbidden leading zero.")
-						(call is_json_digit (call json_peek &source cursor))
 						(then (return (call json_error_at &source 4u32 cursor)))))
-				(else (cursor.set (call digit_end &source cursor))))
-			(if
+				(else (:set cursor (call digit_end &source cursor))))
+
+			(if (:eq? (call json_peek &source cursor) 46u8)
 				(@doc "A decimal point requires at least one fraction digit.")
-				((call json_peek &source cursor).eq 46u8)
 				(then
 					(let first_digit cursor.inc)
-					(cursor.set (call digit_end &source first_digit))
-					(if
+					(:set cursor (call digit_end &source first_digit))
+
+					(if (:eq? cursor first_digit)
 						(@doc "Point to the position that should hold a fraction digit.")
-						(cursor.eq first_digit)
 						(then (return (call json_error_at &source 4u32 cursor))))))
+
 			(let marker (call json_peek &source cursor))
-			(if
+
+			(if (:or? (:eq? marker 101u8) (:eq? marker 69u8))
 				(@doc "An exponent starts with e or E and may include a sign.")
-				((marker.eq 101u8).or (marker.eq 69u8))
 				(then
-					(cursor.set cursor.inc)
+					(:set cursor cursor.inc)
 					(let sign (call json_peek &source cursor))
-					(if
+
+					(if (:or? (:eq? sign 43u8) (:eq? sign 45u8))
 						(@doc "Both positive and negative exponent signs are allowed.")
-						((sign.eq 43u8).or (sign.eq 45u8))
-						(then (cursor.set cursor.inc)))
+						(then (:set cursor cursor.inc)))
+
 					(let exponent_start cursor)
-					(cursor.set (call digit_end &source cursor))
-					(if
+					(:set cursor (call digit_end &source cursor))
+
+					(if (:eq? cursor exponent_start)
 						(@doc "The exponent needs at least one digit after its marker or sign.")
-						(cursor.eq exponent_start)
 						(then (return (call json_error_at &source 4u32 cursor))))))
+
 			(return (call json_token 4u32 start cursor))))
 
-	(fn json_literal
+	(fn json_literal (params (source &[]u8) (start u32) (kind u32) (keyword &[]u8)) (returns JsonToken)
 		(@doc "Check the selected keyword and report its first missing or invalid suffix byte.")
-		(params (source &[]u8) (start u32) (kind u32) (keyword &[]u8))
-		(returns JsonToken)
 		(body
 			(let width keyword.len)
 			(let-mut index 1u32)
-			(while
-				(@doc "The dispatch matched the first byte. Compare the remaining bytes in source order.")
-				(index.lt width)
-				(body
-					(let cursor (start.add index))
-					(if
-						(@doc "Report a one-byte span for a mismatch and an empty span at EOF.")
-						((call json_peek &source cursor).not-eq
-							keyword[index])
-						(then (return (call json_error_at &source 5u32 cursor))))
-					(index.set index.inc)))
-			(return (call json_token kind start (start.add width)))))
 
-	(fn json_scan_value
+			(while (:lt? index width)
+				(@doc "The dispatch matched the first byte. Compare the remaining bytes in source order.")
+				(body
+					(let cursor (:add start index))
+
+					(if (:ne? (call json_peek &source cursor) keyword[index])
+						(@doc "Report a one-byte span for a mismatch and an empty span at EOF.")
+						(then (return (call json_error_at &source 5u32 cursor))))
+
+					(:set index index.inc)))
+
+			(return (call json_token kind start (:add start width)))))
+
+	(fn json_scan_value (params (source &[]u8) (start u32)) (returns JsonToken)
 		(@doc "Read the next value token at a significant input byte.")
-		(params (source &[]u8) (start u32))
-		(returns JsonToken)
 		(body
 			(let byte (call json_peek &source start))
-			(if
+
+			(if (:eq? byte 123u8)
 				(@doc "An opening brace starts an object whose extent the reader completes.")
-				(byte.eq 123u8)
 				(then (return (call json_token 1u32 start start.inc))))
-			(if
+
+			(if (:eq? byte 91u8)
 				(@doc "An opening bracket starts an array whose extent the reader completes.")
-				(byte.eq 91u8)
 				(then (return (call json_token 2u32 start start.inc))))
-			(if
+
+			(if (:eq? byte 34u8)
 				(@doc "Strings must start with the JSON double-quote delimiter.")
-				(byte.eq 34u8)
 				(then (return (call json_scan_string &source start))))
-			(if
+
+			(if (:or? (call is_json_digit byte) (:eq? byte 45u8))
 				(@doc "A digit or minus belongs to the number scanner.")
-				((call is_json_digit byte).or (byte.eq 45u8))
 				(then (return (call json_scan_number &source start))))
-			(if
+
+			(if (:eq? byte true_keyword[0u32])
 				(@doc "The t prefix selects true.")
-				(byte.eq true_keyword[0])
-				(then (return (call json_literal &source start 5u32
-					&true_keyword))))
-			(if
+				(then (return (call json_literal &source start 5u32 &true_keyword))))
+
+			(if (:eq? byte false_keyword[0u32])
 				(@doc "The f prefix selects false.")
-				(byte.eq false_keyword[0])
-				(then (return (call json_literal &source start 6u32
-					&false_keyword))))
-			(if
+				(then (return (call json_literal &source start 6u32 &false_keyword))))
+
+			(if (:eq? byte null_keyword[0u32])
 				(@doc "The n prefix selects null.")
-				(byte.eq null_keyword[0])
-				(then (return (call json_literal &source start 7u32
-					&null_keyword))))
+				(then (return (call json_literal &source start 7u32 &null_keyword))))
+
 			(return (call json_error_at &source 2u32 start)))))

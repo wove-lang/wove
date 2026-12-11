@@ -12,290 +12,279 @@
 	Errors are sticky. Code 1 means output capacity, 2 means nesting
 	capacity, 3 means an invalid sequence of calls, and 4 means invalid UTF-8.`)
 
-	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
-
 	(use wove-file "../text/bytes.wove" (only (as write_byte json_byte)))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32 write_decimal_u32))
+	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
 	(use wove-file "./keywords.wove" (only (value true_keyword) (value false_keyword) (value null_keyword)))
 	(use wove-file "./text.wove" (only json_keyword json_quoted))
 
 	(struct JsonWriter
 		(@doc "Track the populated output prefix, container depth, and first error while writing JSON.")
-		(fields (written u32) (depth i32) (error u32)))
+		(fields
+			(written u32)
+			(depth i32)
+			(error u32)))
 
-	(fn json_writer
+	(fn json_writer (params) (returns JsonWriter)
 		(@doc "Start a fresh writer at byte zero with no open containers.")
-		(params)
-		(returns JsonWriter)
-		(body (return JsonWriter:alloc)))
+		(body
+			(return (struct:alloc JsonWriter))))
 
-	(fn writer_error
+	(fn writer_error (params (writer JsonWriter) (error u32)) (returns JsonWriter)
 		(@doc "Keep the current counters when recording a failure.")
-		(params (writer JsonWriter) (error u32))
-		(returns JsonWriter)
 		(body
-			(return (JsonWriter:new
-				(written writer/written)
-				(depth writer/depth)
-				(error error)))))
+			(return (JsonWriter:new (written writer/written) (depth writer/depth) (error error)))))
 
-	(fn writer_offset
+	(fn writer_offset (params (writer JsonWriter) (next WriteResult)) (returns JsonWriter)
 		(@doc "Commit an emission cursor or translate its failure to a writer error.")
-		(params (writer JsonWriter) (next WriteResult))
-		(returns JsonWriter)
 		(body
-			(if
+			(if (:eq? next/error 2u8)
 				(@doc "The string emitter rejects malformed UTF-8 with its own error category.")
-				(next/error.eq 2u8)
 				(then (return (call writer_error writer 4u32))))
-			(if
-				(@doc "An incomplete result carries a capacity failure independently of the cursor.")
-				next/complete.not
-				(then (return (call writer_error writer 1u32))))
-			(return (JsonWriter:new (written next/next)
-				(depth writer/depth) (error 0u32)))))
 
-	(fn start_value
+			(if next/complete.not?
+				(@doc "An incomplete result carries a capacity failure independently of the cursor.")
+				(then (return (call writer_error writer 1u32))))
+
+			(return (JsonWriter:new (written next/next) (depth writer/depth) (error 0u32)))))
+
+	(fn start_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
 		(@doc "A root value needs no prefix. An array value may follow a comma, and an object value must follow a key.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)))
-		(returns JsonWriter)
 		(body
-			(if
+			(if writer/error.nez?
 				(@doc "A failed operation prevents all later output and stack changes.")
-				writer/error.not-eqz
 				(then (return writer)))
+
 			(let depth writer/depth)
 			(let offset writer/written)
-			(if
+
+			(if depth.eqz?
 				(@doc "Only one value is allowed at the root.")
-				depth.eqz
 				(then
-					(if
+					(if offset.eqz?
 						(@doc "A nonempty output at depth zero already contains a root value.")
-						offset.eqz
 						(then (return writer)))
+
 					(return (call writer_error writer 3u32))))
+
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
-			(if
+
+			(if (:eq? frame 4u8)
 				(@doc "A value consumes the pending object key, which already emitted its colon.")
-				(frame.eq 4u8)
 				(then
-					(stack.set top.to-u32 3u8)
+					(:set stack top.to-u32 3u8)
 					(return writer)))
-			(if
+
+			(if frame.eqz?
 				(@doc "An empty array has no comma before its first value.")
-				frame.eqz
 				(then
-					(stack.set top.to-u32 1u8)
+					(:set stack top.to-u32 1u8)
 					(return writer)))
-			(if
+
+			(if (:eq? frame 1u8)
 				(@doc "A nonempty array separates its values with a comma.")
-				(frame.eq 1u8)
 				(then
-					(return (call writer_offset writer
-						(call json_byte (&mut output) (call written_offset offset) 44u8)))))
+					(return
+						(call writer_offset
+							writer
+							(call json_byte (&mut output) (call written_offset offset) 44u8)))))
+
 			(return (call writer_error writer 3u32))))
 
-	(fn begin_container
+	(fn begin_container (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (opener u8) (frame u8)) (returns JsonWriter)
 		(@doc "Open an object or array as the next value. Frames 0 and 1 are empty and nonempty arrays, 2 and 3 are empty and nonempty objects, and 4 awaits an object value.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (opener u8) (frame u8))
-		(returns JsonWriter)
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
-			(if
+
+			(if state/error.nez?
 				(@doc "A rejected value cannot open another frame.")
-				state/error.not-eqz
 				(then (return state)))
+
 			(let depth state/depth)
-			(if
+
+			(if (:not-lt? depth stack.len.to-i32)
 				(@doc "The caller supplies one frame slot per open container.")
-				(depth.not-lt stack.len.to-i32)
 				(then (return (call writer_error state 2u32))))
+
 			(let next (call json_byte (&mut output) (call written_offset state/written) opener))
-			(if
+
+			(if next/complete.not?
 				(@doc "Only a written delimiter opens a new frame.")
-				next/complete.not
 				(then (return (call writer_error state 1u32))))
-			(stack.set depth.to-u32 frame)
-			(return (JsonWriter:new (written next/next)
-				(depth depth.inc) (error 0u32)))))
 
-	(fn json_begin_object
+			(:set stack depth.to-u32 frame)
+			(return (JsonWriter:new (written next/next) (depth depth.inc) (error 0u32)))))
+
+	(fn json_begin_object (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
 		(@doc "Start an object in the current value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)))
-		(returns JsonWriter)
-		(body (return (call begin_container writer (&mut output) (&mut stack) 123u8 2u8))))
-
-	(fn json_begin_array
-		(@doc "Start an array in the current value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)))
-		(returns JsonWriter)
-		(body (return (call begin_container writer (&mut output) (&mut stack) 91u8 0u8))))
-
-	(fn end_container
-		(@doc "Close the requested container only when its frame allows a closing delimiter.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack &[]u8)
-			(closer u8) (empty u8) (nonempty u8))
-		(returns JsonWriter)
 		(body
-			(if
+			(return (call begin_container writer (&mut output) (&mut stack) 123u8 2u8))))
+
+	(fn json_begin_array (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+		(@doc "Start an array in the current value position.")
+		(body
+			(return (call begin_container writer (&mut output) (&mut stack) 91u8 0u8))))
+
+	(fn end_container (params (writer JsonWriter) (output (mut []u8)) (stack &[]u8) (closer u8) (empty u8) (nonempty u8)) (returns JsonWriter)
+		(@doc "Close the requested container only when its frame allows a closing delimiter.")
+		(body
+			(if writer/error.nez?
 				(@doc "Preserve the existing failure before inspecting the nesting stack.")
-				writer/error.not-eqz
 				(then (return writer)))
+
 			(let depth writer/depth)
-			(if
+
+			(if depth.eqz?
 				(@doc "At the root there is no opener to match.")
-				depth.eqz
 				(then (return (call writer_error writer 3u32))))
+
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
-			(if
+
+			(if (:or?.not? (:eq? frame empty) (:eq? frame nonempty))
 				(@doc "Closing a different container or leaving a key without a value is invalid.")
-				(((frame.eq empty).or (frame.eq nonempty)).not)
 				(then (return (call writer_error writer 3u32))))
+
 			(let next (call json_byte (&mut output) (call written_offset writer/written) closer))
-			(if
+
+			(if next/complete.not?
 				(@doc "A failed closing delimiter keeps its frame open.")
-				next/complete.not
 				(then (return (call writer_error writer 1u32))))
+
 			(return (JsonWriter:new (written next/next) (depth top) (error 0u32)))))
 
-	(fn json_end_object
+	(fn json_end_object (params (writer JsonWriter) (output (mut []u8)) (stack &[]u8)) (returns JsonWriter)
 		(@doc "Close the current complete object.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack &[]u8))
-		(returns JsonWriter)
-		(body (return (call end_container writer (&mut output) &stack 125u8 2u8 3u8))))
-
-	(fn json_end_array
-		(@doc "Close the current array.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack &[]u8))
-		(returns JsonWriter)
-		(body (return (call end_container writer (&mut output) &stack 93u8 0u8 1u8))))
-
-	(fn json_key
-		(@doc "Write a string key and colon in the current object and require its next value.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (text &[]u8))
-		(returns JsonWriter)
 		(body
-			(if
+			(return (call end_container writer (&mut output) &stack 125u8 2u8 3u8))))
+
+	(fn json_end_array (params (writer JsonWriter) (output (mut []u8)) (stack &[]u8)) (returns JsonWriter)
+		(@doc "Close the current array.")
+		(body
+			(return (call end_container writer (&mut output) &stack 93u8 0u8 1u8))))
+
+	(fn json_key (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (text &[]u8)) (returns JsonWriter)
+		(@doc "Write a string key and colon in the current object and require its next value.")
+		(body
+			(if writer/error.nez?
 				(@doc "Preserve the first error and avoid touching either buffer.")
-				writer/error.not-eqz
 				(then (return writer)))
+
 			(let depth writer/depth)
-			(if
+
+			(if depth.eqz?
 				(@doc "Keys exist only inside an object.")
-				depth.eqz
 				(then (return (call writer_error writer 3u32))))
+
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
-			(if
+
+			(if (:or?.not? (:eq? frame 2u8) (:eq? frame 3u8))
 				(@doc "A key opens a member only before the first member or after a complete member.")
-				(((frame.eq 2u8).or (frame.eq 3u8)).not)
 				(then (return (call writer_error writer 3u32))))
+
 			(let-mut next (call written_offset writer/written))
-			(if
+
+			(if (:eq? frame 3u8)
 				(@doc "Only members after the first need a comma.")
-				(frame.eq 3u8)
-				(then (next.set (call json_byte (&mut output) next 44u8))))
-			(next.set (call json_quoted (&mut output) next &text))
-			(if
+				(then (:set next (call json_byte (&mut output) next 44u8))))
+
+			(:set next (call json_quoted (&mut output) next &text))
+
+			(if next/complete.not?
 				(@doc "A failed key cannot advance the object into its value state.")
-				next/complete.not
 				(then (return (call writer_offset writer next))))
-			(next.set (call json_byte (&mut output) next 58u8))
-			(if
+
+			(:set next (call json_byte (&mut output) next 58u8))
+
+			(if next/complete
 				(@doc "A complete key includes the colon before its value.")
-				next/complete
-				(then (stack.set top.to-u32 4u8)))
+				(then (:set stack top.to-u32 4u8)))
+
 			(return (call writer_offset writer next))))
 
-	(fn json_string
+	(fn json_string (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (text &[]u8)) (returns JsonWriter)
 		(@doc "Write a quoted UTF-8 string in the current value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (text &[]u8))
-		(returns JsonWriter)
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
-			(if
-				(@doc "Emit the value only after its position is accepted.")
-				state/error.not-eqz
-				(then (return state)))
-			(return (call writer_offset state
-				(call json_quoted (&mut output) (call written_offset state/written) &text)))))
 
-	(fn json_i32
+			(if state/error.nez?
+				(@doc "Emit the value only after its position is accepted.")
+				(then (return state)))
+
+			(return
+				(call writer_offset
+					state
+					(call json_quoted (&mut output) (call written_offset state/written) &text)))))
+
+	(fn json_i32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value i32)) (returns JsonWriter)
 		(@doc "Write a signed decimal integer in the current value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value i32))
-		(returns JsonWriter)
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
-			(if
-				(@doc "Emit the value only after its position is accepted.")
-				state/error.not-eqz
-				(then (return state)))
-			(return (call writer_offset state
-				(call write_decimal_i32 (&mut output) (call written_offset state/written) value)))))
 
-	(fn json_u32
+			(if state/error.nez?
+				(@doc "Emit the value only after its position is accepted.")
+				(then (return state)))
+
+			(return
+				(call writer_offset
+					state
+					(call write_decimal_i32 (&mut output) (call written_offset state/written) value)))))
+
+	(fn json_u32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value u32)) (returns JsonWriter)
 		(@doc "Write an unsigned decimal integer in the current value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value u32))
-		(returns JsonWriter)
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
-			(if
+
+			(if state/error.nez?
 				(@doc "Emit the value only after its position is accepted.")
-				state/error.not-eqz
 				(then (return state)))
-			(return (call writer_offset state
-				(call write_decimal_u32 (&mut output) (call written_offset state/written) value)))))
 
-	(fn write_keyword_value
+			(return
+				(call writer_offset
+					state
+					(call write_decimal_u32 (&mut output) (call written_offset state/written) value)))))
+
+	(fn write_keyword_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (keyword &[]u8)) (returns JsonWriter)
 		(@doc "Emit the keyword after accepting its value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (keyword &[]u8))
-		(returns JsonWriter)
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
-			(if
+
+			(if state/error.nez?
 				(@doc "A rejected value position leaves the output untouched.")
-				state/error.not-eqz
 				(then (return state)))
-			(return (call writer_offset state
-				(call json_keyword (&mut output) (call written_offset state/written)
-					&keyword)))))
 
-	(fn json_bool
+			(return
+				(call writer_offset
+					state
+					(call json_keyword (&mut output) (call written_offset state/written) &keyword)))))
+
+	(fn json_bool (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value bool)) (returns JsonWriter)
 		(@doc "Write true or false in the current value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value bool))
-		(returns JsonWriter)
 		(body
-			(if
+			(if value
 				(@doc "Select the true keyword when the input is true.")
-				value
-				(then (return (call write_keyword_value writer (&mut output)
-					(&mut stack) &true_keyword))))
-			(return (call write_keyword_value writer (&mut output)
-				(&mut stack) &false_keyword))))
+				(then
+					(return
+						(call write_keyword_value writer (&mut output) (&mut stack) &true_keyword))))
 
-	(fn json_null
+			(return (call write_keyword_value writer (&mut output) (&mut stack) &false_keyword))))
+
+	(fn json_null (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
 		(@doc "Write null in the current value position.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)))
-		(returns JsonWriter)
 		(body
-			(return (call write_keyword_value writer (&mut output)
-				(&mut stack) &null_keyword))))
+			(return (call write_keyword_value writer (&mut output) (&mut stack) &null_keyword))))
 
-	(fn json_finish
+	(fn json_finish (params (writer JsonWriter)) (returns JsonWriter)
 		(@doc "Require exactly one complete value and return its written length or the first error.")
-		(params (writer JsonWriter))
-		(returns JsonWriter)
 		(body
-			(if
+			(if writer/error.nez?
 				(@doc "A previous failure takes precedence over an incomplete document.")
-				writer/error.not-eqz
 				(then (return writer)))
-			(if
+
+			(if (:or? writer/written.eqz? writer/depth.nez?)
 				(@doc "Success requires some output and no remaining open containers.")
-				(writer/written.eqz.or
-					writer/depth.not-eqz)
 				(then (return (call writer_error writer 3u32))))
+
 			(return writer))))
