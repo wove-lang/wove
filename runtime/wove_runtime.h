@@ -264,6 +264,19 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 		wvrt_check_c_array((view), (element_size), wvrt_extent, (file), (start), (end)); \
 	})
 
+// Check initialized spare elements only after the original prefix has passed its full-width checks.
+void wvrt_check_c_array_spare(wvrt_slice wvrt_view, uint32_t wvrt_count, uint32_t wvrt_spare,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+
+// Capture the original descriptor and count once, then compare the margin in the remaining descriptor domain.
+#define wvrt_check_c_array_spare_native(view, element_size, count, spare, file, start, end) \
+	__extension__ ({ \
+		const wvrt_slice wvrt_spare_view = (view); \
+		const int64_t wvrt_spare_count = WVRT_INTEGER_EXTENT(count); \
+		wvrt_check_c_array(wvrt_spare_view, (element_size), wvrt_spare_count, (file), (start), (end)); \
+		wvrt_check_c_array_spare(wvrt_spare_view, (uint32_t)wvrt_spare_count, (spare), (file), (start), (end)); \
+	})
+
 // Reject a mismatched caller width before any native operation can observe elements.
 void wvrt_check_c_element_size(bool wvrt_valid, int32_t wvrt_file,
 	uint32_t wvrt_start, uint32_t wvrt_end);
