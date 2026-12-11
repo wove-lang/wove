@@ -1279,13 +1279,14 @@ this bridge-local constant rule.
 ### Terminated original character inputs
 
 `(@pragma (c-ext-cstr-view text))` on a fixed synchronous bridge function lends
-an ordinary shared view through `const char *` after checking that its supplied
-extent contains NUL. The formal is `&[]u8` or a shared view of a resolved Wove
-native alias explicitly declared with `(c-type "char")`. Imported and renamed
-aliases retain their defining identity. Other integer/record elements and
-mutable formals are rejected; arbitrary native typedefs are not classified by
-assumed width or by inspecting C headers. A mutable owner may supply its normal
-shared projection, subject to all existing access and lifetime checks.
+an original ordinary character view after checking that its supplied extent
+contains NUL. The formal's shared `&[]u8` or exclusive `(mut []u8)` permission
+selects `const char *` or `char *` respectively. A resolved Wove native alias
+explicitly declared with `(c-type "char")` is also eligible; imported and renamed
+aliases retain their defining identity. Other integer/record elements and fixed
+views remain rejected. No width inference or C-header inspection classifies a
+native typedef. Existing initialized-value, exact element identity, overlap,
+exclusive/shared loans and parent lifetimes remain required.
 
 The view extent includes its own terminator. The check searches only that
 extent, preserves errno, and passes the original whole-view or subview address.
@@ -1293,15 +1294,28 @@ It allocates no argument storage, copies nothing and appends nothing. NUL may
 occur before the end: trailing bytes and the original view extent remain
 unchanged. A present empty or unterminated view traps at the authored input
 argument before native code runs, even if neighboring backing contains NUL.
+A mutable call may consume its terminator; the pragma promises no post-call
+termination, and a later call checks the current original bytes again.
 
-An explicit `(c-ext-nullable text)` may appear in either metadata order. An
-absent argument passes native NULL without scanning storage or adding a loan;
-a present empty view still fails. Without that declaration, null is rejected.
-All operands retain existing single-evaluation, element-identity, lender and
-loan rules. The contract is call-scoped: it grants no writable access, retained
-pointer, borrowed result or output-origin permission. Existing copied
-`c-ext-cstr`, `c-ext-cstr-raw`, static-string and pointer-offset adapters retain
-their separate contracts; they are not implicitly composed with this mode.
+A separate `(c-ext-bytes text capacity)` may constrain the same builtin-u8
+formal, in either directive order. Termination is checked within the complete
+supplied view, independently of the strict byte bound. The terminator may lie
+beyond capacity, including capacity zero. Native operands and the original
+view extent remain unchanged. Exact repeated directives are accepted; conflicting
+bounds, nonpositive policies, void-pointer adapters and copied-string modes
+cannot replace this composed contract. Its storage must be present.
+
+An explicit `(c-ext-nullable text)` may appear in either metadata order for the
+unbounded original-view contract. An absent argument passes the exact declared
+native pointer null without scanning storage or adding a loan; a present empty
+view still fails. Without that declaration, null is rejected. All operands retain
+existing single-evaluation, element-identity, lender and loan rules. An original
+mutable view grants only its already declared call-scoped exclusive permission.
+An explicit existing scoped result may retain the original present lender; it
+gains no pointee, position, extent or ownership authority. Existing native
+alias-output declarations keep their separate readonly source admission.
+Copied `c-ext-cstr`, `c-ext-cstr-raw`, static-string and pointer-offset adapters
+retain their separate contracts and are not composed with this mode.
 
 
 Native call array bounds use the same canonical native integer constant
@@ -1492,7 +1506,7 @@ pointee layout, bounds or dereference rights. Another raw alias with the same
 C representation cannot erase the scoped capability.
 
 A native result source must use an original byte/array view or
-readonly `c-ext-cstr-view`, or be another scoped alias passed by value. An
+present `c-ext-cstr-view` (with or without an independent byte bound), or be another scoped alias passed by value. An
 original mutable byte/array view retains its exclusive source restrictions
 through the opaque result; it does not make that result a mutable view or
 transfer an exclusive access grant. Copies, helpers, replacement histories
