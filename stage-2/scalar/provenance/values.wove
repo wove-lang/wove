@@ -28,13 +28,14 @@
 			(value u32)))
 
 	(struct ValueProvenance
-		(@doc "Direct origins describe this value’s actual backing; passive loans retain restrictive histories without capability or backing authority. Summaries retain both domains, exact inline children and live heap references. Element zero makes no array-shape assertion; a nonzero element distinguishes possible inline contents from no inline elements. Checked shape is an independent typed-construction premise, not permission to copy, store or escape. Record fields -1 carries no structural certificate; a nonnegative exact canonical field domain can represent a checked partial record without proving whole-value completeness. Value zero is unknown, never proven empty.")
+		(@doc "Direct origins describe this value’s actual backing; passive loans retain restrictive histories without capability or backing authority. Summaries retain both domains, exact inline children and live heap references. Element zero makes no array-shape assertion; a nonzero element distinguishes possible inline contents from no inline elements. Checked shape is an independent typed-construction premise, not permission to copy, store or escape. Record fields -1 carries no structural certificate; a nonnegative exact canonical field domain can represent a checked partial record without proving whole-value completeness. Enum cases zero carries no case certificate; a positive canonical case count binds possible ordinal keys to this exact nominal type. Only a genuine typed constructor or preserved same-domain join may use child zero for an explicit unit case. Value zero itself stays unknown, never proven empty.")
 		(fields
 			(type u32)
 			(element u32)
 			(inline_state u8)
 			(checked_shape bool)
 			(record_fields i32)
+			(enum_cases u32)
 			(direct_loans LoanOrigins)
 			(passive_loans LoanOrigins)
 			(direct_storage StorageOrigins)
@@ -62,6 +63,7 @@
 					(inline_state unknown_inline_elements)
 					(checked_shape false)
 					(record_fields -1i32)
+					(enum_cases 0u32)
 					(direct_loans (LoanOrigins:new (identity unknown_origin_set)))
 					(passive_loans (LoanOrigins:new (identity unknown_origin_set)))
 					(direct_storage (StorageOrigins:new (identity unknown_origin_set)))
@@ -142,10 +144,42 @@
 					&components))))
 
 	(fn intern_provenance_shape_domain (params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (checked bool) (record_fields i32) (direct_loans LoanOrigins) (direct_storage StorageOrigins) (passive_loans LoanOrigins) (components &[]ValueComponent)) (returns u32)
+		(@doc "Keep the original raw/record interner on its unchanged domain; it cannot manufacture enum case or payload certification.")
+		(body
+			(return
+				(call intern_provenance_value_domains
+					(&mut values)
+					type
+					element
+					inline_state
+					checked
+					record_fields
+					0u32
+					direct_loans
+					direct_storage
+					passive_loans
+					&components))))
+
+	(fn intern_provenance_value_domains (params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (checked bool) (record_fields i32) (enum_cases u32) (direct_loans LoanOrigins) (direct_storage StorageOrigins) (passive_loans LoanOrigins) (components &[]ValueComponent)) (returns u32)
 		(@doc "Intern caller-supplied checked shape facts, preserving unknown children, inline-array initialization state and separately typed origin domains. The explicit record domain is supplied only by canonical constructor or proof-preserving current-component factories; interning grants no availability or lifetime authority.")
 		(body
 			(if type.eqz?
+				(@doc "Reject the absent canonical type before interning any current fact.")
 				(then (return 0u32)))
+
+			(if enum_cases.nez?
+				(@doc "A certified enum domain has one exact nominal type and at least one possible case; it is neither a record, an array summary nor an unknown shape.")
+				(then
+					(if
+						(:or?
+							(:not? (call is_record_type type))
+							record_fields.not-ltz?
+							element.nez?
+							checked.not?
+							components.len.eqz?
+							(:gt? enum_cases 2147483647u32))
+						(@doc "Require one complete nominal case domain before accepting enum entries.")
+						(then (return 0u32)))))
 
 			(if (:lt? record_fields -1i32)
 				(@doc "Only absent certification or a real nonnegative record field domain is representable.")
@@ -177,7 +211,9 @@
 				(:and?
 					(:not? (call known_origin_set &values/loan_sets passive_loans/identity))
 					(:ne? passive_loans/identity unknown_origin_set))
+				(@doc "Unknown passive history remains absorbing; arbitrary set indices cannot name restrictions.")
 				(then (return 0u32)))
+
 			(let count (call provenance_value_count &values))
 			(let-mut previous -2i32)
 
@@ -185,7 +221,9 @@
 				(@doc "Only existing immutable child rows and sorted exact keys form an acyclic value graph; missing child zero remains explicit unknown.")
 				(body
 					(let child components[index])
+
 					(if (:or? (:not-gt? child/key previous) (:not-lt? child/value count))
+						(@doc "Only sorted distinct keys and existing child rows form an acyclic immutable graph.")
 						(then (return 0u32)))
 
 					(if record_fields.not-ltz?
@@ -201,25 +239,48 @@
 								(@doc "A complete record requires every actual child complete; a partial certificate still cannot invent a typed child from unknown zero.")
 								(then (return 0u32)))))
 
+					(if enum_cases.nez?
+						(@doc "Only in-domain case ordinals and complete actual payloads enter a certified enum. Zero is the dedicated producer's explicit payloadless case, never a missing payload proof.")
+						(then
+							(if (:or? child/key.ltz? (:not-lt? child/key.to-u32 enum_cases))
+								(@doc "A possible case must name an ordinal in the captured canonical domain.")
+								(then (return 0u32)))
+
+							(if child/value.nez?
+								(@doc "A nonunit entry retains a complete actual payload rather than an absent proof.")
+								(then
+									(let payload (call provenance_value &values child/value))
+
+									(if (:or? payload/type.eqz? payload/checked_shape.not?)
+										(@doc "An unknown or uninitialized child cannot certify a payload.")
+										(then (return 0u32)))))))
+
 					(set previous child/key)))
 
 			(if element.eqz?
 				(@doc "Ordinary values make no inline-array assertion; shaped arrays keep emptiness separate from an unknown initialized child.")
 				(then (if inline_state.nez?
+					(@doc "A value without an array element makes no inline-array state assertion.")
 					(then (return 0u32))))
 				(else
 					(if (:gt? inline_state some_inline_elements)
+						(@doc "Only the established finite array-state domain is representable.")
 						(then (return 0u32)))
 
 					(if (:eq? inline_state no_inline_elements)
 						(@doc "No possible inline elements has no child; every other array summary explicitly represents its single conservative element key.")
 						(then (if components.len.nez?
+							(@doc "A no-elements summary has no speculative child.")
 							(then (return 0u32))))
 						(else
 							(if (:ne? components.len 1u32)
+								(@doc "Every represented array summary uses exactly one conservative element key.")
 								(then (return 0u32)))
+
 							(let component components[0u32])
+
 							(if (:ne? component/key -1i32)
+								(@doc "The array element summary keeps its dedicated component-key domain.")
 								(then (return 0u32)))
 
 							(if
@@ -233,7 +294,9 @@
 								(@doc "Represented elements keep the caller's exact checked nominal element type.")
 								(then
 									(let child (call provenance_value &values component/value))
+
 									(if (:ne? child/type element)
+										(@doc "An actual element retains its exact canonical nominal type.")
 										(then (return 0u32)))))))))
 
 			(for (let identity) (range 1u32 count)
@@ -247,9 +310,13 @@
 							(:eq? row/element element)
 							(:eq? row/inline_state inline_state)
 							(:eq? row/record_fields record_fields)
+							(:eq? row/enum_cases enum_cases)
+
 							(if checked
+								(@doc "Immutable equality includes the independent checked-shape premise.")
 								(then row/checked_shape)
 								(else row/checked_shape.not?))
+
 							(:eq? row/direct_loans/identity direct_loans/identity)
 							(:eq? row/direct_storage/identity direct_storage/identity)
 							(:eq? row/passive_loans/identity passive_loans/identity)
@@ -267,6 +334,10 @@
 			(for (let index) (range 0u32 components.len)
 				(@doc "Whole-value summaries union inline children but keep live heap references as stable IDs, without reading any mutable capture map.")
 				(body
+					(if (:and? enum_cases.nez? components[index]/value.eqz?)
+						(@doc "A factory-certified payloadless case contributes no backing or lender; ordinary unknown child zero keeps its original absorbing behavior.")
+						(then (continue)))
+
 					(let child (call provenance_value &values components[index]/value))
 					(set
 						loans
@@ -293,6 +364,7 @@
 					(inline_state inline_state)
 					(checked_shape checked)
 					(record_fields record_fields)
+					(enum_cases enum_cases)
 					(direct_loans direct_loans)
 					(passive_loans passive_loans)
 					(direct_storage direct_storage)
@@ -301,6 +373,69 @@
 					(first first)
 					(count components.len)))
 			(return count)))
+
+	(enum EnumCaseValue
+		(@doc "An exact certified enum snapshot distinguishes missing authority, an excluded case, an active payloadless case and one current payload identity.")
+		(variants
+			(Unknown)
+			(Impossible)
+			(Unit)
+			(Payload u32)))
+
+	(fn intern_enum_provenance_value (params (values (mut ProvenanceValues)) (type u32) (cases u32) (variant i32) (payload u32)) (returns u32)
+		(@doc "Retain one actual finalized constructor's exact nominal enum, selected canonical case domain and already evaluated payload. Only the canonical constructor producer may supply an explicit payloadless zero.")
+		(body
+			(if (:or? cases.eqz? variant.ltz? (:not-lt? variant.to-u32 cases))
+				(@doc "Only a valid selected ordinal can introduce a constructor case.")
+				(then (return 0u32)))
+
+			(let components
+				(([]ValueComponent 1u32):new (ValueComponent:new (key variant) (value payload))))
+			(return
+				(call intern_provenance_value_domains
+					(&mut values)
+					type
+					0u32
+					0u8
+					true
+					-1i32
+					cases
+					(LoanOrigins:new (identity 0u32))
+					(StorageOrigins:new (identity 0u32))
+					(LoanOrigins:new (identity 0u32))
+					&components))))
+
+	(fn enum_case_value (params (values &ProvenanceValues) (identity u32) (type u32) (variant i32)) (returns EnumCaseValue)
+		(@doc "Select a case only from an exact current certified enum value supplied by the caller. This immutable query grants no occupancy, ownership, access or lifetime authority.")
+		(body
+			(let fact (call provenance_value &values identity))
+
+			(if
+				(:or?
+					fact/type.eqz?
+					(:ne? fact/type type)
+					fact/enum_cases.eqz?
+					fact/checked_shape.not?
+					variant.ltz?
+					(:not-lt? variant.to-u32 fact/enum_cases))
+				(@doc "Missing certification, a foreign nominal type or an invalid ordinal supplies no membership fact.")
+				(then (return EnumCaseValue:Unknown)))
+
+			(for (let index) (range 0u32 fact/count)
+				(@doc "The sorted possible-case map preserves explicit payloadless membership independently of unknown child zero.")
+				(body
+					(let item (call provenance_component &values (:add fact/first index)))
+
+					(if (:eq? item/key variant)
+						(@doc "Only the exact original ordinal selects a case entry.")
+						(then
+							(if item/value.eqz?
+								(@doc "A certified explicit no-payload entry remains distinct from unknown.")
+								(then (return EnumCaseValue:Unit)))
+
+							(return (EnumCaseValue:Payload item/value))))))
+
+			(return EnumCaseValue:Impossible)))
 
 	(fn intern_provenance_shape_state (params (values (mut ProvenanceValues)) (type u32) (element u32) (inline_state u8) (checked bool) (direct_loans LoanOrigins) (direct_storage StorageOrigins) (components &[]ValueComponent)) (returns u32)
 		(@doc "The existing construction API introduces no passive history. History-preserving transfers use the explicit history interner so retained restrictions never become direct access authority.")
@@ -340,13 +475,14 @@
 					(:push components (call provenance_component &values (:add row/first index)))))
 
 			(return
-				(call intern_provenance_shape_domain
+				(call intern_provenance_value_domains
 					(&mut values)
 					row/type
 					row/element
 					row/inline_state
 					row/checked_shape
 					row/record_fields
+					row/enum_cases
 					row/direct_loans
 					row/direct_storage
 					passive
@@ -380,13 +516,14 @@
 					(:push components (call provenance_component &values (:add row/first index)))))
 
 			(return
-				(call intern_provenance_shape_domain
+				(call intern_provenance_value_domains
 					(&mut values)
 					row/type
 					row/element
 					row/inline_state
 					true
 					row/record_fields
+					row/enum_cases
 					row/direct_loans
 					row/direct_storage
 					row/passive_loans
@@ -1043,6 +1180,7 @@
 				(:or?
 					fact/element.nez?
 					(:ne? fact/record_fields -1i32)
+					fact/enum_cases.nez?
 					fact/direct_loans/identity.nez?
 					fact/direct_storage/identity.nez?)
 				(@doc "Only the closed nullable-reference factory's shell can carry this certificate; inline values, nominal record proofs and direct pointer/backing capabilities are unrelated.")
@@ -1208,6 +1346,104 @@
 					value
 					(LoanOrigins:new (identity history))))))
 
+	(fn join_enum_component_values (params (values (mut ProvenanceValues)) (left ValueProvenance) (right ValueProvenance) (loans LoanOrigins) (storage StorageOrigins) (remaining u32)) (returns u32)
+		(@doc "Join possible cases only for the same exact certified nominal enum domain. Same-case payloads retain every actual backing and parent; excluded cases are not unknown payloads.")
+		(body
+			(if
+				(:or?
+					left/enum_cases.eqz?
+					(:ne? left/enum_cases right/enum_cases)
+					(:ne? left/type right/type)
+					left/checked_shape.not?
+					right/checked_shape.not?)
+				(@doc "Incompatible or unproved predecessor domains cannot acquire enum correlation.")
+				(then (return 0u32)))
+
+			(let-mut first 0u32)
+			(let-mut second 0u32)
+			(let-mut components ([]ValueComponent:alloc 0u32))
+
+			(while (:or? (:lt? first left/count) (:lt? second right/count))
+				(@doc "Union original case ordinals while joining only the payloads of a case present on both normal predecessors.")
+				(body
+					(if (:not-lt? first left/count)
+						(@doc "A case present only on the remaining right predecessor remains a possible case.")
+						(then
+							(:push
+								components
+								(call provenance_component &values (:add right/first second)))
+							(:set second second.inc)
+							(continue)))
+
+					(if (:not-lt? second right/count)
+						(@doc "A case present only on the remaining left predecessor remains a possible case.")
+						(then
+							(:push
+								components
+								(call provenance_component &values (:add left/first first)))
+							(:set first first.inc)
+							(continue)))
+
+					(let a (call provenance_component &values (:add left/first first)))
+					(let b (call provenance_component &values (:add right/first second)))
+
+					(if (:lt? a/key b/key)
+						(@doc "Retain the next left-only case without inventing a right payload.")
+						(then
+							(:push components a)
+							(:set first first.inc)
+							(continue)))
+
+					(if (:lt? b/key a/key)
+						(@doc "Retain the next right-only case without inventing a left payload.")
+						(then
+							(:push components b)
+							(:set second second.inc)
+							(continue)))
+
+					(let-mut payload 0u32)
+
+					(if (:or? a/value.nez? b/value.nez?)
+						(@doc "One canonical case cannot alternate between unit and a missing payload; every real matching payload must have the same exact checked type.")
+						(then
+							(let x (call provenance_value &values a/value))
+							(let y (call provenance_value &values b/value))
+
+							(if (:or? x/type.eqz? (:ne? x/type y/type))
+								(@doc "A matching ordinal cannot switch between unknown, unit and a different nominal payload.")
+								(then (return 0u32)))
+
+							(:set
+								payload
+								(call join_component_values
+									(&mut values)
+									a/value
+									b/value
+									remaining.dec))
+							(let joined (call provenance_value &values payload))
+
+							(if (:or? (:ne? joined/type x/type) joined/checked_shape.not?)
+								(@doc "A failed or incomplete child join cannot become an initialized case payload.")
+								(then (return 0u32)))))
+
+					(:push components (ValueComponent:new (key a/key) (value payload)))
+					(:set first first.inc)
+					(:set second second.inc)))
+
+			(return
+				(call intern_provenance_value_domains
+					(&mut values)
+					left/type
+					0u32
+					0u8
+					true
+					-1i32
+					left/enum_cases
+					loans
+					storage
+					(LoanOrigins:new (identity 0u32))
+					&components))))
+
 	(fn join_component_values_unchecked (params (values (mut ProvenanceValues)) (left u32) (right u32) (remaining u32)) (returns u32)
 		(@doc "Join one acyclic inline component graph; stable heap IDs remain leaves and are never expanded into mutable storage captures here.")
 		(body
@@ -1251,6 +1487,18 @@
 					(&mut values/storage_sets)
 					a/direct_storage/identity
 					b/direct_storage/identity))
+
+			(if (:or? a/enum_cases.nez? b/enum_cases.nez?)
+				(@doc "A certified enum keeps its possible-case correlation; raw or incompatible predecessors cannot inherit a sibling's certification.")
+				(then
+					(return
+						(call join_enum_component_values
+							(&mut values)
+							a
+							b
+							(LoanOrigins:new (identity loans))
+							(StorageOrigins:new (identity storage))
+							remaining))))
 
 			(if a/element.nez?
 				(@doc "Shaped arrays preserve no-elements initialization independently of their ordinary component-key merge.")

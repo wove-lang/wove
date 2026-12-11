@@ -624,7 +624,7 @@ $(STAGE2)/provenance/order: tests/stage-2/provenance_sets/order.wove stage-2/sca
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Preserve checked fixed/record operand snapshots and live allocation identities at completion.
-$(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove tests/stage-2/provenance_sets/optional_helpers.wove tests/stage-2/provenance_sets/exclusive_options.wove tests/stage-2/provenance_sets/mutable_scalar_addresses.wove tests/stage-2/provenance_sets/named_scalar_aliases.wove tests/stage-2/provenance_sets/owned_inputs.wove tests/stage-2/provenance_sets/native_scalar_formals.wove tests/stage-2/provenance_sets/native_record_formals.wove stage-2/scalar/provenance/complete.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove tests/stage-2/provenance_sets/enum_values.wove tests/stage-2/provenance_sets/optional_helpers.wove tests/stage-2/provenance_sets/exclusive_options.wove tests/stage-2/provenance_sets/mutable_scalar_addresses.wove tests/stage-2/provenance_sets/named_scalar_aliases.wove tests/stage-2/provenance_sets/owned_inputs.wove tests/stage-2/provenance_sets/native_scalar_formals.wove tests/stage-2/provenance_sets/native_record_formals.wove stage-2/scalar/provenance/complete.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
@@ -1471,6 +1471,14 @@ test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/owning-enum-storage/tracked.tsv" "$(STAGE2)/owning-enum-storage-ledgers"
+
+# Check current owning-enum construction and containment through the existing exact allocation ledger.
+.PHONY: test-native-owning-enum-provenance-ledgers
+NATIVE_INTEROP_WORK += test-native-owning-enum-provenance-ledgers
+test-native-owning-enum-provenance-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/owning-enum-provenance/tracked.tsv" "$(STAGE2)/owning-enum-provenance-ledgers"
 
 # Check exact recursive cleanup of concretely substituted generic owner fields.
 .PHONY: test-native-generic-owned-fields-ledgers
