@@ -231,13 +231,18 @@ class OptionalOwner:
 
 
 @dataclass(frozen=True)
+class OptionalView:
+	payload: BufferType
+
+
+@dataclass(frozen=True)
 class FixedArrayType:
 	element: str | Record
 	count: int
 
 
 Type = (str | NamedType | RecordRef | NativeRef | NativePointerOwner | NativeStorage | NativePlaceRef |
-	BufferType | OptionalOwner | FixedArrayType | WorkerType)
+	BufferType | OptionalOwner | OptionalView | FixedArrayType | WorkerType)
 
 
 _BYTE_VIEW = BufferType(SHARED, U8)
@@ -373,6 +378,9 @@ def c_type(kind: Type) -> str:
 			return f"{native} *" if kind.writable else f"const __typeof__({native}) *"
 		qualifier = "" if kind.writable else "const "
 		return f"{qualifier}{c_type(kind.kind)} *"
+	# A borrowed optional keeps presence separate from its non-owning mutable descriptor.
+	if isinstance(kind, OptionalView):
+		return "wvrt_optional_mut_slice"
 	# A nullable owner uses the same pointer ABI as its payload.
 	if isinstance(kind, OptionalOwner):
 		return c_type(kind.payload)
@@ -794,9 +802,22 @@ def array_view_operand(node: Node) -> tuple[str, Node] | None:
 	return (SHARED if node.tag != "mut" else MUT), element
 
 
+# Read only the optional mutable array-view form needed by the shared compiler source.
+def read_optional_view(payload: Node, records: dict[str, NamedType]) -> OptionalView:
+	view = array_view_operand(payload)
+	# Other permissions and non-array references remain outside this seed slice.
+	if view is None or view[0] != MUT:
+		raise SourceError(payload.line)
+	return OptionalView(BufferType(MUT, read_owned_element(view[1], records)))
+
+
 # Read a value input or a shared or mutable view of a supported element.
 def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	node = type_prefix_form(node)
+	# Optional borrowed formals carry no ownership of their caller-backed payload.
+	if isinstance(node, Form) and node.tag == "optional":
+		payload, = checked_form(node, "optional", 1).operands
+		return read_optional_view(payload, records)
 	# Copyable types are written as bare symbols.
 	if isinstance(node, Atom) and not node.quoted:
 		kind = records.get(node.text, node.text)
@@ -1128,7 +1149,7 @@ class FunctionEmitter:
 			_, value = self.project(receiver, named=True)
 			kind = value.kind
 		# Optional binding receivers reuse their declared type without reading or consuming the owner.
-		elif operation in ("is-null", "unwrap"):
+		elif operation in ("is-null", "is-none", "unwrap"):
 			kind = self.binding(receiver, read=True).value.kind
 		# Projection can inspect an array owner or compute a copyable record without publishing effects.
 		elif operation == "get":
@@ -1165,7 +1186,7 @@ class FunctionEmitter:
 			family = "struct"
 		elif isinstance(kind, (OptionalOwner, NativePointerOwner)) and f"owner:{operation}" == OWNER_NULL_OPERATION:
 			family = "owner"
-		elif isinstance(kind, OptionalOwner):
+		elif isinstance(kind, (OptionalOwner, OptionalView)):
 			family = "optional"
 		elif kind in SCALAR_TYPES and not operation.startswith("from-"):
 			family = kind
@@ -1998,19 +2019,51 @@ class FunctionEmitter:
 			kind = OptionalOwner(BufferType(OWNED, element))
 			return self.temporary(kind, f"wvrt_array_try_new({size.c}, sizeof({native}), _Alignof({native}))")
 
-		# An absent optional is a movable slot with a null pointer.
+		# Borrowed absence has its own presence bit; owners retain their null-pointer ABI.
 		if expr.tag == "optional:none":
 			payload, = form(expr, arity=1).operands
+			# Mutable views need no allocation or dummy backing to represent absence.
+			if array_view_operand(payload) is not None:
+				kind = read_optional_view(payload, self.records)
+				return self.temporary(kind, f"({c_type(kind)}){{0}}")
 			return self.temporary(read_optional_owner(payload, self.records), "NULL")
 
-		# Wrap a fresh or transferred owned array without another allocation.
+		# Wrap an existing borrowed descriptor or transferred owner without allocating payload storage.
 		if expr.tag == "optional:some":
 			operand, = form(expr, arity=1).operands
-			value = self.expression(operand)
-			# A slice or an already optional value cannot supply this payload.
+			operand = shared_borrow_form(operand)
+			value = self.borrow(operand, None) if isinstance(operand, Form) and operand.tag == "&mut" else self.expression(operand)
+			# A mutable loan retains the original backing even when its length is zero.
+			if isinstance(value.kind, BufferType) and value.kind.access == MUT:
+				kind = OptionalView(value.kind)
+				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
+			# Other slices or already optional values cannot supply an owned payload.
 			if not isinstance(value.kind, BufferType) or value.kind.access != OWNED:
 				raise SourceError(operand.line)
 			return Value(OptionalOwner(value.kind), value.c)
+
+		# A presence query borrows only the optional slot and leaves the view unconsumed.
+		if expr.tag == "optional:is-none":
+			operand, = form(expr, arity=1).operands
+			binding = self.binding(operand)
+			# Presence is independent of every valid mutable view length and backing address.
+			if not isinstance(binding.value.kind, OptionalView):
+				raise SourceError(operand.line)
+			return self.temporary(BOOL, f"!{binding.value.c}.wvrt_present")
+
+		# Consuming a borrowed optional exposes one mutable view without transferring its backing owner.
+		if expr.tag == "optional:unwrap":
+			operand, = form(expr, arity=1).operands
+			binding = self.binding(operand)
+			value = binding.value
+			# Owning optionals keep their explicit move-and-unwrap path.
+			if not isinstance(value.kind, OptionalView):
+				raise SourceError(operand.line)
+			self.emit_line(f"wvrt_optional_require_present_at_span({value.c}.wvrt_present, -1, {node.line}, {node.line});")
+			result = self.temporary(value.kind.payload, f"{value.c}.wvrt_value")
+			self.moved.add(binding)
+			self.emit_line(f"{value.c} = ({c_type(value.kind)}){{0}};")
+			return result
 
 		# Inspect absence without consuming or borrowing the payload.
 		if expr.tag == OWNER_NULL_OPERATION:
