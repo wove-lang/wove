@@ -2204,8 +2204,8 @@ shape and applicability checks are unchanged; placement itself is unrestricted.
 The formatter chooses a consistent presentation without narrowing this grammar.
 
 `format --condition-headers` (profile `format.conditionHeaders`) puts an `if` or
-`while` condition beside its tag, or a `for` binding and iterable beside `for`,
-followed by metadata and control arms on their own lines. Metadata may precede,
+`while` condition or `match` value beside its tag, or a `for` binding and iterable
+beside `for`, followed by metadata and control arms on their own lines. Metadata may precede,
 separate or follow the ordinary header operands in the input. Ordinary whitespace within the condition is compacted; literal text
 and nested metadata retain their values and layout rules. The rule is enabled
 by default and can be isolated with `--no-defaults`.
