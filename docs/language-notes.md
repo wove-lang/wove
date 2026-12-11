@@ -965,6 +965,35 @@ options keep their broader storage support. These scoped options do not change
 native record-reference representation or authorize an unbounded native pointer
 to become a view.
 
+Mutable array views have an affine ordinary option form, for example
+`(optional (mut []u32))`. Direct Wove helpers, including concrete generic
+specializations, may consume these options. Their elements must satisfy the
+existing origin-free value rules. The descriptor retains its exact element
+type and runtime length, including a present empty view.
+
+`optional:none` evaluates no payload and allocates no placeholder storage.
+`optional:some` transfers an actual exclusive view into the option. Immutable
+locals may retain it; passing a named option requires `(move option)`, including
+when its value is known to be absent. An implicit copy is rejected. A presence
+test does not consume an available option or release its loans, and cannot read
+a moved option. `option.unwrap` checks presence before reading its descriptor,
+consumes the option on its normal successor and transfers the exclusive view.
+Unwrapping absence still traps at runtime.
+
+A value `if` may choose a fresh option or explicitly move a named one in each
+arm. A present/absent join preserves its one conditional payload. Two present
+arms may forward the same current occurrence; different acquisitions remain
+nontransportable even when their backing happens to be the same. A join with
+one consumed predecessor does not restore availability. Fresh temporary absence
+may be constructed repeatedly in a loop after its previous consumer completes.
+Named loan histories retain their existing lexical lifetime rules.
+
+This slice provides no references to optional slots, mutable option bindings or
+replacement, optional reborrows, returned options or borrowed child results,
+aggregate/array/heap storage, native bridge or export ABI, indirect calls,
+callbacks or worker transport. Extracted raw views retain their existing borrow
+and lifetime rules; these options add no new shared-loan shortening.
+
 A caller-backed native record may declare a nullable text pointer field as
 `(text (optional cstr))`. The C field remains a pointer. Reading it from a
 present `c-ext-record-out` result eagerly constructs an ordinary

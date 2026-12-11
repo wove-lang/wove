@@ -3,133 +3,236 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Capture complete carrier call roles at the original fixed-signature resolver, before ordered argument evaluation or replay.")
 
-	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../../../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "../../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier
-		is_place_reference is_mutable_place_reference place_reference_target is_readable_slice is_scoped_record))
-
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../calls/shapes.wove" (only matches_readonly_call_result))
-
+	(use wove-file "../../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_exclusive_carrier is_place_reference is_mutable_place_reference place_reference_target is_readable_slice is_scoped_record is_optional_exclusive_view))
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
+	(use wove-file "./call_schema.wove" (only (type CarrierCall) (type CarrierCallOperand) (value ordinary_call_operand) (value consuming_optional_formal) carrier_call carrier_call_operand_count))
+	(use wove-file "./result_capture.wove" (only capture_result_certificate))
 	(use wove-file "./schema.wove" (only (value consuming_carrier_formal) (value shared_carrier_formal) (value mutable_carrier_formal)))
-
 	(use wove-file "./shapes.wove" (only capture_carrier_shape))
 
-	(use wove-file "./call_schema.wove" (only (type CarrierCall) (type CarrierCallOperand)
-		(value ordinary_call_operand) carrier_call carrier_call_operand_count))
-
-	(use wove-file "./result_capture.wove" (only capture_result_certificate))
-
-	(fn capture_carrier_call
+	(fn capture_carrier_call (params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (parameters &[]ScalarParameter) (callee ScalarFunction) (site i32) (target i32) (first_argument i32) (result u32) (returned_argument i32)) (returns bool)
 		(@doc "Resolve every carrier role from the actual selected signature once. This captures type contracts only; complete callee return invariants and compatible current actual capabilities remain mandatory.")
-		(params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (parameters &[]ScalarParameter) (callee ScalarFunction)
-			(site i32) (target i32) (first_argument i32) (result u32) (returned_argument i32)) (returns bool)
 		(body
 			(if
+				(:or?
+					site.ltz?
+					target.ltz?
+					callee/body.ltz?
+					callee/c_variadic.nez?
+					callee/arity.ltz?
+					(:and?
+						callee/arity.gtz?
+						(:or?
+							callee/params.ltz?
+							(:gt? callee/params.to-u32 parameters.len)
+							(:gt? callee/arity.to-u32 (:sub parameters.len callee/params.to-u32)))))
 				(@doc "Only a bounded resolved ordinary fixed signature can establish these contracts; no native, worker or indirect contract is invented.")
-				((site.ltz.or target.ltz).or ((callee/body.ltz.or callee/c_variadic.not-eqz).or
-					(callee/arity.ltz.or (callee/arity.gtz.and (callee/params.ltz.or
-						((callee/params.to-u32.gt parameters.len).or (callee/arity.to-u32.gt (parameters.len.sub callee/params.to-u32))))))))
 				(then (return false)))
+
 			(let old (call carrier_call &context/carrier_calls site))
-			(if
+
+			(if old/site.not-ltz?
 				(@doc "A repeated original planning visit cannot replace another selected target or lending operand's immutable contract.")
-				old/site.not-ltz
-				(then (return ((old/target.eq target).and ((old/first_argument.eq first_argument).and
-					((old/result.eq result).and ((old/argument.eq returned_argument).and (old/source.eq callee/return_source))))))))
-			(let-mut operands ([]CarrierCallOperand:alloc 0))
+				(then
+					(return
+						(:and?
+							(:eq? old/target target)
+							(:eq? old/first_argument first_argument)
+							(:eq? old/result result)
+							(:eq? old/argument returned_argument)
+							(:eq? old/source callee/return_source)))))
+
+			(let-mut operands ([]CarrierCallOperand:alloc 0u32))
 			(let-mut argument first_argument)
 			(let-mut lender 0u32)
 			(let-mut source_role 255u8)
 			(let-mut has_carrier false)
+			(let-mut has_optional false)
 			(let-mut has_reference false)
-			(for
+
+			(for (let offset) (range 0i32 callee/arity)
 				(@doc "Preserve the exact actual/source-formal association, including all unprojected consuming operands and borrowed outer roles.")
-				(let offset) (range 0i32 callee/arity)
 				(body
-					(if (argument.ltz.or (argument.to-u32.not-lt nodes.len)) (then (return false)))
-					(let parameter (callee/params.add offset))
+					(if (:or? argument.ltz? (:not-lt? argument.to-u32 nodes.len))
+						(then (return false)))
+					(let parameter (:add callee/params offset))
 					(let formal parameters[parameter.to-u32])
 					(let-mut type formal/type)
 					(let-mut role consuming_carrier_formal)
-					(if
+
+					(if (call is_place_reference type)
 						(@doc "Outer borrowing reduces permission without transferring the stored field bundle.")
-						(call is_place_reference type)
 						(then
 							(set type (call place_reference_target &records formal/type))
 							(set role shared_carrier_formal)
-							(if (call is_mutable_place_reference formal/type) (then (set role mutable_carrier_formal)))))
-					(if
+							(if (call is_mutable_place_reference formal/type)
+								(then (set role mutable_carrier_formal)))))
+
+					(if (call is_scoped_record &records type)
 						(@doc "A scoped record operand can carry a downstream shared-reference requirement not known until all canonical bodies are available. Retain its complete original call association without activating new checking for an unused contract.")
-						(call is_scoped_record &records type)
 						(then (set has_reference true)))
-					(if
+
+					(if (:eq? parameter callee/return_source)
 						(@doc "The declared source names the exact actual operand; matching nominal types elsewhere do not establish forwarding.")
-						(parameter.eq callee/return_source)
 						(then
-							(if (argument.not-eq returned_argument) (then (return false)))
+							(if (:ne? argument returned_argument)
+								(then (return false)))
 							(set lender formal/type)
-							(if (call is_exclusive_carrier &records type) (then (set source_role role)))))
+							(if (call is_exclusive_carrier &records type)
+								(then (set source_role role)))))
+
 					(let-mut shape 0u32)
-					(if
+
+					(if (call is_exclusive_carrier &records type)
 						(@doc "Capture all Carrier operands through the original canonical shape reader. Preserve ordinary operands too: their direct and transitive lenders must participate in the complete caller alias check.")
-						(call is_exclusive_carrier &records type)
 						(then
-							(set shape (call capture_carrier_shape (&mut context/carrier_shapes) &source &nodes &records (&mut bindings) type))
-							(if shape.eqz (then (return false)))
+							(set
+								shape
+								(call capture_carrier_shape
+									(&mut context/carrier_shapes)
+									&source
+									&nodes
+									&records
+									(&mut bindings)
+									type))
+							(if shape.eqz?
+								(then (return false)))
 							(set has_carrier true))
-						(else (set role ordinary_call_operand)))
-					(operands.push (CarrierCallOperand:new (parameter parameter) (argument argument)
-						(parameter_type formal/type) (type type) (shape shape) (role role)))
+						(else
+							(if (call is_optional_exclusive_view &records type)
+								(@doc "The exact affine option has its own consuming role, with no synthetic Carrier shape or reference/result transport.")
+								(then
+									(if
+										(:or?
+											(:ne? formal/type type)
+											(:eq? parameter callee/return_source))
+										(@doc "Only a bare ordinary optional formal may consume; optional child/result lending and outer references remain closed.")
+										(then (return false)))
+
+									(set role consuming_optional_formal)
+									(set has_optional true))
+								(else (set role ordinary_call_operand)))))
+
+					(:push
+						operands
+						(CarrierCallOperand:new
+							(parameter parameter)
+							(argument argument)
+							(parameter_type formal/type)
+							(type type)
+							(shape shape)
+							(role role)))
 					(set argument nodes[argument.to-u32]/next_sibling)))
-			(if argument.not-ltz (then (return false)))
-			(let readonly_result ((source_role.eq 255u8).and (call matches_readonly_call_result
-				&context/call_shapes site result returned_argument lender)))
+
+			(if argument.not-ltz?
+				(then (return false)))
+
+			(if (call is_optional_exclusive_view &records result)
+				(@doc "This slice transports optional values only into direct ordinary helpers, never from a helper result.")
+				(then (return false)))
+
+			(let readonly_result
+				(:and?
+					(:eq? source_role 255u8)
+					(call matches_readonly_call_result
+						&context/call_shapes
+						site
+						result
+						returned_argument
+						lender)))
 			(let-mut kind 0u8)
+
 			(if
+				(:and?
+					(call is_place_reference result)
+					(call is_exclusive_carrier
+						&records
+						(call place_reference_target &records result)))
 				(@doc "An ordinary Carrier reference result needs its distinct exact-target certificate and fresh physical caller lease. The opaque result collector cannot supply that target association.")
-				((call is_place_reference result).and (call is_exclusive_carrier &records (call place_reference_target &records result)))
 				(then (set kind 3u8)))
-			(if
+
+			(if (:and? (:eq? source_role consuming_carrier_formal) kind.eqz?)
 				(@doc "A consumed carrier may return only the exact complete carrier. Child-only returns cannot use its former field authority.")
-				((source_role.eq consuming_carrier_formal).and kind.eqz)
 				(then
-					(if ((result.not-eq lender).or ((call is_exclusive_carrier &records result).not)) (then (return false)))
+					(if
+						(:or?
+							(:ne? result lender)
+							(:not? (call is_exclusive_carrier &records result)))
+						(then (return false)))
 					(set kind 1u8)))
-			(if
+
+			(if (:and? (call is_exclusive_carrier &records result) kind.eqz?)
 				(@doc "Other carrier results require a fresh-child construction/return invariant; signature capture alone never completes that result.")
-				((call is_exclusive_carrier &records result).and kind.eqz)
 				(then (set kind 2u8)))
+
 			(if
+				(:and?
+					kind.eqz?
+					has_carrier
+					readonly_result.not?
+					callee/return_source.not-ltz?
+					(:or?
+						(call is_readable_slice result)
+						(call is_place_reference result)
+						(call is_scoped_record &records result)))
 				(@doc "A Carrier-aware projected borrowed result uses a fresh result group even when its outer result is a raw descriptor, ordinary pointer or readonly record. Exact consuming forwarding retains its existing separate kind. An exact existing readonly-value producer from a non-Carrier lender remains independent of unrelated Carrier operands.")
-				(((kind.eqz.and has_carrier).and readonly_result.not).and (callee/return_source.not-ltz.and
-					((call is_readable_slice result).or ((call is_place_reference result).or (call is_scoped_record &records result)))))
 				(then (set kind 2u8)))
-			(let reference_only (has_carrier.not.and kind.eqz))
-			(if (reference_only.and has_reference.not) (then (return true)))
-			(if
+
+			(let reference_only (:and? has_carrier.not? has_optional.not? kind.eqz?))
+			(if (:and? reference_only has_reference.not?)
+				(then (return true)))
+
+			(if reference_only
 				(@doc "Only these unresolved scoped-record calls retain an otherwise obligation-free private context. A completed demand-free graph will retire it without changing legacy acceptance.")
-				reference_only
 				(then (set context/reference_candidates true)))
-			(if
+
+			(if (:eq? kind 2u8)
 				(@doc "A fresh result needs its full canonical occurrence certificate before the original call schema is published. This metadata alone never completes the result or copies a mutable source lease.")
-				(kind.eq 2u8)
 				(then
-					(if ((call capture_result_certificate (&mut context) &source &nodes &records (&mut bindings) site result callee/return_source lender).not)
+					(if
+						(:not?
+							(call capture_result_certificate
+								(&mut context)
+								&source
+								&nodes
+								&records
+								(&mut bindings)
+								site
+								result
+								callee/return_source
+								lender))
 						(then (return false)))))
+
 			(let first (call carrier_call_operand_count &context/carrier_calls))
-			(for
+
+			(for (let operand) &operands
 				(@doc "Publish the full bounded interval only after every canonical argument role has succeeded.")
-				(let operand) &operands
-				(body (context/carrier_calls/operands.push operand)))
-			(context/carrier_calls/rows.push (CarrierCall:new (site site) (target target) (first_argument first_argument) (result result)
-				(argument returned_argument) (source callee/return_source) (lender lender) (kind kind) (reference_only reference_only) (first first) (count operands.len)))
-			(if reference_only.not (then (set context/requires_flow true)))
-			(return true)))
-)
+				(body
+					(:push context/carrier_calls/operands operand)))
+
+			(:push
+				context/carrier_calls/rows
+				(CarrierCall:new
+					(site site)
+					(target target)
+					(first_argument first_argument)
+					(result result)
+					(argument returned_argument)
+					(source callee/return_source)
+					(lender lender)
+					(kind kind)
+					(reference_only reference_only)
+					(first first)
+					(count operands.len)))
+
+			(if has_optional
+				(@doc "An optional-only call must retain this complete every-operand capture and activate ordered checking plus raw incoming facts, even without a Carrier or borrowed result.")
+				(then (set context/optional_active true)))
+
+			(if reference_only.not?
+				(then (set context/requires_flow true)))
+			(return true))))

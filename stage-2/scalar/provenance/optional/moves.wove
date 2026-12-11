@@ -1,0 +1,202 @@
+(module scalar_exclusive_option_moves
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Move exact current named affine options while preserving their conditional payload capability and original restrictive histories.")
+
+	(use wove-file "../../../ir/expression/kinds.wove" (only (value borrowed_carrier_move_kind)))
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_optional_exclusive_view))
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../flow.wove" (only (type ProvenanceBinding) provenance_binding_at))
+	(use wove-file "../grants/flow.wove" (only grant_state put_grant_state))
+	(use wove-file "../grants/transfer.wove" (only (type GrantTransfer) valid_grant_transfer_source))
+	(use wove-file "../grants/types.wove" (only (type GrantOwner) same_grant_owner (value temporary_grant_owner)))
+	(use wove-file "../leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "../lifetime.wove" (only loans_outlive_temporary))
+	(use wove-file "../order.wove" (only source_contains_site))
+	(use wove-file "./current.wove" (only named_exclusive_option_source current_exclusive_option_source))
+	(use wove-file "./destinations.wove" (only reserve_exclusive_option_temporary publish_reserved_exclusive_option))
+	(use wove-file "./occurrences.wove" (only current_conditional_occurrence))
+	(use wove-file "./types.wove" (only exclusive_option_at))
+
+	(fn checked_exclusive_option_move (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (consumer i32)) (returns ProvenanceTransfer)
+		(@doc "Preflight one explicit original named move and its real fresh typed destination. The final phase only retags an existing grant, vacates current source contents and publishes into reserved backing; it cannot fail or allocate.")
+		(body
+			(if
+				(:or?
+					site.ltz?
+					(:not-lt? site.to-u32 expressions.len)
+					(:not? (call source_contains_site &nodes context/function_body site)))
+				(@doc "Only this actual original expression in its function region can own a transfer.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let row expressions[site.to-u32])
+
+			(if
+				(:or?
+					(:ne? row/kind borrowed_carrier_move_kind)
+					(:not? (call is_optional_exclusive_view &records row/type))
+					row/first.ltz?
+					(:not-lt? row/first.to-u32 expressions.len))
+				(@doc "Fields, results, references and implicit copies cannot masquerade as an explicit whole affine option move.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let original expressions[row/first.to-u32])
+
+			(if (:ne? original/type row/type)
+				(@doc "The checked whole source and result retain their exact canonical option type.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(if (:and? (:ne? original/kind 2u32) (:ne? original/kind 6u32))
+				(@doc "Only an explicit whole original named place is a move source; computed values use their own checked producer.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(return
+				(call transfer_exclusive_option_to_temporary
+					(&mut context)
+					&nodes
+					&records
+					&statements
+					&expressions
+					row/first
+					site
+					consumer))))
+
+	(fn transfer_exclusive_option_to_temporary (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (original i32) (site i32) (consumer i32)) (returns ProvenanceTransfer)
+		(@doc "One shared current-source transfer serves explicit named moves and selected value arms. It reselects the actual source row and current availability, then proves exact typed destination and lifetime before nonfailing ownership publication.")
+		(body
+			(if
+				(:or?
+					original.ltz?
+					site.ltz?
+					(:not-lt? original.to-u32 expressions.len)
+					(:not-lt? site.to-u32 expressions.len)
+					(:not? (call source_contains_site &nodes context/function_body original))
+					(:not? (call source_contains_site &nodes context/function_body site)))
+				(@doc "Both original source and destination must belong to this actual function's checked expression domain.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let row expressions[original.to-u32])
+			(let named (:or? (:eq? row/kind 2u32) (:eq? row/kind 6u32)))
+			(let source
+				(if named
+					(@doc "An explicit move reads the current named place without first copying its affine value; other producers require their actual evaluated temporary.")
+					(then (call named_exclusive_option_source &context &records row))
+					(else
+						(call current_exclusive_option_source
+							&context
+							&records
+							&expressions
+							original))))
+
+			(if
+				(:or?
+					source/known.not?
+					(:ne? row/type expressions[site.to-u32]/type)
+					(:not? (call current_conditional_occurrence &context &records source/position)))
+				(@doc "Actual current availability and the complete whenever-present occurrence remain mandatory; saved None, mismatched types and ambiguous active grants cannot revive a source.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let state
+				(call exclusive_option_at &context/flow/exclusive_options source/position.to-u32))
+			(let snapshot (call known_origin_transfer &context source/value))
+
+			(if snapshot/known.not?
+				(@doc "The original initialized runtime value snapshot remains independent of capability transfer.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let end (if consumer.not-ltz?
+				(@doc "The actual enclosing expression consumer owns the moved temporary until its checked completion.")
+				(then consumer)
+				(else site)))
+			(let lifetime
+				(call loans_outlive_temporary
+					&context
+					&nodes
+					&statements
+					context/function_body
+					end
+					state/history))
+
+			(if (:or? lifetime/known.not? lifetime/valid.not?)
+				(@doc "Moving a whole option never extends any backing or proper parent beyond the actual destination consumer.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+
+			(if (call same_grant_owner source/owner owner)
+				(@doc "This slice rejects self-transfer and every source/destination intersection.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let-mut destination_state state)
+			(set destination_state/owner owner)
+			(set destination_state/scope context/function_body)
+			(let-mut occurrence state/occurrence)
+			(let-mut actual (call grant_state &context/flow/grants state/occurrence/identity))
+
+			(if state/present
+				(@doc "Some/None moves preserve conditional occupancy. Only a known Some requires unconditional occupancy; neither path grants raw mutable payload access.")
+				(then
+					(let transfer
+						(GrantTransfer:new
+							(identity actual/identity)
+							(source source/owner)
+							(destination owner)))
+
+					(if
+						(:not?
+							(call valid_grant_transfer_source
+								&context/flow/grants
+								transfer
+								state/absent.not?))
+						(@doc "Share original source ownership and child suspension validation after proving the actual current conditional certificate.")
+						(then (return (call unknown_provenance_transfer))))
+
+					(set occurrence/owner owner)
+					(set occurrence/scope context/function_body)
+					(set actual/owner owner)
+					(set actual/scope context/function_body)
+					(set destination_state/occurrence occurrence)))
+
+			(let-mut vacated state)
+			(set vacated/available false)
+			(let-mut binding (struct:alloc ProvenanceBinding))
+
+			(if source/binding.not-ltz?
+				(@doc "Only an actual current named place has initialized binding contents to vacate; a completed temporary has no synthetic binding row.")
+				(then
+					(set binding (call provenance_binding_at &context/flow source/binding.to-u32))
+					(set binding/has_value false)
+					(set binding/value 0u32)))
+
+			(let destination
+				(call reserve_exclusive_option_temporary (&mut context) &records &expressions site))
+
+			(if destination.ltz?
+				(@doc "Even occupied None blocks destination freshness. Reserve only unreadable backing before any source or grant publication.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let destination_index destination.to-u32)
+			(let source_index source/position.to-u32)
+			(let binding_index
+				(if source/binding.not-ltz?
+					(@doc "Only the proved named arm converts its current binding index; temporary sources require no invented index.")
+					(then source/binding.to-u32)
+					(else 0u32)))
+
+			(if state/present
+				(@doc "The validated existing row only changes owner/scope; its original conditional occupancy and parent obligations remain unchanged.")
+				(then (call put_grant_state (&mut context/flow/grants) actual)))
+
+			(if source/binding.not-ltz?
+				(@doc "The validated current named source loses contents in the same uninterrupted publication as its affine availability.")
+				(then (:set context/flow/bindings binding_index binding)))
+
+			(:set context/flow/exclusive_options/rows source_index vacated)
+			(call publish_reserved_exclusive_option
+				(&mut context/flow/exclusive_options)
+				destination_index
+				destination_state)
+			(return snapshot))))

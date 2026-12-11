@@ -140,6 +140,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Loan lifetime | Direct call borrow: through the call. A named borrow: through its block; overlapping mutation/move conflicts. |
 | Optional owner | `(optional:none []u8)`, `(optional:some (move data))`, `result.is-null`, `(move result.unwrap)`. |
 | Optional value | `(optional i32)`, `(optional Item)`, `(optional:some value)`, `value.is-none`, `value.unwrap`; locals, direct parameters/results, fields and array elements. [Limits](docs/language-notes.md#record-options). |
+| Optional exclusive view | `(optional (mut []u32))`; fresh `optional:none`/`optional:some`, named `(move option)`, nonconsuming `option.is-none`, consuming guarded `option.unwrap`; direct helpers and immutable locals. [Limits](docs/language-notes.md#record-options). |
 | Optional shared range | `[]:try-slice` takes a `u32` offset/length; test `view.is-none` before borrowing `view.unwrap`. Empty and absent differ. |
 
 ## Structs and enums

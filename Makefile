@@ -623,7 +623,7 @@ $(STAGE2)/provenance/order: tests/stage-2/provenance_sets/order.wove stage-2/sca
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
 # Preserve checked fixed/record operand snapshots and live allocation identities at completion.
-$(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove tests/stage-2/provenance_sets/exclusive_options.wove tests/stage-2/provenance_sets/mutable_scalar_addresses.wove tests/stage-2/provenance_sets/named_scalar_aliases.wove tests/stage-2/provenance_sets/owned_inputs.wove tests/stage-2/provenance_sets/native_scalar_formals.wove tests/stage-2/provenance_sets/native_record_formals.wove stage-2/scalar/provenance/complete.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(STAGE2)/provenance/complete: tests/stage-2/provenance_sets/complete.wove tests/stage-2/provenance_sets/optional_helpers.wove tests/stage-2/provenance_sets/exclusive_options.wove tests/stage-2/provenance_sets/mutable_scalar_addresses.wove tests/stage-2/provenance_sets/named_scalar_aliases.wove tests/stage-2/provenance_sets/owned_inputs.wove tests/stage-2/provenance_sets/native_scalar_formals.wove tests/stage-2/provenance_sets/native_record_formals.wove stage-2/scalar/provenance/complete.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
@@ -1592,6 +1592,14 @@ test-native-inline-scoped-elements-ledgers: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/inline-scoped-elements/tracked.tsv" "$(STAGE2)/inline-scoped-elements-ledgers"
+
+# None options and consuming direct helpers allocate no payload or placeholder storage.
+.PHONY: test-native-optional-exclusive-ledgers
+NATIVE_CLI_WORK += test-native-optional-exclusive-ledgers
+test-native-optional-exclusive-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/optional-views/tracked.tsv" "$(STAGE2)/optional-exclusive-ledgers"
 
 # Check optional aggregate storage against exact allocation identities and destruction order.
 .PHONY: test-native-optional-storage-ledgers
