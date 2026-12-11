@@ -836,6 +836,10 @@ void wvrt_array_truncate_at_span(wvrt_array *wvrt_buffer, uint32_t wvrt_length,
 		wvrt_array_remove_at_span((owner), (index), &wvrt_removed, (file), (start), (end)); \
 		wvrt_removed; \
 	})
+// Construct an inclusive original byte boundary without dereferencing it or doing arithmetic on null.
+const void *wvrt_native_byte_cursor(wvrt_slice source, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end);
+
 wvrt_slice wvrt_slice_range_u8(const void *wvrt_items, uint32_t wvrt_length,
 	uint32_t wvrt_start, uint32_t wvrt_end, wvrt_location wvrt_site);
 // Presence distinguishes an absent request from a successfully narrowed empty view.
