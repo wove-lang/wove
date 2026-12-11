@@ -2471,10 +2471,11 @@ class FunctionEmitter:
 		if isinstance(value.kind, Record) and value.kind.tag_variants is not None:
 			from tag_enums import emit_match
 			return emit_match(self, self.temporary(value.kind, value.c), written, node)
-		# Empty-or-record outcomes share exhaustive arms and ordinary lexical payload cleanup.
+		# Payload outcomes retain their actual slot when owning and capture a copyable scrutinee once.
 		if isinstance(value.kind, Record) and value.kind.worker_variants is not None:
 			from worker_outcomes import emit_match
-			return emit_match(self, value, written, node)
+			subject = self.temporary(value.kind, value.c) if copyable(value.kind) else value
+			return emit_match(self, subject, written, node)
 		# This fixed slice reuses the seed's existing integer values and literal patterns.
 		if value.kind not in SCALAR_LIMITS:
 			raise SourceError(subject_node.line)
