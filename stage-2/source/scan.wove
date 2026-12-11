@@ -28,6 +28,7 @@
 	(use wove-file "./receiver_context.wove" (only receiver_context constant_receiver_context advance_receiver_context))
 	(use wove-file "./receiver_words.wove" (only has_receiver_separator preceding_receiver_separator ordinary_receiver_rows scan_receiver_word invalid_receiver_word has_implicit_operand receiver_head_kind type_new_separator is_inferred_operation_head (type ReceiverWord) (value receiver_chain_head) (value postfix_operation_head)))
 	(use wove-file "./token_kind.wove" (only (type TokenKind) token_code))
+	(use wove-file "./type_extents.wove" (only type_extent_span has_type_extent (type TypeExtentSpan)))
 	(use wove-file "./type_prefix.wove" (only can_start_type_prefix type_prefix_end type_operand_prefix type_prefix_rows array_type_head_start))
 
 	(let character_token 4u32)
@@ -193,6 +194,8 @@
 						(:or?
 							(call is_parenthesis byte)
 							(call is_semicolon_or_quote byte)
+							(:eq? byte 123u8)
+							(:eq? byte 125u8)
 							(:and? brackets (:or? (:eq? byte 91u8) (:eq? byte 93u8)))
 							(:gtz? (call whitespace_width &source cursor byte)))
 						(@doc "Stop before the first byte of any separator or token delimiter.")
@@ -320,6 +323,53 @@
 
 			(return (call lexical_failure 2u32 start length DiagnosticReason:UnterminatedRawString))))
 
+	(fn scan_braced_atom (params (source &[]u8) (start u32) (opening u32) (length u32) (brackets bool)) (returns Token)
+		(@doc "Keep an extent and its ordinary expression tokens in one authored atom; existing literal scanners shield quoted braces.")
+		(body
+			(let-mut cursor opening.inc)
+
+			(while (:lt? cursor length)
+				(@doc "The outer closer ends this token; an inner compact type is consumed by the ordinary recursive token reader.")
+				(body
+					(:set cursor (call skip_whitespace &source cursor))
+
+					(if (:not-lt? cursor length)
+						(@doc "Trailing trivia cannot close the extent.")
+						(then (break)))
+
+					(if (:eq? source[cursor] 125u8)
+						(@doc "Retain an adjacent constructor or receiver suffix after the complete brace extent.")
+						(then
+							(let end (call bare_atom_end &source cursor.inc length brackets))
+							(return
+								(Token:new
+									(kind TokenKind:Atom)
+									(start start)
+									(end end)
+									(error 0u32)
+									(reason DiagnosticReason:None)))))
+
+					(if (:eq? source[cursor] 123u8)
+						(@doc "An extent contains ordinary expressions rather than unattached nested brace groups.")
+						(then
+							(return
+								(call lexical_failure
+									23u32
+									cursor
+									cursor.inc
+									DiagnosticReason:InvalidArrayExtentSyntax))))
+
+					(let token (call scan_token_range &source cursor length brackets))
+
+					(if token/error.gtz?
+						(@doc "Preserve the exact lexical failure inside the extent.")
+						(then (return token)))
+
+					(:set cursor token/end)))
+
+			(return
+				(call lexical_failure 9u32 opening opening.inc DiagnosticReason:UnclosedArrayExtent))))
+
 	(fn scan_token_range (params (source &[]u8) (cursor u32) (length u32) (brackets bool)) (returns Token)
 		(@doc `Scan one token in a view already checked by ``admit_source``.
 
@@ -350,7 +400,7 @@
 			(let byte source[start])
 			(let next start.inc)
 			(let prefix
-				(if (:and? brackets (call can_start_type_prefix byte))
+				(if (call can_start_type_prefix byte)
 					(@doc "The already-read byte rules out nonprefix tokens; the full reader still owns complete prefixes and the retained result.")
 					(then (call type_prefix_end &source start length))
 					(else start)))
@@ -359,6 +409,11 @@
 				(@doc "A recursive type prefix stays in one authored atom rather than opening an index region.")
 				(then
 					(let end (call bare_atom_end &source prefix length brackets))
+
+					(if (:and? (:lt? end length) (:eq? source[end] 123u8))
+						(@doc "Brace extents remain one type token in signatures as well as executable constructor operands.")
+						(then (return (call scan_braced_atom &source start end length brackets))))
+
 					(return
 						(Token:new
 							(kind TokenKind:Atom)
@@ -391,6 +446,15 @@
 							(start start)
 							(end next)
 							(reason DiagnosticReason:None)))))
+
+			(if (:eq? byte 123u8)
+				(@doc "An adjacent grouped type supplies the type prefix separately; retain its complete extent token for that owner.")
+				(then (return (call scan_braced_atom &source start start length brackets))))
+
+			(if (:eq? byte 125u8)
+				(@doc "A closing brace without a retained extent opener is unmatched.")
+				(then
+					(return (call lexical_failure 8u32 start next DiagnosticReason:UnmatchedCloser))))
 
 			(if (:eq? byte 34u8)
 				(@doc "The opening quote selects the string scanner before interpreting any content.")
@@ -703,7 +767,7 @@
 					(let prepared (call prepare_source_form &source (&mut offsets) (&mut regions)))
 					(return prepared/checked)))
 
-			(let-mut empty (([]i32 1):new 0i32))
+			(let-mut empty ([]i32{1}:new 0i32))
 			(let-mut unused ([]IndexRegion:alloc 0u32))
 			(let prepared (call prepare_source_form &source (&mut empty) (&mut unused)))
 			(return prepared/checked)))
@@ -723,7 +787,7 @@
 							(&mut forms)
 							true))))
 
-			(let-mut sentinel (([]OpenSourceForm 1):new (struct:alloc OpenSourceForm)))
+			(let-mut sentinel ([]OpenSourceForm{1}:new (struct:alloc OpenSourceForm)))
 			(return
 				(call link_source_delimiters
 					&source
@@ -1483,6 +1547,58 @@
 					(if error.gtz?
 						(@doc "Keep the lexer's original error code and byte span.")
 						(then (return (call form_token_failure token))))
+
+					(if (:and? (:eq? kind TokenKind:Atom) metadata_depth.ltz?)
+						(@doc "Brace payloads use the existing bounded expression admission and row measurement, without evaluating an extent here.")
+						(then
+							(let extent (call type_extent_span &source start end))
+
+							(if extent/known
+								(@doc "Only complete retained brace tokens add their ordinary expression rows to semantic capacity.")
+								(then
+									(let payload
+										(call check_source_region
+											&source
+											&offsets
+											&regions
+											extent/opening.inc
+											extent/closing
+											true))
+
+									(if payload/error.gtz?
+										(@doc "Report the authored extent expression's first structural error before allocating its tree.")
+										(then
+											(if
+												(:or?
+													(:eq? payload/error 6u32)
+													(:eq? payload/error 10u32))
+												(@doc "Empty or multiple payload expressions belong to the brace extent's own syntax contract.")
+												(then
+													(return
+														(call form_failure_reason
+															23u32
+															extent/opening
+															extent/closing.inc
+															DiagnosticReason:InvalidArrayExtentSyntax
+															(call no_byte_position)))))
+
+											(return payload)))
+
+									(let-mut extra (:dec (call semantic_tree_rows payload)))
+
+									(if (:eq? extent/opening start)
+										(@doc "A grouped suffix's existing raw atom is replaced by its payload rather than retained as another row.")
+										(then (:set extra extra.dec)))
+
+									(:set receiver_rows (:add receiver_rows extra))
+
+									(if
+										(:and?
+											(:eq? extent/opening start)
+											(:lt? extent/closing.inc end)
+											(:eq? source[extent/closing.inc] 58u8))
+										(@doc "A grouped type needs a detached descriptor and head when a colon operation follows its extent.")
+										(then (:set receiver_rows (:add receiver_rows 2u32))))))))
 
 					(if (:or? (:eq? kind TokenKind:OpenBracket) (:eq? kind TokenKind:CloseBracket))
 						(@doc "A bracket token is consumed by its adjacent receiver, never as a loose operand.")
@@ -2996,7 +3112,10 @@
 					&source
 					checked
 					(&mut nodes)
-					(:or? checked/receiver_rows.gtz? (call has_expression_postfix &source))))
+					(:or?
+						checked/receiver_rows.gtz?
+						(call has_expression_postfix &source)
+						(call has_type_extent &source))))
 			(return (call collect_semantic_metadata &source built (&mut nodes)))))
 
 	(fn collect_semantic_metadata (params (source &[]u8) (built FormCheck) (nodes (mut []SourceNode))) (returns FormCheck)
@@ -3690,6 +3809,128 @@
 
 			(return current)))
 
+	(fn append_type_extent (params (source &[]u8) (offsets &[]i32) (regions (mut []IndexRegion)) (nodes (mut []SourceNode)) (tails (mut []i32)) (parent i32) (first i32) (extent TypeExtentSpan)) (returns i32)
+		(@doc "Build one already admitted extent with the ordinary expression builder directly beneath its array type.")
+		(body
+			(return
+				(call build_source_region
+					&source
+					&offsets
+					(&mut regions)
+					(&mut nodes)
+					(&mut tails)
+					parent
+					first
+					extent/opening.inc
+					extent/closing
+					true
+					true))))
+
+	(fn braced_array_target (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
+		(@doc "An ungrouped suffix attaches to the nearest array prefix; an authored parenthesized type retains its explicit grouping.")
+		(body
+			(let-mut current first)
+			(let-mut target -1i32)
+
+			(while current.gtz?
+				(@doc "Follow only the contiguous unary prefix spine, never descend through a grouped element.")
+				(body
+					(let node nodes[current.to-u32])
+
+					(if (:or? (:ne? node/kind 40u32) node/first_child.ltz?)
+						(@doc "Only a complete unary type form can receive an extent.")
+						(then (break)))
+
+					(let head nodes[node/first_child.to-u32])
+
+					(if (call is_array_head &source head/start head/end)
+						(@doc "Remember this array while checking for a nearer ungrouped prefix.")
+						(then (:set target current))
+						(else
+							(if
+								(:and?
+									(:ne? head/kind shared_type_prefix_head)
+									(:ne? head/kind bare_shared_borrow_head))
+								(@doc "Other operation forms cannot introduce an array extent.")
+								(then (break)))))
+
+					(if (:eq? source[node/start] 40u8)
+						(@doc "Parentheses make this complete type the suffix target rather than its inner prefixes.")
+						(then (break)))
+
+					(let element (call first_ordinary_child &source &nodes head))
+
+					(if element.ltz?
+						(@doc "A missing element remains an ordinary malformed type.")
+						(then (break)))
+
+					(let child nodes[element.to-u32])
+
+					(if (:and? (:ne? source[child/start] 91u8) (:ne? source[child/start] 38u8))
+						(@doc "An atom or parenthesized element completes the contiguous prefix chain.")
+						(then (break)))
+
+					(:set current element)))
+
+			(return target)))
+
+	(fn extend_type_span (params (source &[]u8) (nodes (mut []SourceNode)) (first i32) (end u32)) (returns void)
+		(@doc "Extend the extent's array and pending unary wrappers through the authored brace closer, retaining every unrelated owner span.")
+		(body
+			(let-mut current first)
+
+			(while current.gtz?
+				(@doc "Only contiguous synthetic prefixes inherit the completed type's end.")
+				(body
+					(let node nodes[current.to-u32])
+					(call seal_source_node (&mut nodes) current node end)
+					(:set current node/parent)
+
+					(if current.gtz?
+						(@doc "An authored containing form keeps its own closing delimiter.")
+						(then
+							(let owner nodes[current.to-u32])
+
+							(if
+								(:and?
+									(:ne? source[owner/start] 91u8)
+									(:ne? source[owner/start] 38u8))
+								(@doc "Stop before a declaration, operation or grouped parent.")
+								(then (break)))))))))
+
+	(fn qualify_extent_array (params (nodes (mut []SourceNode)) (tails (mut []i32)) (parent i32) (first i32) (extent TypeExtentSpan) (end u32)) (returns i32)
+		(@doc "Move a complete grouped array descriptor beneath its attached colon head using the existing implicit-receiver contract.")
+		(body
+			(let owner nodes[parent.to-u32])
+			(let old_head owner/first_child)
+			(let original nodes[old_head.to-u32])
+			(let receiver first.inc)
+			(let last tails[parent.to-u32])
+			(let-mut tag
+				(call new_source_node array_type_operation_head extent/closing.inc end parent))
+			(:set nodes first.to-u32 tag)
+			(let-mut descriptor
+				(call new_source_node 40u32 original/start extent/closing.inc parent))
+			(:set descriptor/first_child old_head)
+			(:set nodes receiver.to-u32 descriptor)
+			(:set tails receiver.to-u32 last)
+			(let-mut child old_head)
+
+			(while child.not-ltz?
+				(@doc "Only the already complete descriptor children move; later constructor arguments remain owned by the call.")
+				(body
+					(let-mut item nodes[child.to-u32])
+					(:set item/parent receiver)
+					(:set nodes child.to-u32 item)
+					(:set child item/next_sibling)))
+
+			(:set
+				nodes
+				parent.to-u32
+				(call revise_source_node owner owner/end first owner/next_sibling))
+			(:set tails parent.to-u32 first)
+			(return (:add first 2i32))))
+
 	(fn build_source_region (params (source &[]u8) (offsets &[]i32) (regions (mut []IndexRegion)) (nodes (mut []SourceNode)) (tails (mut []i32)) (container i32) (first i32) (begin u32) (length u32) (normalize bool) (expression bool)) (returns i32)
 		(@doc `Materialize a source document or an index expression within the original byte view.
 
@@ -3732,6 +3973,75 @@
 							end
 							metadata.not-ltz?))
 					(:set cursor end)
+
+					(if
+						(:and?
+							normalize
+							metadata.ltz?
+							(:eq? kind TokenKind:Atom)
+							(:eq? source[start] 123u8))
+						(@doc "A grouped element has already completed its prefix wrappers; attach the retained brace payload without adding a new type representation.")
+						(then
+							(let extent (call type_extent_span &source start end))
+							(let owner nodes[parent.to-u32])
+
+							(if (:and? extent/known owner/first_child.not-ltz?)
+								(@doc "An extent suffix requires an already written adjacent type operand or compact array head.")
+								(then
+									(let previous tails[parent.to-u32])
+									(let head_node nodes[owner/first_child.to-u32])
+									(let-mut target
+										(call braced_array_target &source &nodes previous))
+
+									(if
+										(:and?
+											(call is_array_head
+												&source
+												head_node/start
+												head_node/end)
+											(:eq? head_node/end nodes[previous.to-u32]/start))
+										(@doc "A head written as [] directly beside its grouped element belongs to the complete compact descriptor.")
+										(then (:set target parent)))
+
+									(if (:and? target.gtz? (:eq? nodes[previous.to-u32]/end start))
+										(@doc "Whitespace before the brace cannot attach an extent to an unrelated preceding value.")
+										(then
+											(:set
+												index
+												(call append_type_extent
+													&source
+													&offsets
+													(&mut regions)
+													(&mut nodes)
+													(&mut tails)
+													target
+													index
+													extent))
+
+											(if
+												(:and?
+													(:eq? target parent)
+													(:lt? extent/closing.inc end)
+													(:eq? source[extent/closing.inc] 58u8))
+												(@doc "The attached operation keeps the completed descriptor as its ordinary first type operand.")
+												(then
+													(:set
+														index
+														(call qualify_extent_array
+															(&mut nodes)
+															(&mut tails)
+															parent
+															index
+															extent
+															end)))
+												(else
+													(call extend_type_span
+														&source
+														(&mut nodes)
+														target
+														extent/closing.inc)))
+
+											(continue)))))))
 
 					(if (:eq? kind TokenKind:CloseParen)
 						(@doc "A closer splices any method operand and finalizes the original span.")
@@ -3908,6 +4218,11 @@
 															end
 															parent))
 													(:set index index.inc)
+													(let extent
+														(call type_extent_span
+															&source
+															start
+															operation/value))
 													(let prefix
 														(call type_prefix_end
 															&source
@@ -3941,9 +4256,29 @@
 														(call new_source_node
 															1u32
 															prefix
-															operation/value
+															(if extent/known
+																(@doc "The named element ends before its brace payload.")
+																(then extent/opening)
+																(else operation/value))
+
 															inner))
 													(:set index index.inc)
+
+													(if extent/known
+														(@doc "Retain the existing constant expression as the innermost array extent.")
+														(then
+															(:set
+																index
+																(call append_type_extent
+																	&source
+																	&offsets
+																	(&mut regions)
+																	(&mut nodes)
+																	(&mut tails)
+																	inner
+																	index
+																	extent))))
+
 													(let row nodes[tag.to-u32])
 													(:set
 														nodes
@@ -4240,6 +4575,8 @@
 											(if (:gt? prefix start)
 												(@doc "One complete terminal or adjacent form supplies the element for every leading pair.")
 												(then
+													(let extent
+														(call type_extent_span &source start end))
 													(let inner
 														(call append_type_prefix
 															&source
@@ -4272,11 +4609,67 @@
 																(call new_source_node
 																	1u32
 																	prefix
-																	end
+																	(if extent/known
+																		(@doc "Exclude the authored extent from the terminal type name.")
+																		(then extent/opening)
+																		(else end))
+
 																	inner))
-															(:set index index.inc))
+															(:set index index.inc)
+
+															(if extent/known
+																(@doc "The nearest array prefix owns this exact existing extent expression.")
+																(then
+																	(:set
+																		index
+																		(call append_type_extent
+																			&source
+																			&offsets
+																			(&mut regions)
+																			(&mut nodes)
+																			(&mut tails)
+																			inner
+																			index
+																			extent)))))
 														(else (:set parent inner)))
 
+													(continue)))))
+
+									(if
+										(:and?
+											normalize
+											metadata.ltz?
+											(:eq? kind TokenKind:Atom)
+											(:gt? start token/start))
+										(@doc "An already split compact array head retains its terminal and attached extent as separate canonical children.")
+										(then
+											(let extent (call type_extent_span &source start end))
+
+											(if extent/known
+												(@doc "Only the admitted brace form changes this terminal's existing array owner.")
+												(then
+													(call append_source_child
+														(&mut nodes)
+														(&mut tails)
+														parent
+														index
+														(call new_source_node
+															1u32
+															start
+															extent/opening
+															parent))
+													(:set index index.inc)
+													(:set
+														index
+														(call append_type_extent
+															&source
+															&offsets
+															(&mut regions)
+															(&mut nodes)
+															(&mut tails)
+															parent
+															index
+															extent))
 													(continue)))))
 
 									(let operations word/steps)
@@ -4609,7 +5002,11 @@
 		(@doc "Consume the immediate admission workspace once while preserving semantic error and capacity checks.")
 		(body
 			(let checked prepared/checked)
-			(let normalize (:or? checked/receiver_rows.gtz? prepared/linked.gtz?))
+			(let normalize
+				(:or?
+					checked/receiver_rows.gtz?
+					prepared/linked.gtz?
+					(call has_type_extent &source)))
 			(let capacity (call tree_capacity_check checked nodes.len normalize))
 
 			(if capacity/error.gtz?
@@ -4659,7 +5056,7 @@
 							linked
 							normalize))))
 
-			(let empty (([]i32 1):new 0i32))
+			(let empty ([]i32{1}:new 0i32))
 			(let-mut unused ([]IndexRegion:alloc 0u32))
 			(return
 				(call build_prepared_tree
