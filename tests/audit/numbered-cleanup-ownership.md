@@ -45,6 +45,21 @@ Complete framed deterministic replay, serial equality, bounds and original
 rejections stay on the existing runner. No native C/header text is interpreted,
 bridge declaration rechecked, or compiler/language/test framework added.
 
+## Review correction
+
+The submitted split layout initially omitted its three replacement import
+selectors. Restore `transfer`, `write_first` and `read_first` on requested2.
+The original timing packet is retained as history; its import-reference
+retention claim is superseded by the corrected receipt. That receipt compares
+each actual replacement import-target set with its original per-layout union.
+
+The corrected complete25-case numbered run passes (17.48 wall/8.74 CPU
+seconds), with all ordered launch statuses and counts unchanged. The opaque
+packet control again passes six replays and three real native executions.
+Using its actual native object tables, removing each of the three required
+undefined references, or all such references, is rejected. No baseline is
+replayed, compiler/fixture built, or new tracked test added for this correction.
+
 ## Validation and costs
 
 Run the complete 25-case general numbered manifest through its existing
