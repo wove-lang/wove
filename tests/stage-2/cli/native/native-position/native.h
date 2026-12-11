@@ -48,6 +48,13 @@ static inline const unsigned char *fixture_unmarked(const unsigned char *source,
 	return NULL == source ? NULL : source;
 }
 
+// Actual null bits from an opaque native producer do not certify a typed-null source fact.
+static inline const unsigned char *fixture_unknown_null(const unsigned char *source, uint32_t length) {
+	(void)source;
+	(void)length;
+	return NULL;
+}
+
 // Produce real native char elements without changing the array's element identity.
 static inline char fixture_char_value(uint8_t value) { return (char)value; }
 
