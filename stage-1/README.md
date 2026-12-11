@@ -50,11 +50,21 @@ The native command consumer also uses ready-queue queries and transfers, pooled
 fallible admission, and its ordinary two-variant submission outcome. The seed
 accepts exactly one empty variant and one copyable ordinary record payload,
 created by pooled try-submit and handled by an exhaustive statement match.
-It preserves nominal payload identity and ordinary lexical arm cleanup. The compiler also uses generic nominal copyable fieldless enums: nullary
-variant values, zero/default-first construction, typed fields/arrays and
-parameter/results, and exhaustive or final-wildcard statement matches lower
-with the same signed ordinal representation as Stage 2. Copyable single-payload enums also support a final wildcard statement arm; the payload retains its exact nominal type, and the subject is captured once. Owning payload matches retain their existing exhaustive-arm requirement. Owning enum payloads
-and match expressions remain outside this actual-use slice. Pool and permit absence checks borrow their lexical slots.
+It preserves nominal payload identity and ordinary lexical arm cleanup. The
+compiler also uses nominal copyable fieldless enums: nullary variant values,
+zero/default-first construction, typed fields/arrays and parameter/results, and
+exhaustive or final-wildcard statement matches lower with the same signed
+ordinal representation as Stage 2.
+
+Copyable payload enums retain each alternative's declared scalar or ordinary
+record type. Multiple heterogeneous payload alternatives share a native union;
+construction and matching select the authored alternative and its exact payload.
+These values can appear in fields, arrays, parameters and results. A final
+wildcard arm captures its copyable subject once and ignores its payload.
+Existing single-payload owning outcomes retain their detach/cleanup contract and
+exhaustive-arm requirement. Multiple owning payloads and match expressions remain
+outside this actual-use slice. Pool and permit absence checks borrow their lexical
+slots.
 
 Shared value prefixes reuse canonical borrow checking: `&row/field`,
 `&rows[index]`, `&rows[index]/field`, and `&(expression)` preserve the

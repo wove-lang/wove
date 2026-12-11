@@ -123,6 +123,7 @@ def expression(emitter, node):
 		# The seed needs only the copyable PID record; owning outcomes stay outside this slice.
 		if (not queue.writable or queue.value.kind != WorkerType("queue", handler.result)
 			or not isinstance(outcome, Record) or outcome.worker_variants is None
+			or len(outcome.worker_variants) != 2 or "payload" not in outcome.fields
 			or outcome.fields["payload"].kind is not job_type or not copyable(job_type)):
 			raise SourceError(node.line)
 		permit = emitter.typed(permit_node, PERMIT)
