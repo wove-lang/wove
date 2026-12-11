@@ -3,102 +3,121 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select an innermost authored declaration using existing source rows and active module selection.")
 
-	(use wove-file "./scan.wove" (only (type SourceNode) is_disabled_form is_metadata_form))
-	(use wove-file "./module.wove" (only (type SelectedDeclaration) form_parts source_keyword))
-
-	(use wove-file "./navigation/fields.wove" (only navigation_field_owner))
 	(use wove-file "./imports.wove" (only import_keyword))
+	(use wove-file "./module.wove" (only (type SelectedDeclaration) form_parts source_keyword))
+	(use wove-file "./navigation/fields.wove" (only navigation_field_owner))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./scan.wove" (only (type SourceNode) is_disabled_form is_metadata_form))
 
-	(fn navigation_declaration
+	(fn navigation_declaration (params (source &[]u8) (node SourceNode)) (returns bool)
 		(@doc "Recognize named declarations with the compiler's existing declaration vocabulary.")
-		(params (source &[]u8) (node SourceNode)) (returns bool)
 		(body
 			(let tag (call import_keyword &source node))
-			(return ((tag.eq 1u32).or
-					((tag.eq 6u32).or ((tag.eq 7u32).or
-							((tag.eq 12u32).or (tag.eq 15u32))))))))
+			(return
+				(:or?
+					(:eq? tag 1u32)
+					(:eq? tag 6u32)
+					(:eq? tag 7u32)
+					(:eq? tag 12u32)
+					(:eq? tag 15u32)))))
 
-	(fn within_selected_declaration
+	(fn within_selected_declaration (params (nodes &[]SourceNode) (selected &[]SelectedDeclaration) (count u32) (row u32)) (returns bool)
 		(@doc "The successful module admission supplies a bounded declaration count; array positions stay unsigned throughout membership checks.")
-		(params (nodes &[]SourceNode) (selected &[]SelectedDeclaration) (count u32) (row u32))
-		(returns bool)
 		(body
 			(let node nodes[row])
-			(for
+
+			(for (let index) (range 0u32 count)
 				(@doc "The module reader already flattened selected declaration groups.")
-				(let index) (range 0u32 count)
 				(body
 					(let owner nodes[selected[index]/node.to-u32])
-					(if ((owner/start.le node/start).and (node/end.le owner/end))
+					(if (:and? (:lte? owner/start node/start) (:lte? node/end owner/end))
 						(then (return true)))))
+
 			(return false)))
 
-	(fn navigation_declaration_name
+	(fn navigation_declaration_name (params (source &[]u8) (nodes &[]SourceNode) (selected &[]SelectedDeclaration) (count u32) (row u32)) (returns i32)
 		(@doc "Share active named-declaration eligibility between saved-position selection and symbol discovery.")
-		(params (source &[]u8) (nodes &[]SourceNode) (selected &[]SelectedDeclaration)
-			(count u32) (row u32)) (returns i32)
 		(body
 			(let node nodes[row])
-			(if (node/kind.not-eq 40u32) (then (return -1i32)))
+			(if (:ne? node/kind SourceNodeKind:Form)
+				(then (return -1i32)))
 			(let parts (call form_parts &source &nodes node))
 			(let field (call navigation_field_owner &source &nodes row))
-			(if (bool:and field.ltz parts/name.ltz) (then (return -1i32)))
-			(if
-				(@doc "A non-field form must use the existing declaration vocabulary.")
-				(bool:and field.ltz ((call navigation_declaration &source nodes[parts/head.to-u32]).not))
+			(if (:and? field.ltz? parts/name.ltz?)
 				(then (return -1i32)))
-			(if ((call within_selected_declaration &nodes &selected count row).not) (then (return -1i32)))
+
+			(if
+				(:and?
+					field.ltz?
+					(:not? (call navigation_declaration &source nodes[parts/head.to-u32])))
+				(@doc "A non-field form must use the existing declaration vocabulary.")
+				(then (return -1i32)))
+
+			(if (:not? (call within_selected_declaration &nodes &selected count row))
+				(then (return -1i32)))
 			(let-mut parent node/parent)
-			(while
+
+			(while parent.not-ltz?
 				(@doc "Opaque metadata and disabled source cannot introduce a declaration through an active ancestor.")
-				parent.not-ltz
 				(body
 					(let ancestor nodes[parent.to-u32])
-					(if
-						(@doc "Inactive or metadata ancestry suppresses nested declaration-like forms.")
-						((call is_disabled_form &source &nodes ancestor).or (call is_metadata_form &source &nodes ancestor))
-						(then (return -1i32)))
-					(parent.set ancestor/parent)))
-			(return (if field.not-ltz (then node/first_child) (else parts/name)))))
 
-	(fn navigation_lexical_owner
+					(if
+						(:or?
+							(call is_disabled_form &source &nodes ancestor)
+							(call is_metadata_form &source &nodes ancestor))
+						(@doc "Inactive or metadata ancestry suppresses nested declaration-like forms.")
+						(then (return -1i32)))
+
+					(:set parent ancestor/parent)))
+
+			(return (if field.not-ltz?
+				(then node/first_child)
+				(else parts/name)))))
+
+	(fn navigation_lexical_owner (params (source &[]u8) (nodes &[]SourceNode) (row u32)) (returns i32)
 		(@doc "Follow original parents of an admitted declaration to its nearest named declaration or module; anonymous scopes retain their separate source identity.")
-		(params (source &[]u8) (nodes &[]SourceNode) (row u32)) (returns i32)
 		(body
 			(let-mut parent nodes[row]/parent)
-			(while
+
+			(while parent.not-ltz?
 				(@doc "Only existing parser names and declaration/module tags establish a named lexical owner.")
-				parent.not-ltz
 				(body
 					(let node nodes[parent.to-u32])
 					(let parts (call form_parts &source &nodes node))
-					(if
+
+					(if (:and? parts/name.not-ltz? parts/head.not-ltz?)
 						(@doc "A named ancestor is already active because its admitted descendant passed navigation eligibility.")
-						(parts/name.not-ltz.and parts/head.not-ltz)
 						(then
 							(let head nodes[parts/head.to-u32])
+
 							(if
+								(:or?
+									(call navigation_declaration &source head)
+									(:eq? (call source_keyword &source head) 1u32))
 								(@doc "The declaration vocabulary and module tag establish the nearest named owner.")
-								((call navigation_declaration &source head).or ((call source_keyword &source head).eq 1u32))
 								(then (return parent)))))
-					(parent.set node/parent)))
+
+					(:set parent node/parent)))
+
 			(return -1i32)))
 
-	(fn select_navigation_declaration
+	(fn select_navigation_declaration (params (source &[]u8) (nodes &[]SourceNode) (selected &[]SelectedDeclaration) (count u32) (position u32)) (returns i32)
 		(@doc "Choose the smallest containing active named declaration at a half-open UTF-8 byte position.")
-		(params (source &[]u8) (nodes &[]SourceNode) (selected &[]SelectedDeclaration)
-			(count u32) (position u32)) (returns i32)
 		(body
 			(let-mut found -1i32)
-			(for
-				(@doc "Source order places descendants after ancestors, retaining the innermost matching declaration.")
-				(let index node) &nodes
-				(body
-					(if ((position.lt node/start).or (position.not-lt node/end)) (then (continue)))
-					(if
-						(@doc "Only an eligible declared name replaces the containing declaration.")
-						(-1i32.lt (call navigation_declaration_name &source &nodes &selected count index))
-						(then (found.set index.to-i32)))))
-			(return found)))
 
-)
+			(for (let index node) &nodes
+				(@doc "Source order places descendants after ancestors, retaining the innermost matching declaration.")
+				(body
+					(if (:or? (:lt? position node/start) (:not-lt? position node/end))
+						(then (continue)))
+
+					(if
+						(:lt?
+							-1i32
+							(call navigation_declaration_name &source &nodes &selected count index))
+						(@doc "Only an eligible declared name replaces the containing declaration.")
+						(then (:set found index.to-i32)))))
+
+			(return found))))

@@ -3,14 +3,21 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Read an explicit borrowed native descriptor contract without assigning value semantics.")
 
-	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
 	(use wove-file "./c_markers.wove" (only matches_pragma))
+	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./scan.wove" (only (type SourceNode)))
 
 	(struct CBorrowedRead
 		(@doc "Keep marker and clause rows in the input tree; owner_name is an unresolved name row, never a canonical owner declaration.")
-		(fields (present bool) (directive i32) (owner_name i32) (invalid i32)
-			(start u32) (end u32) (error u32)))
+		(fields
+			(present bool)
+			(directive i32)
+			(owner_name i32)
+			(invalid i32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
 	(let borrowed_marker "c-ext-borrowed")
 	(let owner_clause "owner")
@@ -18,111 +25,151 @@
 	(let type_head "type")
 	(let zero_literal "0")
 
-	(fn borrowed_error
+	(fn borrowed_error (params (node SourceNode)) (returns CBorrowedRead)
 		(@doc "Preserve the first malformed marker or clause at its original half-open span.")
-		(params (node SourceNode)) (returns CBorrowedRead)
 		(body
-			(return (CBorrowedRead:new (present false) (directive -1i32)
-				(owner_name -1i32) (invalid -1i32) (start node/start) (end node/end) (error 23u32)))))
+			(return
+				(CBorrowedRead:new
+					(present false)
+					(directive -1i32)
+					(owner_name -1i32)
+					(invalid -1i32)
+					(start node/start)
+					(end node/end)
+					(error 23u32)))))
 
-	(fn borrowed_absent
+	(fn borrowed_absent (params) (returns CBorrowedRead)
 		(@doc "Distinguish an ordinary unmarked declaration from a malformed borrowed contract.")
-		(params) (returns CBorrowedRead)
 		(body
-			(return (CBorrowedRead:new (present false) (directive -1i32)
-				(owner_name -1i32) (invalid -1i32) (start 0u32) (end 0u32) (error 0u32)))))
+			(return
+				(CBorrowedRead:new
+					(present false)
+					(directive -1i32)
+					(owner_name -1i32)
+					(invalid -1i32)
+					(start 0u32)
+					(end 0u32)
+					(error 0u32)))))
 
-	(fn borrowed_directive
+	(fn borrowed_directive (params (source &[]u8) (nodes &[]SourceNode) (directive i32)) (returns CBorrowedRead)
 		(@doc "Require one owner name and the explicit zero sentinel without resolving native declarations.")
-		(params (source &[]u8) (nodes &[]SourceNode) (directive i32))
-		(returns CBorrowedRead)
 		(body
 			(let node nodes[directive.to-u32])
 			(let parts (call form_parts &source &nodes node))
 			(let-mut owner -1i32)
 			(let-mut invalid -1i32)
 			(let-mut child parts/operands)
-			(while
+
+			(while child.not-ltz?
 				(@doc "Each clause has exactly one bare operand; a repeated or unknown clause cannot overwrite earlier evidence.")
-				child.not-ltz
 				(body
 					(let clause nodes[child.to-u32])
 					(let form (call form_parts &source &nodes clause))
 					(let head form/head)
 					(let operand form/operands)
-					(if
-						(@doc "Only a complete clause list with one bare operand can supply a contract field.")
-						((clause/kind.not-eq 40u32).or
-								(bool:or head.ltz (operand.ltz.or (-1i32.lt nodes[operand.to-u32]/next_sibling))))
-						(then (return (call borrowed_error clause))))
-					(let value nodes[operand.to-u32])
-					(if (value/kind.not-eq 1u32) (then (return (call borrowed_error value))))
-					(if
-						(@doc "An owner is a logical Wove type name whose canonical declaration is resolved by the selected graph.")
-						(call matches_pragma &source nodes[head.to-u32] &owner_clause)
-						(then
-							(if owner.not-ltz (then (return (call borrowed_error clause))))
-							(owner.set operand))
-						(else
-							(if
-								(@doc "The first contract slice admits only the explicit untyped zero sentinel.")
-								(call matches_pragma &source nodes[head.to-u32] &invalid_clause)
-								(then
-									(if invalid.not-ltz (then (return (call borrowed_error clause))))
-									(if
-										(@doc "Another literal or expression cannot silently change the invalid native value.")
-										((call matches_pragma &source value &zero_literal).not)
-										(then (return (call borrowed_error value))))
-									(invalid.set operand))
-								(else (return (call borrowed_error clause))))))
-					(child.set clause/next_sibling)))
-			(if
-				(@doc "Both clauses are mandatory even though their order is independent.")
-				(owner.ltz.or invalid.ltz)
-				(then (return (call borrowed_error node))))
-			(return (CBorrowedRead:new (present true) (directive directive)
-				(owner_name owner) (invalid invalid) (start node/start) (end node/end) (error 0u32)))))
 
-	(fn read_c_borrowed
+					(if
+						(:or?
+							(:ne? clause/kind SourceNodeKind:Form)
+							head.ltz?
+							operand.ltz?
+							(:lt? -1i32 nodes[operand.to-u32]/next_sibling))
+						(@doc "Only a complete clause list with one bare operand can supply a contract field.")
+						(then (return (call borrowed_error clause))))
+
+					(let value nodes[operand.to-u32])
+					(if (:ne? value/kind SourceNodeKind:Atom)
+						(then (return (call borrowed_error value))))
+
+					(if (call matches_pragma &source nodes[head.to-u32] &owner_clause)
+						(@doc "An owner is a logical Wove type name whose canonical declaration is resolved by the selected graph.")
+						(then
+							(if owner.not-ltz?
+								(then (return (call borrowed_error clause))))
+							(:set owner operand))
+						(else
+							(if (call matches_pragma &source nodes[head.to-u32] &invalid_clause)
+								(@doc "The first contract slice admits only the explicit untyped zero sentinel.")
+								(then
+									(if invalid.not-ltz?
+										(then (return (call borrowed_error clause))))
+
+									(if (:not? (call matches_pragma &source value &zero_literal))
+										(@doc "Another literal or expression cannot silently change the invalid native value.")
+										(then (return (call borrowed_error value))))
+
+									(:set invalid operand))
+								(else (return (call borrowed_error clause))))))
+
+					(:set child clause/next_sibling)))
+
+			(if (:or? owner.ltz? invalid.ltz?)
+				(@doc "Both clauses are mandatory even though their order is independent.")
+				(then (return (call borrowed_error node))))
+
+			(return
+				(CBorrowedRead:new
+					(present true)
+					(directive directive)
+					(owner_name owner)
+					(invalid invalid)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
+
+	(fn read_c_borrowed (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts)) (returns CBorrowedRead)
 		(@doc "Find one type-only borrowed descriptor marker in all attached pragma entries.")
-		(params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts))
-		(returns CBorrowedRead)
 		(body
 			(let-mut result (call borrowed_absent))
 			(let-mut index declaration/metadata)
-			(while
+
+			(while index.not-ltz?
 				(@doc "Attached metadata can be interleaved with ordinary fields without changing its declaration owner.")
-				index.not-ltz
 				(body
 					(let entry nodes[index.to-u32])
 					(let entry_parts (call form_parts &source &nodes entry))
-					(if
+
+					(if (:eq? (call source_keyword &source nodes[entry_parts/head.to-u32]) 3u32)
 						(@doc "Only pragma entries can introduce the native borrowing contract.")
-						((call source_keyword &source nodes[entry_parts/head.to-u32]).eq 3u32)
 						(then
 							(let-mut directive entry_parts/operands)
-							(while
+
+							(while directive.not-ltz?
 								(@doc "Match the whole directive spelling and leave unrelated pragmas to their existing readers.")
-								directive.not-ltz
 								(body
 									(let item nodes[directive.to-u32])
 									(let form (call form_parts &source &nodes item))
 									(let-mut head form/head)
-									(if head.ltz (then (head.set directive)))
+									(if head.ltz?
+										(then (:set head directive)))
+
 									(if
+										(call matches_pragma
+											&source
+											nodes[head.to-u32]
+											&borrowed_marker)
 										(@doc "A borrowed marker cannot be repeated, placed on another declaration kind, or written as a bare atom.")
-										(call matches_pragma &source nodes[head.to-u32] &borrowed_marker)
 										(then
 											(if
+												(:or?
+													result/present
+													(:ne? item/kind SourceNodeKind:Form)
+													(:not?
+														(call matches_pragma
+															&source
+															nodes[declaration/head.to-u32]
+															&type_head)))
 												(@doc "Reject placement before any value category could be inferred from the native carrier.")
-												(bool:or result/present
-													((item/kind.not-eq 40u32).or
-														((call matches_pragma &source
-															nodes[declaration/head.to-u32] &type_head).not)))
 												(then (return (call borrowed_error item))))
-											(result.set (call borrowed_directive &source &nodes directive))
-											(if result/error.gtz (then (return result)))))
-									(directive.set item/next_sibling)))))
-					(index.set (call next_form_metadata &source &nodes declaration entry))))
-			(return result)))
-)
+
+											(:set
+												result
+												(call borrowed_directive &source &nodes directive))
+											(if result/error.gtz?
+												(then (return result)))))
+
+									(:set directive item/next_sibling)))))
+
+					(:set index (call next_form_metadata &source &nodes declaration entry))))
+
+			(return result))))

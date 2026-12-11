@@ -2,71 +2,102 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Read exact entry counts, optional readable-byte bounds and stable-copy guarantees for packed native strings.")
-	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./module.wove" (only form_parts))
+
 	(use wove-file "./c_dimensions.wove" (only snapshot_contract_atom))
+	(use wove-file "./module.wove" (only form_parts))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./scan.wove" (only (type SourceNode)))
 
 	(struct CPackedSnapshot
 		(@doc "Keep authored dimension nodes for ordinary formal resolution without introducing an expression evaluator.")
-		(fields (count i32) (bound i32) (start u32) (end u32) (error u32)))
+		(fields
+			(count i32)
+			(bound i32)
+			(start u32)
+			(end u32)
+			(error u32)))
+
 	(let count_keyword "count")
 	(let bound_keyword "bound")
 	(let lifetime_keyword "lifetime")
 	(let stable_keyword "stable")
 
-	(fn packed_snapshot_error
+	(fn packed_snapshot_error (params (node SourceNode)) (returns CPackedSnapshot)
 		(@doc "Preserve the exact malformed clause or dimension atom.")
-		(params (node SourceNode)) (returns CPackedSnapshot)
-		(body (return (CPackedSnapshot:new (count -1i32) (bound -1i32)
-			(start node/start) (end node/end) (error 23u32)))))
+		(body
+			(return
+				(CPackedSnapshot:new
+					(count -1i32)
+					(bound -1i32)
+					(start node/start)
+					(end node/end)
+					(error 23u32)))))
 
-	(fn read_packed_snapshot
+	(fn read_packed_snapshot (params (source &[]u8) (nodes &[]SourceNode) (directive SourceNode) (first i32)) (returns CPackedSnapshot)
 		(@doc "Require one explicit count and stability promise; a bound includes every row terminator.")
-		(params (source &[]u8) (nodes &[]SourceNode) (directive SourceNode) (first i32))
-		(returns CPackedSnapshot)
 		(body
 			(let-mut count -1i32)
 			(let-mut bound -1i32)
 			(let-mut stable false)
 			(let-mut row first)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Each guarantee occurs once and has one bare operand; clause order has no semantic effect.")
-				row.not-ltz
 				(body
 					(let node nodes[row.to-u32])
 					(let parts (call form_parts &source &nodes node))
-					(if
+
+					(if (:or? parts/head.ltz? parts/operands.ltz? parts/metadata.not-ltz?)
 						(@doc "A clause cannot contain metadata, extra operands or an expression-valued dimension.")
-						(parts/head.ltz.or (parts/operands.ltz.or parts/metadata.not-ltz))
 						(then (return (call packed_snapshot_error node))))
+
 					(let operand nodes[parts/operands.to-u32])
-					(if
+
+					(if (:or? (:ne? operand/kind SourceNodeKind:Atom) operand/next_sibling.not-ltz?)
 						(@doc "A dimension or lifetime operand is one bare atom, never a nested expression.")
-						((operand/kind.not-eq 1u32).or operand/next_sibling.not-ltz)
 						(then (return (call packed_snapshot_error operand))))
+
 					(let head nodes[parts/head.to-u32])
-					(if
+
+					(if (call snapshot_contract_atom &source head &count_keyword)
 						(@doc "Literal and ordinary integer-formal dimensions are resolved by the signature checker.")
-						(call snapshot_contract_atom &source head &count_keyword)
 						(then
-							(if count.not-ltz (then (return (call packed_snapshot_error node))))
-							(count.set parts/operands))
+							(if count.not-ltz?
+								(then (return (call packed_snapshot_error node))))
+							(:set count parts/operands))
 						(else
-							(if
+							(if (call snapshot_contract_atom &source head &bound_keyword)
 								(@doc "A supplied zero bound remains distinct from the count-only readability contract.")
-								(call snapshot_contract_atom &source head &bound_keyword)
 								(then
-									(if bound.not-ltz (then (return (call packed_snapshot_error node))))
-									(bound.set parts/operands))
+									(if bound.not-ltz?
+										(then (return (call packed_snapshot_error node))))
+									(:set bound parts/operands))
 								(else
 									(if
+										(:or?
+											stable
+											(:and?.not?
+												(call snapshot_contract_atom
+													&source
+													head
+													&lifetime_keyword)
+												(call snapshot_contract_atom
+													&source
+													operand
+													&stable_keyword)))
 										(@doc "Stability covers all scans, allocations and copies, with caller-provided synchronization.")
-										(bool:or stable (((call snapshot_contract_atom &source head &lifetime_keyword).and
-											(call snapshot_contract_atom &source operand &stable_keyword)).not))
 										(then (return (call packed_snapshot_error node))))
-									(stable.set true)))))
-					(row.set node/next_sibling)))
-			(if (count.ltz.or stable.not) (then (return (call packed_snapshot_error directive))))
-			(return (CPackedSnapshot:new (count count) (bound bound)
-				(start directive/start) (end directive/end) (error 0u32)))))
-)
+
+									(:set stable true)))))
+
+					(:set row node/next_sibling)))
+
+			(if (:or? count.ltz? stable.not?)
+				(then (return (call packed_snapshot_error directive))))
+			(return
+				(CPackedSnapshot:new
+					(count count)
+					(bound bound)
+					(start directive/start)
+					(end directive/end)
+					(error 0u32))))))

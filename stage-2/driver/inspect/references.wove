@@ -3,32 +3,17 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Project exact checked function identities into source references without repeating semantic lookup.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only
-		(value c_adapted_callback_argument)
-		(value c_retained_callback_argument)
-		(value fn_ref_kind)
-		(value indirect_call_kind)
-		(value worker_map_kind)
-		(value worker_queue_kind)))
-
-	(use wove-file "./plan.wove" (only (type FunctionPlan)))
-
-	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../../source/module.wove" (only form_parts))
-
-	(use wove-file "../../source/imports.wove" (only import_keyword))
-
-	(use wove-file "../../source/generics.wove" (only has_specialization_head function_generic_list (value checked_function_operand) (value checked_operation_operand)))
-
-	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
-
-	(use wove-file "../../scalar/records.wove" (only next_layout_node))
-
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_adapted_callback_argument) (value c_retained_callback_argument) (value fn_ref_kind) (value indirect_call_kind) (value worker_map_kind) (value worker_queue_kind)))
 	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
-
-	(use wove-file "../../scalar/syntax.wove" (only is_direct_call is_worker_launch
-		  ))
+	(use wove-file "../../scalar/records.wove" (only next_layout_node))
+	(use wove-file "../../scalar/syntax.wove" (only is_direct_call is_worker_launch))
+	(use wove-file "../../source/generics.wove" (only has_specialization_head function_generic_list (value checked_function_operand) (value checked_operation_operand)))
+	(use wove-file "../../source/imports.wove" (only import_keyword))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "./plan.wove" (only (type FunctionPlan)))
 
 	(let direct_reference 1u32)
 	(let function_value_reference 2u32)
@@ -40,232 +25,348 @@
 
 	(struct FunctionReference
 		(@doc "Keep original source/operand spans, a canonical definition and optional checked caller/target instance rows.")
-		(fields (role u32) (file i32) (start u32) (end u32) (operand_start u32) (operand_end u32)
-			(target_file i32) (target_declaration i32) (caller i32) (instance i32)))
+		(fields
+			(role u32)
+			(file i32)
+			(start u32)
+			(end u32)
+			(operand_start u32)
+			(operand_end u32)
+			(target_file i32)
+			(target_declaration i32)
+			(caller i32)
+			(instance i32)))
 
 	(struct FunctionReferences
 		(@doc "Own query-only facts and distinguish completed role coverage from unavailable or deliberately excluded facts.")
-		(fields (rows []FunctionReference) (definitions []i32) (count i32) (error u32)
-			(available bool) (unchecked_templates bool) (unsupported_roles bool)))
+		(fields
+			(rows []FunctionReference)
+			(definitions []i32)
+			(count i32)
+			(error u32)
+			(available bool)
+			(unchecked_templates bool)
+			(unsupported_roles bool)))
 
-	(fn new_function_references
+	(fn new_function_references (params (nodes u32) (capacity u32)) (returns FunctionReferences)
 		(@doc "Allocate source-row identity lookup and bounded reference storage only for an inspect request.")
-		(params (nodes u32) (capacity u32)) (returns FunctionReferences)
 		(body
 			(let-mut definitions ([]i32:alloc nodes))
-			(for
-				(@doc "Minus one distinguishes an unchecked definition from function row zero.")
-				(let index) (range 0u32 nodes)
-				(body (definitions.set index -1i32)))
-			(return (FunctionReferences:new (rows ([]FunctionReference:alloc capacity))
-				(definitions (move definitions)) (count 0i32) (error 0u32) (available false)
-				(unchecked_templates false) (unsupported_roles false)))))
 
-	(fn index_function_definitions
+			(for (let index) (range 0u32 nodes)
+				(@doc "Minus one distinguishes an unchecked definition from function row zero.")
+				(body
+					(:set definitions index -1i32)))
+
+			(return
+				(FunctionReferences:new
+					(rows ([]FunctionReference:alloc capacity))
+					(definitions (move definitions))
+					(count 0i32)
+					(error 0u32)
+					(available false)
+					(unchecked_templates false)
+					(unsupported_roles false)))))
+
+	(fn index_function_definitions (params (functions &[]ScalarFunction) (count i32) (definitions (mut []i32))) (returns void)
 		(@doc "Map original definition rows to a checked instance without treating that first instance as the generic definition itself.")
-		(params (functions &[]ScalarFunction) (count i32) (definitions (mut []i32))) (returns void)
 		(body
-			(for
+			(for (let index) (range 0i32 count)
 				(@doc "Instances share an original row while retaining their separate function-table identities.")
-				(let index) (range 0i32 count)
 				(body
 					(let origin functions[index.to-u32]/origin)
-					(if
-						(@doc "Only original source rows within the captured forest can become source identities.")
-						(origin.not-ltz.and (origin.to-u32.lt definitions.len))
-						(then
-							(if
-								(@doc "Only the first checked instance populates the canonical definition index.")
-								(i32:ltz definitions[origin.to-u32])
-								(then (definitions.set origin.to-u32 index)))))))))
 
-	(fn function_operand
+					(if (:and? origin.not-ltz? (:lt? origin.to-u32 definitions.len))
+						(@doc "Only original source rows within the captured forest can become source identities.")
+						(then
+							(if definitions[origin.to-u32].ltz?
+								(@doc "Only the first checked instance populates the canonical definition index.")
+								(then (:set definitions origin.to-u32 index)))))))))
+
+	(fn function_operand (params (arena &[]u8) (nodes &[]SourceNode) (row i32) (indirect bool)) (returns i32)
 		(@doc "Read the authored target operand structurally from a checked call/reference, excluding specialization type arguments.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (row i32) (indirect bool)) (returns i32)
 		(body
 			(let parts (call form_parts &arena &nodes nodes[row.to-u32]))
 			(let operand parts/operands)
-			(if operand.ltz (then (return -1i32)))
-			(if indirect (then (return operand)))
+			(if operand.ltz?
+				(then (return -1i32)))
+			(if indirect
+				(then (return operand)))
 			(let node nodes[operand.to-u32])
-			(if
+
+			(if (call has_specialization_head &arena &nodes node)
 				(@doc "A specialization's first operand is the named function; its type/constant operands are not references to that function.")
-				(call has_specialization_head &arena &nodes node)
 				(then
 					(let application (call form_parts &arena &nodes node))
 					(return application/operands)))
-			(if (node/kind.not-eq 1u32) (then (return -1i32)))
+
+			(if (:ne? node/kind SourceNodeKind:Atom)
+				(then (return -1i32)))
 			(return operand)))
 
-	(fn reference_kind
+	(fn reference_kind (params (kind u32)) (returns u32)
 		(@doc "Classify only expression kinds whose target identity was established by the ordinary planner.")
-		(params (kind u32)) (returns u32)
 		(body
-			(if ((call is_worker_launch kind).or (kind.eq worker_map_kind)) (then (return worker_launch_reference)))
-			(if (call is_direct_call kind) (then (return direct_reference)))
-			(if (kind.eq worker_queue_kind) (then (return worker_handler_reference)))
-			(if ((kind.eq fn_ref_kind).or (kind.eq c_retained_callback_argument)) (then (return function_value_reference)))
-			(if (kind.eq indirect_call_kind) (then (return indirect_reference)))
+			(if (:or? (call is_worker_launch kind) (:eq? kind worker_map_kind))
+				(then (return worker_launch_reference)))
+			(if (call is_direct_call kind)
+				(then (return direct_reference)))
+			(if (:eq? kind worker_queue_kind)
+				(then (return worker_handler_reference)))
+			(if (:or? (:eq? kind fn_ref_kind) (:eq? kind c_retained_callback_argument))
+				(then (return function_value_reference)))
+			(if (:eq? kind indirect_call_kind)
+				(then (return indirect_reference)))
 			(return 0u32)))
 
-	(fn append_function_reference
+	(fn append_function_reference (params (output (mut []FunctionReference)) (count i32) (row FunctionReference)) (returns bool)
 		(@doc "Publish one source-linked row only when the request-owned output has capacity.")
-		(params (output (mut []FunctionReference)) (count i32) (row FunctionReference)) (returns bool)
 		(body
-			(if (count.not-lt output.len.to-i32) (then (return false)))
-			(output.set count.to-u32 row)
+			(if (:not-lt? count output.len.to-i32)
+				(then (return false)))
+			(:set output count.to-u32 row)
 			(return true)))
 
-	(fn checked_definition
+	(fn checked_definition (params (found &FunctionReferences) (origin i32)) (returns i32)
 		(@doc "End the definition lookup loan before mutating another field of the request-owned inventory.")
-		(params (found &FunctionReferences) (origin i32)) (returns i32)
 		(body
 			(let definitions &found/definitions)
 			(return definitions[origin.to-u32])))
 
-	(fn collect_function_references
+	(fn collect_function_references (params (arena &[]u8) (files &[]SuppliedFile) (plan &FunctionPlan)) (returns FunctionReferences)
 		(@doc "Harvest completed checker tables; neither coarse selector flags nor unvisited expression rows establish a reference.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (plan &FunctionPlan)) (returns FunctionReferences)
 		(body
 			(let nodes &plan/nodes)
 			(let bindings &plan/bindings/rows)
 			(let functions &plan/functions)
 			(let trees &plan/trees)
 			(let expressions &plan/expressions)
-			(let width (nodes.len.to-u64.add bindings.len.to-u64))
-			(if
+			(let width (:add nodes.len.to-u64 bindings.len.to-u64))
+
+			(if (:gt? width 2147483647u64)
 				(@doc "Reference identities remain signed semantic rows even though source byte spans use the full u32 domain.")
-				(width.gt 2147483647u64)
 				(then
 					(let-mut failed (call new_function_references 0u32 0u32))
-					(failed/error.set 16u32)
+					(:set failed/error 16u32)
 					(return (move failed))))
+
 			(let-mut found (call new_function_references nodes.len width.to-u32))
-			(if
+
+			(if plan/signatures_valid.not?
 				(@doc "No successful signature boundary means even a definition-to-instance lookup is unavailable.")
-				plan/signatures_valid.not
 				(then (return (move found))))
-			(call index_function_definitions &functions plan/signatures/functions (&mut found/definitions))
-			(for
+
+			(call index_function_definitions
+				&functions
+				plan/signatures/functions
+				(&mut found/definitions))
+
+			(for (let binding) &bindings
 				(@doc "Graph bindings establish definitions and import selections distinctly from body uses.")
-				(let binding) &bindings
 				(body
-					(if (binding/namespace.not-eq 0u32) (then (continue)))
-					(if (binding/file.ltz.or (binding/file.to-u32.not-lt files.len)) (then (continue)))
-					(let origin (trees[binding/file.to-u32]/base.add binding/declaration))
-					(if (origin.ltz.or (origin.to-u32.not-lt nodes.len)) (then (continue)))
+					(if (:ne? binding/namespace 0u32)
+						(then (continue)))
+					(if (:or? binding/file.ltz? (:not-lt? binding/file.to-u32 files.len))
+						(then (continue)))
+					(let origin (:add trees[binding/file.to-u32]/base binding/declaration))
+					(if (:or? origin.ltz? (:not-lt? origin.to-u32 nodes.len))
+						(then (continue)))
 					(let declaration nodes[origin.to-u32])
-					(if (declaration/kind.not-eq 40u32) (then (continue)))
-					(if ((call import_keyword &arena nodes[declaration/first_child.to-u32]).not-eq 1u32) (then (continue)))
-					(let role (if (binding/owner.eq binding/file) (then definition_reference) (else import_reference)))
+					(if (:ne? declaration/kind SourceNodeKind:Form)
+						(then (continue)))
 					(if
+						(:ne?
+							(call import_keyword &arena nodes[declaration/first_child.to-u32])
+							1u32)
+						(then (continue)))
+					(let role
+						(if (:eq? binding/owner binding/file)
+							(then definition_reference)
+							(else import_reference)))
+
+					(if (:eq? role definition_reference)
 						(@doc "Uninstantiated generic bodies are unknown semantic coverage, never spelling-derived references.")
-						(role.eq definition_reference)
 						(then
-							(if
+							(if (:ltz? (call checked_definition &found origin))
 								(@doc "A generic without a checked instance leaves its body coverage unknown.")
-								((call checked_definition &found origin).ltz)
 								(then
 									(if
+										(:not-ltz?
+											(call function_generic_list &arena &nodes declaration))
 										(@doc "An explicit generic list distinguishes a template from an ordinary declaration.")
-										((call function_generic_list &arena &nodes declaration).not-ltz)
-										(then (found/unchecked_templates.set true)))))))
-					(let row (FunctionReference:new (role role) (file binding/owner)
-						(start binding/start) (end binding/end) (operand_start binding/start) (operand_end binding/end)
-						(target_file binding/file) (target_declaration binding/declaration) (caller -1i32) (instance -1i32)))
-					(if
+										(then (:set found/unchecked_templates true)))))))
+
+					(let row
+						(FunctionReference:new
+							(role role)
+							(file binding/owner)
+							(start binding/start)
+							(end binding/end)
+							(operand_start binding/start)
+							(operand_end binding/end)
+							(target_file binding/file)
+							(target_declaration binding/declaration)
+							(caller -1i32)
+							(instance -1i32)))
+
+					(if (:not? (call append_function_reference (&mut found/rows) found/count row))
 						(@doc "A short output preserves no claim that its role inventory is complete.")
-						((call append_function_reference (&mut found/rows) found/count row).not)
-						(then (found/error.set 16u32) (return (move found))))
-					(found/count.set found/count.inc)
-					(if
-						(@doc "The requested and local tokens of an aliased selector are separate exact references to the same resolved definition.")
-						((role.eq import_reference).and (binding/requested_known.and
-							((binding/requested_start.not-eq binding/start).or (binding/requested_end.not-eq binding/end))))
 						(then
-							(let requested (FunctionReference:new (role role) (file binding/owner)
-								(start binding/requested_start) (end binding/requested_end)
-								(operand_start binding/requested_start) (operand_end binding/requested_end)
-								(target_file binding/file) (target_declaration binding/declaration) (caller -1i32) (instance -1i32)))
+							(:set found/error 16u32)
+							(return (move found))))
+
+					(:set found/count found/count.inc)
+
+					(if
+						(:and?
+							(:eq? role import_reference)
+							binding/requested_known
+							(:or?
+								(:ne? binding/requested_start binding/start)
+								(:ne? binding/requested_end binding/end)))
+						(@doc "The requested and local tokens of an aliased selector are separate exact references to the same resolved definition.")
+						(then
+							(let requested
+								(FunctionReference:new
+									(role role)
+									(file binding/owner)
+									(start binding/requested_start)
+									(end binding/requested_end)
+									(operand_start binding/requested_start)
+									(operand_end binding/requested_end)
+									(target_file binding/file)
+									(target_declaration binding/declaration)
+									(caller -1i32)
+									(instance -1i32)))
+
 							(if
+								(:not?
+									(call append_function_reference
+										(&mut found/rows)
+										found/count
+										requested))
 								(@doc "Do not publish an inventory as complete when its bounded storage is exhausted.")
-								((call append_function_reference (&mut found/rows) found/count requested).not)
-								(then (found/error.set 16u32) (return (move found))))
-							(found/count.set found/count.inc)))))
-			(if
+								(then
+									(:set found/error 16u32)
+									(return (move found))))
+
+							(:set found/count found/count.inc)))))
+
+			(if plan/bodies_valid.not?
 				(@doc "A failed body plan publishes graph/signature facts only; its partial expression and call arrays are not inspected.")
-				plan/bodies_valid.not
 				(then (return (move found))))
-			(for
+
+			(for (let caller_index) (range 0i32 plan/signatures/functions)
 				(@doc "Visit each checked function instance in source-tree order while retaining its separate specialization context.")
-				(let caller_index) (range 0i32 plan/signatures/functions)
 				(body
 					(let caller functions[caller_index.to-u32])
-					(if caller/body.ltz (then (continue)))
+					(if caller/body.ltz?
+						(then (continue)))
 					(let root caller/body)
 					(let-mut index root)
-					(while
+
+					(while index.not-ltz?
 						(@doc "Tree links bound this traversal to one instance, including cloned generic bodies.")
-						index.not-ltz
 						(body
 							(let node nodes[index.to-u32])
 							(let expression expressions[index.to-u32])
+
 							(if
+								(:or?
+									(:eq? node/generic_kind checked_function_operand)
+									(:eq? node/generic_kind checked_operation_operand))
 								(@doc "An annotated specialization is covered by its exact checked parent call; other generic operand roles remain unknown.")
-								((node/generic_kind.eq checked_function_operand).or (node/generic_kind.eq checked_operation_operand))
 								(then
 									(let-mut covered false)
-									(if
+
+									(if node/parent.not-ltz?
 										(@doc "Only an actual parent call's target operand accounts for this application.")
-										node/parent.not-ltz
 										(then
 											(let parent expressions[node/parent.to-u32])
-											(if
+
+											(if (call is_direct_call parent/kind)
 												(@doc "The normal body planner has established this call's exact target instance.")
-												(call is_direct_call parent/kind)
 												(then
-													(let parts (call form_parts &arena &nodes nodes[node/parent.to-u32]))
-													(covered.set (parts/operands.eq index))))))
-									(if covered.not (then (found/unsupported_roles.set true)))))
-							(if (expression/kind.eq c_adapted_callback_argument) (then (found/unsupported_roles.set true)))
+													(let parts
+														(call form_parts
+															&arena
+															&nodes
+															nodes[node/parent.to-u32]))
+													(:set covered (:eq? parts/operands index))))))
+
+									(if covered.not?
+										(then (:set found/unsupported_roles true)))))
+
+							(if (:eq? expression/kind c_adapted_callback_argument)
+								(then (:set found/unsupported_roles true)))
 							(let role (call reference_kind expression/kind))
-							(if
+
+							(if role.gtz?
 								(@doc "Only checked target-bearing expressions and explicitly unresolved indirect calls contribute a row.")
-								role.gtz
 								(then
-									(let-mut operand (call function_operand &arena &nodes index (role.eq indirect_reference)))
-									(if
+									(let-mut operand
+										(call function_operand
+											&arena
+											&nodes
+											index
+											(:eq? role indirect_reference)))
+
+									(if (:eq? expression/kind worker_map_kind)
 										(@doc "The blocking batch names its handler after the pool and context rather than before its job.")
-										(expression/kind.eq worker_map_kind)
-										(then (operand.set nodes[nodes[expression/first.to-u32]/next_sibling.to-u32]/next_sibling)))
-									(if
+										(then
+											(:set
+												operand
+												nodes[nodes[expression/first.to-u32]/next_sibling.to-u32]/next_sibling)))
+
+									(if operand.ltz?
 										(@doc "An unknown operand shape cannot authorize selecting a callee from an argument's containing call span.")
-										operand.ltz
-										(then (found/unsupported_roles.set true))
+										(then (:set found/unsupported_roles true))
 										(else
 											(let name nodes[operand.to-u32])
 											(let-mut target_file -1i32)
 											(let-mut target_declaration -1i32)
 											(let-mut instance -1i32)
-											(if
+
+											(if (:ne? role indirect_reference)
 												(@doc "An indirect callable binding is not evidence of an exact runtime function target.")
-												(role.not-eq indirect_reference)
 												(then
 													(let target functions[expression/target.to-u32])
-													(target_file.set target/file)
-													(target_declaration.set (target/origin.sub target/tree_base))
-													(instance.set expression/target)))
-											(let row (FunctionReference:new (role role) (file caller/file)
-												(start (node/start.sub caller/source_base)) (end (node/end.sub caller/source_base))
-												(operand_start (name/start.sub caller/source_base)) (operand_end (name/end.sub caller/source_base))
-												(target_file target_file) (target_declaration target_declaration) (caller caller_index) (instance instance)))
-											(if
-												(@doc "Do not publish an inventory as complete when its bounded storage is exhausted.")
-												((call append_function_reference (&mut found/rows) found/count row).not)
-												(then (found/error.set 16u32) (return (move found))))
-											(found/count.set found/count.inc)))))
-							(index.set (call next_layout_node &nodes index root true))))))
-			(found/available.set true)
-			(return (move found))))
+													(:set target_file target/file)
+													(:set
+														target_declaration
+														(:sub target/origin target/tree_base))
+													(:set instance expression/target)))
 
-)
+											(let row
+												(FunctionReference:new
+													(role role)
+													(file caller/file)
+													(start (:sub node/start caller/source_base))
+													(end (:sub node/end caller/source_base))
+													(operand_start
+														(:sub
+															name/start
+															caller/source_base))
+													(operand_end (:sub name/end caller/source_base))
+													(target_file target_file)
+													(target_declaration target_declaration)
+													(caller caller_index)
+													(instance instance)))
+
+											(if
+												(:not?
+													(call append_function_reference
+														(&mut found/rows)
+														found/count
+														row))
+												(@doc "Do not publish an inventory as complete when its bounded storage is exhausted.")
+												(then
+													(:set found/error 16u32)
+													(return (move found))))
+
+											(:set found/count found/count.inc)))))
+
+							(:set index (call next_layout_node &nodes index root true))))))
+
+			(:set found/available true)
+			(return (move found)))))

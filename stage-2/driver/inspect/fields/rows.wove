@@ -3,213 +3,313 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Index ordinary field declarations and concrete layout/member identities from the existing checked graph.")
 
-	(use wove-file "../plan.wove" (only (type FunctionPlan)))
-	(use wove-file "../../../source/module.wove" (only form_parts next_form_operand))
-	(use wove-file "../../../scalar/syntax.wove" (only entry_keyword))
-	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../../scalar/records.wove" (only is_native_record is_enum_layout is_fixed_array is_generic_template (type ScalarRecord)))
+	(use wove-file "../../../scalar/syntax.wove" (only entry_keyword))
+	(use wove-file "../../../source/module.wove" (only form_parts next_form_operand))
+	(use wove-file "../../../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../plan.wove" (only (type FunctionPlan)))
 
 	(struct FieldDeclaration
 		(@doc "One original field belongs to its defining struct and keeps exact authored declaration/name/type spans.")
-		(fields (file i32) (owner i32) (owner_name i32) (declaration i32) (name i32)
-			(start u32) (end u32) (name_start u32) (name_end u32) (type_start u32) (type_end u32)))
+		(fields
+			(file i32)
+			(owner i32)
+			(owner_name i32)
+			(declaration i32)
+			(name i32)
+			(start u32)
+			(end u32)
+			(name_start u32)
+			(name_end u32)
+			(type_start u32)
+			(type_end u32)))
 
 	(struct FieldInstance
 		(@doc "A concrete layout ordinal links to one authored field without merging distinct specializations.")
-		(fields (field i32) (layout i32) (ordinal i32)))
+		(fields
+			(field i32)
+			(layout i32)
+			(ordinal i32)))
 
 	(struct FieldRows
 		(@doc "Definition maps index original checked-source rows; layout offsets index contiguous concrete member instances.")
-		(fields (rows ([] FieldDeclaration)) (instances ([] FieldInstance)) (names ([] i32)) (layouts ([] i32))
-			(count i32) (instance_count i32) (available bool) (origin_gap bool) (error u32)))
+		(fields
+			(rows []FieldDeclaration)
+			(instances []FieldInstance)
+			(names []i32)
+			(layouts []i32)
+			(count i32)
+			(instance_count i32)
+			(available bool)
+			(origin_gap bool)
+			(error u32)))
 
-	(fn field_index_map
+	(fn field_index_map (params (length u32)) (returns []i32)
 		(@doc "Reserve a signed lookup whose absent entries cannot alias field zero.")
-		(params (length u32)) (returns ([] i32))
 		(body
 			(let-mut indices ([]i32:alloc length))
-			(for (@doc "Every unused source/layout slot begins explicitly absent.")
-				(let index) (range 0u32 length) (body (indices.set index -1i32)))
+
+			(for (let index) (range 0u32 length)
+				(@doc "Every unused source/layout slot begins explicitly absent.")
+				(body
+					(:set indices index -1i32)))
+
 			(return (move indices))))
 
-	(fn ordinary_field_layout
+	(fn ordinary_field_layout (params (record ScalarRecord)) (returns bool)
 		(@doc "Synthetic shapes, enums and trusted native layouts are outside this ordinary-Wove field inventory.")
-		(params (record ScalarRecord)) (returns bool)
-		(body (return (bool:and record/name.not-ltz
-			(((call is_native_record record).or
-				((call is_enum_layout record).or
-					((call is_fixed_array record).or (call is_generic_template record)))).not)))))
+		(body
+			(return
+				(:and?
+					record/name.not-ltz?
+					(:or?.not?
+						(call is_native_record record)
+						(call is_enum_layout record)
+						(call is_fixed_array record)
+						(call is_generic_template record))))))
 
-	(fn field_instance_capacity
+	(fn field_instance_capacity (params (records &[]ScalarRecord) (count i32)) (returns i32)
 		(@doc "Measure concrete members before allocation; generic applications can reuse a large authored field list.")
-		(params (records &([] ScalarRecord)) (count i32)) (returns i32)
 		(body
 			(let-mut capacity 0u64)
-			(for
+
+			(for (let index) (range 0i32 count)
 				(@doc "Only actual ordinary layouts contribute member-instance rows.")
-				(let index) (range 0i32 count)
 				(body
 					(let record records[index.to-u32])
-					(if
+
+					(if (:and? (call ordinary_field_layout record) record/count.gtz?)
 						(@doc "Negative native/synthetic counts never become unsigned allocation sizes.")
-						((call ordinary_field_layout record).and record/count.gtz)
-						(then (capacity.set (capacity.add record/count.to-u64))))))
-			(if (capacity.gt 2147483647u64) (then (return -1i32)))
+						(then (:set capacity (:add capacity record/count.to-u64))))))
+
+			(if (:gt? capacity 2147483647u64)
+				(then (return -1i32)))
 			(return capacity.to-u32.to-i32)))
 
-	(fn field_declaration_capacity
+	(fn field_declaration_capacity (params (arena &[]u8) (nodes &[]SourceNode)) (returns u32)
 		(@doc "Bound declaration storage by existing fields forms rather than the much larger expression arena.")
-		(params (arena &([] u8)) (nodes &([] SourceNode))) (returns u32)
 		(body
 			(let-mut count 0u32)
-			(for
+
+			(for (let node) &nodes
 				(@doc "Inactive or cloned source forms may overmeasure, but only selected graph definitions are later published.")
-				(let node) &nodes
 				(body
-					(if (node/kind.not-eq 40u32) (then (continue)))
-					(if ((call entry_keyword &arena &nodes node/first_child).not-eq 49u32) (then (continue)))
+					(if (:ne? node/kind SourceNodeKind:Form)
+						(then (continue)))
+					(if (:ne? (call entry_keyword &arena &nodes node/first_child) 49u32)
+						(then (continue)))
 					(let form (call form_parts &arena &nodes node))
 					(let-mut field form/operands)
-					(while
+
+					(while field.not-ltz?
 						(@doc "Every measured member is an existing source row, so the count remains bounded by the signed node arena.")
-						field.not-ltz
-						(body (count.set count.inc) (field.set (call next_form_operand &arena &nodes nodes[field.to-u32]))))))
+						(body
+							(:set count count.inc)
+							(:set field (call next_form_operand &arena &nodes nodes[field.to-u32]))))))
+
 			(return count)))
 
-	(fn new_field_rows
+	(fn new_field_rows (params (nodes u32) (layouts u32) (declarations u32) (instances i32)) (returns FieldRows)
 		(@doc "Allocate declaration and concrete-instance maps independently of body/use publication.")
-		(params (nodes u32) (layouts u32) (declarations u32) (instances i32)) (returns FieldRows)
 		(body
-			(return (FieldRows:new (rows ([]FieldDeclaration:alloc declarations))
-				(instances ([]FieldInstance:alloc instances.to-u32)) (names (call field_index_map nodes))
-				(layouts (call field_index_map layouts)) (count 0i32) (instance_count 0i32)
-				(available false) (origin_gap false) (error 0u32)))))
+			(return
+				(FieldRows:new
+					(rows ([]FieldDeclaration:alloc declarations))
+					(instances ([]FieldInstance:alloc instances.to-u32))
+					(names (call field_index_map nodes))
+					(layouts (call field_index_map layouts))
+					(count 0i32)
+					(instance_count 0i32)
+					(available false)
+					(origin_gap false)
+					(error 0u32)))))
 
-	(fn field_definition_index
+	(fn field_definition_index (params (catalog &FieldRows) (name i32)) (returns i32)
 		(@doc "End the source-name map loan before another catalogue field is updated.")
-		(params (catalog &FieldRows) (name i32)) (returns i32)
-		(body (let names &catalog/names) (return names[name.to-u32])))
+		(body
+			(let names &catalog/names)
+			(return names[name.to-u32])))
 
-	(fn store_field_index
+	(fn store_field_index (params (indices (mut []i32)) (index u32) (value i32)) (returns void)
 		(@doc "Keep mutable index-map access within one short array-parameter loan.")
-		(params (indices (mut ([] i32))) (index u32) (value i32)) (returns void)
-		(body (indices.set index value)))
+		(body
+			(:set indices index value)))
 
-	(fn store_field_declaration
+	(fn store_field_declaration (params (rows (mut []FieldDeclaration)) (index i32) (row FieldDeclaration)) (returns bool)
 		(@doc "End the array write before the catalogue updates its counters or other maps.")
-		(params (rows (mut ([] FieldDeclaration))) (index i32) (row FieldDeclaration)) (returns bool)
 		(body
-			(if (index.to-u32.not-lt rows.len) (then (return false)))
-			(rows.set index.to-u32 row) (return true)))
+			(if (:not-lt? index.to-u32 rows.len)
+				(then (return false)))
+			(:set rows index.to-u32 row)
+			(return true)))
 
-	(fn index_struct_fields
+	(fn index_struct_fields (params (arena &[]u8) (nodes &[]SourceNode) (file SuppliedFile) (file_index i32) (base i32) (declaration i32) (catalog (mut FieldRows))) (returns void)
 		(@doc "Use the selected ordinary struct's existing semantic tree, preserving generic authored fields even without a concrete instance.")
-		(params (arena &([] u8)) (nodes &([] SourceNode)) (file SuppliedFile) (file_index i32)
-			(base i32) (declaration i32) (catalog (mut FieldRows))) (returns void)
 		(body
-			(let owner (call form_parts &arena &nodes nodes[(base.add declaration).to-u32]))
+			(let owner (call form_parts &arena &nodes nodes[(:add.to-u32 base declaration)]))
 			(let-mut container owner/operands)
-			(while
+
+			(while container.not-ltz?
 				(@doc "Generic metadata/operands remain compiler-owned; only the ordinary fields form supplies declarations.")
-				container.not-ltz
 				(body
 					(let form (call form_parts &arena &nodes nodes[container.to-u32]))
-					(if
+
+					(if (:eq? (call entry_keyword &arena &nodes form/head) 49u32)
 						(@doc "The signature planner has already admitted this selected ordinary struct shape.")
-						((call entry_keyword &arena &nodes form/head).eq 49u32)
 						(then
 							(let-mut field form/operands)
-							(while
+
+							(while field.not-ltz?
 								(@doc "Field heads retain their original declaration identity and metadata-aware type operand.")
-								field.not-ltz
 								(body
 									(let node nodes[field.to-u32])
 									(let name_row node/first_child)
 									(let name nodes[node/first_child.to-u32])
 									(let type_row (call next_form_operand &arena &nodes name))
 									(let type nodes[type_row.to-u32])
-									(if
+
+									(if (:ltz? (call field_definition_index &catalog name_row))
 										(@doc "Repeated graph selections never duplicate the same original field declaration.")
-										((call field_definition_index &catalog name_row).ltz)
 										(then
-											(let row (FieldDeclaration:new (file file_index) (owner declaration) (owner_name owner/name)
-												(declaration (field.sub base)) (name name_row)
-												(start (node/start.sub file/source_start)) (end (node/end.sub file/source_start))
-												(name_start (name/start.sub file/source_start)) (name_end (name/end.sub file/source_start))
-												(type_start (type/start.sub file/source_start)) (type_end (type/end.sub file/source_start))))
+											(let row
+												(FieldDeclaration:new
+													(file file_index)
+													(owner declaration)
+													(owner_name owner/name)
+													(declaration (:sub field base))
+													(name name_row)
+													(start (:sub node/start file/source_start))
+													(end (:sub node/end file/source_start))
+													(name_start (:sub name/start file/source_start))
+													(name_end (:sub name/end file/source_start))
+													(type_start (:sub type/start file/source_start))
+													(type_end (:sub type/end file/source_start))))
+
 											(if
+												(:not?
+													(call store_field_declaration
+														(&mut catalog/rows)
+														catalog/count
+														row))
 												(@doc "An exhausted projection buffer cannot publish a successful prefix.")
-												((call store_field_declaration (&mut catalog/rows) catalog/count row).not)
-												(then (catalog/error.set 16u32) (return)))
-											(call store_field_index (&mut catalog/names) name_row.to-u32 catalog/count)
-											(catalog/count.set catalog/count.inc)))
-									(field.set (call next_form_operand &arena &nodes node))))
+												(then
+													(:set catalog/error 16u32)
+													(return)))
+
+											(call store_field_index
+												(&mut catalog/names)
+												name_row.to-u32
+												catalog/count)
+											(:set catalog/count catalog/count.inc)))
+
+									(:set field (call next_form_operand &arena &nodes node))))
+
 							(return)))
-					(container.set (call next_form_operand &arena &nodes nodes[container.to-u32]))))))
 
-	(fn store_field_instance
+					(:set container (call next_form_operand &arena &nodes nodes[container.to-u32]))))))
+
+	(fn store_field_instance (params (instances (mut []FieldInstance)) (at i32) (row FieldInstance)) (returns bool)
 		(@doc "Append the already resolved original-field/layout/ordinal relation without looking up a member by spelling.")
-		(params (instances (mut ([] FieldInstance))) (at i32) (row FieldInstance)) (returns bool)
 		(body
-			(if (at.to-u32.not-lt instances.len) (then (return false)))
-			(instances.set at.to-u32 row) (return true)))
+			(if (:not-lt? at.to-u32 instances.len)
+				(then (return false)))
+			(:set instances at.to-u32 row)
+			(return true)))
 
-	(fn index_field_layout
+	(fn index_field_layout (params (nodes &[]SourceNode) (record ScalarRecord) (layout i32) (catalog (mut FieldRows))) (returns void)
 		(@doc "A generic specialization keeps each original member row while retaining its concrete layout identity.")
-		(params (nodes &([] SourceNode)) (record ScalarRecord) (layout i32) (catalog (mut FieldRows))) (returns void)
 		(body
 			(call store_field_index (&mut catalog/layouts) layout.to-u32 catalog/instance_count)
 			(let-mut field record/first)
-			(for
+
+			(for (let ordinal) (range 0i32 record/count)
 				(@doc "The normal layout supplies member order; no field type resolution or spelling search occurs here.")
-				(let ordinal) (range 0i32 record/count)
 				(body
 					(let name nodes[field.to-u32]/first_child)
 					(let definition (call field_definition_index &catalog name))
-					(if definition.ltz (then (catalog/origin_gap.set true)))
-					(let row (FieldInstance:new (field definition) (layout layout) (ordinal ordinal)))
-					(if
-						(@doc "A measurement/projection mismatch is explicit and disables a complete catalogue.")
-						((call store_field_instance (&mut catalog/instances) catalog/instance_count row).not)
-						(then (catalog/error.set 16u32) (return)))
-					(catalog/instance_count.set catalog/instance_count.inc)
-					(field.set nodes[field.to-u32]/next_sibling)))))
+					(if definition.ltz?
+						(then (:set catalog/origin_gap true)))
+					(let row
+						(FieldInstance:new (field definition) (layout layout) (ordinal ordinal)))
 
-	(fn collect_field_rows
+					(if
+						(:not?
+							(call store_field_instance
+								(&mut catalog/instances)
+								catalog/instance_count
+								row))
+						(@doc "A measurement/projection mismatch is explicit and disables a complete catalogue.")
+						(then
+							(:set catalog/error 16u32)
+							(return)))
+
+					(:set catalog/instance_count catalog/instance_count.inc)
+					(:set field nodes[field.to-u32]/next_sibling)))))
+
+	(fn collect_field_rows (params (arena &[]u8) (files &[]SuppliedFile) (plan &FunctionPlan)) (returns FieldRows)
 		(@doc "Keep authored ordinary-field identities and concrete instances after signature success, even when later body facts are unavailable.")
-		(params (arena &([] u8)) (files &([] SuppliedFile)) (plan &FunctionPlan)) (returns FieldRows)
 		(body
-			(let nodes &plan/nodes) (let records &plan/records)
-			(let capacity (if
-				(@doc "A failed signature boundary lends no partially registered layout prefix.")
-				plan/signatures_valid
-				(then (call field_instance_capacity &records plan/signatures/records)) (else 0i32)))
-			(let declarations (if plan/signatures_valid (then (call field_declaration_capacity &arena &nodes)) (else 0u32)))
-			(let-mut catalog (call new_field_rows nodes.len records.len declarations (if capacity.ltz (then 0i32) (else capacity))))
-			(if capacity.ltz (then (catalog/error.set 16u32) (return (move catalog))))
-			(if plan/signatures_valid.not (then (return (move catalog))))
-			(let bindings &plan/bindings/rows) (let trees &plan/trees)
-			(for
+			(let nodes &plan/nodes)
+			(let records &plan/records)
+			(let capacity
+				(if plan/signatures_valid
+					(@doc "A failed signature boundary lends no partially registered layout prefix.")
+					(then (call field_instance_capacity &records plan/signatures/records))
+					(else 0i32)))
+			(let declarations
+				(if plan/signatures_valid
+					(then (call field_declaration_capacity &arena &nodes))
+					(else 0u32)))
+			(let-mut catalog
+				(call new_field_rows
+					nodes.len
+					records.len
+					declarations
+					(if capacity.ltz?
+						(then 0i32)
+						(else capacity))))
+			(if capacity.ltz?
+				(then
+					(:set catalog/error 16u32)
+					(return (move catalog))))
+			(if plan/signatures_valid.not?
+				(then (return (move catalog))))
+			(let bindings &plan/bindings/rows)
+			(let trees &plan/trees)
+
+			(for (let binding) &bindings
 				(@doc "Only selected defining ordinary Wove structs establish canonical declaration fields; imports share those identities.")
-				(let binding) &bindings
 				(body
-					(if ((binding/namespace.not-eq 1u32).or (binding/provider.not-eq 3u32)) (then (continue)))
-					(if (binding/owner.not-eq binding/file) (then (continue)))
+					(if (:or? (:ne? binding/namespace 1u32) (:ne? binding/provider 3u32))
+						(then (continue)))
+					(if (:ne? binding/owner binding/file)
+						(then (continue)))
 					(let tree trees[binding/file.to-u32])
-					(let declaration nodes[(tree/base.add binding/declaration).to-u32])
-					(if ((call entry_keyword &arena &nodes declaration/first_child).not-eq 48u32) (then (continue)))
-					(call index_struct_fields &arena &nodes files[binding/file.to-u32] binding/file tree/base binding/declaration (&mut catalog))
-					(if catalog/error.gtz (then (return (move catalog))))))
-			(for
+					(let declaration nodes[(:add.to-u32 tree/base binding/declaration)])
+					(if (:ne? (call entry_keyword &arena &nodes declaration/first_child) 48u32)
+						(then (continue)))
+					(call index_struct_fields
+						&arena
+						&nodes
+						files[binding/file.to-u32]
+						binding/file
+						tree/base
+						binding/declaration
+						(&mut catalog))
+					(if catalog/error.gtz?
+						(then (return (move catalog))))))
+
+			(for (let layout) (range 0i32 plan/signatures/records)
 				(@doc "Map each actual registered layout to the same original field identity and its separate specialization row.")
-				(let layout) (range 0i32 plan/signatures/records)
 				(body
 					(let record records[layout.to-u32])
-					(if ((call ordinary_field_layout record).not) (then (continue)))
+					(if (:not? (call ordinary_field_layout record))
+						(then (continue)))
 					(call index_field_layout &nodes record layout (&mut catalog))
-					(if catalog/error.gtz (then (return (move catalog))))))
-			(catalog/available.set true)
-			(return (move catalog))))
+					(if catalog/error.gtz?
+						(then (return (move catalog))))))
 
-)
+			(:set catalog/available true)
+			(return (move catalog)))))

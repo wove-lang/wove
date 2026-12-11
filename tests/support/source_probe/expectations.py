@@ -8,12 +8,18 @@ from pathlib import Path
 import subprocess
 
 
-# Read the existing probe's numeric Wove-tree protocol, without parsing C or Wove text.
+# Read typed Wove categories and original data fields without parsing source text.
 def provider_tree(probe, path):
 	result = subprocess.run([str(probe), "--semantic-tree", str(path)],
 		capture_output=True, text=True, timeout=30)
 	assert result.returncode == 0 and not result.stderr, (path, result)
-	header, *rows = [tuple(map(int, line.split())) for line in result.stdout.splitlines()]
+	header_text, *node_texts = result.stdout.splitlines()
+	header = tuple(map(int, header_text.split()))
+	rows = []
+	# Preserve numeric identity and coordinates without reconstructing enum values.
+	for line in node_texts:
+		fields = line.split()
+		rows.append((int(fields[0]), fields[1], *map(int, fields[2:])))
 	assert header[3] == 0 and header[0] == len(rows), (path, header)
 	assert all(len(row) == 9 and row[0] == index for index, row in enumerate(rows)), path
 	return Path(path).read_bytes(), rows
@@ -43,7 +49,7 @@ def provider_rows(source, nodes, expected):
 	matches = []
 	# A declaration is selected by its Wove tag and immediately following authored name.
 	for index, node in enumerate(nodes):
-		if node[1] != 40:
+		if node[1] != "form":
 			continue
 		members = children(nodes, index)
 		if len(members) >= 2 and spelling(source, nodes[members[0]]) == kind and spelling(source, nodes[members[1]]) == declaration:
@@ -53,7 +59,7 @@ def provider_rows(source, nodes, expected):
 	forms = {}
 	# Named declaration operands remain identified by the existing Wove parser, not text patterns.
 	for member in members[2:]:
-		if nodes[member][1] == 40:
+		if nodes[member][1] == "form":
 			parts = children(nodes, member)
 			assert parts, (expected, member)
 			forms[spelling(source, nodes[parts[0]])] = member
@@ -125,7 +131,7 @@ def native_trap_bounds(probe, arguments, expected):
     source, nodes = provider_tree(probe, files[expected["file"]])
     matches = []
     for index, node in enumerate(nodes):
-        if node[1] != 40 or node[4] < 0:
+        if node[1] != "form" or node[4] < 0:
             continue
         members = children(nodes, index)
         parent = children(nodes, node[4])

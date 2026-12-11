@@ -1,111 +1,118 @@
 (module source_owned_types
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Validate the shape of owning array type descriptors.`)
-
-	(use wove-file "./scan.wove" (only (type SourceNode)))
-
-	(use wove-file "./module.wove" (only form_parts validate_form_metadata (type FormParts)))
+	(@doc "Validate the shape of owning array type descriptors.")
 
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-
+	(use wove-file "./module.wove" (only form_parts validate_form_metadata (type FormParts)))
+	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "./scan.wove" (only (type SourceNode)))
 	(use wove-file "./types.wove" (only is_array_type_name source_builtin_type))
 
 	(let optional_keyword "optional")
 
-	(fn optional_type_operand
+	(fn optional_type_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(@doc "Read the one original payload descriptor inside an optional type.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns i32)
-		(body (return (call optional_type_operand_from_parts &source &nodes
-			(call form_parts &source &nodes node)))))
+		(body
+			(return
+				(call optional_type_operand_from_parts
+					&source
+					&nodes
+					(call form_parts &source &nodes node)))))
 
-	(fn optional_type_operand_from_parts
+	(fn optional_type_operand_from_parts (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts)) (returns i32)
 		(@doc "Read the same optional payload from a retained decomposition of this exact outer node.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parts FormParts))
-		(returns i32)
 		(body
 			(let head parts/head)
 			(let operand parts/operands)
-			(if
+
+			(if (:or? head.ltz? operand.ltz? parts/metadata.not-ltz?)
 				(@doc "The wrapper has one type operand and no metadata prefix.")
-				((head.ltz.or operand.ltz).or
-					parts/metadata.not-ltz)
 				(then (return -1i32)))
+
 			(let name nodes[head.to-u32])
+
 			(if
+				(:and?.not?
+					(:eq? name/kind SourceNodeKind:Atom)
+					(call same_bytes
+						&source
+						name/start
+						name/end
+						&optional_keyword
+						0u32
+						optional_keyword.len)
+					nodes[operand.to-u32]/next_sibling.ltz?)
 				(@doc "Only the bare optional keyword introduces this wrapper.")
-				((((name/kind.eq 1u32).and
-					(call same_bytes &source name/start name/end
-						&optional_keyword 0u32 optional_keyword.len)).and
-					(i32:ltz nodes[operand.to-u32]/next_sibling)).not)
 				(then (return -1i32)))
+
 			(return operand)))
 
-	(fn optional_array_operand
+	(fn optional_array_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(@doc "Recognize one exact optional array descriptor while leaving its payload resolution deferred.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns i32)
 		(body
 			(let operand (call optional_type_operand &source &nodes node))
-			(if operand.ltz (then (return -1i32)))
-			(if
-				(@doc "The wrapper is optional only for an ordinary owning array, never a plain record or fixed array.")
-				((call owned_element_node &source &nodes nodes[operand.to-u32]).ltz)
+			(if operand.ltz?
 				(then (return -1i32)))
+
+			(if (:ltz? (call owned_element_node &source &nodes nodes[operand.to-u32]))
+				(@doc "The wrapper is optional only for an ordinary owning array, never a plain record or fixed array.")
+				(then (return -1i32)))
+
 			(return operand)))
 
-	(fn owned_element_node
-		(@doc `Read the sole element from a checked array owner type descriptor.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns i32)
-		(body (return (call owned_element_from_parts &source &nodes node
-			(call form_parts &source &nodes node)))))
+	(fn owned_element_node (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
+		(@doc "Read the sole element from a checked array owner type descriptor.")
+		(body
+			(return
+				(call owned_element_from_parts
+					&source
+					&nodes
+					node
+					(call form_parts &source &nodes node)))))
 
-	(fn owned_element_from_parts
+	(fn owned_element_from_parts (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts)) (returns i32)
 		(@doc "Validate the outer owner descriptor using its existing decomposition; nested elements keep their own readers.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts))
-		(returns i32)
 		(body
 			(let head parts/head)
 			(let element parts/operands)
-			(if
+
+			(if (:or? head.ltz? element.ltz? (:lt? -1i32 nodes[element.to-u32]/next_sibling))
 				(@doc "An owner descriptor has a head and exactly one element type.")
-				((head.ltz.or element.ltz).or
-					(-1i32.lt nodes[element.to-u32]/next_sibling))
 				(then (return -1i32)))
+
 			(let name nodes[head.to-u32])
 			(let start name/start)
+
 			(if
+				(:and?.not?
+					(:eq? name/kind SourceNodeKind:Atom)
+					(call is_array_type_name &source start (:sub name/end start)))
 				(@doc "Require the exact bare type keyword before validating its metadata.")
-				(((name/kind.eq 1u32).and
-					(call is_array_type_name &source start
-						(name/end.sub start))).not)
 				(then (return -1i32)))
-			(let metadata (call validate_form_metadata &source &nodes
-				node parts))
-			(if
+
+			(let metadata (call validate_form_metadata &source &nodes node parts))
+
+			(if metadata/error.gtz?
 				(@doc "Only well-formed type metadata can participate in type resolution.")
-				metadata/error.gtz
 				(then (return -1i32)))
+
 			(return element)))
 
-	(fn is_byte_owner_descriptor
-		(@doc `Recognize the exact (array u8) descriptor.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns bool)
+	(fn is_byte_owner_descriptor (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+		(@doc "Recognize the exact (array u8) descriptor.")
 		(body
 			(let element (call owned_element_node &source &nodes node))
-			(return ((-1i32.lt element).and
-				((call source_builtin_type &source nodes[element.to-u32]).eq 10u32)))))
+			(return
+				(:and?
+					(:lt? -1i32 element)
+					(:eq? (call source_builtin_type &source nodes[element.to-u32]) 10u32)))))
 
-	(fn is_byte_rows_descriptor
-		(@doc `Recognize a vector with one owned byte array per row.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode))
-		(returns bool)
+	(fn is_byte_rows_descriptor (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+		(@doc "Recognize a vector with one owned byte array per row.")
 		(body
 			(let element (call owned_element_node &source &nodes node))
-			(return ((-1i32.lt element).and
-				(call is_byte_owner_descriptor &source &nodes
-					nodes[element.to-u32])))))
-)
+			(return
+				(:and?
+					(:lt? -1i32 element)
+					(call is_byte_owner_descriptor &source &nodes nodes[element.to-u32]))))))

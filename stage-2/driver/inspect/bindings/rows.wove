@@ -3,14 +3,15 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Project checked local/formal/counter/item declarations and exact identity indexes without resolving a name again.")
 
+	(use wove-file "../../../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../../../scalar/records.wove" (only next_layout_node))
+	(use wove-file "../../../source/imports.wove" (only import_keyword))
+	(use wove-file "../../../source/module.wove" (only form_parts))
+	(use wove-file "../../../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../plan.wove" (only (type FunctionPlan)))
 	(use wove-file "./counters.wove" (only checked_loop_counter))
 	(use wove-file "./items.wove" (only checked_loop_item))
-	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../../source/module.wove" (only form_parts))
-	(use wove-file "../../../source/imports.wove" (only import_keyword))
-	(use wove-file "../../../scalar/function_rows.wove" (only (type ScalarFunction)))
-	(use wove-file "../../../scalar/records.wove" (only next_layout_node))
 
 	(let local_binding 1u32)
 	(let formal_binding 2u32)
@@ -19,190 +20,323 @@
 
 	(struct BindingRow
 		(@doc "Keep checked identity separate from source coordinates and permissions; value retains the exact successful local initializer expression, or -1 for a formal, counter or item.")
-		(fields (kind u32) (instance i32) (file i32) (function_origin i32) (name i32) (formal i32)
-			(declaration i32) (original_name i32) (start u32) (end u32) (name_start u32) (name_end u32)
-			(type u32) (value i32) (rebindable bool)))
+		(fields
+			(kind u32)
+			(instance i32)
+			(file i32)
+			(function_origin i32)
+			(name i32)
+			(formal i32)
+			(declaration i32)
+			(original_name i32)
+			(start u32)
+			(end u32)
+			(name_start u32)
+			(name_end u32)
+			(type u32)
+			(value i32)
+			(rebindable bool)))
 
 	(struct BindingRows
 		(@doc "Count published rows independently of signed identity indexes; formal types survive body failure while locals require body success.")
-		(fields (rows []BindingRow) (names []i32) (formals []i32) (count u32) (error u32)
-			(signatures_available bool) (locals_available bool) (origin_gap bool)))
+		(fields
+			(rows []BindingRow)
+			(names []i32)
+			(formals []i32)
+			(count u32)
+			(error u32)
+			(signatures_available bool)
+			(locals_available bool)
+			(origin_gap bool)))
 
-	(fn new_binding_rows
+	(fn new_binding_rows (params (nodes u32) (formals u32)) (returns BindingRows)
 		(@doc "Allocate query-owned identity indexes with an explicit absent row distinct from row zero.")
-		(params (nodes u32) (formals u32)) (returns BindingRows)
 		(body
 			(let-mut names ([]i32:alloc nodes))
 			(let-mut parameters ([]i32:alloc formals))
-			(for
-				(@doc "No unpopulated source row denotes a supported binding.")
-				(let index) (range 0u32 nodes) (body (names.set index -1i32)))
-			(for
-				(@doc "No unpopulated formal slot denotes a supported binding.")
-				(let index) (range 0u32 formals) (body (parameters.set index -1i32)))
-			(return (BindingRows:new (rows ([]BindingRow:alloc nodes)) (names (move names)) (formals (move parameters))
-				(count 0u32) (error 0u32) (signatures_available false) (locals_available false) (origin_gap false)))))
 
-	(fn original_binding_name
+			(for (let index) (range 0u32 nodes)
+				(@doc "No unpopulated source row denotes a supported binding.")
+				(body
+					(:set names index -1i32)))
+
+			(for (let index) (range 0u32 formals)
+				(@doc "No unpopulated formal slot denotes a supported binding.")
+				(body
+					(:set parameters index -1i32)))
+
+			(return
+				(BindingRows:new
+					(rows ([]BindingRow:alloc nodes))
+					(names (move names))
+					(formals (move parameters))
+					(count 0u32)
+					(error 0u32)
+					(signatures_available false)
+					(locals_available false)
+					(origin_gap false)))))
+
+	(fn original_binding_name (params (arena &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (name i32)) (returns i32)
 		(@doc "Validate the clone's retained constant row delta and original function ancestry before exposing an authored row.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (name i32)) (returns i32)
 		(body
 			(if
+				(:or?
+					function/origin.ltz?
+					function/declaration.ltz?
+					(:lt? function/declaration function/origin)
+					(:lt? name function/declaration)
+					(:not-lt? name function/tree_limit))
 				(@doc "Only actual checked Wove function rows and names inside their original or cloned declaration are admissible.")
-				((function/origin.ltz.or function/declaration.ltz).or
-					((function/declaration.lt function/origin).or ((name.lt function/declaration).or (name.not-lt function/tree_limit))))
 				(then (return -1i32)))
-			(let delta (function/declaration.sub function/origin))
-			(let original (name.sub delta))
-			(if (original.ltz.or (name.to-u32.not-lt nodes.len)) (then (return -1i32)))
+
+			(let delta (:sub function/declaration function/origin))
+			(let original (:sub name delta))
+			(if (:or? original.ltz? (:not-lt? name.to-u32 nodes.len))
+				(then (return -1i32)))
 			(let here nodes[name.to-u32])
 			(let before nodes[original.to-u32])
 			(let owner nodes[function/origin.to-u32])
+
 			(if
+				(:or?
+					(:ne? owner/kind SourceNodeKind:Form)
+					(:ne? before/kind SourceNodeKind:Atom)
+					(:ne? here/start before/start)
+					(:ne? here/end before/end))
 				(@doc "The origin must be a named function, and its copied name span must agree exactly with the checked node.")
-				((owner/kind.not-eq 40u32).or ((before/kind.not-eq 1u32).or
-					((here/start.not-eq before/start).or (here/end.not-eq before/end))))
 				(then (return -1i32)))
+
 			(let parts (call form_parts &arena &nodes owner))
-			(if ((call import_keyword &arena nodes[parts/head.to-u32]).not-eq 1u32) (then (return -1i32)))
+			(if (:ne? (call import_keyword &arena nodes[parts/head.to-u32]) 1u32)
+				(then (return -1i32)))
 			(let-mut cursor original)
-			(while
+
+			(while (:and? cursor.not-ltz? (:ne? cursor function/origin))
 				(@doc "Source ancestry validates the origin mapping; it never establishes a reference identity.")
-				(cursor.not-ltz.and (cursor.not-eq function/origin))
 				(body
-					(if (cursor.to-u32.not-lt nodes.len) (then (return -1i32)))
-					(cursor.set nodes[cursor.to-u32]/parent)))
-			(if cursor.ltz (then (return -1i32)))
+					(if (:not-lt? cursor.to-u32 nodes.len)
+						(then (return -1i32)))
+					(:set cursor nodes[cursor.to-u32]/parent)))
+
+			(if cursor.ltz?
+				(then (return -1i32)))
 			(return original)))
 
-	(fn binding_declaration
+	(fn binding_declaration (params (arena &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (name i32) (kind u32)) (returns i32)
 		(@doc "Accept original ordinary locals, proven loop counters/items and direct formals, preserving their exact source spans.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (function ScalarFunction)
-			(name i32) (kind u32)) (returns i32)
 		(body
 			(let original (call original_binding_name &arena &nodes function name))
-			(if original.ltz (then (return -1i32)))
-			(let parent nodes[original.to-u32]/parent)
-			(if parent.ltz (then (return -1i32)))
-			(let declaration nodes[parent.to-u32])
-			(if (declaration/kind.not-eq 40u32) (then (return -1i32)))
-			(let parts (call form_parts &arena &nodes declaration))
-			(if
-				(@doc "A formal's defining name is the first child of its own parameter form.")
-				(kind.eq formal_binding)
-				(then
-					(if (declaration/first_child.not-eq original) (then (return -1i32)))
-					(let list declaration/parent)
-					(if list.ltz (then (return -1i32)))
-					(let parameters nodes[list.to-u32])
-					(if (parameters/parent.not-eq function/origin) (then (return -1i32)))
-					(let list_parts (call form_parts &arena &nodes parameters))
-					(if ((call import_keyword &arena nodes[list_parts/head.to-u32]).not-eq 10u32) (then (return -1i32)))
-					(return parent)))
-			(let tag (call import_keyword &arena nodes[parts/head.to-u32]))
-			(if
-				(@doc "Only a proven item role admits the second header name; local, counter and sole item names retain the first-name contract.")
-				((((parts/name.eq original).or ((kind.eq item_binding).and (parts/second_name.eq original))).not).or
-					(((tag.eq 12u32).or (tag.eq 15u32)).not))
+			(if original.ltz?
 				(then (return -1i32)))
+			(let parent nodes[original.to-u32]/parent)
+			(if parent.ltz?
+				(then (return -1i32)))
+			(let declaration nodes[parent.to-u32])
+			(if (:ne? declaration/kind SourceNodeKind:Form)
+				(then (return -1i32)))
+			(let parts (call form_parts &arena &nodes declaration))
+
+			(if (:eq? kind formal_binding)
+				(@doc "A formal's defining name is the first child of its own parameter form.")
+				(then
+					(if (:ne? declaration/first_child original)
+						(then (return -1i32)))
+					(let list declaration/parent)
+					(if list.ltz?
+						(then (return -1i32)))
+					(let parameters nodes[list.to-u32])
+					(if (:ne? parameters/parent function/origin)
+						(then (return -1i32)))
+					(let list_parts (call form_parts &arena &nodes parameters))
+					(if (:ne? (call import_keyword &arena nodes[list_parts/head.to-u32]) 10u32)
+						(then (return -1i32)))
+					(return parent)))
+
+			(let tag (call import_keyword &arena nodes[parts/head.to-u32]))
+
+			(if
+				(:or?
+					(:or?.not?
+						(:eq? parts/name original)
+						(:and? (:eq? kind item_binding) (:eq? parts/second_name original)))
+					(:or?.not? (:eq? tag 12u32) (:eq? tag 15u32)))
+				(@doc "Only a proven item role admits the second header name; local, counter and sole item names retain the first-name contract.")
+				(then (return -1i32)))
+
 			(return parent)))
 
-	(fn append_binding
+	(fn append_binding (params (rows (mut []BindingRow)) (names (mut []i32)) (formals (mut []i32)) (count u32) (binding BindingRow)) (returns bool)
 		(@doc "Use an unsigned output cursor; the admitted plan's signed row bounds also bound each published namespace identity.")
-		(params (rows (mut []BindingRow)) (names (mut []i32)) (formals (mut []i32))
-			(count u32) (binding BindingRow)) (returns bool)
 		(body
 			(let identity_capacity rows.len.to-i32)
-			(if (count.not-lt identity_capacity.to-u32) (then (return false)))
+			(if (:not-lt? count identity_capacity.to-u32)
+				(then (return false)))
 			(let identity count.to-i32)
-			(rows.set count binding)
-			(names.set binding/name.to-u32 identity)
-			(if binding/formal.not-ltz (then (formals.set binding/formal.to-u32 identity)))
+			(:set rows count binding)
+			(:set names binding/name.to-u32 identity)
+			(if binding/formal.not-ltz?
+				(then (:set formals binding/formal.to-u32 identity)))
 			(return true)))
 
-	(fn project_binding
+	(fn project_binding (params (arena &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (instance i32) (name i32) (formal i32) (type u32) (value i32) (rebindable bool) (kind u32) (catalog (mut BindingRows))) (returns void)
 		(@doc "Attach declaration/type facts from a successful table row after validating its original source mapping.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (instance i32)
-			(name i32) (formal i32) (type u32) (value i32) (rebindable bool) (kind u32) (catalog (mut BindingRows))) (returns void)
 		(body
 			(let declaration (call binding_declaration &arena &nodes function name kind))
-			(if
+
+			(if declaration.ltz?
 				(@doc "An unproven original mapping cannot become an invented source declaration.")
-				declaration.ltz
-				(then (catalog/origin_gap.set true) (return)))
+				(then
+					(:set catalog/origin_gap true)
+					(return)))
+
 			(let original (call original_binding_name &arena &nodes function name))
 			(let spelling nodes[original.to-u32])
 			(let source nodes[declaration.to-u32])
-			(let row (BindingRow:new (kind kind) (instance instance) (file function/file)
-				(function_origin (function/origin.sub function/tree_base)) (name name) (formal formal)
-				(declaration (declaration.sub function/tree_base)) (original_name (original.sub function/tree_base))
-				(start (source/start.sub function/source_base)) (end (source/end.sub function/source_base))
-				(name_start (spelling/start.sub function/source_base)) (name_end (spelling/end.sub function/source_base))
-				(type type) (value value) (rebindable rebindable)))
-			(if
-				(@doc "Output exhaustion is explicit and never authorizes a complete empty result.")
-				((call append_binding (&mut catalog/rows) (&mut catalog/names) (&mut catalog/formals) catalog/count row).not)
-				(then (catalog/error.set 16u32) (return)))
-			(catalog/count.set catalog/count.inc)))
+			(let row
+				(BindingRow:new
+					(kind kind)
+					(instance instance)
+					(file function/file)
+					(function_origin (:sub function/origin function/tree_base))
+					(name name)
+					(formal formal)
+					(declaration (:sub declaration function/tree_base))
+					(original_name (:sub original function/tree_base))
+					(start (:sub source/start function/source_base))
+					(end (:sub source/end function/source_base))
+					(name_start (:sub spelling/start function/source_base))
+					(name_end (:sub spelling/end function/source_base))
+					(type type)
+					(value value)
+					(rebindable rebindable)))
 
-	(fn collect_binding_rows
+			(if
+				(:not?
+					(call append_binding
+						(&mut catalog/rows)
+						(&mut catalog/names)
+						(&mut catalog/formals)
+						catalog/count
+						row))
+				(@doc "Output exhaustion is explicit and never authorizes a complete empty result.")
+				(then
+					(:set catalog/error 16u32)
+					(return)))
+
+			(:set catalog/count catalog/count.inc)))
+
+	(fn collect_binding_rows (params (arena &[]u8) (plan &FunctionPlan)) (returns BindingRows)
 		(@doc "Read formals after signature success and locals only after the completed body-plan boundary.")
-		(params (arena &[]u8) (plan &FunctionPlan)) (returns BindingRows)
 		(body
 			(let nodes &plan/nodes)
 			(let parameters &plan/parameters)
 			(let-mut catalog (call new_binding_rows nodes.len parameters.len))
-			(if plan/signatures_valid.not (then (return (move catalog))))
+			(if plan/signatures_valid.not?
+				(then (return (move catalog))))
 			(let functions &plan/functions)
 			(let statements &plan/statements)
-			(for
+
+			(for (let instance) (range 0i32 plan/signatures/functions)
 				(@doc "The successful signature prefix bounds every formal-table interval, including generic instances.")
-				(let instance) (range 0i32 plan/signatures/functions)
 				(body
 					(let function functions[instance.to-u32])
-					(if function/body.ltz (then (continue)))
-					(for
+					(if function/body.ltz?
+						(then (continue)))
+
+					(for (let formal) (range function/params (:add function/params function/arity))
 						(@doc "Exact parameter names also index the local namespace used by owned formals.")
-						(let formal) (range function/params (function/params.add function/arity))
 						(body
 							(let parameter parameters[formal.to-u32])
-							(call project_binding &arena &nodes function instance parameter/name formal parameter/type -1i32 false formal_binding (&mut catalog))))))
-			(catalog/signatures_available.set true)
-			(if
+							(call project_binding
+								&arena
+								&nodes
+								function
+								instance
+								parameter/name
+								formal
+								parameter/type
+								-1i32
+								false
+								formal_binding
+								(&mut catalog))))))
+
+			(:set catalog/signatures_available true)
+
+			(if plan/bodies_valid.not?
 				(@doc "A body failure publishes no local declaration or body-use prefix.")
-				plan/bodies_valid.not
 				(then (return (move catalog))))
-			(for
+
+			(for (let instance) (range 0i32 plan/signatures/functions)
 				(@doc "Only completed ordinary declarations and proven immutable loop counters/items acquire local rows.")
-				(let instance) (range 0i32 plan/signatures/functions)
 				(body
 					(let function functions[instance.to-u32])
-					(if function/body.ltz (then (continue)))
+					(if function/body.ltz?
+						(then (continue)))
 					(let-mut index function/body)
-					(while
+
+					(while index.not-ltz?
 						(@doc "The existing tree walk stays inside one checked function instance.")
-						index.not-ltz
 						(body
 							(let statement statements[index.to-u32])
-							(let counter (call checked_loop_counter &nodes &statements index.to-u32))
-							(if
-								(@doc "The checked body links prove this binder's exact identity, scope and type; no lexical search or planner is repeated.")
-								counter.not-ltz
-								(then (call project_binding &arena &nodes function instance counter -1i32
-									statements[counter.to-u32]/type -1i32 false counter_binding (&mut catalog))))
-							(let item (call checked_loop_item &nodes &statements &plan/records index.to-u32))
-							(if
-								(@doc "Copyable immutable array items reuse their exact stored type and the existing per-instance origin validation.")
-								item.not-ltz
-								(then (call project_binding &arena &nodes function instance item -1i32
-									statements[item.to-u32]/type -1i32 false item_binding (&mut catalog))))
-							(if
-								(@doc "Only real let/let-mut statement roots have the supported local declaration contract.")
-								((statement/kind.eq 15u32).or (statement/kind.eq 16u32))
-								(then (call project_binding &arena &nodes function instance statement/target -1i32
-									statement/type statement/value (statement/kind.eq 16u32) local_binding (&mut catalog))))
-							(index.set (call next_layout_node &nodes index function/body true))))))
-			(catalog/locals_available.set true)
-			(return (move catalog))))
+							(let counter
+								(call checked_loop_counter &nodes &statements index.to-u32))
 
-)
+							(if counter.not-ltz?
+								(@doc "The checked body links prove this binder's exact identity, scope and type; no lexical search or planner is repeated.")
+								(then
+									(call project_binding
+										&arena
+										&nodes
+										function
+										instance
+										counter
+										-1i32
+										statements[counter.to-u32]/type
+										-1i32
+										false
+										counter_binding
+										(&mut catalog))))
+
+							(let item
+								(call checked_loop_item
+									&nodes
+									&statements
+									&plan/records
+									index.to-u32))
+
+							(if item.not-ltz?
+								(@doc "Copyable immutable array items reuse their exact stored type and the existing per-instance origin validation.")
+								(then
+									(call project_binding
+										&arena
+										&nodes
+										function
+										instance
+										item
+										-1i32
+										statements[item.to-u32]/type
+										-1i32
+										false
+										item_binding
+										(&mut catalog))))
+
+							(if (:or? (:eq? statement/kind 15u32) (:eq? statement/kind 16u32))
+								(@doc "Only real let/let-mut statement roots have the supported local declaration contract.")
+								(then
+									(call project_binding
+										&arena
+										&nodes
+										function
+										instance
+										statement/target
+										-1i32
+										statement/type
+										statement/value
+										(:eq? statement/kind 16u32)
+										local_binding
+										(&mut catalog))))
+
+							(:set index (call next_layout_node &nodes index function/body true))))))
+
+			(:set catalog/locals_available true)
+			(return (move catalog)))))
