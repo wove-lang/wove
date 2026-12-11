@@ -40,6 +40,24 @@ def supplied_arguments(arguments):
 	return [value if isinstance(value, str) else bytes.fromhex(value["hex"]) for value in arguments]
 
 
+# Apply child-local overrides without changing inherited or sibling environments.
+def phase_environment(root, options, inherited=None):
+	# Undeclared settings retain normal subprocess inheritance or the compile wrapper.
+	if "environment" not in options:
+		return inherited
+	env = dict(inherited if inherited is not None else os.environ)
+	# Each override changes only the new child environment.
+	for name, value in options["environment"].items():
+		# Null, empty strings and raw bytes retain the existing compile transport semantics.
+		if value is None:
+			env.pop(name, None)
+		elif isinstance(value, str):
+			env[name] = value.replace("{workspace}", str(root.resolve()))
+		else:
+			env[name] = supplied_arguments([value])[0]
+	return env
+
+
 # Resolve the existing byte-anchor vocabulary and reject missing or ambiguous source data.
 def source_offset(value, root, compiler="", values=None):
 	anchor = value["offset"]
@@ -170,12 +188,13 @@ def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
 		check_stream(label, phase, "stderr", stderr, expected.get("stderr", ""), fixtures)
 
 
-# Execute a published program using only the argv and stdin declared for the run phase.
+# Execute a published program with its declared arguments, input and child environment.
 def run_program(root, program, label, fixtures, expected, phase="run"):
 	label = expected.get("label", label)
 	inputs = {"input": phase_bytes(expected["stdin"], fixtures)} if "stdin" in expected else {"stdin": subprocess.DEVNULL}
 	arguments = supplied_arguments(expected.get("argv", []))
-	result = subprocess.run([program, *arguments], cwd=root, capture_output=True, timeout=30, **inputs)
+	env = phase_environment(root, expected)
+	result = subprocess.run([program, *arguments], cwd=root, env=env, capture_output=True, timeout=30, **inputs)
 	check_phase(label, phase, result, expected, fixtures)
 
 
@@ -470,18 +489,7 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 			for argument in arguments]
 		preserved = {root / path: (root / path).read_bytes() for path in (tool or {}).get("unchanged", [])}
 		env, previous = prepare_tool(root, clang, tool, target) if tool else (None, None)
-		# Per-invocation environment values may name the isolated working directory.
-		if "environment" in compile_options:
-			env = dict(env if env is not None else os.environ)
-			# A null value requests absence independently of the host test environment.
-			for name, value in compile_options["environment"].items():
-				# Preserve the difference between an absent key and a present empty string.
-				if value is None:
-					env.pop(name, None)
-				elif isinstance(value, str):
-					env[name] = value.replace("{workspace}", physical)
-				else:
-					env[name] = supplied_arguments([value])[0]
+		env = phase_environment(root, compile_options, env)
 		before = publication_snapshot(root) if preserve else None
 		target_before = entry_snapshot(root / target)
 		result = subprocess.run([compiler, *compiler_argv], cwd=root, env=env, capture_output=True, timeout=30)

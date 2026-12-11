@@ -32,6 +32,14 @@ place-set `expression` rows opt in; their original complete packets remain in
 runner contracts, including the wrong-primary/related-location regex trap.
 `check.py` separately protects execution phase labels and fresh-process isolation.
 
+Each `run` or `runs` entry can declare an `environment` object using the same
+transport as `compile`: string values override inherited variables, `null` unsets
+a variable, and `{"hex":"..."}` supplies raw bytes. Strings expand `{workspace}`
+to the current isolated working directory. Every child inherits the runner's
+environment independently; compile overrides and earlier runs do not affect it.
+The phase controls exercise real children to check inheritance, unset and empty
+values, raw bytes, workspace expansion and isolation from siblings and the parent.
+
 ## Source-tree inputs
 
 Explicit fixture file paths, hex bytes, hard links and symbolic links keep their

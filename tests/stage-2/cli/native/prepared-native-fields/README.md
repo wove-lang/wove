@@ -21,6 +21,12 @@ that the RHS completes before the destination guard, including a prior RHS trap.
 The runtime byte-span ABI control independently preserves a failed attempt's
 native tail report, original address and lifecycle evidence.
 
+The `active`, `rhs-bounds` and `never-attempted` runs deliberately terminate before
+lexical owner cleanup. Only those runs set `LSAN_OPTIONS=leak_check_at_exit=0`,
+preventing an exit-time leak report from obscuring their exact runtime trap.
+ASan/UBSan instrumentation and inherited options remain enabled, and every normal
+owning run retains ordinary leak detection and exactly-once cleanup assertions.
+
 Focused refusals keep the exact authored primary, public message, error code,
 namespace and LF framing; ownership reasons and exact types remain checked when
 present. They protect accumulated source restrictions after overwrite, null,
