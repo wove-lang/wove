@@ -6,6 +6,9 @@
 Ordinary helpers read exact primitive pointees, preserve generic identity and
 forward original shared references through bounded immutable aliases. Repeated
 shared arguments may alias; return from a synchronous call or the end of a named alias's block permits later exclusive mutation.
+A named primitive or observed native scalar alias preserves the original pointer
+and lexical lender when a helper also consumes an unrelated owned array. The
+native witness checks the original pointee address, value and unchanged array backing.
 The additional primitive control protects high bits of signed/unsigned128-bit reads and half/single floating representations; bool and double have native callback controls.
 Existing target-availability tests retain the unsupported floating boundaries.
 
