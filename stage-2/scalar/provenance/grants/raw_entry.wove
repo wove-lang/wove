@@ -3,132 +3,211 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Seed existing raw mutable formal permissions once at original signature entry. Declaration-root leases are nonconsuming and never runtime cleanup or Carrier ownership.")
 
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target
-		is_writable_slice slice_element_type))
-
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../../places.wove" (only (type PlaceOrigin)))
-
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target is_writable_slice slice_element_type))
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
 	(use wove-file "../flow.wove" (only (type ProvenanceBinding) copy_provenance_flow provenance_binding put_binding_fact))
-
-	(use wove-file "../loans.wove" (only register_provenance_loan provenance_loan))
-
-	(use wove-file "../types.wove" (only origin_free_value_type))
-
-	(use wove-file "../values.wove" (only (type LoanOrigins) (type StorageOrigins) (value some_inline_elements)
-		loan_leaf_value proven_leaf_value intern_array_provenance_value retain_checked_shape provenance_value))
-
-	(use wove-file "../sets.wove" (only singleton_origin_set))
-
 	(use wove-file "../leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer unknown_provenance_transfer))
-
+	(use wove-file "../loans.wove" (only register_provenance_loan provenance_loan))
+	(use wove-file "../sets.wove" (only singleton_origin_set))
+	(use wove-file "../types.wove" (only origin_free_value_type))
+	(use wove-file "../values.wove" (only (type LoanOrigins) (type StorageOrigins) (value some_inline_elements) loan_leaf_value proven_leaf_value intern_array_provenance_value retain_checked_shape provenance_value))
+	(use wove-file "./backing.wove" (only checked_grant_backing))
+	(use wove-file "./backing_access.wove" (only normalized_grant_access))
+	(use wove-file "./flow.wove" (only grant_state put_grant_state))
 	(use wove-file "./raw_formals.wove" (only (type RawGrantFormal) raw_grant_formal raw_formal_lease raw_formal_count raw_formal_at))
-
 	(use wove-file "./types.wove" (only (type GrantState) (type GrantOwner) same_grant_owner (value formal_grant_owner)))
 
-	(use wove-file "./flow.wove" (only grant_state put_grant_state))
-
-	(use wove-file "./backing.wove" (only checked_grant_backing))
-
-	(use wove-file "./backing_access.wove" (only normalized_grant_access))
-
-	(fn raw_formal_payload
+	(fn raw_formal_payload (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal RawGrantFormal)) (returns u32)
 		(@doc "Materialize only the existing represented raw pointer or origin-free-element mutable descriptor under its exact incoming declaration lease. No pointee components, retaining element lenders or backing storage are invented.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal RawGrantFormal)) (returns u32)
 		(body
-			(if
+			(if (call is_place_reference formal/type)
 				(@doc "A canonically initialized raw reference retains its exact pointer type and root lease while unsupported pointee contents remain opaque.")
-				(call is_place_reference formal/type)
 				(then
-					(if ((call place_reference_target &records formal/type).eqz) (then (return 0u32)))
-					(let pointer (call loan_leaf_value (&mut context/values) formal/type formal/identity))
+					(if (:eqz? (call place_reference_target &records formal/type))
+						(then (return 0u32)))
+					(let pointer
+						(call loan_leaf_value (&mut context/values) formal/type formal/identity))
 					(return (call retain_checked_shape (&mut context/values) pointer true))))
-			(if ((call is_writable_slice formal/type).not) (then (return 0u32)))
+
+			(if (:not? (call is_writable_slice formal/type))
+				(then (return 0u32)))
 			(let element (call slice_element_type &records formal/type))
-			(if ((call origin_free_value_type &records element).not) (then (return 0u32)))
+			(if (:not? (call origin_free_value_type &records element))
+				(then (return 0u32)))
 			(let free (call proven_leaf_value (&mut context/values) element))
 			(let child (call retain_checked_shape (&mut context/values) free true))
-			(let loans (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) formal/identity))))
-			(let descriptor (call intern_array_provenance_value (&mut context/values) formal/type element some_inline_elements loans
-				(StorageOrigins:new (identity 0u32)) child))
+			(let loans
+				(LoanOrigins:new
+					(identity
+						(call singleton_origin_set
+							(&mut context/values/loan_sets)
+							formal/identity))))
+			(let descriptor
+				(call intern_array_provenance_value
+					(&mut context/values)
+					formal/type
+					element
+					some_inline_elements
+					loans
+					(StorageOrigins:new (identity 0u32))
+					child))
 			(return (call retain_checked_shape (&mut context/values) descriptor true))))
 
-	(fn seed_raw_formal_entry
-		(@doc "Publish the complete original raw signature atomically before ordered body checking. The caller enables this only in a Carrier-aware function; ordinary raw-only functions retain their existing rules and entry path.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord)) (returns bool)
+	(fn seed_raw_formal_entry (params (context (mut ProvenanceContext)) (records &[]ScalarRecord)) (returns bool)
+		(@doc "Publish the complete original raw signature atomically before ordered body checking. The caller enables this in a Carrier-aware or original readonly-invocation function with a complete captured signature; unrelated raw-only functions retain their existing entry path.")
 		(body
 			(if
+				(:or?
+					context/function_body.ltz?
+					context/flow/reachable.not?
+					context/raw_formals/valid.not?
+					context/raw_formals/complete.not?
+					context/raw_formals/enabled)
 				(@doc "Only the original reachable function entry with a complete original signature can seed these nonconsuming incoming permissions.")
-				((context/function_body.ltz.or context/flow/reachable.not).or
-					((context/raw_formals/valid.not.or context/raw_formals/complete.not).or context/raw_formals/enabled))
 				(then (return false)))
+
 			(let-mut incoming (call copy_provenance_flow &context/flow))
-			(for
+
+			(for (let index) (range 0u32 (call raw_formal_count &context/raw_formals))
 				(@doc "Each raw formal has one declaration-root identity and exact current value, independent of how many body uses or explicit children it later has.")
-				(let index) (range 0u32 (call raw_formal_count &context/raw_formals))
 				(body
 					(let formal (call raw_formal_at &context/raw_formals index))
-					(if ((formal/binding.ltz.or formal/parameter.ltz).or (formal/identity.not-eq formal/binding.to-u32.inc)) (then (return false)))
+					(if
+						(:or?
+							formal/binding.ltz?
+							formal/parameter.ltz?
+							(:ne? formal/identity formal/binding.to-u32.inc))
+						(then (return false)))
 					(let previous (call provenance_binding &incoming formal/binding.to-u32.inc))
 					(let state (call grant_state &incoming/grants formal/identity))
 					(let concrete (call provenance_loan &context/loans formal/identity))
-					(if
+
+					(if (:or? previous/identity.nez? state/identity.nez? concrete/identity.nez?)
 						(@doc "Signature identities may not overwrite another current binding, concrete acquisition or grant, even when a coincidental type or origin looks compatible.")
-						(previous/identity.not-eqz.or (state/identity.not-eqz.or concrete/identity.not-eqz))
 						(then (return false)))
-					(if ((call register_provenance_loan (&mut context/loans) formal/identity formal/binding
-						(PlaceOrigin:new (target formal/parameter) (local false) (path -1i32)) true).not) (then (return false)))
+
+					(if
+						(:not?
+							(call register_provenance_loan
+								(&mut context/loans)
+								formal/identity
+								formal/binding
+								(PlaceOrigin:new
+									(target formal/parameter)
+									(local false)
+									(path -1i32))
+								true))
+						(then (return false)))
 					(let value (call raw_formal_payload (&mut context) &records formal))
 					(let fact (call provenance_value &context/values value))
 					(let proof (call known_origin_transfer &context value))
-					(if (proof/known.not.or (fact/checked_shape.not.or (fact/type.not-eq formal/type))) (then (return false)))
-					(call put_grant_state (&mut incoming/grants) (GrantState:new (identity formal/identity) (parent 0u32)
-						(owner (GrantOwner:new (kind formal_grant_owner) (site formal/parameter) (field 0u32)))
-						(scope -1i32) (exclusive true) (active true) (occupied true)))
-					(if ((call put_binding_fact (&mut incoming) (ProvenanceBinding:new (identity formal/binding.to-u32.inc)
-						(declaration formal/binding) (scope context/function_body) (type formal/type) (has_value true) (value value) (history fact/loans))).not)
+					(if (:or? proof/known.not? fact/checked_shape.not? (:ne? fact/type formal/type))
+						(then (return false)))
+					(call put_grant_state
+						(&mut incoming/grants)
+						(GrantState:new
+							(identity formal/identity)
+							(parent 0u32)
+							(owner
+								(GrantOwner:new
+									(kind formal_grant_owner)
+									(site formal/parameter)
+									(field 0u32)))
+							(scope -1i32)
+							(exclusive true)
+							(active true)
+							(occupied true)))
+					(if
+						(:not?
+							(call put_binding_fact
+								(&mut incoming)
+								(ProvenanceBinding:new
+									(identity formal/binding.to-u32.inc)
+									(declaration formal/binding)
+									(scope context/function_body)
+									(type formal/type)
+									(has_value true)
+									(value value)
+									(history fact/loans))))
 						(then (return false)))))
+
 			(set context/flow (move incoming))
 			(set context/raw_formals/enabled true)
 			(return true)))
 
-	(fn incoming_raw_formal_lease
+	(fn incoming_raw_formal_lease (params (context &ProvenanceContext) (identity u32)) (returns bool)
 		(@doc "Recognize only this enabled original raw signature's exact caller-backed declaration lease. Arbitrary concrete formal loans and body-use IDs cannot claim that parent lifetime.")
-		(params (context &ProvenanceContext) (identity u32)) (returns bool)
 		(body
-			(if context/raw_formals/enabled.not (then (return false)))
+			(if context/raw_formals/enabled.not?
+				(then (return false)))
 			(let formal (call raw_formal_lease &context/raw_formals identity))
 			(let loan (call provenance_loan &context/loans identity))
-			(return ((formal/identity.not-eqz.and loan/known).and
-				((loan/site.eq formal/binding).and ((loan/origin/target.eq formal/parameter).and
-					(loan/origin/local.not.and (loan/origin/path.ltz.and loan/exclusive))))))))
+			(return
+				(:and?
+					formal/identity.nez?
+					loan/known
+					(:eq? loan/site formal/binding)
+					(:eq? loan/origin/target formal/parameter)
+					loan/origin/local.not?
+					loan/origin/path.ltz?
+					loan/exclusive))))
 
-	(fn current_raw_formal_value
+	(fn current_raw_formal_value (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(@doc "Repeated reads reuse the same original incoming capability and exact current value. They neither acquire another root nor revive suspended, expired or unavailable formal authority; ordered access still checks every child and competing loan.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(body
-			(if (context/raw_formals/enabled.not.or (row/kind.not-eq 2u32)) (then (return (call unknown_provenance_transfer))))
-			(let formal (call raw_grant_formal &context/raw_formals row/target))
-			(if ((formal/type.not-eq row/type).or ((call incoming_raw_formal_lease &context formal/identity).not)) (then (return (call unknown_provenance_transfer))))
-			(let owner (GrantOwner:new (kind formal_grant_owner) (site formal/parameter) (field 0u32)))
-			(let grant (call grant_state &context/flow/grants formal/identity))
-			(if
-				(@doc "A matching lease ID in immutable origins is insufficient without the original current formal owner and definite occupied permission.")
-				((grant/active.not.or (grant/occupied.not.or grant/exclusive.not)).or ((call same_grant_owner grant/owner owner).not))
+			(if (:or? context/raw_formals/enabled.not? (:ne? row/kind 2u32))
 				(then (return (call unknown_provenance_transfer))))
+			(let formal (call raw_grant_formal &context/raw_formals row/target))
+			(if
+				(:or?
+					(:ne? formal/type row/type)
+					(:not? (call incoming_raw_formal_lease &context formal/identity)))
+				(then (return (call unknown_provenance_transfer))))
+			(let owner
+				(GrantOwner:new (kind formal_grant_owner) (site formal/parameter) (field 0u32)))
+			(let grant (call grant_state &context/flow/grants formal/identity))
+
+			(if
+				(:or?
+					grant/active.not?
+					grant/occupied.not?
+					grant/exclusive.not?
+					(:not? (call same_grant_owner grant/owner owner)))
+				(@doc "A matching lease ID in immutable origins is insufficient without the original current formal owner and definite occupied permission.")
+				(then (return (call unknown_provenance_transfer))))
+
 			(let binding (call provenance_binding &context/flow formal/binding.to-u32.inc))
 			(let fact (call provenance_value &context/values binding/value))
-			(if ((binding/has_value.not.or (binding/type.not-eq row/type)).or (fact/checked_shape.not.or (fact/type.not-eq row/type)))
-				(then (return (call unknown_provenance_transfer))))
 			(if
+				(:or?
+					binding/has_value.not?
+					(:ne? binding/type row/type)
+					fact/checked_shape.not?
+					(:ne? fact/type row/type))
+				(then (return (call unknown_provenance_transfer))))
+
+			(if (call is_writable_slice formal/type)
 				(@doc "A view use retains its conservative complete-buffer access. A pointer snapshot instead carries no backing-read permission: its actual field or whole-place access must query the separately checked subpath, preserving static sibling disjointness.")
-				(call is_writable_slice formal/type)
 				(then
-					(let backing (call checked_grant_backing (&mut context) &records &expressions formal/identity))
-					(if ((call normalized_grant_access (&mut context) &records &expressions formal/identity owner backing false 0u32).not)
+					(let backing
+						(call checked_grant_backing
+							(&mut context)
+							&records
+							&expressions
+							formal/identity))
+					(if
+						(:not?
+							(call normalized_grant_access
+								(&mut context)
+								&records
+								&expressions
+								formal/identity
+								owner
+								backing
+								false
+								0u32))
 						(then (return (call unknown_provenance_transfer))))))
-			(return (call known_origin_transfer &context binding/value))))
-)
+
+			(return (call known_origin_transfer &context binding/value)))))

@@ -4,14 +4,16 @@
 	(@doc "Carry original readonly native-record invocation leases through native field copies and helper forwarding without representing native storage as Wove record components.")
 
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../loans.wove" (only is_c_inline_projection))
 	(use wove-file "../native_record_reborrows.wove" (only is_native_record_formal_reborrow))
 	(use wove-file "../native_records.wove" (only is_readonly_native_record_reference))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_borrow_kind))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_borrow_kind is_readable_slice is_writable_slice))
+	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance))
 	(use wove-file "./grants/raw_formals.wove" (only incoming_raw_parameter))
-	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer checked_formal_view_shape))
 	(use wove-file "./loans.wove" (only register_provenance_loan))
 	(use wove-file "./native_borrows.wove" (only checked_native_borrow_value))
 	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set))
@@ -128,7 +130,7 @@
 					(call is_native_record_formal_borrow &context &records receiver)))))
 
 	(fn checked_native_record_field_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns ProvenanceTransfer)
-		(@doc "Copy only an already checked origin-free native field after its exact evaluated readonly receiver proves initialized storage under a nonempty invocation lease. Native member access and representation stay authoritative.")
+		(@doc "Copy an origin-free native field or retain a native inline view only after its exact evaluated readonly receiver proves initialized storage under a nonempty invocation lease. Native member access and representation stay authoritative.")
 		(body
 			(if (:not? (call is_readonly_native_record_field &context &records &expressions row))
 				(@doc "Other record and storage operations retain their existing producers.")
@@ -145,9 +147,29 @@
 					(:ne? fact/type receiver/type)
 					(:not? (call is_readonly_native_record_reference &records fact/type))
 					fact/loans/identity.eqz?
-					(:not? (call known_origin_set &context/values/loan_sets fact/loans/identity))
-					(:not? (call origin_free_value_type &records row/type)))
-				(@doc "Missing, invalid, nominally mismatched or mutable receiver facts cannot become a loan-free field value; retaining fields need a distinct supported contract.")
+					(:not? (call known_origin_set &context/values/loan_sets fact/loans/identity)))
+				(@doc "Missing, invalid, nominally mismatched or mutable receiver facts cannot supply either a field value or a retaining native view.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(if
+				(:and?
+					(call is_c_inline_projection row)
+					(call is_readable_slice row/type)
+					(:not? (call is_writable_slice row/type)))
+				(@doc "A checked native inline array lends its exact readonly descriptor under every original receiver obligation; no Wove field payload or fresh storage root is constructed.")
+				(then
+					(let loans
+						(call capture_value_loans
+							(&mut context/values)
+							&context/flow
+							captured
+							(LoanOrigins:new (identity 0u32))))
+					(let view
+						(call checked_formal_view_shape (&mut context) &records row/type loans))
+					(return (call known_origin_transfer &context view))))
+
+			(if (:not? (call origin_free_value_type &records row/type))
+				(@doc "Other retaining field representations need their own checked producer; a valid receiver alone cannot make them loan-free.")
 				(then (return (call unknown_provenance_transfer))))
 
 			(let value (call proven_leaf_value (&mut context/values) row/type))
