@@ -3724,8 +3724,8 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 		# The trusted source needs ordinary records with copyable or safely detachable owned fields.
 		if record.worker_variants is not None:
 			payload = record.fields["payload"]
-			# Native resources and other ownership representations retain their existing boundary.
-			if (not isinstance(payload.kind, Record) or payload.kind.native
+			# The case query uses an ordinary u32; existing owning-record guards remain intact.
+			if payload.kind != U32 and (not isinstance(payload.kind, Record) or payload.kind.native
 				or not (copyable(payload.kind) or detached_owner_field(payload.kind))):
 				raise SourceError(payload.line, sources[record])
 		active.remove(record)
