@@ -71,12 +71,6 @@ six-argument native call. Only stderr-printing and no-output classifications
 execute; console flags are compared as values without console or syslog effects.
 Native headers and feature profiles select availability.
 
-GNU `addseverity` retains its existing static-string declaration. Full
-registration/removal qualification remains blocked by [#2931](https://github.com/wove-lang/wove/issues/2931):
-the native NULL removal alternative cannot yet share a retained-string formal.
-No fixed-null companion, hidden selector or temporary retained string substitutes
-for that missing generic combination.
-
 ## Actual terminated character APIs
 
 `strtol`, `strtoll`, `strtoul`, `strtoull`, `strtof`, `strtod`, `strtold`,
