@@ -90,3 +90,30 @@ int count_optional_pair(unsigned char *unused, const void *input, size_t *count,
     *count = 1;
     return 42;
 }
+
+// Shared typed DATA retains its subview and original count pointer, including zero and exact extents.
+int count_typed_read(const unsigned char *input, size_t *count, uintptr_t identity) {
+    putchar('E');
+    // Observe only the declared initial elements and never modify shared DATA.
+    if ((uintptr_t)count != identity || (*count != 0 && *count != 2)) { return 10; }
+    // A zero extent permits no element access even when the pointer is present.
+    if (*count == 2 && (input[0] != 10 || input[1] != 11)) { return 11; }
+    *count = 102;
+    return 42;
+}
+
+// Invalid signed typed extents must trap before the observable native entry.
+int count_typed_signed(const unsigned char *input, int64_t *count) {
+    (void)input; (void)count;
+    putchar('E');
+    return 42;
+}
+
+// A scoped result forces complete ordered argument provenance while retaining only shared DATA.
+const void *count_typed_result(const unsigned char *input, size_t *count, size_t width, uintptr_t identity) {
+    putchar('E');
+    // Keep every original native operand and initial typed extent observable without lending COUNT to the result.
+    if ((uintptr_t)count != identity || *count != 2 || width != sizeof(*input) || input[0] != 10 || input[1] != 11) { return NULL; }
+    *count = 102;
+    return input;
+}
