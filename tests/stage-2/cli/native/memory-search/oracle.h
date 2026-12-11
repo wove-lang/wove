@@ -9,5 +9,5 @@
 void memory_prepare(void);
 // Compare the actual result with a separate native translation unit.
 bool memory_observe(const void *input, size_t count, const void *needle,
- size_t width, int32_t character, int32_t operation, void *observed);
+ size_t width, int32_t character, int32_t operation, void *observed, bool present, uint32_t position);
 #endif

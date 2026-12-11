@@ -6,9 +6,9 @@
 
 // Establish the same incoming errno for the bridge call and independent native call.
 void memory_prepare(void) { errno = EDOM; }
-// Compare exact native result identity, count operands, character values and errno.
+// Compare native result identity, count/character operands, optional element position and errno.
 bool memory_observe(const void *input, size_t count, const void *needle,
- size_t width, int32_t character, int32_t operation, void *observed) {
+ size_t width, int32_t character, int32_t operation, void *observed, bool present, uint32_t position) {
  const int actual_errno = errno;
  const void *expected = NULL;
  (void)needle;
@@ -25,5 +25,6 @@ bool memory_observe(const void *input, size_t count, const void *needle,
 #endif
   default: return false;
  }
- return observed == expected && actual_errno == errno;
+ return observed == expected && actual_errno == errno && present == (expected != NULL) &&
+  (!present || position == (uint32_t)((const unsigned char *)expected - (const unsigned char *)input));
 }
