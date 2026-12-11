@@ -49,9 +49,12 @@ def construct(emitter, node):
 
 
 # Dispatch by one captured nominal value without intercepting an enclosing loop's break or continue.
-def emit_match(emitter, subject, written, node):
+def emit_match(emitter, subject, written, node, arm_body=None):
 	from compiler import checked_form
 
+	# Expression and statement arms share declaration checks, capture and lexical dispatch.
+	if arm_body is None:
+		arm_body = emitter.scoped_statements
 	variants = subject.kind.tag_variants
 	arms = []
 	seen = set()
@@ -82,9 +85,12 @@ def emit_match(emitter, subject, written, node):
 		else:
 			condition = "1" if name == "_" else f"{subject.c} == {variants.index(name)}"
 			emitter.emit_line(("if" if position == 0 else "} else if") + f" ({condition}) {{")
+			# A sole wildcard still evaluates its subject without an unused captured value.
+			if name == "_":
+				emitter.emit_line(f"(void){subject.c};")
 		emitter.scopes.append({})
 		# Only paths reaching the join contribute movement state.
-		if emitter.scoped_statements(body):
+		if arm_body(body):
 			continuing.append(emitter.moved.copy())
 	emitter.emit_line("}")
 	emitter.moved = set().union(*continuing)
