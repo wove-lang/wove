@@ -2,14 +2,13 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc `Parse a supplied argv against a typed option specification.
-
 	Pass only the arguments to parse, excluding the executable name. ArgSpan
 	rows delimit each argument in argv_bytes. Entries are considered in
 	row order. Option names refer to a separate byte view without the
 	leading dashes. All spans are half-open byte ranges.
 
 	ArgSpec forms are 1 flag, 2 value-taking option, and 3 positional.
-	Value kinds are 1 bool, 2 i32, 3 u32, and 4 text. Flags are boolean
+	Value requirements are Boolean, SignedInteger, UnsignedInteger and Text. Flags are boolean
 	and accept --name or --no-name. Value-taking options accept --name=value
 	or --name value. A following token beginning with -- requires the
 	attached form if it is meant as text. A standalone -- ends option
@@ -30,416 +29,502 @@
 	retains the relevant argv and spec indices, using -1 where inapplicable.
 	Discard output rows after a failed parse.`)
 
+	(use wove-file "../config/value_kind.wove" (only (type RequiredValueKind)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./values.wove" (only argv_decimal argv_signed argv_boolean))
 
 	(struct ArgSpan
 		(@doc "Identify an option name or operand in the packed command-line byte storage.")
-		(fields (start u32) (end u32)))
+		(fields
+			(start u32)
+			(end u32)))
+
 	(struct ArgSpec
 		(@doc "Describe the accepted option form and value kind for a name in the argument specification.")
-		(fields (form u32) (value_kind u32) (name_start u32) (name_end u32)))
+		(fields
+			(form u32)
+			(value_kind RequiredValueKind)
+			(name_start u32)
+			(name_end u32)))
+
 	(struct ArgValue
 		(@doc "Retain the selected argv index, raw span, and checked scalar value of a supplied option.")
-		(fields (present bool) (kind u32) (argv_index i32) (start u32) (end u32)
-			(bool_value bool) (i32_value i32) (u32_value u32) (span_known bool)))
+		(fields
+			(present bool)
+			(kind RequiredValueKind)
+			(argv_index i32)
+			(start u32)
+			(end u32)
+			(bool_value bool)
+			(i32_value i32)
+			(u32_value u32)
+			(span_known bool)))
+
 	(struct ArgParseResult
 		(@doc "Identify the offending argument and matching specification when command-line parsing fails.")
-		(fields (error u32) (argv_index i32) (spec_index i32)))
+		(fields
+			(error u32)
+			(argv_index i32)
+			(spec_index i32)))
+
 	(struct ArgSelection
 		(@doc "Keep one option match and its consumed byte range before decoding the value.")
-		(fields (error u32) (spec_index i32) (argv_index i32) (start u32) (end u32) (flag i32) (span_known bool)))
+		(fields
+			(error u32)
+			(spec_index i32)
+			(argv_index i32)
+			(start u32)
+			(end u32)
+			(flag i32)
+			(span_known bool)))
 
-	(fn parse_result
+	(fn parse_result (params (error u32) (argv_index i32) (spec_index i32)) (returns ArgParseResult)
 		(@doc "Return a diagnostic with the relevant zero-based argv and specification indices.")
-		(params (error u32) (argv_index i32) (spec_index i32))
-		(returns ArgParseResult)
-		(body (return (ArgParseResult:new
-			(error error) (argv_index argv_index) (spec_index spec_index)))))
+		(body
+			(return
+				(ArgParseResult:new (error error) (argv_index argv_index) (spec_index spec_index)))))
 
-	(fn valid_range
+	(fn valid_range (params (start u32) (end u32) (length u32)) (returns bool)
 		(@doc "Recognize a valid half-open range before the parser reads its bytes.")
-		(params (start u32) (end u32) (length u32))
-		(returns bool)
-		(body (return (((end.lt start).or (length.lt end)).not))))
+		(body
+			(return (:or?.not? (:lt? end start) (:lt? length end)))))
 
-	(fn option_name_end
+	(fn option_name_end (params (bytes &[]u8) (start u32) (end u32)) (returns u32)
 		(@doc "Find the first equals delimiter or return the end of the span.")
-		(params (bytes &[]u8) (start u32) (end u32))
-		(returns u32)
 		(body
 			(let-mut cursor start)
-			(while
+
+			(while (:lt? cursor end)
 				(@doc "Only bytes within the name or attached value are eligible delimiters.")
-				(cursor.lt end)
 				(body
-					(if
+					(if (:eq? bytes[cursor] 61u8)
 						(@doc "The first equals byte separates the name from its operand.")
-						(bytes[cursor].eq 61u8)
 						(then (return cursor)))
-					(cursor.set cursor.inc)))
+
+					(:set cursor cursor.inc)))
+
 			(return end)))
 
-	(fn has_no_prefix
+	(fn has_no_prefix (params (bytes &[]u8) (start u32) (end u32)) (returns bool)
 		(@doc "Test the no- prefix that introduces a negative flag spelling.")
-		(params (bytes &[]u8) (start u32) (end u32))
-		(returns bool)
 		(body
-			(return (((end.sub start).not-lt 3u32).and
-				((bytes[start].eq 110u8).and
-					((bytes[start.inc].eq 111u8).and
-						(bytes[(start.add 2u32)].eq 45u8)))))))
+			(return
+				(:and?
+					(:not-lt? (:sub end start) 3u32)
+					(:eq? bytes[start] 110u8)
+					(:eq? bytes[start.inc] 111u8)
+					(:eq? bytes[(:add start 2u32)] 45u8)))))
 
-	(fn find_named
+	(fn find_named (params (names &[]u8) (specs &[]ArgSpec) (limit i32) (bytes &[]u8) (start u32) (end u32)) (returns i32)
 		(@doc "Match a name against already checked named specifications before limit.")
-		(params (names &[]u8) (specs &[]ArgSpec) (limit i32)
-			(bytes &[]u8) (start u32) (end u32))
-		(returns i32)
 		(body
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row limit)
 				(@doc "Only named specifications participate in exact lookup.")
-				(row.lt limit)
 				(body
 					(let spec specs[row.to-u32])
+
 					(if
+						(:and?
+							(:ne? spec/form 3u32)
+							(call same_bytes &names spec/name_start spec/name_end &bytes start end))
 						(@doc "Positional rows carry no name span.")
-						((spec/form.not-eq 3u32).and
-							(call same_bytes &names spec/name_start
-								spec/name_end &bytes start end))
 						(then (return row)))
-					(row.set row.inc)))
+
+					(:set row row.inc)))
+
 			(return -1i32)))
 
-	(fn has_negative_collision
+	(fn has_negative_collision (params (names &[]u8) (specs &[]ArgSpec) (row i32) (spec ArgSpec)) (returns bool)
 		(@doc "Reject named spellings that collide with a prior flag's generated no- name, or vice versa.")
-		(params (names &[]u8) (specs &[]ArgSpec) (row i32) (spec ArgSpec))
-		(returns bool)
 		(body
 			(let start spec/name_start)
 			(let end spec/name_end)
-			(let flag (spec/form.eq 1u32))
+			(let flag (:eq? spec/form 1u32))
 			(let prefixed (call has_no_prefix &names start end))
 			(let-mut prior 0i32)
-			(while
+
+			(while (:lt? prior row)
 				(@doc "Each earlier row has a validated kind and name span.")
-				(prior.lt row)
 				(body
 					(let previous specs[prior.to-u32])
 					(let form previous/form)
 					(let left previous/name_start)
 					(let right previous/name_end)
+
 					(if
+						(:and?
+							prefixed
+							(:eq? form 1u32)
+							(call same_bytes &names left right &names (:add start 3u32) end))
 						(@doc "Strip the current row's prefix when the earlier row is a flag.")
-						((prefixed.and (form.eq 1u32)).and
-							(call same_bytes &names left right
-								&names (start.add 3u32) end))
 						(then (return true)))
+
 					(if
+						(:and?
+							flag
+							(:ne? form 3u32)
+							(call has_no_prefix &names left right)
+							(call same_bytes &names (:add left 3u32) right &names start end))
 						(@doc "A newly declared flag can also reserve an earlier row's spelling.")
-						((flag.and (form.not-eq 3u32)).and
-							((call has_no_prefix &names left right).and
-								(call same_bytes &names (left.add 3u32) right
-									&names start end)))
 						(then (return true)))
-					(prior.set prior.inc)))
+
+					(:set prior prior.inc)))
+
 			(return false)))
 
-	(fn check_specs
+	(fn check_specs (params (names &[]u8) (specs &[]ArgSpec)) (returns i32)
 		(@doc "Return the first malformed or ambiguous specification row, or -1.")
-		(params (names &[]u8) (specs &[]ArgSpec))
-		(returns i32)
 		(body
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row specs.len.to-i32)
 				(@doc "Validate each row before using its kind or name in a subsequent lookup.")
-				(row.lt specs.len.to-i32)
 				(body
 					(let spec specs[row.to-u32])
 					(let form spec/form)
 					(let kind spec/value_kind)
-					(if
-						(@doc "All forms and types need valid discriminants, and flags carry booleans.")
-						(((form.eqz.or (3u32.lt form)).or
-								(kind.eqz.or (4u32.lt kind))).or
-							((form.eq 1u32).and (kind.not-eq 1u32)))
+
+					(if (:or? form.eqz? (:lt? 3u32 form))
+						(@doc "Reject invalid option forms before inspecting the required value.")
 						(then (return row)))
-					(if
+
+					(match
+						(@doc "Flags require booleans; all other supported scalar requirements take operands.")
+						kind
+						(case Boolean)
+						(case SignedInteger (if (:eq? form 1u32)
+							(@doc "Signed values require an operand.")
+							(then (return row))))
+						(case UnsignedInteger (if (:eq? form 1u32)
+							(@doc "Unsigned values require an operand.")
+							(then (return row))))
+						(case Text (if (:eq? form 1u32)
+							(@doc "Text values require an operand.")
+							(then (return row))))
+						(case _ (return row)))
+
+					(if (:ne? form 3u32)
 						(@doc "Named rows need a nonempty, unique spelling free of the attached-value delimiter.")
-						(form.not-eq 3u32)
 						(then
 							(let start spec/name_start)
 							(let end spec/name_end)
+
 							(if
+								(:or?
+									(:eq? start end)
+									(:not? (call valid_range start end names.len)))
 								(@doc "Check the range before comparing its bytes.")
-								((start.eq end).or
-									((call valid_range start end names.len).not))
 								(then (return row)))
+
 							(if
+								(:or?
+									(:ne? (call option_name_end &names start end) end)
+									(:not-ltz? (call find_named &names &specs row &names start end))
+									(call has_negative_collision &names &specs row spec))
 								(@doc "Both direct names and generated negative flag spellings must be unambiguous.")
-								(((call option_name_end &names start end).not-eq end).or
-									(((call find_named &names &specs
-											row &names start end).not-ltz).or
-										(call has_negative_collision &names &specs row spec)))
 								(then (return row)))))
-					(row.set row.inc)))
+
+					(:set row row.inc)))
+
 			(return -1i32)))
 
-	(fn check_argv
+	(fn check_argv (params (argv &[]ArgSpan) (length u32)) (returns i32)
 		(@doc "Return the first argv row outside the byte arena, or -1.")
-		(params (argv &[]ArgSpan) (length u32))
-		(returns i32)
 		(body
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index argv.len.to-i32)
 				(@doc "Each argument may be empty and has its own checked byte span.")
-				(index.lt argv.len.to-i32)
 				(body
 					(let span argv[index.to-u32])
-					(if
+
+					(if (:not? (call valid_range span/start span/end length))
 						(@doc "An invalid row cannot be used for option matching or lookahead.")
-						((call valid_range span/start span/end length).not)
 						(then (return index)))
-					(index.set index.inc)))
+
+					(:set index index.inc)))
+
 			(return -1i32)))
 
-	(fn has_option_prefix
+	(fn has_option_prefix (params (bytes &[]u8) (span ArgSpan)) (returns bool)
 		(@doc "Recognize the prefix used by long options and the end-of-options marker.")
-		(params (bytes &[]u8) (span ArgSpan))
-		(returns bool)
 		(body
 			(let start span/start)
-			(let width (span/end.sub start))
-			(return ((width.not-lt 2u32).and
-				((bytes[start].eq 45u8).and
-					(bytes[start.inc].eq 45u8))))))
+			(let width (:sub span/end start))
+			(return
+				(:and? (:not-lt? width 2u32) (:eq? bytes[start] 45u8) (:eq? bytes[start.inc] 45u8)))))
 
-	(fn selection
+	(fn selection (params (error u32) (row i32) (index i32) (start u32) (end u32) (flag i32)) (returns ArgSelection)
 		(@doc "Keep the selected specification, typed value span, or detail of an argv error.")
-		(params (error u32) (row i32) (index i32) (start u32) (end u32) (flag i32))
-		(returns ArgSelection)
-		(body (return (ArgSelection:new (error error) (spec_index row)
-			(argv_index index) (start start) (end end) (flag flag) (span_known true)))))
-
-	(fn selection_without_span
-		(@doc "Retain an implicit flag or failed selection without assigning it a raw operand span.")
-		(params (error u32) (row i32) (index i32) (flag i32)) (returns ArgSelection)
-		(body (return (ArgSelection:new (error error) (spec_index row) (argv_index index)
-			(start 0u32) (end 0u32) (flag flag) (span_known false)))))
-
-	(fn select_named
-		(@doc "Find a named option and choose an attached, following, or implicit flag value.")
-		(params (bytes &[]u8) (argv &[]ArgSpan) (names &[]u8)
-			(specs &[]ArgSpec) (index i32) (span ArgSpan))
-		(returns ArgSelection)
 		(body
-			(let start (span/start.add 2u32))
+			(return
+				(ArgSelection:new
+					(error error)
+					(spec_index row)
+					(argv_index index)
+					(start start)
+					(end end)
+					(flag flag)
+					(span_known true)))))
+
+	(fn selection_without_span (params (error u32) (row i32) (index i32) (flag i32)) (returns ArgSelection)
+		(@doc "Retain an implicit flag or failed selection without assigning it a raw operand span.")
+		(body
+			(return
+				(ArgSelection:new
+					(error error)
+					(spec_index row)
+					(argv_index index)
+					(start 0u32)
+					(end 0u32)
+					(flag flag)
+					(span_known false)))))
+
+	(fn select_named (params (bytes &[]u8) (argv &[]ArgSpan) (names &[]u8) (specs &[]ArgSpec) (index i32) (span ArgSpan)) (returns ArgSelection)
+		(@doc "Find a named option and choose an attached, following, or implicit flag value.")
+		(body
+			(let start (:add span/start 2u32))
 			(let end span/end)
 			(let name_end (call option_name_end &bytes start end))
-			(let-mut row (call find_named &names &specs
-				specs.len.to-i32 &bytes start name_end))
+			(let-mut row (call find_named &names &specs specs.len.to-i32 &bytes start name_end))
 			(let-mut flag 1i32)
-			(if
+
+			(if (:and? row.ltz? (call has_no_prefix &bytes start name_end))
 				(@doc "An otherwise unmatched no- spelling can select the corresponding flag.")
-				(row.ltz.and
-					(call has_no_prefix &bytes start name_end))
 				(then
-					(let base (call find_named &names &specs
-						specs.len.to-i32 &bytes
-						(start.add 3u32) name_end))
-					(if
+					(let base
+						(call find_named
+							&names
+							&specs
+							specs.len.to-i32
+							&bytes
+							(:add start 3u32)
+							name_end))
+
+					(if base.not-ltz?
 						(@doc "Load a spec only when the base spelling exists.")
-						base.not-ltz
 						(then
 							(let spec specs[base.to-u32])
-							(if
+
+							(if (:eq? spec/form 1u32)
 								(@doc "Only flags define an implicit negative spelling.")
-								(spec/form.eq 1u32)
-								(then (row.set base) (flag.set 0i32)))))))
-			(if
+								(then
+									(:set row base)
+									(:set flag 0i32)))))))
+
+			(if row.ltz?
 				(@doc "Report the argv position even when no specification can be identified.")
-				row.ltz
 				(then (return (call selection_without_span 1u32 -1i32 index -1i32))))
+
 			(let spec specs[row.to-u32])
 			(let form spec/form)
-			(let attached (name_end.lt end))
-			(if
-				(@doc "Flags use their positive or no- spelling with no value operand.")
-				(form.eq 1u32)
-				(then
-					(if
-						(@doc "An equals sign gives a flag an invalid explicit operand.")
-						attached
-						(then (return (call selection_without_span 3u32 row index -1i32))))
-					(return (call selection_without_span 0u32 row index flag))))
-			(if
-				(@doc "An equals delimiter supplies the remainder of the same argument, including an empty value.")
-				attached
-				(then (return (call selection 0u32 row index
-					name_end.inc end -1i32))))
-			(let next index.inc)
-			(if
-				(@doc "A named option consumes a separate value only before the next long option or marker.")
-				((next.eq argv.len.to-i32).or
-					(call has_option_prefix &bytes argv[next.to-u32]))
-				(then (return (call selection_without_span 2u32 row index -1i32))))
-			(let value argv[next.to-u32])
-			(return (call selection 0u32 row next
-				value/start value/end -1i32))))
+			(let attached (:lt? name_end end))
 
-	(fn select_positional
+			(if (:eq? form 1u32)
+				(@doc "Flags use their positive or no- spelling with no value operand.")
+				(then
+					(if attached
+						(@doc "An equals sign gives a flag an invalid explicit operand.")
+						(then (return (call selection_without_span 3u32 row index -1i32))))
+
+					(return (call selection_without_span 0u32 row index flag))))
+
+			(if attached
+				(@doc "An equals delimiter supplies the remainder of the same argument, including an empty value.")
+				(then (return (call selection 0u32 row index name_end.inc end -1i32))))
+
+			(let next index.inc)
+
+			(if (:or? (:eq? next argv.len.to-i32) (call has_option_prefix &bytes argv[next.to-u32]))
+				(@doc "A named option consumes a separate value only before the next long option or marker.")
+				(then (return (call selection_without_span 2u32 row index -1i32))))
+
+			(let value argv[next.to-u32])
+			(return (call selection 0u32 row next value/start value/end -1i32))))
+
+	(fn select_positional (params (specs &[]ArgSpec) (start i32) (index i32) (span ArgSpan)) (returns ArgSelection)
 		(@doc "Select the next positional row in specification order.")
-		(params (specs &[]ArgSpec) (start i32) (index i32) (span ArgSpan))
-		(returns ArgSelection)
 		(body
 			(let-mut row start)
-			(while
+
+			(while (:lt? row specs.len.to-i32)
 				(@doc "Named rows may be interleaved with positionals in the table.")
-				(row.lt specs.len.to-i32)
 				(body
 					(let spec specs[row.to-u32])
-					(if
+
+					(if (:eq? spec/form 3u32)
 						(@doc "The first remaining positional receives this argument's whole span.")
-						(spec/form.eq 3u32)
-						(then (return (call selection 0u32 row index
-							span/start span/end -1i32))))
-					(row.set row.inc)))
+						(then (return (call selection 0u32 row index span/start span/end -1i32))))
+
+					(:set row row.inc)))
+
 			(return (call selection_without_span 4u32 -1i32 index -1i32))))
 
-	(fn select_argument
+	(fn select_argument (params (bytes &[]u8) (argv &[]ArgSpan) (names &[]u8) (specs &[]ArgSpec) (index i32) (span ArgSpan) (named bool) (positional i32)) (returns ArgSelection)
 		(@doc "Select a named option when recognition is enabled, or take the next positional.")
-		(params (bytes &[]u8) (argv &[]ArgSpan) (names &[]u8)
-			(specs &[]ArgSpec) (index i32) (span ArgSpan) (named bool) (positional i32))
-		(returns ArgSelection)
 		(body
-			(if
+			(if named
 				(@doc "The parser has already consumed standalone end-of-options markers.")
-				named
-				(then (return (call select_named &bytes &argv
-					&names &specs index span))))
+				(then (return (call select_named &bytes &argv &names &specs index span))))
+
 			(return (call select_positional &specs positional index span))))
 
-	(fn absent_value
+	(fn absent_value (params (kind RequiredValueKind)) (returns ArgValue)
 		(@doc "Initialize an omitted row while preserving its declared value kind.")
-		(params (kind u32))
-		(returns ArgValue)
-		(body (return (ArgValue:new (present false) (kind kind)
-			(argv_index -1i32) (start 0u32) (end 0u32)
-			(bool_value false) (i32_value 0i32) (u32_value 0u32) (span_known false)))))
+		(body
+			(return
+				(ArgValue:new
+					(present false)
+					(kind kind)
+					(argv_index -1i32)
+					(start 0u32)
+					(end 0u32)
+					(bool_value false)
+					(i32_value 0i32)
+					(u32_value 0u32)
+					(span_known false)))))
 
-	(fn decode_value
+	(fn decode_value (params (bytes &[]u8) (selected ArgSelection) (kind RequiredValueKind)) (returns ArgValue)
 		(@doc "Decode a selected value and mark presence independently of its value.")
-		(params (bytes &[]u8) (selected ArgSelection) (kind u32))
-		(returns ArgValue)
 		(body
 			(let start selected/start)
 			(let end selected/end)
 			(let-mut boolean false)
 			(let-mut signed_word 0i32)
 			(let-mut unsigned_word 0u32)
-			(if
-				(@doc "Boolean values come from a flag spelling or an exact true or false operand.")
-				(kind.eq 1u32)
-				(then
-					(let-mut value selected/flag)
-					(if
-						(@doc "A boolean option or positional has a textual operand.")
-						value.ltz
-						(then (value.set (call argv_boolean &bytes start end))))
-					(if
-						(@doc "Invalid conversions yield an absent result for the parser to report.")
-						value.ltz
-						(then (return (call absent_value kind))))
-					(boolean.set (value.eq 1i32))))
-			(if
-				(@doc "Numeric values must fit the declared integer width before conversion.")
-				((kind.eq 2u32).or (kind.eq 3u32))
-				(then
-					(let signed (kind.eq 2u32))
-					(let decimal (call argv_decimal &bytes start end signed))
-					(if
-						(@doc "A malformed or overflowing integer has no typed value.")
-						decimal/valid.not
-						(then (return (call absent_value kind))))
-					(if
-						(@doc "Store the converted number in the field selected by the declared value kind.")
-						signed
-						(then (signed_word.set (call argv_signed decimal)))
-						(else (unsigned_word.set decimal/magnitude)))))
-			(return (ArgValue:new (present true) (kind kind)
-				(argv_index selected/argv_index) (start start) (end end)
-				(bool_value boolean) (i32_value signed_word) (u32_value unsigned_word) (span_known selected/span_known)))))
 
-	(fn parse_argv
+			(match
+				(@doc "Decode exactly the scalar representation selected by the requirement.")
+				kind
+				(case Boolean
+					(let-mut value selected/flag)
+
+					(if value.ltz?
+						(@doc "A boolean option or positional has a textual operand.")
+						(then (:set value (call argv_boolean &bytes start end))))
+
+					(if value.ltz?
+						(@doc "Invalid conversions yield an absent result for the parser to report.")
+						(then (return (call absent_value kind))))
+
+					(:set boolean (:eq? value 1i32)))
+				(case SignedInteger
+					(let decimal (call argv_decimal &bytes start end true))
+
+					(if decimal/valid.not?
+						(@doc "A malformed or overflowing integer has no typed value.")
+						(then (return (call absent_value kind))))
+
+					(:set signed_word (call argv_signed decimal)))
+				(case UnsignedInteger
+					(let decimal (call argv_decimal &bytes start end false))
+
+					(if decimal/valid.not?
+						(@doc "A malformed or overflowing integer has no typed value.")
+						(then (return (call absent_value kind))))
+
+					(:set unsigned_word decimal/magnitude))
+				(case Text)
+				(case _ (return (call absent_value kind))))
+
+			(return
+				(ArgValue:new
+					(present true)
+					(kind kind)
+					(argv_index selected/argv_index)
+					(start start)
+					(end end)
+					(bool_value boolean)
+					(i32_value signed_word)
+					(u32_value unsigned_word)
+					(span_known selected/span_known)))))
+
+	(fn parse_argv (params (argv_bytes &[]u8) (argv &[]ArgSpan) (names &[]u8) (specs &[]ArgSpec) (output (mut []ArgValue))) (returns ArgParseResult)
 		(@doc "Parse the supplied argument rows into one typed presence row per specification.")
-		(params (argv_bytes &[]u8) (argv &[]ArgSpan) (names &[]u8)
-			(specs &[]ArgSpec) (output (mut []ArgValue)))
-		(returns ArgParseResult)
 		(body
 			(let size specs.len)
-			(if
+
+			(if (:lt? output.len size)
 				(@doc "Check output capacity before initializing any rows.")
-				(output.len.lt size)
 				(then (return (call parse_result 8u32 -1i32 -1i32))))
+
 			(let bad_spec (call check_specs &names &specs))
-			(if
+
+			(if bad_spec.not-ltz?
 				(@doc "Specification errors refer to the table row rather than an argv token.")
-				bad_spec.not-ltz
 				(then (return (call parse_result 6u32 -1i32 bad_spec))))
+
 			(let bad_argv (call check_argv &argv argv_bytes.len))
-			(if
+
+			(if bad_argv.not-ltz?
 				(@doc "Validate all supplied spans before reading any argument or changing output.")
-				bad_argv.not-ltz
 				(then (return (call parse_result 7u32 bad_argv -1i32))))
+
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row size.to-i32)
 				(@doc "Initialize every result so omission survives subsequent parses into reused storage.")
-				(row.lt size.to-i32)
 				(body
 					(let spec specs[row.to-u32])
-					(output.set row.to-u32 (call absent_value spec/value_kind))
-					(row.set row.inc)))
+					(:set output row.to-u32 (call absent_value spec/value_kind))
+					(:set row row.inc)))
+
 			(let-mut index 0i32)
 			(let-mut positional 0i32)
 			(let-mut named_enabled true)
-			(while
+
+			(while (:lt? index argv.len.to-i32)
 				(@doc "Visit each unconsumed argument once. A separate option value advances the cursor twice.")
-				(index.lt argv.len.to-i32)
 				(body
 					(let span argv[index.to-u32])
-					(let named (named_enabled.and (call has_option_prefix &argv_bytes span)))
-					(let width (span/end.sub span/start))
-					(if
+					(let named (:and? named_enabled (call has_option_prefix &argv_bytes span)))
+					(let width (:sub span/end span/start))
+
+					(if (:and? named (:eq? width 2u32))
 						(@doc "The bare marker affects following arguments and occupies no output row.")
-						(named.and (width.eq 2u32))
-						(then (named_enabled.set false))
+						(then (:set named_enabled false))
 						(else
-							(let selected (call select_argument &argv_bytes &argv
-								&names &specs index span
-								named positional))
+							(let selected
+								(call select_argument
+									&argv_bytes
+									&argv
+									&names
+									&specs
+									index
+									span
+									named
+									positional))
 							(let spec_index selected/spec_index)
 							(let value_index selected/argv_index)
 							(let error selected/error)
-							(if
+
+							(if error.gtz?
 								(@doc "Selection errors already carry the relevant argv position.")
-								error.gtz
 								(then (return (call parse_result error value_index spec_index))))
+
 							(let prior output[spec_index.to-u32])
-							(if
+
+							(if prior/present
 								(@doc "Positive and negative spellings of a flag both occupy the same output row.")
-								prior/present
 								(then (return (call parse_result 5u32 index spec_index))))
+
 							(let spec specs[spec_index.to-u32])
 							(let value (call decode_value &argv_bytes selected spec/value_kind))
-							(if
+
+							(if value/present.not?
 								(@doc "An invalid separate value is diagnosed at its own argv row.")
-								value/present.not
 								(then (return (call parse_result 3u32 value_index spec_index))))
-							(output.set spec_index.to-u32 value)
-							(if
+
+							(:set output spec_index.to-u32 value)
+
+							(if (:eq? spec/form 3u32)
 								(@doc "Only an accepted positional advances the positional specification cursor.")
-								(spec/form.eq 3u32)
-								(then (positional.set spec_index.inc)))
-							(index.set value_index)))
-					(index.set index.inc)))
+								(then (:set positional spec_index.inc)))
+
+							(:set index value_index)))
+
+					(:set index index.inc)))
+
 			(return (call parse_result 0u32 -1i32 -1i32)))))
