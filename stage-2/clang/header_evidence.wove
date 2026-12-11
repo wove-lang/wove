@@ -3,65 +3,98 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain parsed declarations and include evidence for one header observation.")
 
-	(use wove-file "./ast.wove" (only parse_clang_ast index_clang_ast empty_clang_ast empty_clang_index
-		(type ClangAst) (type OwnedClangIndex)))
-	(use wove-file "./observation.wove" (only (type ClangObservation) failed_observation))
-	(use wove-file "./enums.wove" (only (type EnumConstants) empty_enum_constants index_enum_constants))
-	(use wove-file "./run.wove" (only observe_header))
 	(use wove-file "../c/probe.wove" (only query_indexed probe_run_at (type QuerySite) (type HeaderQuery)))
-	(use wove-file "./index.wove" (only (type ClangIndex) (type ClangDeclaration)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode)))
+	(use wove-file "./ast.wove" (only parse_clang_ast index_clang_ast empty_clang_ast empty_clang_index (type ClangAst) (type OwnedClangIndex)))
+	(use wove-file "./enums.wove" (only (type EnumConstants) empty_enum_constants index_enum_constants))
+	(use wove-file "./index.wove" (only (type ClangIndex) (type ClangDeclaration)))
+	(use wove-file "./observation.wove" (only (type ClangObservation) failed_observation))
+	(use wove-file "./run.wove" (only observe_header))
 
 	(struct HeaderEvidence
 		(@doc "Own the frontend result and its parsed tree and declaration index until the last lookup.")
-		(fields (capture ClangObservation) (tree ClangAst) (table OwnedClangIndex) (enums EnumConstants)
-			(present bool) (error u32)))
+		(fields
+			(capture ClangObservation)
+			(tree ClangAst)
+			(table OwnedClangIndex)
+			(enums EnumConstants)
+			(present bool)
+			(error u32)))
 
-	(fn failed_header_evidence
+	(fn failed_header_evidence (params (error u32)) (returns HeaderEvidence)
 		(@doc "A failed observation has no usable declarations or include witness.")
-		(params (error u32)) (returns HeaderEvidence)
-		(body (return (HeaderEvidence:new (capture (call failed_observation error))
-			(tree (call empty_clang_ast 0u32)) (table (call empty_clang_index))
-					(enums (call empty_enum_constants 0u32))
-			(present false) (error error)))))
-
-	(fn header_presence
-		(@doc "Resolve the presence enum using the index already built for this capture.")
-		(params (capture &[]u8) (index ClangIndex) (nodes &[]JsonNode)
-			(declarations &[]ClangDeclaration) (names &[]u8)) (returns HeaderQuery)
-		(body (return (call query_indexed &capture QuerySite:alloc
-			(call probe_run_at 0u32 0i32 capture.len) index &nodes
-			&declarations &names))))
-
-	(fn observe_header_evidence
-		(@doc "Capture and index one complete rendered header probe in its original frontend context.")
-		(params (program &[]u8) (options &[]u8) (directory &[]u8)
-			(source &[]u8)) (returns HeaderEvidence)
 		(body
-			(if source.len.eqz (then (return (call failed_header_evidence 1u32))))
-			(let observation (call observe_header &program &options
-					&directory &source))
-			(if observation/error.gtz (then (return (call failed_header_evidence observation/error))))
-			(let tree (call parse_clang_ast &(struct:get observation output) 2097152i32))
+			(return
+				(HeaderEvidence:new
+					(capture (call failed_observation error))
+					(tree (call empty_clang_ast 0u32))
+					(table (call empty_clang_index))
+					(enums (call empty_enum_constants 0u32))
+					(present false)
+					(error error)))))
+
+	(fn header_presence (params (capture &[]u8) (index ClangIndex) (nodes &[]JsonNode) (declarations &[]ClangDeclaration) (names &[]u8)) (returns HeaderQuery)
+		(@doc "Resolve the presence enum using the index already built for this capture.")
+		(body
+			(return
+				(call query_indexed
+					&capture
+					(struct:alloc QuerySite)
+					(call probe_run_at 0u32 0i32 capture.len)
+					index
+					&nodes
+					&declarations
+					&names))))
+
+	(fn observe_header_evidence (params (program &[]u8) (options &[]u8) (directory &[]u8) (source &[]u8)) (returns HeaderEvidence)
+		(@doc "Capture and index one complete rendered header probe in its original frontend context.")
+		(body
+			(if source.len.eqz?
+				(@doc "An empty generated translation unit cannot establish header evidence.")
+				(then (return (call failed_header_evidence 1u32))))
+
+			(let observation (call observe_header &program &options &directory &source))
+
+			(if observation/error.gtz?
+				(@doc "Preserve the frontend observation failure before attempting structured AST decoding.")
+				(then (return (call failed_header_evidence observation/error))))
+
+			(let tree (call parse_clang_ast &observation/output 2097152i32))
 			(let parsed tree/parsed)
-			(if
+
+			(if parsed/error.gtz?
 				(@doc "Keep exhausted workspace distinct from malformed frontend stdout.")
-				parsed/error.gtz
 				(then
-					(let error (if (parsed/error.eq 11u32) (then 7u32) (else 6u32)))
+					(let error (if (:eq? parsed/error 11u32)
+						(@doc "Keep AST workspace exhaustion distinct from malformed header evidence.")
+						(then 7u32)
+						(else 6u32)))
 					(return (call failed_header_evidence error))))
-			(let indexed (call index_clang_ast &(struct:get observation output)
-				&(struct:get tree nodes) parsed))
-			(let query (call header_presence &(struct:get observation output)
-				indexed/index &(struct:get tree nodes)
-				&(struct:get indexed declarations) &(struct:get indexed names)))
-			(if
+
+			(let indexed (call index_clang_ast &observation/output &tree/nodes parsed))
+			(let query
+				(call header_presence
+					&observation/output
+					indexed/index
+					&tree/nodes
+					&indexed/declarations
+					&indexed/names))
+
+			(if query/error.gtz?
 				(@doc "A failed complete-document or declaration-index check cannot supply a partial enum table.")
-				query/error.gtz
 				(then (return (call failed_header_evidence query/error))))
-			(let enums (call index_enum_constants &(struct:get observation output)
-				&(struct:get tree nodes) parsed))
-			(if enums/error.gtz (then (return (call failed_header_evidence enums/error))))
-			(return (HeaderEvidence:new (capture (move observation)) (tree (move tree)) (table (move indexed))
-					(enums (move enums)) (present query/present) (error 0u32)))))
-)
+
+			(let enums (call index_enum_constants &observation/output &tree/nodes parsed))
+
+			(if enums/error.gtz?
+				(@doc "A failed enum index cannot contribute partial header evidence.")
+				(then (return (call failed_header_evidence enums/error))))
+
+			(return
+				(HeaderEvidence:new
+					(capture (move observation))
+					(tree (move tree))
+					(table (move indexed))
+					(enums (move enums))
+					(present query/present)
+					(error 0u32))))))

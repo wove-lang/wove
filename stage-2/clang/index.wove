@@ -14,158 +14,213 @@
 	document offset, 14 is insufficient index rows, and 15 is insufficient
 	decoded key storage. Discard all scratch and index rows on failure.`)
 
-	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
-
+	(use wove-file "../json/frame.wove" (only json_frame))
 	(use wove-file "../json/reader.wove" (only (type JsonNode) json_parse json_decode_string))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-	(use wove-file "../json/frame.wove" (only json_frame))
+	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
 	(use wove-file "./fields.wove" (only clang_field clang_inner (value clang_kind_key) (value clang_name_key)))
 
 	(struct ClangDeclaration
 		(@doc "Index a Clang declaration by its decoded kind and name and original AST range.")
-		(fields (node i32) (start u32) (end u32) (kind_start u32) (kind_end u32) (name_start u32) (name_end u32)))
+		(fields
+			(node i32)
+			(start u32)
+			(end u32)
+			(kind_start u32)
+			(kind_end u32)
+			(name_start u32)
+			(name_end u32)))
+
 	(struct ClangIndex
 		(@doc "Describe one AST document and the populated prefixes of the node, declaration, and name tables.")
-		(fields (error u32) (start u32) (end u32) (nodes i32) (entries i32) (names u32)))
+		(fields
+			(error u32)
+			(start u32)
+			(end u32)
+			(nodes i32)
+			(entries i32)
+			(names u32)))
 
-	(fn clang_index_result
+	(fn clang_index_result (params (error u32) (start u32) (end u32) (nodes i32) (entries i32) (names u32)) (returns ClangIndex)
 		(@doc "Keep the original error location and avoid publishing partial index counts.")
-		(params (error u32) (start u32) (end u32) (nodes i32) (entries i32) (names u32))
-		(returns ClangIndex)
-		(body (return (ClangIndex:new (error error) (start start) (end end)
-			(nodes nodes) (entries entries) (names names)))))
+		(body
+			(return
+				(ClangIndex:new
+					(error error)
+					(start start)
+					(end end)
+					(nodes nodes)
+					(entries entries)
+					(names names)))))
 
-	(fn append_clang_key
+	(fn append_clang_key (params (source &[]u8) (base u32) (nodes &[]JsonNode) (row i32) (decoded (mut []u8)) (names (mut []u8)) (at u32)) (returns BytePosition)
 		(@doc "Decode one string field and append it to the key arena, with absence if capacity is short.")
-		(params (source &[]u8) (base u32) (nodes &[]JsonNode) (row i32)
-			(decoded (mut []u8)) (names (mut []u8)) (at u32))
-		(returns BytePosition)
 		(body
-			(if
+			(if row.ltz?
 				(@doc "Absent fields have an empty key span.")
-				row.ltz
 				(then (return (call byte_position at))))
-			(let field nodes[row.to-u32])
-			(if
-				(@doc "The archive's string lookup treats a nonstring field as an empty key.")
-				(field/kind.not-eq 3u32)
-				(then (return (call byte_position at))))
-			(let value (call json_decode_string &source
-				(base.add field/start)
-				(base.add field/end) (&mut decoded)))
-			(let width value/written)
-			(if
-				(@doc "Check remaining arena capacity before adding any offsets or copying bytes.")
-				(value/error.gtz.or
-					((at.gt names.len).or ((names.len.sub at).lt width)))
-				(then (return (call no_byte_position))))
-			(let-mut byte 0u32)
-			(while
-				(@doc "Each decoded key is stored exactly once without its JSON quotes.")
-				(byte.lt width)
-				(body
-					(names.set (at.add byte) decoded[byte])
-					(byte.set byte.inc)))
-			(return (call byte_position (at.add width)))))
 
-	(fn index_clang_rows
+			(let field nodes[row.to-u32])
+
+			(if (:ne? field/kind 3u32)
+				(@doc "The archive's string lookup treats a nonstring field as an empty key.")
+				(then (return (call byte_position at))))
+
+			(let value
+				(call json_decode_string
+					&source
+					(:add base field/start)
+					(:add base field/end)
+					(&mut decoded)))
+			(let width value/written)
+
+			(if (:or? value/error.gtz? (:gt? at names.len) (:lt? (:sub names.len at) width))
+				(@doc "Check remaining arena capacity before adding any offsets or copying bytes.")
+				(then (return (call no_byte_position))))
+
+			(let-mut byte 0u32)
+
+			(while (:lt? byte width)
+				(@doc "Each decoded key is stored exactly once without its JSON quotes.")
+				(body
+					(:set names (:add at byte) decoded[byte])
+					(:set byte byte.inc)))
+
+			(return (call byte_position (:add at width)))))
+
+	(fn index_clang_rows (params (source &[]u8) (start u32) (end u32) (rows i32) (nodes &[]JsonNode) (entries (mut []ClangDeclaration)) (names (mut []u8))) (returns ClangIndex)
 		(@doc "Index one validated document's declaration array without walking nested bodies.")
-		(params (source &[]u8) (start u32) (end u32) (rows i32) (nodes &[]JsonNode)
-			(entries (mut []ClangDeclaration)) (names (mut []u8)))
-		(returns ClangIndex)
 		(body
-			(let-mut decoded ([]u8:alloc (end.sub start)))
-			(let-mut node (call clang_inner &source start &nodes
-				0i32 (&mut decoded)))
+			(let-mut decoded ([]u8:alloc (:sub end start)))
+			(let-mut node (call clang_inner &source start &nodes 0i32 (&mut decoded)))
 			(let-mut count 0i32)
 			(let-mut cursor 0u32)
-			(while
+
+			(while node.not-ltz?
 				(@doc "Only direct items of the selected array enter this index, in source order.")
-				node.not-ltz
 				(body
 					(let value nodes[node.to-u32])
-					(let at (start.add value/start))
-					(let stop (start.add value/end))
-					(if
+					(let at (:add start value/start))
+					(let stop (:add start value/end))
+
+					(if (:eq? count entries.len.to-i32)
 						(@doc "Report the declaration that could not be added to the row view.")
-						(count.eq entries.len.to-i32)
 						(then (return (call clang_index_result 14u32 at stop 0i32 0i32 0u32))))
-					(let kind (call clang_field &source start
-						&nodes node &clang_kind_key
-						(&mut decoded)))
-					(let name (call clang_field &source start
-						&nodes node &clang_name_key
-						(&mut decoded)))
-					(let kind_end (call append_clang_key &source start &nodes
-						kind (&mut decoded) (&mut names) cursor))
-					(if
+
+					(let kind
+						(call clang_field &source start &nodes node &clang_kind_key (&mut decoded)))
+					(let name
+						(call clang_field &source start &nodes node &clang_name_key (&mut decoded)))
+					(let kind_end
+						(call append_clang_key
+							&source
+							start
+							&nodes
+							kind
+							(&mut decoded)
+							(&mut names)
+							cursor))
+
+					(if kind_end/known.not?
 						(@doc "A declaration needs both of its decoded keys to be usable.")
-						kind_end/known.not
 						(then (return (call clang_index_result 15u32 at stop 0i32 0i32 0u32))))
-					(let name_end (call append_clang_key &source start &nodes
-						name (&mut decoded) (&mut names) kind_end/value))
-					(if
+
+					(let name_end
+						(call append_clang_key
+							&source
+							start
+							&nodes
+							name
+							(&mut decoded)
+							(&mut names)
+							kind_end/value))
+
+					(if name_end/known.not?
 						(@doc "Use the original declaration span for either exhausted key.")
-						name_end/known.not
 						(then (return (call clang_index_result 15u32 at stop 0i32 0i32 0u32))))
-					(entries.set count.to-u32 (ClangDeclaration:new
-						(node node) (start at) (end stop)
-						(kind_start cursor) (kind_end kind_end/value) (name_start kind_end/value) (name_end name_end/value)))
-					(cursor.set name_end/value)
-					(count.set count.inc)
-					(node.set value/next_sibling)))
+
+					(:set
+						entries
+						count.to-u32
+						(ClangDeclaration:new
+							(node node)
+							(start at)
+							(end stop)
+							(kind_start cursor)
+							(kind_end kind_end/value)
+							(name_start kind_end/value)
+							(name_end name_end/value)))
+					(:set cursor name_end/value)
+					(:set count count.inc)
+					(:set node value/next_sibling)))
+
 			(return (call clang_index_result 0u32 start end rows count cursor))))
 
-	(fn clang_index
+	(fn clang_index (params (source &[]u8) (offset u32) (nodes (mut []JsonNode)) (entries (mut []ClangDeclaration)) (names (mut []u8))) (returns ClangIndex)
 		(@doc "Frame, validate, and index the next supplied Clang document at or after offset.")
-		(params (source &[]u8) (offset u32) (nodes (mut []JsonNode))
-			(entries (mut []ClangDeclaration)) (names (mut []u8)))
-		(returns ClangIndex)
 		(body
 			(let frame (call json_frame &source offset))
 			(let error frame/error)
 			(let start frame/start)
 			(let end frame/end)
-			(if
+
+			(if (:or? error.gtz? (:eq? start end))
 				(@doc "An empty frame is EOF, while a framing error already has absolute coordinates.")
-				(error.gtz.or (start.eq end))
 				(then (return (call clang_index_result error start end 0i32 0i32 0u32))))
+
 			(let parsed (call json_parse &source[start..end] (&mut nodes)))
-			(if
+
+			(if parsed/error.gtz?
 				(@doc "Translate diagnostics from the bounded JSON view back to the original stream.")
-				parsed/error.gtz
-				(then (return (call clang_index_result parsed/error
-					(start.add parsed/start)
-					(start.add parsed/end) 0i32 0i32 0u32))))
-			(return (call index_clang_rows &source start end
-				parsed/rows &nodes (&mut entries) (&mut names)))))
+				(then
+					(return
+						(call clang_index_result
+							parsed/error
+							(:add start parsed/start)
+							(:add start parsed/end)
+							0i32
+							0i32
+							0u32))))
 
-	(fn clang_matches_declaration
+			(return
+				(call index_clang_rows
+					&source
+					start
+					end
+					parsed/rows
+					&nodes
+					(&mut entries)
+					(&mut names)))))
+
+	(fn clang_matches_declaration (params (entry ClangDeclaration) (names &[]u8) (kind &[]u8) (name &[]u8)) (returns bool)
 		(@doc "Compare the declared kind and name with the two complete decoded keys.")
-		(params (entry ClangDeclaration) (names &[]u8) (kind &[]u8) (name &[]u8))
-		(returns bool)
-		(body (return ((call same_bytes &names entry/kind_start
-				entry/kind_end &kind 0u32 kind.len).and
-			(call same_bytes &names entry/name_start
-				entry/name_end &name 0u32 name.len)))))
+		(body
+			(return
+				(:and?
+					(call same_bytes &names entry/kind_start entry/kind_end &kind 0u32 kind.len)
+					(call same_bytes &names entry/name_start entry/name_end &name 0u32 name.len)))))
 
-	(fn clang_declaration
+	(fn clang_declaration (params (index ClangIndex) (entries &[]ClangDeclaration) (names &[]u8) (kind &[]u8) (name &[]u8)) (returns ClangDeclaration)
 		(@doc "Return the last exact kind and name match, with node -1 when absent.")
-		(params (index ClangIndex) (entries &[]ClangDeclaration) (names &[]u8)
-			(kind &[]u8) (name &[]u8))
-		(returns ClangDeclaration)
 		(body
 			(let-mut row index/entries)
-			(while
+
+			(while row.gtz?
 				(@doc "Later redeclarations of the exact kind and name take precedence.")
-				row.gtz
 				(body
-					(row.set row.dec)
+					(:set row row.dec)
 					(let entry entries[row.to-u32])
-					(if
+
+					(if (call clang_matches_declaration entry &names &kind &name)
 						(@doc "Compare full decoded keys without descending into the original JSON body.")
-						(call clang_matches_declaration entry &names
-							&kind &name)
 						(then (return entry)))))
-			(return (ClangDeclaration:new (node -1i32) (start 0u32) (end 0u32)
-				(kind_start 0u32) (kind_end 0u32) (name_start 0u32) (name_end 0u32))))))
+
+			(return
+				(ClangDeclaration:new
+					(node -1i32)
+					(start 0u32)
+					(end 0u32)
+					(kind_start 0u32)
+					(kind_end 0u32)
+					(name_start 0u32)
+					(name_end 0u32))))))

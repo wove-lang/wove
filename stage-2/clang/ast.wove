@@ -3,91 +3,131 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Parse a complete Clang capture into owned rows and index its direct declarations once.")
 
+	(use wove-file "../json/reader.wove" (only json_parse (type JsonNode) (type JsonParseResult)))
 	(use wove-file "./fields.wove" (only clang_inner))
 	(use wove-file "./index.wove" (only index_clang_rows clang_index_result (type ClangIndex) (type ClangDeclaration)))
-	(use wove-file "../json/reader.wove" (only json_parse (type JsonNode) (type JsonParseResult)))
 
 	(struct ClangAst
 		(@doc "Retain the parsed rows while frontend consumers use their offsets into the immutable capture.")
-		(fields (nodes []JsonNode) (parsed JsonParseResult)))
+		(fields
+			(nodes []JsonNode)
+			(parsed JsonParseResult)))
 
 	(struct OwnedClangIndex
 		(@doc "Retain the exact declaration keys and spans produced by indexing a parsed document.")
-		(fields (index ClangIndex) (declarations []ClangDeclaration) (names []u8)))
+		(fields
+			(index ClangIndex)
+			(declarations []ClangDeclaration)
+			(names []u8)))
 
-	(fn empty_clang_ast
+	(fn empty_clang_ast (params (error u32)) (returns ClangAst)
 		(@doc "An empty tree supplies no rows and can report a workspace failure.")
-		(params (error u32)) (returns ClangAst)
-		(body (return (ClangAst:new (nodes ([]JsonNode:alloc 0))
-			(parsed (JsonParseResult:new (cause 0u32) (rows 0i32) (error error) (start 0u32) (end 0u32)))))))
+		(body
+			(return
+				(ClangAst:new
+					(nodes ([]JsonNode:alloc 0u32))
+					(parsed
+						(JsonParseResult:new
+							(cause 0u32)
+							(rows 0i32)
+							(error error)
+							(start 0u32)
+							(end 0u32)))))))
 
-	(fn empty_clang_index
+	(fn empty_clang_index (params) (returns OwnedClangIndex)
 		(@doc "Supply an empty declaration table for evidence kinds that do not index an AST.")
-		(params) (returns OwnedClangIndex)
-		(body (return (OwnedClangIndex:new (index ClangIndex:alloc)
-			(declarations ([]ClangDeclaration:alloc 0)) (names ([]u8:alloc 0))))))
+		(body
+			(return
+				(OwnedClangIndex:new
+					(index (struct:alloc ClangIndex))
+					(declarations ([]ClangDeclaration:alloc 0u32))
+					(names ([]u8:alloc 0u32))))))
 
-	(fn ast_row_capacity
+	(fn ast_row_capacity (params (source &[]u8) (limit i32)) (returns i32)
 		(@doc "Bound JSON rows by one root, one first child per container, and at most one later child per comma.")
-		(params (source &[]u8) (limit i32)) (returns i32)
 		(body
-			(if limit.lez (then (return 0i32)))
-			(let-mut rows 1i32)
-			(for
-				(@doc "Counting punctuation within strings can overestimate capacity but cannot undercount JSON rows.")
-				(let byte) &source
-				(body
-					(let adds_row ((byte.eq 44u8).or ((byte.eq 123u8).or (byte.eq 91u8))))
-					(if
-						(@doc "Saturate the row reservation before incrementing its signed identity bound.")
-						adds_row
-						(then
-							(if (rows.eq limit) (then (return limit)))
-							(rows.set rows.inc)))))
-			(return (if (limit.lt rows) (then limit) (else rows)))))
+			(if limit.ltez?
+				(@doc "A nonpositive row budget cannot reserve even the JSON root.")
+				(then (return 0i32)))
 
-	(fn parse_clang_ast
+			(let-mut rows 1i32)
+
+			(for (let byte) &source
+				(@doc "Counting punctuation within strings can overestimate capacity but cannot undercount JSON rows.")
+				(body
+					(let adds_row (:or? (:eq? byte 44u8) (:eq? byte 123u8) (:eq? byte 91u8)))
+
+					(if adds_row
+						(@doc "Saturate the row reservation before incrementing its signed identity bound.")
+						(then
+							(if (:eq? rows limit)
+								(@doc "Saturate the reservation before another punctuation byte would exceed the row budget.")
+								(then (return limit)))
+
+							(:set rows rows.inc)))))
+
+			(return (if (:lt? limit rows)
+				(@doc "Clamp the estimated row count to the caller's admitted workspace limit.")
+				(then limit)
+				(else rows)))))
+
+	(fn parse_clang_ast (params (source &[]u8) (limit i32)) (returns ClangAst)
 		(@doc "Allocate row storage from the complete capture and parse without retrying the frontend or reader.")
-		(params (source &[]u8) (limit i32)) (returns ClangAst)
 		(body
-			(let allocation ([]JsonNode:try-alloc (call ast_row_capacity &source limit).to-u32))
-			(if allocation.is-null (then (return (call empty_clang_ast 11u32))))
+			(let allocation ([]JsonNode:try-alloc (:to-u32 (call ast_row_capacity &source limit))))
+
+			(if allocation.is-null
+				(@doc "Allocation failure cannot supply a partial Clang AST.")
+				(then (return (call empty_clang_ast 11u32))))
+
 			(let-mut nodes (move allocation.unwrap))
 			(let parsed (call json_parse &source (&mut nodes)))
 			(return (ClangAst:new (nodes (move nodes)) (parsed parsed)))))
 
-	(fn declaration_count
+	(fn declaration_count (params (source &[]u8) (nodes &[]JsonNode)) (returns i32)
 		(@doc "Size the index using only siblings in the translation unit's declaration array.")
-		(params (source &[]u8) (nodes &[]JsonNode)) (returns i32)
 		(body
-			(let-mut scratch ([]u8:alloc 5))
+			(let-mut scratch ([]u8:alloc 5u32))
 			(let-mut node (call clang_inner &source 0u32 &nodes 0i32 (&mut scratch)))
 			(let-mut count 0i32)
-			(while
+
+			(while node.not-ltz?
 				(@doc "Nested AST bodies need no declaration-index storage.")
-				node.not-ltz
 				(body
-					(count.set count.inc)
-					(node.set nodes[node.to-u32]/next_sibling)))
+					(:set count count.inc)
+					(:set node nodes[node.to-u32]/next_sibling)))
+
 			(return count)))
 
-	(fn index_clang_ast
+	(fn index_clang_ast (params (source &[]u8) (nodes &[]JsonNode) (parsed JsonParseResult)) (returns OwnedClangIndex)
 		(@doc "Index direct declarations and decode their keys from the single parsed tree.")
-		(params (source &[]u8) (nodes &[]JsonNode) (parsed JsonParseResult))
-		(returns OwnedClangIndex)
 		(body
 			(let count (call declaration_count &source &nodes))
 			(let entries ([]ClangDeclaration:try-alloc count.to-u32))
 			(let keys ([]u8:try-alloc source.len))
-			(if
+
+			(if (:or? entries.is-null keys.is-null)
 				(@doc "The original source width bounds the combined decoded kind and name bytes.")
-				(entries.is-null.or keys.is-null)
-				(then (return (OwnedClangIndex:new
-					(index (call clang_index_result 14u32 0u32 0u32 0i32 0i32 0u32))
-					(declarations ([]ClangDeclaration:alloc 0)) (names ([]u8:alloc 0))))))
+				(then
+					(return
+						(OwnedClangIndex:new
+							(index (call clang_index_result 14u32 0u32 0u32 0i32 0i32 0u32))
+							(declarations ([]ClangDeclaration:alloc 0u32))
+							(names ([]u8:alloc 0u32))))))
+
 			(let-mut declarations (move entries.unwrap))
 			(let-mut names (move keys.unwrap))
-			(let index (call index_clang_rows &source 0u32 parsed/end parsed/rows
-				&nodes (&mut declarations) (&mut names)))
-			(return (OwnedClangIndex:new (index index) (declarations (move declarations)) (names (move names))))))
-)
+			(let index
+				(call index_clang_rows
+					&source
+					0u32
+					parsed/end
+					parsed/rows
+					&nodes
+					(&mut declarations)
+					(&mut names)))
+			(return
+				(OwnedClangIndex:new
+					(index index)
+					(declarations (move declarations))
+					(names (move names)))))))

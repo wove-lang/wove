@@ -8,86 +8,143 @@
 	(use wove-file "./fields.wove" (only clang_field clang_inner field_equals (value clang_kind_key) (value clang_name_key)))
 	(use wove-file "./values.wove" (only probe_name_matches folded_probe_value clang_probe_u32))
 
-
 	(let enum_kind "\"EnumDecl\"")
 	(let member_kind "\"EnumConstantDecl\"")
 
 	(struct ScalarKindRead
 		(@doc "Locate a failed native witness at its requested nominal layout without changing scalar record storage.")
-		(fields (error u32) (row i32)))
+		(fields
+			(error u32)
+			(row i32)))
 
-	(fn scalar_kind_result
+	(fn scalar_kind_result (params (error u32) (row i32)) (returns ScalarKindRead)
 		(@doc "Keep a malformed envelope separate from a failure at one exact requested type row.")
-		(params (error u32) (row i32)) (returns ScalarKindRead)
-		(body (return (ScalarKindRead:new (error error) (row row)))))
+		(body
+			(return (ScalarKindRead:new (error error) (row row)))))
 
-	(fn read_scalar_kinds
+	(fn read_scalar_kinds (params (source &[]u8) (nonce &[]u8) (requested &[]u8) (kinds (mut []u8))) (returns u32)
 		(@doc "Preserve the scalar reader's error-only API for callers that do not need a diagnostic row.")
-		(params (source &[]u8) (nonce &[]u8) (requested &[]u8) (kinds (mut []u8))) (returns u32)
-		(body (return (struct:get (call read_scalar_kinds_at &source &nonce &requested (&mut kinds)) error))))
+		(body
+			(return (:get (call read_scalar_kinds_at &source &nonce &requested (&mut kinds)) error))))
 
-	(fn read_scalar_kinds_at
+	(fn read_scalar_kinds_at (params (source &[]u8) (nonce &[]u8) (requested &[]u8) (kinds (mut []u8))) (returns ScalarKindRead)
 		(@doc "Match the uniquely named native scalar enum returned as structured Clang JSON.")
-		(params (source &[]u8) (nonce &[]u8) (requested &[]u8) (kinds (mut []u8))) (returns ScalarKindRead)
 		(body
 			(return (call read_scalar_enum &source &nonce &requested (&mut kinds)))))
 
-	(fn read_scalar_enum
+	(fn read_scalar_enum (params (source &[]u8) (nonce &[]u8) (requested &[]u8) (kinds (mut []u8))) (returns ScalarKindRead)
 		(@doc "Read the ordered scalar categories required by pending Wove nominal types.")
-		(params (source &[]u8) (nonce &[]u8) (requested &[]u8) (kinds (mut []u8))) (returns ScalarKindRead)
 		(body
-			(if ((requested.len.not-eq kinds.len).or (nonce.len.to-i32.not-eq 6i32)) (then (return (call scalar_kind_result 1u32 -1i32))))
+			(if (:or? (:ne? requested.len kinds.len) (:ne? nonce.len.to-i32 6i32))
+				(@doc "Scalar observations need one result slot per requested row and the complete generated nonce.")
+				(then (return (call scalar_kind_result 1u32 -1i32))))
+
 			(let parsed (call parse_clang_ast &source i32:MAX))
-			(let result (struct:get parsed parsed))
-			(if result/error.gtz (then (return (call scalar_kind_result 1u32 -1i32))))
-			(let nodes &(struct:get parsed nodes))
-			(let-mut scratch ([]u8:alloc 64))
-			(let-mut name ([]u8:alloc 64))
+			(let result parsed/parsed)
+
+			(if result/error.gtz?
+				(@doc "Malformed or capacity-limited AST data cannot classify native scalar types.")
+				(then (return (call scalar_kind_result 1u32 -1i32))))
+
+			(let nodes &parsed/nodes)
+			(let-mut scratch ([]u8:alloc 64u32))
+			(let-mut name ([]u8:alloc 64u32))
 			(let tag (call write_scalar_probe_name &nonce (&mut name)))
-			(if tag/complete.not (then (return (call scalar_kind_result 1u32 -1i32))))
-			(let kind (call clang_field &source 0u32 &nodes 0i32
-				&clang_kind_key (&mut scratch)))
-			(let label (call clang_field &source 0u32 &nodes 0i32
-				&clang_name_key (&mut scratch)))
+
+			(if tag/complete.not?
+				(@doc "A truncated private enum tag cannot select the requested scalar observation.")
+				(then (return (call scalar_kind_result 1u32 -1i32))))
+
+			(let kind (call clang_field &source 0u32 &nodes 0i32 &clang_kind_key (&mut scratch)))
+			(let label (call clang_field &source 0u32 &nodes 0i32 &clang_name_key (&mut scratch)))
+
 			(if
+				(:and?.not?
+					(call field_equals &source &nodes kind &enum_kind)
+					(call probe_name_matches
+						&source
+						0u32
+						&nodes
+						label
+						&name[0u32..tag/next]
+						(&mut scratch)))
 				(@doc "Only the private enum tag can supply a complete category observation.")
-				(((call field_equals &source &nodes kind &enum_kind).and
-					(call probe_name_matches &source 0u32 &nodes label
-						&name[0..tag/next] (&mut scratch))).not)
 				(then (return (call scalar_kind_result 2u32 -1i32))))
+
 			(let-mut member (call clang_inner &source 0u32 &nodes 0i32 (&mut scratch)))
-			(for
+
+			(for (let row) (range 0i32 requested.len.to-i32)
 				(@doc "Unrequested rows remain zero, and each requested ordinal consumes one exact constant.")
-				(let row) (range 0i32 requested.len.to-i32)
 				(body
-					(kinds.set row.to-u32 0u8)
+					(:set kinds row.to-u32 0u8)
 					(let wanted requested[row.to-u32])
-					(if (1u8.lt wanted) (then (return (call scalar_kind_result 1u32 row))))
-					(if
+
+					(if (:lt? 1u8 wanted)
+						(@doc "Each request flag must be either absent or enabled before consuming a native witness.")
+						(then (return (call scalar_kind_result 1u32 row))))
+
+					(if wanted.gtz?
 						(@doc "Only the native scalar prefix emitted a witness for this row.")
-						wanted.gtz
 						(then
-							(if member.ltz (then (return (call scalar_kind_result 2u32 row))))
-							(let end (call write_scalar_member_name &nonce row (&mut name)))
-							(if end/complete.not (then (return (call scalar_kind_result 1u32 row))))
-							(let member_type (call clang_field &source 0u32 &nodes member
-								&clang_kind_key (&mut scratch)))
-							(let member_name (call clang_field &source 0u32 &nodes member
-								&clang_name_key (&mut scratch)))
-							(if
-								(@doc "Missing, duplicate, extra, and reordered witnesses cannot classify another nominal type.")
-								(((call field_equals &source &nodes member_type &member_kind).and
-									(call probe_name_matches &source 0u32 &nodes member_name
-										&name[0..end/next] (&mut scratch))).not)
+							(if member.ltz?
+								(@doc "Every requested scalar row needs a corresponding enumerator witness.")
 								(then (return (call scalar_kind_result 2u32 row))))
-							(let value (call clang_probe_u32 &source
-								(call folded_probe_value &source 0u32 &nodes member (&mut scratch))))
+
+							(let end (call write_scalar_member_name &nonce row (&mut name)))
+
+							(if end/complete.not?
+								(@doc "A truncated generated member name cannot identify the requested scalar row.")
+								(then (return (call scalar_kind_result 1u32 row))))
+
+							(let member_type
+								(call clang_field
+									&source
+									0u32
+									&nodes
+									member
+									&clang_kind_key
+									(&mut scratch)))
+							(let member_name
+								(call clang_field
+									&source
+									0u32
+									&nodes
+									member
+									&clang_name_key
+									(&mut scratch)))
+
 							(if
+								(:and?.not?
+									(call field_equals &source &nodes member_type &member_kind)
+									(call probe_name_matches
+										&source
+										0u32
+										&nodes
+										member_name
+										&name[0u32..end/next]
+										(&mut scratch)))
+								(@doc "Missing, duplicate, extra, and reordered witnesses cannot classify another nominal type.")
+								(then (return (call scalar_kind_result 2u32 row))))
+
+							(let value
+								(call clang_probe_u32
+									&source
+									(call folded_probe_value
+										&source
+										0u32
+										&nodes
+										member
+										(&mut scratch))))
+
+							(if (:or? value/error.gtz? value/value.eqz? (:gt? value/value 4u32))
 								(@doc "Every fact must be a folded category in the generator's finite range.")
-								(value/error.gtz.or (bool:or value/value.eqz (value/value.gt 4u32)))
 								(then (return (call scalar_kind_result 3u32 row))))
 
-							(kinds.set row.to-u32 value/value.to-u8)
-							(member.set nodes[member.to-u32]/next_sibling)))))
-			(if member.not-ltz (then (return (call scalar_kind_result 2u32 -1i32))))
+							(:set kinds row.to-u32 value/value.to-u8)
+							(:set member nodes[member.to-u32]/next_sibling)))))
+
+			(if member.not-ltz?
+				(@doc "Extra enumerator witnesses make the ordered scalar observation incomplete or mismatched.")
+				(then (return (call scalar_kind_result 2u32 -1i32))))
+
 			(return (call scalar_kind_result 0u32 -1i32)))))

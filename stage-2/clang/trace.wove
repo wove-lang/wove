@@ -3,97 +3,116 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Read Clang's private include tree and preserve separate frontend diagnostics.")
 
-	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 	(use c-header "<stdio.h>" (only fopen fread fgetc ferror (type Size)))
+	(use wove-file "../io/stdio.wove" (only write_stderr_line))
 
 	(let read_mode "rb")
 
 	(struct IncludeLine
 		(@doc "Keep a Clang include-trace entry's nesting depth and path span while advancing through the trace.")
-		(fields (depth u32) (start u32) (end u32) (next u32)))
+		(fields
+			(depth u32)
+			(start u32)
+			(end u32)
+			(next u32)))
 
-	(fn read_trace
+	(fn read_trace (params (path &[]u8) (trace (mut []u8))) (returns u32)
 		(@doc "Copy the complete diagnostic stream into the trace buffer and add a zero terminator.")
-		(params (path &[]u8) (trace (mut []u8))) (returns u32)
 		(body
 			(let stream (call fopen &path &read_mode))
-			(if
+
+			(if stream.is-null
 				(@doc "An unavailable private capture is a probe I/O failure.")
-				stream.is-null
 				(then (return 3u32)))
+
 			(let capacity trace.len.dec)
-			(if trace.len.eqz (then (return 5u32)))
-			(let read ((call fread (&mut trace) (int:convert Size 1i32)
-				(int:convert Size capacity) &stream).to-u32))
-			(let next (call fgetc &stream))
-			(if
-				(@doc "Propagate a stream failure independently of buffer exhaustion.")
-				((call ferror &stream).not-eqz)
-				(then (return 3u32)))
-			(if
-				(@doc "Read one extra byte to distinguish an exactly full buffer from truncation.")
-				(-1i32.lt next)
+
+			(if trace.len.eqz?
+				(@doc "An empty trace destination cannot retain complete native include evidence.")
 				(then (return 5u32)))
-			(trace.set read 0u8)
+
+			(let read
+				(:to-u32
+					(call fread
+						(&mut trace)
+						(int:convert Size 1i32)
+						(int:convert Size capacity)
+						&stream)))
+			(let next (call fgetc &stream))
+
+			(if (:nez? (call ferror &stream))
+				(@doc "Propagate a stream failure independently of buffer exhaustion.")
+				(then (return 3u32)))
+
+			(if (:lt? -1i32 next)
+				(@doc "Read one extra byte to distinguish an exactly full buffer from truncation.")
+				(then (return 5u32)))
+
+			(:set trace read 0u8)
 			(return 0u32)))
 
-	(fn include_line
+	(fn include_line (params (trace &[]u8) (start u32) (length u32)) (returns IncludeLine)
 		(@doc "Read one line of Clang's -H trace. Ordinary diagnostics have depth zero.")
-		(params (trace &[]u8) (start u32) (length u32)) (returns IncludeLine)
 		(body
 			(let-mut end start)
-			(while
+
+			(while (:and? (:lt? end length) (:ne? trace[end] 10u8))
 				(@doc "The final diagnostic line may end at the capture boundary without a newline.")
-				((end.lt length).and
-					(trace[end].not-eq 10u8))
-				(body (end.set end.inc)))
+				(body
+					(:set end end.inc)))
+
 			(let-mut next end)
-			(if
+
+			(if (:lt? end length)
 				(@doc "Advance past the line break only when it exists.")
-				(end.lt length)
-				(then (next.set end.inc)))
+				(then (:set next end.inc)))
+
 			(let-mut dots start)
-			(while
+
+			(while (:and? (:lt? dots end) (:eq? trace[dots] 46u8))
 				(@doc "Every leading dot contributes one include level.")
-				((dots.lt end).and (trace[dots].eq 46u8))
-				(body (dots.set dots.inc)))
-			(if
+				(body
+					(:set dots dots.inc)))
+
+			(if (:and? (:lt? start dots) (:lt? dots end) (:eq? trace[dots] 32u8))
 				(@doc "A real include entry has a space after one or more dots.")
-				(((start.lt dots).and (dots.lt end)).and
-					(trace[dots].eq 32u8))
-				(then (return (IncludeLine:new (depth (dots.sub start))
-					(start dots.inc) (end end) (next next)))))
+				(then
+					(return
+						(IncludeLine:new
+							(depth (:sub dots start))
+							(start dots.inc)
+							(end end)
+							(next next)))))
+
 			(return (IncludeLine:new (depth 0u32) (start start) (end end) (next next)))))
 
-	(fn trace_length
+	(fn trace_length (params (trace &[]u8)) (returns u32)
 		(@doc "Count the captured bytes before a zero byte, or the full view length.")
-		(params (trace &[]u8)) (returns u32)
 		(body
 			(let-mut length 0u32)
-			(while
+
+			(while (:and? (:lt? length trace.len) trace[length].nez?)
 				(@doc "A bounded scan also handles an exhausted trace buffer.")
-				((length.lt trace.len).and
-					trace[length].not-eqz)
-				(body (length.set length.inc)))
+				(body
+					(:set length length.inc)))
+
 			(return length)))
 
-	(fn relay_trace_diagnostics
+	(fn relay_trace_diagnostics (params (trace &[]u8)) (returns void)
 		(@doc "Send Clang's error lines to the caller while keeping the include tree private.")
-		(params (trace &[]u8)) (returns void)
 		(body
 			(let length (call trace_length &trace))
 			(let-mut cursor 0u32)
-			(while
+
+			(while (:lt? cursor length)
 				(@doc "Advance once per captured line in the original diagnostic order.")
-				(cursor.lt length)
 				(body
 					(let line (call include_line &trace cursor length))
-					(if
+
+					(if line/depth.eqz?
 						(@doc "Depth-zero lines are emitted by the tool outside the include tree.")
-						line/depth.eqz
-						(then
-							(let written (call write_stderr_line &trace[
-								line/start..line/end]))))
-					(cursor.set line/next)))
-			(return)))
-)
+						(then (let written (call write_stderr_line &trace[line/start..line/end]))))
+
+					(:set cursor line/next)))
+
+			(return))))

@@ -3,63 +3,89 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Observe an unevaluated source prefix at the exact planned C filename without publishing it.")
 
-	(use wove-file "./observation.wove" (only capture_observation_in_at failed_observation (type ClangObservation)))
-
-	(use wove-file "../driver/tool/tool.wove" (only selected_context_tool))
-	(use wove-file "./source_result.wove" (only (type SourceObservation) source_observation failed_source_observation))
-	(use wove-file "./run.wove" (only clang_arguments (value traced_probe) (value header_capture_limit)))
-	(use wove-file "../c/probe.wove" (only probe_options_complete))
-	(use wove-file "../io/write.wove" (only write_new_file))
 	(use c-header "<unistd.h>" (only unlink))
+	(use wove-file "../c/probe.wove" (only probe_options_complete))
+	(use wove-file "../driver/tool/tool.wove" (only selected_context_tool))
+	(use wove-file "../io/write.wove" (only write_new_file))
+	(use wove-file "./observation.wove" (only capture_observation_in_at failed_observation (type ClangObservation)))
+	(use wove-file "./run.wove" (only clang_arguments (value traced_probe) (value header_capture_limit)))
+	(use wove-file "./source_result.wove" (only (type SourceObservation) source_observation failed_source_observation))
 
 	(let inherited_directory "")
 
-	(fn observe_source_prefix_retained_in_at
+	(fn observe_source_prefix_retained_in_at (params (executable &[]u8) (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (source &[]u8) (native_directory &[]u8)) (returns SourceObservation)
 		(@doc "Use an exclusive private source and retain failed frontend diagnostics until the caller decides whether they apply.")
-		(params (executable &[]u8) (program &[]u8) (options &[]u8) (flags &[]u8)
-			(path &[]u8) (source &[]u8) (native_directory &[]u8)) (returns SourceObservation)
 		(body
-			(if
+			(if (:not? (call probe_options_complete &options))
 				(@doc "Only a complete packed argument list can precede mandatory inspection flags.")
-				((call probe_options_complete &options).not)
 				(then (return (call failed_source_observation &program 2u32))))
-			(let packed (call clang_arguments &options &flags &path traced_probe))
-			(if packed.is-null (then (return (call failed_source_observation &program 2u32))))
-			(let arguments (move packed.unwrap))
-			(if
-				(@doc "An existing source file is never overwritten or removed by the observation.")
-				((call write_new_file &path &source).not)
-				(then (return (call source_observation &program (move arguments) (call failed_observation 3u32) false))))
-			(let observed (call capture_observation_in_at &executable &program &arguments
-				header_capture_limit header_capture_limit.dec false &native_directory))
-			(let removed (call unlink &path))
-			(return (call source_observation &program (move arguments) (move observed) removed.not-eqz))))
 
-	(fn observe_source_prefix_retained_in
+			(let packed (call clang_arguments &options &flags &path traced_probe))
+
+			(if packed.is-null
+				(@doc "Argument-buffer allocation failure prevents invocation while retaining the selected program in the failure result.")
+				(then (return (call failed_source_observation &program 2u32))))
+
+			(let arguments (move packed.unwrap))
+
+			(if (:not? (call write_new_file &path &source))
+				(@doc "An existing source file is never overwritten or removed by the observation.")
+				(then
+					(return
+						(call source_observation
+							&program
+							(move arguments)
+							(call failed_observation 3u32)
+							false))))
+
+			(let observed
+				(call capture_observation_in_at
+					&executable
+					&program
+					&arguments
+					header_capture_limit
+					header_capture_limit.dec
+					false
+					&native_directory))
+			(let removed (call unlink &path))
+			(return
+				(call source_observation &program (move arguments) (move observed) removed.nez?))))
+
+	(fn observe_source_prefix_retained_in (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (source &[]u8) (native_directory &[]u8)) (returns SourceObservation)
 		(@doc "Bind the compiler image before observing the exact planned source path from its owned native cwd.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8)
-			(path &[]u8) (source &[]u8) (native_directory &[]u8)) (returns SourceObservation)
 		(body
 			(let tool (call selected_context_tool &program))
-			(return (call observe_source_prefix_retained_in_at &tool/path &program &options
-				&flags &path &source &native_directory))))
+			(return
+				(call observe_source_prefix_retained_in_at
+					&tool/path
+					&program
+					&options
+					&flags
+					&path
+					&source
+					&native_directory))))
 
-	(fn observe_source_prefix_retained
+	(fn observe_source_prefix_retained (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (source &[]u8)) (returns SourceObservation)
 		(@doc "Preserve inherited execution cwd for source captures outside the explicit native pipeline.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8)
-			(path &[]u8) (source &[]u8)) (returns SourceObservation)
-		(body (return (call observe_source_prefix_retained_in_at &program &program &options
-			&flags &path &source &inherited_directory))))
-
-	(fn observe_source_prefix
-		(@doc "Keep the ordinary capture API and its first-failure cleanup behavior while the retained core serves evidence-owning consumers.")
-		(params (program &[]u8) (options &[]u8) (flags &[]u8)
-			(path &[]u8) (source &[]u8)) (returns ClangObservation)
 		(body
-			(let retained (call observe_source_prefix_retained &program &options &flags &path &source))
-			(if
+			(return
+				(call observe_source_prefix_retained_in_at
+					&program
+					&program
+					&options
+					&flags
+					&path
+					&source
+					&inherited_directory))))
+
+	(fn observe_source_prefix (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (source &[]u8)) (returns ClangObservation)
+		(@doc "Keep the ordinary capture API and its first-failure cleanup behavior while the retained core serves evidence-owning consumers.")
+		(body
+			(let retained
+				(call observe_source_prefix_retained &program &options &flags &path &source))
+
+			(if (:and? retained/capture/error.eqz? retained/cleanup_error)
 				(@doc "A successful child followed by failed cleanup remains the same ordinary preparation error.")
-				(retained/capture/error.eqz.and retained/cleanup_error)
 				(then (return (call failed_observation 3u32))))
-			(return (move retained/capture))))
-)
+
+			(return (move retained/capture)))))
