@@ -1335,11 +1335,12 @@ this scalar-store rule.
 count; `c-ext-bytes buffer size count` checks the product. Negative factors
 are errors even when another factor is zero.
 
-For a strict byte product, `(@pragma (c-ext-bytes data width count))` may name
-an existing mutable integer reference as `count`, for example `(count (mut Size))`
-with `(type Size (c-type "size_t"))`. `width` stays a by-value integer. DATA may
-be shared or writable independently of the count pointer's native mutability.
-The original count pointer and width are passed unchanged to C.
+A typed array bound `(@pragma (c-ext-array data count))` may name an existing
+mutable integer reference as `count`, for example `(count (mut Size))` with
+`(type Size (c-type "size_t"))`. DATA may be shared or writable independently
+of the count pointer's native mutability. The original count pointer is passed
+unchanged to C. A strict byte product, `(@pragma (c-ext-bytes data width count))`,
+supports the same count reference; its original `width` stays a by-value integer.
 
 The initial referenced value is read once, at the first present bound using that
 formal, after argument evaluation and earlier bounds. Further bounds for the
@@ -1349,8 +1350,8 @@ and signedness. Updating the count in C does not resize a Wove array, enlarge a
 view or establish newly initialized elements. This contract supplies no spare
 insertion capacity. Readonly, nullable or erased count references remain
 unsupported; unary byte counts and `c-ext-bytes-nonpositive` retain their existing
-by-value count contracts. Typed arrays keep their existing rule that a mutable
-count reference accompanies writable DATA.
+by-value count contracts. Count mutation grants no additional access to shared
+DATA; its existing leases remain in force independently.
 
 A bridge may explicitly declare `(c-ext-bytes-nonpositive buffer count)` when
 the native function accesses no buffer bytes for a nonpositive count. Positive
