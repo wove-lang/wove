@@ -202,6 +202,10 @@ def prepare_tool(root, clang, options, target):
 	env.pop("WOVE_CLANG_LINK_TARGET", None)
 	env.pop("WOVE_CLANG_STDOUT", None)
 	env.pop("WOVE_CLANG_EXECUTABLE", None)
+	env.pop("WOVE_CLANG_FAILURE_LOG", None)
+	# Only the explicit controlled-failure consumer requests completion evidence.
+	if "failure_diagnostics" in options:
+		env["WOVE_CLANG_FAILURE_LOG"] = str(root / "clang-failures.jsonl")
 	# Keep fixture-controlled header probe outcomes local to this invocation.
 	for key in ("ast_status", "ast_output", "target_status", "target_output", "target_repeat"):
 		name = "WOVE_CLANG_" + key.upper()
@@ -224,6 +228,45 @@ def prepare_tool(root, clang, options, target):
 	if "tool_stdout" in options:
 		env["WOVE_CLANG_STDOUT"] = options["tool_stdout"]
 	return env, previous
+
+
+# Bind controlled native errors to completed failed object commands rather than private unit names.
+def checked_tool_failure(root, options, stderr):
+	count = options["failure_diagnostics"]
+	status = options["tool_status"]
+	assert type(count) is int and count > 0 and type(status) is int and status > 0, options
+	lines = stderr.splitlines(keepends=True)
+	assert len(lines) == count and all(line.endswith(b"\n") and not line.endswith(b"\r\n") for line in lines), stderr
+	records = [json.loads(line) for line in lines]
+	calls = [json.loads(line) for line in (root / "clang.jsonl").read_text().splitlines()]
+	failures = [json.loads(line) for line in (root / "clang-failures.jsonl").read_text().splitlines()]
+	pending = [call for call in calls if "-c" in call and "-o" in call]
+	assert pending and len(pending) == len(failures), (pending, failures)
+	# Each completion must correspond to one recorded full command and the declared injected failure.
+	for failure in failures:
+		assert failure.keys() == {"arguments", "status"} and failure["status"] == status, failure
+		assert failure["arguments"] in pending, (failure, pending)
+		pending.remove(failure["arguments"])
+	owners = {}
+	# Journal order keeps separate prepared entries aligned with their ordered primary diagnostics.
+	for call in calls:
+		if "-c" not in call or "-o" not in call:
+			continue
+		output = call.index("-o")
+		assert output >= 3 and call[output - 3:output - 1] == ["-x", "c"], call
+		source, object_path = Path(call[output - 1]), Path(call[output + 1])
+		assert source.is_absolute() and source.suffix == ".c" and source.parent == object_path.parent, call
+		owners.setdefault(source.parent, set()).add(source.name)
+	assert len(owners) == count, (owners, records)
+	# A parallel diagnostic may name only a completed failed input belonging to that prepared entry.
+	for record, names in zip(records, owners.values(), strict=True):
+		prefix = f"clang failed with status {status}"
+		messages = {prefix + " while compiling " + name for name in names}
+		if len(names) == 1:
+			messages.add(prefix)
+		assert record.get("message") in messages, (record, messages)
+		assert record == {"code": 68, "message": record["message"], "location": {"kind": "argv", "index": 0}}, record
+	return records
 
 
 # Check header queries and the optional compiler launch in their original order.
@@ -442,6 +485,10 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 		before = publication_snapshot(root) if preserve else None
 		target_before = entry_snapshot(root / target)
 		result = subprocess.run([compiler, *compiler_argv], cwd=root, env=env, capture_output=True, timeout=30)
+		# Keep native-failure identity checks opt-in and separate from ordinary diagnostic snapshots.
+		if tool and "failure_diagnostics" in tool:
+			assert diagnostic == "-" and "stderr" not in compile_expected, label
+			diagnostic = checked_tool_failure(root, tool, result.stderr)
 		check_phase(label, "compile", result, compile_expected, fixtures, diagnostic)
 		# Compare changed output files against the manifest's exact byte expectations.
 		for path, expected in compile_options.get("files", {}).items():
@@ -456,6 +503,9 @@ def check_case(compiler, clang, runtime, fixtures, row, values=None):
 			# The manifest already checked any compiler observation recorded by the wrapper.
 			if tool:
 				after.pop(Path("clang.jsonl"), None)
+				# Checked completion receipts are observer output, like the existing argument journal.
+				if "failure_diagnostics" in tool:
+					after.pop(Path("clang-failures.jsonl"), None)
 				# The canonical job was checked against the actual standalone frontend above.
 				if tool.get("consumer_frontend"):
 					after.pop((root / tool["probe"]).resolve().parent.relative_to(root.resolve()) / "frontend.json", None)

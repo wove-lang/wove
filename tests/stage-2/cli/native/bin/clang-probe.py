@@ -179,7 +179,12 @@ def main():
 			(bundle / "Contents/Resources/DWARF").mkdir(parents=True, exist_ok=True)
 			(bundle / "Contents/Resources/DWARF/program").write_bytes(b"not link output")
 			(bundle / "Contents/Info.plist").write_bytes(b"not link output")
-		return int(os.environ["WOVE_CLANG_STATUS"])
+		status = int(os.environ["WOVE_CLANG_STATUS"])
+		# Record completion only after this selected fault produced its partial native output.
+		if status and "WOVE_CLANG_FAILURE_LOG" in os.environ:
+			with Path(os.environ["WOVE_CLANG_FAILURE_LOG"]).open("a", encoding="utf-8") as log:
+				log.write(json.dumps({"arguments": arguments, "status": status}) + "\n")
+		return status
 	# A case can expect forwarded tool stdout while verifying the program's streams separately.
 	if "WOVE_CLANG_STDOUT" in os.environ:
 		sys.stdout.write(os.environ["WOVE_CLANG_STDOUT"])
