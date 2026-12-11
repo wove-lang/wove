@@ -1612,15 +1612,17 @@ length fits the target's `PTRDIFF_MAX`; an oversized window yields None without
 subtraction or changing the native call's arguments. The helper neither scans
 storage nor dereferences the cursor.
 
-The operation requires the exact original shared window. Immutable whole-view
-and cursor copies retain that relation; joins retain it only when every possible
-value has the same exact relation. A maybe-write preserves both old and new
+The operation requires the exact original shared window. This slice establishes
+window facts for immutable incoming shared descriptors, original whole heap-array
+owners protected by their existing leases, and immutable module descriptors.
+Whole local view and cursor copies retain an established relation; joins retain
+it only when every possible value has the same exact relation. A maybe-write preserves both old and new
 possibilities, so unknown or different prior relations remain unavailable even
 when a pointer happened to be NULL. Lifetime loans remain independent and keep
 all original lenders restricted. Narrowed windows, range-derived local views,
-mutable windows, erased element recovery and unproved ordinary helper transfers
-are outside this slice. An optional position is an independent scalar; an
-ordinary later slice borrow still checks the source's availability and bounds.
+mutable windows, unwitnessed inline/field loans, erased element recovery and
+unproved ordinary helper transfers are outside this slice. An optional position
+is an independent scalar; an ordinary later slice borrow still checks the source's availability and bounds.
 
 A mutable local may hold a scoped alias after initialization from a checked
 producer or exact scoped copy. Same-type assignment replaces its current value;
