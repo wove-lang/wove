@@ -14,328 +14,363 @@
 	boundary. Zero indicates success in all three operations.`)
 
 	(use wove-file "./hex.wove" (only hex_digit_value))
-
 	(use wove-file "./utf8.wove" (only utf8_width copy_utf8_scalar))
 
 	(struct QuotedSpan
 		(@doc "Delimit a quoted source literal or anchor the error that prevented reading it.")
-		(fields (start u32) (end u32) (error u32)))
+		(fields
+			(start u32)
+			(end u32)
+			(error u32)))
 
 	(struct QuotedUnit
 		(@doc "Carry one decoded scalar and the next source offset without assuming a one-byte character.")
-		(fields (end u32) (scalar i32) (error u32)))
+		(fields
+			(end u32)
+			(scalar i32)
+			(error u32)))
 
 	(struct QuotedDecodeResult
 		(@doc "Report the decoded output prefix or an original span for a failed quoted-literal read.")
-		(fields (written u32) (start u32) (end u32) (error u32)))
+		(fields
+			(written u32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
-	(fn is_short_escape
-		(@doc `Recognize JSON short escapes and the optional Wove NUL escape.`)
+	(fn is_short_escape (params (byte u8) (allow_nul bool)) (returns bool)
+		(@doc "Recognize JSON short escapes and the optional Wove NUL escape.")
 		(@pragma (inline always))
-		(params (byte u8) (allow_nul bool))
-		(returns bool)
 		(body
-			(if (byte.eq 48u8) (then (return allow_nul)))
+			(if (:eq? byte 48u8)
+				(@doc "Admit the Wove NUL escape only when the caller enables it.")
+				(then (return allow_nul)))
+
 			(return
 				(@doc "Accept escaped punctuation and the five named control characters.")
-				(((byte.eq 34u8).or
-						((byte.eq 92u8).or (byte.eq 47u8))).or
-					(((byte.eq 98u8).or (byte.eq 102u8)).or
-						((byte.eq 110u8).or
-							((byte.eq 114u8).or (byte.eq 116u8))))))))
+				(:or?
+					(:eq? byte 34u8)
+					(:eq? byte 92u8)
+					(:eq? byte 47u8)
+					(:eq? byte 98u8)
+					(:eq? byte 102u8)
+					(:eq? byte 110u8)
+					(:eq? byte 114u8)
+					(:eq? byte 116u8)))))
 
-	(fn quoted_span
+	(fn quoted_span (params (error u32) (start u32) (end u32)) (returns QuotedSpan)
 		(@doc "Keep a quoted string's original span or the extent of a scanning error.")
-		(params (error u32) (start u32) (end u32))
-		(returns QuotedSpan)
 		(body
 			(return (QuotedSpan:new (start start) (end end) (error error)))))
 
-	(fn scan_double_quoted
-		(@doc `Validate quoted bytes and preserve their spelling. Wove enables the NUL escape.`)
-		(params (source &[]u8) (start u32) (allow_nul bool))
-		(returns QuotedSpan)
+	(fn scan_double_quoted (params (source &[]u8) (start u32) (allow_nul bool)) (returns QuotedSpan)
+		(@doc "Validate quoted bytes and preserve their spelling. Wove enables the NUL escape.")
 		(body
 			(let length source.len)
 			(let-mut cursor start.inc)
-			(while
+
+			(while (:lt? cursor length)
 				(@doc "Read only bytes inside the supplied view, including while scanning escapes.")
-				(cursor.lt length)
 				(body
 					(let byte source[cursor])
-					(cursor.set cursor.inc)
-					(if
+					(:set cursor cursor.inc)
+
+					(if (:eq? byte 34u8)
 						(@doc "An unescaped quote completes the span just after the closing byte.")
-						(byte.eq 34u8)
-						(then
-							(return (call quoted_span 0u32 start cursor))))
-					(if
+						(then (return (call quoted_span 0u32 start cursor))))
+
+					(if (:lt? byte 32u8)
 						(@doc "Raw ASCII control bytes end the error span just after the offending byte.")
-						(byte.lt 32u8)
 						(then (return (call quoted_span 3u32 start cursor))))
-					(if
+
+					(if (:eq? byte 92u8)
 						(@doc "A backslash consumes its escape bytes before the next quote check.")
-						(byte.eq 92u8)
 						(then
-							(if
+							(if (:eq? cursor length)
 								(@doc "A trailing backslash reaches the view end without an escape byte.")
-								(cursor.eq length)
 								(then (return (call quoted_span 2u32 start length))))
+
 							(let escape source[cursor])
-							(cursor.set cursor.inc)
-							(if
+							(:set cursor cursor.inc)
+
+							(if (:eq? escape 117u8)
 								(@doc "A Unicode escape must supply exactly four hex digits.")
-								(escape.eq 117u8)
 								(then
 									(let-mut digits 0u32)
-									(while
+
+									(while (:lt? digits 4u32)
 										(@doc "Check each digit before advancing to the next byte.")
-										(digits.lt 4u32)
 										(body
-											(if
+											(if (:eq? cursor length)
 												(@doc "A clipped escape reports the view end.")
-												(cursor.eq length)
 												(then (return (call quoted_span 2u32 start length))))
+
 											(let digit source[cursor])
-											(cursor.set cursor.inc)
-											(if
+											(:set cursor cursor.inc)
+
+											(if (:ltz? (call hex_digit_value digit))
 												(@doc "Include the first invalid digit in the error span.")
-												((call hex_digit_value digit).ltz)
 												(then (return (call quoted_span 2u32 start cursor))))
-											(digits.set digits.inc))))
+
+											(:set digits digits.inc))))
 								(else
-									(if
+									(if (:not? (call is_short_escape escape allow_nul))
 										(@doc "Every other escape must belong to the short escape set.")
-										((call is_short_escape escape allow_nul).not)
 										(then (return (call quoted_span 2u32 start cursor))))))))))
+
 			(return (call quoted_span 1u32 start length))))
 
-	(fn shift_left
-		(@doc `Shift a small, nonnegative value left using the seed's wrapping addition.`)
-		(params (value i32) (bits i32))
-		(returns i32)
+	(fn shift_left (params (value i32) (bits i32)) (returns i32)
+		(@doc "Shift a small, nonnegative value left using the seed's wrapping addition.")
 		(body
 			(let-mut result value)
 			(let-mut remaining bits)
-			(while
+
+			(while remaining.gtz?
 				(@doc "The hex and surrogate callers keep the result within i32.")
-				remaining.gtz
 				(body
-					(result.set (result.add result))
-					(remaining.set remaining.dec)))
+					(:set result (:add result result))
+					(:set remaining remaining.dec)))
+
 			(return result)))
 
-	(fn read_unicode_escape
-		(@doc `Read the four digits after the escaped Unicode marker.`)
-		(params (source &[]u8) (start u32))
-		(returns i32)
+	(fn read_unicode_escape (params (source &[]u8) (start u32)) (returns i32)
+		(@doc "Read the four digits after the escaped Unicode marker.")
 		(body
-			(let end (start.add 6u32))
-			(let-mut cursor (start.add 2u32))
+			(let end (:add start 6u32))
+			(let-mut cursor (:add start 2u32))
 			(let-mut value 0i32)
-			(while
+
+			(while (:lt? cursor end)
 				(@doc "The checked token guarantees four hexadecimal bytes at this offset.")
-				(cursor.lt end)
 				(body
 					(let digit (call hex_digit_value source[cursor]))
-					(value.set ((call shift_left value 4i32).add digit))
-					(cursor.set cursor.inc)))
+					(:set value (:add (call shift_left value 4i32) digit))
+					(:set cursor cursor.inc)))
+
 			(return value)))
 
-	(fn string_unit
-		(@doc `Represent one decoded scalar, or use -1 to copy the source bytes unchanged.`)
-		(params (end u32) (scalar i32))
-		(returns QuotedUnit)
+	(fn string_unit (params (end u32) (scalar i32)) (returns QuotedUnit)
+		(@doc "Represent one decoded scalar, or use -1 to copy the source bytes unchanged.")
 		(body
 			(return (QuotedUnit:new (end end) (scalar scalar) (error 0u32)))))
 
-	(fn decode_unicode_escape
+	(fn decode_unicode_escape (params (source &[]u8) (start u32) (limit u32)) (returns QuotedUnit)
 		(@doc `Decode a Unicode escape or combine a high/low surrogate pair.
 
 		An unmatched surrogate reports the span of its own six-byte escape.`)
-		(params (source &[]u8) (start u32) (limit u32))
-		(returns QuotedUnit)
 		(body
 			(let value (call read_unicode_escape &source start))
-			(let end (start.add 6u32))
-			(if
+			(let end (:add start 6u32))
+
+			(if (:or? (:lt? value 55296i32) (:not-lt? value 57344i32))
 				(@doc "Values outside the surrogate range are Unicode scalars.")
-				((value.lt 55296i32).or (value.not-lt 57344i32))
 				(then (return (call string_unit end value))))
+
 			(if
+				(:and?
+					(:lt? value 56320i32)
+					(:not-lt? (:sub limit end) 6u32)
+					(:eq? source[end] 92u8)
+					(:eq? source[end.inc] 117u8))
 				(@doc "Only a high surrogate can start a pair. Bound the following escape before reading it.")
-				((value.lt 56320i32).and
-					(((limit.sub end).not-lt 6u32).and
-						((source[end].eq 92u8).and
-							(source[end.inc].eq 117u8))))
 				(then
 					(let low (call read_unicode_escape &source end))
-					(if
+
+					(if (:and? (:not-lt? low 56320i32) (:lt? low 57344i32))
 						(@doc "A low surrogate supplies the low ten bits above U+FFFF.")
-						((low.not-lt 56320i32).and (low.lt 57344i32))
 						(then
-							(let high_bits (call shift_left (value.sub 55296i32) 10i32))
-							(let scalar (65536i32.add
-								(high_bits.add (low.sub 56320i32))))
-							(return (call string_unit (end.add 6u32) scalar))))))
+							(let high_bits (call shift_left (:sub value 55296i32) 10i32))
+							(let scalar (:add 65536i32 high_bits (:sub low 56320i32)))
+							(return (call string_unit (:add end 6u32) scalar))))))
+
 			(return (QuotedUnit:new (end end) (scalar 0i32) (error 4u32)))))
 
-	(fn short_escape_value
-		(@doc `Map checked short escapes to their scalar values.`)
-		(params (byte u8))
-		(returns i32)
+	(fn short_escape_value (params (byte u8)) (returns i32)
+		(@doc "Map checked short escapes to their scalar values.")
 		(body
-			(if (byte.eq 48u8) (then (return 0i32)))
-			(if (byte.eq 98u8) (then (return 8i32)))
-			(if (byte.eq 102u8) (then (return 12i32)))
-			(if (byte.eq 110u8) (then (return 10i32)))
-			(if (byte.eq 114u8) (then (return 13i32)))
-			(if (byte.eq 116u8) (then (return 9i32)))
+			(if (:eq? byte 48u8)
+				(@doc "Decode the admitted zero escape as a NUL scalar.")
+				(then (return 0i32)))
+
+			(if (:eq? byte 98u8)
+				(@doc "Decode the backspace escape as the ASCII backspace scalar.")
+				(then (return 8i32)))
+
+			(if (:eq? byte 102u8)
+				(@doc "Decode the form feed escape as the ASCII form feed scalar.")
+				(then (return 12i32)))
+
+			(if (:eq? byte 110u8)
+				(@doc "Decode the newline escape as the ASCII line feed scalar.")
+				(then (return 10i32)))
+
+			(if (:eq? byte 114u8)
+				(@doc "Decode the carriage return escape as the ASCII carriage return scalar.")
+				(then (return 13i32)))
+
+			(if (:eq? byte 116u8)
+				(@doc "Decode the tab escape as the ASCII horizontal tab scalar.")
+				(then (return 9i32)))
+
 			(return byte.to-i32)))
 
-	(fn read_quoted_unit
+	(fn read_quoted_unit (params (source &[]u8) (start u32) (limit u32)) (returns QuotedUnit)
 		(@doc "Read the source extent and decoded value of one unit in a checked double-quoted payload.")
-		(params (source &[]u8) (start u32) (limit u32))
-		(returns QuotedUnit)
 		(body
 			(let byte source[start])
-			(if
+
+			(if (:eq? byte 92u8)
 				(@doc "A checked backslash introduces a short escape or four hex digits after u.")
-				(byte.eq 92u8)
 				(then
 					(let next start.inc)
 					(let escape source[next])
-					(if
-						(@doc "Unicode escapes may join into a surrogate pair.")
-						(escape.eq 117u8)
-						(then (return (call decode_unicode_escape &source start limit))))
-					(return (call string_unit (start.add 2u32)
-						(call short_escape_value escape)))))
-			(return (call string_unit
-				(start.add (call utf8_width byte)) -1i32))))
 
-	(fn validate_double_quoted_scalars
+					(if (:eq? escape 117u8)
+						(@doc "Unicode escapes may join into a surrogate pair.")
+						(then (return (call decode_unicode_escape &source start limit))))
+
+					(return (call string_unit (:add start 2u32) (call short_escape_value escape)))))
+
+			(return (call string_unit (:add start (call utf8_width byte)) -1i32))))
+
+	(fn validate_double_quoted_scalars (params (source &[]u8) (start u32) (end u32)) (returns QuotedSpan)
 		(@doc "Validate the scalars in a scanned double-quoted span without writing output.")
-		(params (source &[]u8) (start u32) (end u32))
-		(returns QuotedSpan)
 		(body
 			(let-mut cursor start.inc)
 			(let limit end.dec)
-			(while
+
+			(while (:lt? cursor limit)
 				(@doc "Visit each unit within the delimiters and retain an unmatched surrogate's span.")
-				(cursor.lt limit)
 				(body
 					(let unit (call read_quoted_unit &source cursor limit))
 					(let next unit/end)
-					(if
+
+					(if unit/error.gtz?
 						(@doc "The first unpaired surrogate anchors the error to its own six-byte escape.")
-						unit/error.gtz
 						(then (return (call quoted_span unit/error cursor next))))
-					(cursor.set next)))
+
+					(:set cursor next)))
+
 			(return (call quoted_span 0u32 start end))))
 
-	(fn scalar_width
-		(@doc `Return the UTF-8 width of a checked Unicode scalar.`)
-		(params (scalar i32))
-		(returns u32)
+	(fn scalar_width (params (scalar i32)) (returns u32)
+		(@doc "Return the UTF-8 width of a checked Unicode scalar.")
 		(body
-			(if (scalar.lt 128i32) (then (return 1u32)))
-			(if (scalar.lt 2048i32) (then (return 2u32)))
-			(if (scalar.lt 65536i32) (then (return 3u32)))
+			(if (:lt? scalar 128i32)
+				(@doc "ASCII scalars fit in one UTF-8 byte.")
+				(then (return 1u32)))
+
+			(if (:lt? scalar 2048i32)
+				(@doc "Scalars below U+0800 fit in two UTF-8 bytes.")
+				(then (return 2u32)))
+
+			(if (:lt? scalar 65536i32)
+				(@doc "Remaining basic multilingual plane scalars fit in three UTF-8 bytes.")
+				(then (return 3u32)))
+
 			(return 4u32)))
 
-	(fn utf8_prefix
-		(@doc `Return the leading UTF-8 byte's prefix for the selected width.`)
-		(params (width u32))
-		(returns i32)
+	(fn utf8_prefix (params (width u32)) (returns i32)
+		(@doc "Return the leading UTF-8 byte's prefix for the selected width.")
 		(body
-			(if (width.eq 1u32) (then (return 0i32)))
-			(if (width.eq 2u32) (then (return 192i32)))
-			(if (width.eq 3u32) (then (return 224i32)))
+			(if (:eq? width 1u32)
+				(@doc "Single-byte UTF-8 uses the scalar directly without a leading prefix.")
+				(then (return 0i32)))
+
+			(if (:eq? width 2u32)
+				(@doc "A two-byte UTF-8 sequence begins with the 110 prefix.")
+				(then (return 192i32)))
+
+			(if (:eq? width 3u32)
+				(@doc "A three-byte UTF-8 sequence begins with the 1110 prefix.")
+				(then (return 224i32)))
+
 			(return 240i32)))
 
-	(fn utf8_place
-		(@doc `Return the place value of the next UTF-8 group with two to four bytes remaining.`)
-		(params (remaining u32))
-		(returns i32)
+	(fn utf8_place (params (remaining u32)) (returns i32)
+		(@doc "Return the place value of the next UTF-8 group with two to four bytes remaining.")
 		(body
-			(if (remaining.eq 2u32) (then (return 64i32)))
-			(if (remaining.eq 3u32) (then (return 4096i32)))
+			(if (:eq? remaining 2u32)
+				(@doc "Two remaining bytes leave one six-bit continuation group below the next digit.")
+				(then (return 64i32)))
+
+			(if (:eq? remaining 3u32)
+				(@doc "Three remaining bytes leave two six-bit continuation groups below the next digit.")
+				(then (return 4096i32)))
+
 			(return 262144i32)))
 
-	(fn write_scalar
-		(@doc `Emit a scalar in UTF-8 after the caller has checked its entire output width.`)
-		(params (output (mut []u8)) (start u32) (width u32) (scalar i32))
-		(returns void)
+	(fn write_scalar (params (output (mut []u8)) (start u32) (width u32) (scalar i32)) (returns void)
+		(@doc "Emit a scalar in UTF-8 after the caller has checked its entire output width.")
 		(body
 			(let-mut rest scalar)
 			(let-mut remaining width)
 			(let-mut cursor start)
 			(let-mut prefix (call utf8_prefix width))
-			(while
+
+			(while (:lt? 1u32 remaining)
 				(@doc "Emit high groups first, leaving the low group for the final byte.")
-				(1u32.lt remaining)
 				(body
 					(let place (call utf8_place remaining))
 					(let-mut byte prefix)
-					(while
+
+					(while (:not-lt? rest place)
 						(@doc "At most one six-bit payload fits in this group.")
-						(rest.not-lt place)
 						(body
-							(rest.set (rest.sub place))
-							(byte.set byte.inc)))
-					(output.set cursor byte.to-u8)
-					(cursor.set cursor.inc)
-					(remaining.set remaining.dec)
-					(prefix.set 128i32)))
-			(output.set cursor
-				(prefix.add rest).to-u8)))
+							(:set rest (:sub rest place))
+							(:set byte byte.inc)))
 
-	(fn quoted_decode_result
-		(@doc `Keep the byte count and the original source span together in every decode result.`)
-		(params (written u32) (start u32) (end u32) (error u32))
-		(returns QuotedDecodeResult)
+					(:set output cursor byte.to-u8)
+					(:set cursor cursor.inc)
+					(:set remaining remaining.dec)
+					(:set prefix 128i32)))
+
+			(:set output cursor (:add.to-u8 prefix rest))))
+
+	(fn quoted_decode_result (params (written u32) (start u32) (end u32) (error u32)) (returns QuotedDecodeResult)
+		(@doc "Keep the byte count and the original source span together in every decode result.")
 		(body
-			(return (QuotedDecodeResult:new
-				(written written) (start start) (end end) (error error)))))
+			(return
+				(QuotedDecodeResult:new (written written) (start start) (end end) (error error)))))
 
-	(fn decode_double_quoted
+	(fn decode_double_quoted (params (source &[]u8) (start u32) (end u32) (output (mut []u8))) (returns QuotedDecodeResult)
 		(@doc "Decode a scanned double-quoted span and keep a complete UTF-8 prefix if an escape or capacity check fails.")
-		(params (source &[]u8) (start u32) (end u32) (output (mut []u8)))
-		(returns QuotedDecodeResult)
 		(body
 			(let limit end.dec)
 			(let capacity output.len)
 			(let-mut cursor start.inc)
 			(let-mut written 0u32)
-			(while
+
+			(while (:lt? cursor limit)
 				(@doc "Decode only the payload, one complete scalar at a time.")
-				(cursor.lt limit)
 				(body
 					(let unit (call read_quoted_unit &source cursor limit))
 					(let after unit/end)
 					(let error unit/error)
-					(if
+
+					(if error.gtz?
 						(@doc "An unpaired surrogate keeps its original escape span.")
-						error.gtz
 						(then (return (call quoted_decode_result written cursor after error))))
+
 					(let scalar unit/scalar)
-					(let copy scalar.ltz)
-					(let-mut width (after.sub cursor))
-					(if
+					(let copy scalar.ltz?)
+					(let-mut width (:sub after cursor))
+
+					(if copy.not?
 						(@doc "Escapes can decode to a scalar with a different byte width.")
-						copy.not
-						(then (width.set (call scalar_width scalar))))
-					(if
+						(then (:set width (call scalar_width scalar))))
+
+					(if (:lt? (:sub capacity written) width)
 						(@doc "A short view leaves the next scalar and its source span unconsumed.")
-						((capacity.sub written).lt width)
 						(then (return (call quoted_decode_result written cursor after 5u32))))
-					(if
+
+					(if copy
 						(@doc "Copy original UTF-8 bytes or encode the transformed scalar.")
-						copy
-						(then (call copy_utf8_scalar &source (&mut output)
-							cursor written width))
+						(then (call copy_utf8_scalar &source (&mut output) cursor written width))
 						(else (call write_scalar (&mut output) written width scalar)))
-					(written.set (written.add width))
-					(cursor.set after)))
+
+					(:set written (:add written width))
+					(:set cursor after)))
+
 			(return (call quoted_decode_result written start end 0u32)))))
