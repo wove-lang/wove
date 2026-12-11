@@ -89,7 +89,7 @@ def symbols(path, include_local=False):
 
 # Recognize the fixed generated role while exact symbol sets verify the complete retained keys.
 def generated_symbol(name, role):
-	return re.fullmatch(rf"wg{role}_[0-9A-Za-z_]+", name) is not None
+	return re.fullmatch(rf"wg{role}[0-9A-Za-z_]+", name) is not None
 
 
 # Verify authored declaration ownership and references using checked Wove keys and native objects.

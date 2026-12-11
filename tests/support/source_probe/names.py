@@ -32,4 +32,4 @@ def selected_private_symbol(facts, selector):
 	keys = {key for (kind, _, name), key in facts.items()
 		if kind == selector["kind"] and name == selector["name"]}
 	assert len(keys) == 1, (selector, keys)
-	return "wg" + selector["role"] + "_" + next(iter(keys))
+	return "wg" + selector["role"] + next(iter(keys))

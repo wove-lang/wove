@@ -3,285 +3,538 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Reject exact collisions with selected authored native identifiers before C sizing, without parsing native payloads or copying cached names.")
 
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement) is_c_value_binding (value c_constant_binding)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) checked_function_count is_foreign_entry))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) record_index))
+	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree) tree_owner))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
-
+	(use wove-file "../../source/c_formals.wove" (only find_c_fixed_formal c_fixed_formal_at))
+	(use wove-file "../../source/c_names.wove" (only native_symbol_start native_symbol_end))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../bindings.wove" (only emits_module_storage binding_has_bytes))
+	(use wove-file "../function_names.wove" (only (value foreign_name_role) native_slot_selected))
+	(use wove-file "../library.wove" (only is_library_export))
+	(use wove-file "../names.wove" (only (value native_pointer_role) (value function_role) (value export_trampoline_role) (value public_header_proof_role) (value fixed_slot_role) (value owner_take_role) (value owner_drop_role) (value heap_slot_role) (value heap_slot_drop_role) (value owner_check_role) (value callback_adapter_role) (value snapshot_release_role) (value worker_adapter_role) (value worker_drop_role) (value module_data_role) (value module_bytes_role) (value bridge_string_view_role) (value bridge_string_backing_role)))
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+	(use wove-file "../prepared/selection.wove" (only value_layout_selection value_layout_role owning_layout_selected slot_helpers_selected owner_check_selected (value no_value_layout) (value fixed_value_layout)))
 	(use wove-file "./plan.wove" (only (type NamePlan) (type NameRange) name_plan_failure))
-
 	(use wove-file "./types.wove" (only (value declaration_name_collision)))
 
-	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
-
-	(use wove-file "../prepared/selection.wove" (only value_layout_selection value_layout_role owning_layout_selected slot_helpers_selected owner_check_selected
-		(value no_value_layout) (value fixed_value_layout)))
-
-	(use wove-file "../bindings.wove" (only emits_module_storage binding_has_bytes))
-
-	(use wove-file "../library.wove" (only is_library_export))
-
-	(use wove-file "../function_names.wove" (only (value foreign_name_role) native_slot_selected))
-
-	(use wove-file "../names.wove" (only (value native_pointer_role) (value function_role) (value export_trampoline_role) (value public_header_proof_role)
-		(value fixed_slot_role) (value owner_take_role) (value owner_drop_role) (value heap_slot_role) (value heap_slot_drop_role)
-		(value owner_check_role) (value callback_adapter_role) (value snapshot_release_role) (value worker_adapter_role) (value worker_drop_role)
-		(value module_data_role) (value module_bytes_role) (value bridge_string_view_role) (value bridge_string_backing_role)))
-
-	(use wove-file "../../text/bytes.wove" (only same_bytes))
-
-	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree) tree_owner))
-
-	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
-
-
-	(use wove-file "../../source/c_names.wove" (only native_symbol_start native_symbol_end))
-
-	(use wove-file "../../source/c_formals.wove" (only find_c_fixed_formal c_fixed_formal_at))
-
-
-	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) checked_function_count is_foreign_entry))
-
-	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) record_index))
-
-	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement) is_c_value_binding (value c_constant_binding)))
-
-	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
-
-	(fn generated_candidate
-		(@doc "Only an exact fixed generated prefix can collide; unrelated authored identifiers cause no declaration walk.")
-		(params (source &([] u8)) (start u32) (end u32)) (returns bool)
+	(fn generated_candidate (params (source &[]u8) (start u32) (end u32)) (returns bool)
+		(@doc "A potential generated name starts with wg, a role byte and a nonempty cached stem; exact role and stem checks decide collisions.")
 		(body
-			(if ((end.gt source.len).or (start.gt end)) (then (return false)))
-			(if ((end.sub start).lt 5u32) (then (return false)))
-			(return ((source[start].eq 119u8).and
-				((source[start.inc].eq 103u8).and (source[(start.add 3u32)].eq 95u8))))))
+			(if (:or? (:gt? end source.len) (:gt? start end))
+				(@doc "Reject invalid spans before reading the generated prefix.")
+				(then (return false)))
 
-	(fn matches_cached_name
+			(if (:lt? (:sub end start) 4u32)
+				(@doc "Require both prefix bytes, the role and at least one stem byte.")
+				(then (return false)))
+
+			(return (:and? (:eq? source[start] 119u8) (:eq? source[start.inc] 103u8)))))
+
+	(fn matches_cached_name (params (source &[]u8) (start u32) (end u32) (role u8) (key NameRange) (plan &NamePlan)) (returns bool)
 		(@doc "Compare the role and complete cached stem directly; full keys and the module key-to-token map already establish injectivity.")
-		(params (source &([] u8)) (start u32) (end u32) (role u8) (key NameRange) (plan &NamePlan)) (returns bool)
 		(body
-			(if (key/start.not-lt key/end) (then (return false)))
-			(if (source[(start.add 2u32)].not-eq role) (then (return false)))
-			(return (call same_bytes &source (start.add 4u32) end
-				&plan/spellings/bytes key/start key/end))))
+			(if (:not-lt? key/start key/end)
+				(@doc "An absent cached stem defines no generated name.")
+				(then (return false)))
 
-	(fn native_name_conflict
+			(if (:ne? source[(:add start 2u32)] role)
+				(@doc "Roles keep equal cached stems in separate C namespaces.")
+				(then (return false)))
+
+			(return
+				(call same_bytes
+					&source
+					(:add start 3u32)
+					end
+					&plan/spellings/bytes
+					key/start
+					key/end))))
+
+	(fn native_name_conflict (params (source &[]u8) (nodes &[]SourceNode) (start u32) (end u32) (functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (helpers &PreparedHelpers) (plan &NamePlan) (library bool)) (returns bool)
 		(@doc "Visit actual declaration roles only for a generated-prefix authored candidate, sharing layout decisions and retained adapter lists with the writer.")
-		(params (source &([] u8)) (nodes &([] SourceNode)) (start u32) (end u32)
-			(functions &([] ScalarFunction)) (records &([] ScalarRecord))
-			(statements &([] ScalarStatement)) (expressions &([] ScalarExpression))
-			(helpers &PreparedHelpers) (plan &NamePlan) (library bool)) (returns bool)
 		(body
 			(let function_keys &plan/functions)
-			(for
+
+			(for (let index) (range 0i32 (call checked_function_count &functions))
 				(@doc "Each concrete body defines its cached function name, including the Wove entry behind its unchanged host wrapper.")
-				(let index) (range 0i32 (call checked_function_count &functions))
 				(body
 					(let function functions[index.to-u32])
 					(let key function_keys[index.to-u32])
-					(if
+
+					(if (call native_slot_selected &plan index.to-u32)
 						(@doc "A selected shared native address slot uses the same authoritative function key in its own exact role namespace.")
-						(call native_slot_selected &plan index.to-u32)
-						(then (if (call matches_cached_name &source start end native_pointer_role key &plan) (then (return true)))))
-					(if
-						(@doc "Ordinary native declarations keep authored ABI names; only routed private entries acquire a generated wrapper.")
-						(call is_foreign_entry function)
-						(then (if (call matches_cached_name &source start end foreign_name_role key &plan) (then (return true)))))
-					(if
-						(@doc "An executable ignores export metadata; a library defines its actual trampoline in a separate role.")
-						function/body.not-ltz
 						(then
-							(if (call matches_cached_name &source start end function_role key &plan) (then (return true)))
 							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									native_pointer_role
+									key
+									&plan)
+								(then (return true)))))
+
+					(if (call is_foreign_entry function)
+						(@doc "Ordinary native declarations keep authored ABI names; only routed private entries acquire a generated wrapper.")
+						(then
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									foreign_name_role
+									key
+									&plan)
+								(then (return true)))))
+
+					(if function/body.not-ltz?
+						(@doc "An executable ignores export metadata; a library defines its actual trampoline in a separate role.")
+						(then
+							(if (call matches_cached_name &source start end function_role key &plan)
+								(then (return true)))
+
+							(if (:and? library (call is_library_export &source &nodes function))
 								(@doc "Only the existing export selector can request a public wrapper.")
-								(bool:and library (call is_library_export &source &nodes function))
-								(then (if (call matches_cached_name &source start end export_trampoline_role key &plan) (then (return true)))))))))
-			(let layouts &helpers/layouts) (let record_keys &plan/records)
-			(for
+								(then
+									(if
+										(call matches_cached_name
+											&source
+											start
+											end
+											export_trampoline_role
+											key
+											&plan)
+										(then (return true)))))))))
+
+			(let layouts &helpers/layouts)
+			(let record_keys &plan/records)
+
+			(for (let row) &records
 				(@doc "Definition-order membership uses the same layout flags and selectors as both preamble writers.")
-				(let row) &records
 				(body
-					(if row/name.eqz (then (break)))
-					(let slot row/emit_row.to-u32) (let layout records[slot])
-					(let flags layouts[slot]) (let key record_keys[slot])
+					(if row/name.eqz?
+						(then (break)))
+					(let slot row/emit_row.to-u32)
+					(let layout records[slot])
+					(let flags layouts[slot])
+					(let key record_keys[slot])
 					(let kind (call value_layout_selection layout flags))
-					(if
+
+					(if (:ne? kind no_value_layout)
 						(@doc "Only a real selected value declaration contributes its type, unwrap or inline-slot role.")
-						(kind.not-eq no_value_layout)
 						(then
 							(let role (call value_layout_role kind))
-							(if (call matches_cached_name &source start end role key &plan) (then (return true)))
-							(if
+							(if (call matches_cached_name &source start end role key &plan)
+								(then (return true)))
+
+							(if (:and? (:eq? kind fixed_value_layout) layout/owns_arrays)
 								(@doc "A selected owning fixed array declares its occupancy slot independently of heap-slot use.")
-								((kind.eq fixed_value_layout).and layout/owns_arrays)
-								(then (if (call matches_cached_name &source start end fixed_slot_role key &plan) (then (return true)))))))
-					(if
+								(then
+									(if
+										(call matches_cached_name
+											&source
+											start
+											end
+											fixed_slot_role
+											key
+											&plan)
+										(then (return true)))))))
+
+					(if (call owning_layout_selected layout flags)
 						(@doc "Ordinary owning layouts keep take/drop even with no use flags; absent option helpers stay absent.")
-						(call owning_layout_selected layout flags)
 						(then
-							(if (call matches_cached_name &source start end owner_take_role key &plan) (then (return true)))
-							(if (call matches_cached_name &source start end owner_drop_role key &plan) (then (return true)))))
-					(if
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									owner_take_role
+									key
+									&plan)
+								(then (return true)))
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									owner_drop_role
+									key
+									&plan)
+								(then (return true)))))
+
+					(if (call slot_helpers_selected layout flags)
 						(@doc "The paired heap roles exist exactly when the authoritative slot selector says so.")
-						(call slot_helpers_selected layout flags)
 						(then
-							(if (call matches_cached_name &source start end heap_slot_role key &plan) (then (return true)))
-							(if (call matches_cached_name &source start end heap_slot_drop_role key &plan) (then (return true)))))
-					(if
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									heap_slot_role
+									key
+									&plan)
+								(then (return true)))
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									heap_slot_drop_role
+									key
+									&plan)
+								(then (return true)))))
+
+					(if (call owner_check_selected layout flags)
 						(@doc "Nested owner-check closure is already present in the retained validation bit.")
-						(call owner_check_selected layout flags)
-						(then (if (call matches_cached_name &source start end owner_check_role key &plan) (then (return true)))))))
-			(let node_keys &plan/nodes) (let callbacks &helpers/callbacks)
-			(for
+						(then
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									owner_check_role
+									key
+									&plan)
+								(then (return true)))))))
+
+			(let node_keys &plan/nodes)
+			(let callbacks &helpers/callbacks)
+
+			(for (let selected) (range 0u32 helpers/callback_count)
 				(@doc "Callback site identities come from the writer's exact retained site list.")
-				(let selected) (range 0u32 helpers/callback_count)
 				(body
 					(let site callbacks[selected])
-					(if (call matches_cached_name &source start end callback_adapter_role node_keys[site.to-u32] &plan) (then (return true)))))
+					(if
+						(call matches_cached_name
+							&source
+							start
+							end
+							callback_adapter_role
+							node_keys[site.to-u32]
+							&plan)
+						(then (return true)))))
+
 			(let snapshots &helpers/snapshots)
-			(for
+
+			(for (let selected) (range 0u32 helpers/snapshot_count)
 				(@doc "Snapshot aliases consume the same once-selected authored release node.")
-				(let selected) (range 0u32 helpers/snapshot_count)
-				(body (if (call matches_cached_name &source start end snapshot_release_role node_keys[snapshots[selected]/drop.to-u32] &plan) (then (return true)))))
+				(body
+					(if
+						(call matches_cached_name
+							&source
+							start
+							end
+							snapshot_release_role
+							node_keys[snapshots[selected]/drop.to-u32]
+							&plan)
+						(then (return true)))))
+
 			(let workers &helpers/workers)
-			(for
+
+			(for (let selected) (range 0u32 helpers/worker_count)
 				(@doc "First-launch rows already specify the actual adapter and unique owning job/result destructors.")
-				(let selected) (range 0u32 helpers/worker_count)
 				(body
 					(let worker workers[selected])
-					(if (call matches_cached_name &source start end worker_adapter_role function_keys[worker/target.to-u32] &plan) (then (return true)))
 					(if
+						(call matches_cached_name
+							&source
+							start
+							end
+							worker_adapter_role
+							function_keys[worker/target.to-u32]
+							&plan)
+						(then (return true)))
+
+					(if worker/drop_job
 						(@doc "An erased job destructor exists only for its first selected owning layout.")
-						worker/drop_job
-						(then (if (call matches_cached_name &source start end worker_drop_role record_keys[(call record_index worker/job).to-u32] &plan) (then (return true)))))
-					(if
+						(then
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									worker_drop_role
+									record_keys[(:to-u32 (call record_index worker/job))]
+									&plan)
+								(then (return true)))))
+
+					(if worker/drop_result
 						(@doc "An erased result destructor is independently selected and deduplicated.")
-						worker/drop_result
-						(then (if (call matches_cached_name &source start end worker_drop_role record_keys[(call record_index worker/result).to-u32] &plan) (then (return true)))))))
-			(for
+						(then
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									worker_drop_role
+									record_keys[(:to-u32 (call record_index worker/result))]
+									&plan)
+								(then (return true)))))))
+
+			(for (let index row) &statements
 				(@doc "Storage roles follow the defining statement and use marks; empty byte views have no backing declaration.")
-				(let index row) &statements
 				(body
-					(if
+					(if (call emits_module_storage row expressions[index])
 						(@doc "Both declaration and planned reference select immutable Wove storage.")
-						(call emits_module_storage row expressions[index])
 						(then
 							(let key node_keys[row/target.to-u32])
-							(if (call matches_cached_name &source start end module_data_role key &plan) (then (return true)))
 							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									module_data_role
+									key
+									&plan)
+								(then (return true)))
+
+							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									module_bytes_role
+									key
+									&plan)
 								(@doc "Decode a possible byte backing only after the actual complete generated name matches.")
-								(call matches_cached_name &source start end module_bytes_role key &plan)
 								(then
 									(let value expressions[row/value.to-u32])
-									(if ((value/type.eq 34u32).and (call binding_has_bytes &source value)) (then (return true)))))))
-					(if
+									(if
+										(:and?
+											(:eq? value/type 34u32)
+											(call binding_has_bytes &source value))
+										(then (return true)))))))
+
+					(if (:and? (:eq? row/kind c_constant_binding) (:eq? row/type 34u32))
 						(@doc "A selected native byte string always defines backing bytes and defines a Wove view only when referenced.")
-						((row/kind.eq c_constant_binding).and (row/type.eq 34u32))
 						(then
 							(let key node_keys[row/target.to-u32])
-							(if (call matches_cached_name &source start end bridge_string_backing_role key &plan) (then (return true)))
 							(if
+								(call matches_cached_name
+									&source
+									start
+									end
+									bridge_string_backing_role
+									key
+									&plan)
+								(then (return true)))
+
+							(if (:eq? expressions[index]/kind 62u32)
 								(@doc "Unused native strings do not declare a shared-view name.")
-								(expressions[index]/kind.eq 62u32)
-								(then (if (call matches_cached_name &source start end bridge_string_view_role key &plan) (then (return true)))))))))
-			(if
+								(then
+									(if
+										(call matches_cached_name
+											&source
+											start
+											end
+											bridge_string_view_role
+											key
+											&plan)
+										(then (return true)))))))))
+
+			(if (:and? library (:eq? source[(:add start 2u32)] public_header_proof_role))
 				(@doc "Only the library header-validation product declares the entry module's fixed proof role.")
-				(bool:and library (source[(start.add 2u32)].eq public_header_proof_role))
 				(then
-					(let files &plan/modules/files) (let rows &plan/modules/rows)
-					(let slot files[0]) (let module rows[slot.to-u32])
-					(if (call same_bytes &source (start.add 4u32) end &plan/modules/bytes module/token_start module/token_end) (then (return true)))))
+					(let files &plan/modules/files)
+					(let rows &plan/modules/rows)
+					(let slot files[0u32])
+					(let module rows[slot.to-u32])
+					(if
+						(call same_bytes
+							&source
+							(:add start 3u32)
+							end
+							&plan/modules/bytes
+							module/token_start
+							module/token_end)
+						(then (return true)))))
+
 			(return false)))
 
-	(fn check_native_name
+	(fn check_native_name (params (source &[]u8) (nodes &[]SourceNode) (start u32) (end u32) (file i32) (functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (helpers &PreparedHelpers) (plan (mut NamePlan)) (library bool)) (returns void)
 		(@doc "Attach the first exact conflict to the real authored native identifier, leaving earlier preparation failures untouched.")
-		(params (source &([] u8)) (nodes &([] SourceNode)) (start u32) (end u32) (file i32)
-			(functions &([] ScalarFunction)) (records &([] ScalarRecord)) (statements &([] ScalarStatement))
-			(expressions &([] ScalarExpression)) (helpers &PreparedHelpers) (plan (mut NamePlan)) (library bool)) (returns void)
 		(body
-			(if plan/error.not-eqz (then (return)))
-			(if ((call generated_candidate &source start end).not) (then (return)))
+			(if plan/error.nez?
+				(then (return)))
+			(if (:not? (call generated_candidate &source start end))
+				(then (return)))
+
 			(if
+				(call native_name_conflict
+					&source
+					&nodes
+					start
+					end
+					&functions
+					&records
+					&statements
+					&expressions
+					&helpers
+					&plan
+					library)
 				(@doc "No global renumbering or longer prefix can repair a collision between distinct actual declarations.")
-				(call native_name_conflict &source &nodes start end &functions &records &statements &expressions &helpers &plan library)
 				(then
-					(let-mut site SourceNode:alloc) (site/start.set start) (site/end.set end)
+					(let-mut site (struct:alloc SourceNode))
+					(:set site/start start)
+					(:set site/end end)
 					(call name_plan_failure (&mut plan) declaration_name_collision file site)))))
 
-	(fn check_native_names
+	(fn check_native_names (params (source &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (bindings &BindingView) (functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (helpers &PreparedHelpers) (plan (mut NamePlan)) (library bool)) (returns void)
 		(@doc "Inspect only selected authored identifier slots, never opaque C type expressions, fields, headers or macro bodies.")
-		(params (source &([] u8)) (files &([] SuppliedFile)) (trees &([] ScalarTree)) (nodes &([] SourceNode))
-			(bindings &BindingView) (functions &([] ScalarFunction)) (records &([] ScalarRecord))
-			(statements &([] ScalarStatement)) (expressions &([] ScalarExpression))
-			(helpers &PreparedHelpers) (plan (mut NamePlan)) (library bool)) (returns void)
 		(body
-			(if plan/error.not-eqz (then (return)))
-			(for
+			(if plan/error.nez?
+				(then (return)))
+
+			(for (let binding) &bindings/rows
 				(@doc "Selected native bindings retain exact defining-file symbol and destructor spans across aliases.")
-				(let binding) &bindings/rows
 				(body
-					(if (binding/provider.not-eq 8u32) (then (continue)))
+					(if (:ne? binding/provider 8u32)
+						(then (continue)))
 					(let base files[binding/file.to-u32]/source_start)
-					(if
+
+					(if (:ne? binding/namespace 1u32)
 						(@doc "Type payloads are opaque C; function and value slots already contain checked native identifiers.")
-						(binding/namespace.not-eq 1u32)
-						(then (call check_native_name &source &nodes (base.add binding/native_start) (base.add binding/native_end) binding/file
-							&functions &records &statements &expressions &helpers (&mut plan) library)))
+						(then
+							(call check_native_name
+								&source
+								&nodes
+								(:add base binding/native_start)
+								(:add base binding/native_end)
+								binding/file
+								&functions
+								&records
+								&statements
+								&expressions
+								&helpers
+								(&mut plan)
+								library)))
+
 					(if
+						(:and?
+							binding/native_file.not-ltz?
+							(:lt? binding/drop_start binding/drop_end))
 						(@doc "Only a nonempty declared native destructor contributes another identifier.")
-						(bool:and binding/native_file.not-ltz (binding/drop_start.lt binding/drop_end))
 						(then
 							(let drop_base files[binding/native_file.to-u32]/source_start)
-							(call check_native_name &source &nodes (drop_base.add binding/drop_start) (drop_base.add binding/drop_end) binding/native_file
-								&functions &records &statements &expressions &helpers (&mut plan) library)))))
-			(for
+							(call check_native_name
+								&source
+								&nodes
+								(:add drop_base binding/drop_start)
+								(:add drop_base binding/drop_end)
+								binding/native_file
+								&functions
+								&records
+								&statements
+								&expressions
+								&helpers
+								(&mut plan)
+								library)))))
+
+			(for (let index) (range 0i32 (call checked_function_count &functions))
 				(@doc "Local bridge signatures and actual library exports may not need an imported binding row.")
-				(let index) (range 0i32 (call checked_function_count &functions))
 				(body
 					(let function functions[index.to-u32])
+
 					(if
+						(:or?
+							function/body.ltz?
+							(:and? library (call is_library_export &source &nodes function)))
 						(@doc "Keep existing peer/export checks earlier; this pass only compares against actual generated declarations.")
-						(bool:or function/body.ltz (bool:and library (call is_library_export &source &nodes function)))
 						(then
 							(let name nodes[function/name.to-u32])
-							(call check_native_name &source &nodes (call native_symbol_start name) (call native_symbol_end name) function/file
-								&functions &records &statements &expressions &helpers (&mut plan) library)))
-					(if
+							(call check_native_name
+								&source
+								&nodes
+								(call native_symbol_start name)
+								(call native_symbol_end name)
+								function/file
+								&functions
+								&records
+								&statements
+								&expressions
+								&helpers
+								(&mut plan)
+								library)))
+
+					(if function/c_snapshot_drop.not-ltz?
 						(@doc "An authored allocating-snapshot release symbol is an explicit native identifier.")
-						function/c_snapshot_drop.not-ltz
 						(then
 							(let drop nodes[function/c_snapshot_drop.to-u32])
-							(call check_native_name &source &nodes drop/start drop/end function/file
-								&functions &records &statements &expressions &helpers (&mut plan) library)))
-					(if
+							(call check_native_name
+								&source
+								&nodes
+								drop/start
+								drop/end
+								function/file
+								&functions
+								&records
+								&statements
+								&expressions
+								&helpers
+								(&mut plan)
+								library)))
+
+					(if function/c_fixed
 						(@doc "Checked hidden constants are identifier operands; their optional opaque native cast types stay untouched.")
-						function/c_fixed
 						(then
-							(let-mut row (call find_c_fixed_formal &source &nodes function/c_formals))
-							(while
+							(let-mut row
+								(call find_c_fixed_formal &source &nodes function/c_formals))
+
+							(while row.not-ltz?
 								(@doc "Follow the existing Wove formal chain without inspecting any native payload.")
-								row.not-ltz
 								(body
 									(let formal (call c_fixed_formal_at &source &nodes row))
-									(if
+
+									(if formal/constant.not-ltz?
 										(@doc "A fixed literal value has no native name to compare.")
-										formal/constant.not-ltz
 										(then
 											(let constant nodes[formal/constant.to-u32])
-											(call check_native_name &source &nodes constant/start constant/end function/file
-												&functions &records &statements &expressions &helpers (&mut plan) library)))
-									(row.set (call find_c_fixed_formal &source &nodes nodes[row.to-u32]/next_sibling))))))))
-			(for
+											(call check_native_name
+												&source
+												&nodes
+												constant/start
+												constant/end
+												function/file
+												&functions
+												&records
+												&statements
+												&expressions
+												&helpers
+												(&mut plan)
+												library)))
+
+									(:set
+										row
+										(call find_c_fixed_formal
+											&source
+											&nodes
+											nodes[row.to-u32]/next_sibling))))))))
+
+			(for (let row) &statements
 				(@doc "Selected local native values also keep their original authored identifiers.")
-				(let row) &statements
 				(body
-					(if
+					(if (call is_c_value_binding row/kind)
 						(@doc "Only native binding kinds carry a C value name in the target node.")
-						(call is_c_value_binding row/kind)
 						(then
 							(let name nodes[row/target.to-u32])
-							(call check_native_name &source &nodes name/start name/end (call tree_owner &trees row/target)
-								&functions &records &statements &expressions &helpers (&mut plan) library)))))
-			(return)))
-)
+							(call check_native_name
+								&source
+								&nodes
+								name/start
+								name/end
+								(call tree_owner &trees row/target)
+								&functions
+								&records
+								&statements
+								&expressions
+								&helpers
+								(&mut plan)
+								library)))))
+
+			(return))))
