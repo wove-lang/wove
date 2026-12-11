@@ -3,173 +3,282 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "After result publication and consumer release, separate expired temporary access from surviving parent restrictions using existing current values, histories and operand frontiers.")
 
-	(use wove-file "./types.wove" (only (type GrantValueState) (value temporary_grant_owner)))
-
-	(use wove-file "./flow.wove" (only copy_grant_flow grant_count))
-
-	(use wove-file "./current.wove" (only put_grant_value grant_value_count))
-
-	(use wove-file "./transfer.wove" (only expire_temporary_grant prune_retained_grants))
-
-	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
-	(use wove-file "../evaluation.wove" (only (type ProvenanceHolder) provenance_temporary provenance_holder
-		temporary_storage_origins temporary_loan_origins))
-
-	(use wove-file "./holders.wove" (only carrier_holder_retains_grants carrier_holder_retains_site))
-
-	(use wove-file "../values.wove" (only (type LoanOrigins) (type StorageOrigins) provenance_value))
-
-	(use wove-file "../sets.wove" (only join_origin_sets))
-
 	(use wove-file "../capture.wove" (only capture_value_loans))
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../evaluation.wove" (only (type ProvenanceHolder) provenance_temporary provenance_holder temporary_storage_origins temporary_loan_origins))
+	(use wove-file "../optional/scope.wove" (only exclusive_option_histories exclusive_option_current_loans))
+	(use wove-file "../optional/temporaries.wove" (only expire_completed_exclusive_options retire_completed_exclusive_options))
+	(use wove-file "../sets.wove" (only join_origin_sets))
+	(use wove-file "../values.wove" (only (type LoanOrigins) (type StorageOrigins) provenance_value))
+	(use wove-file "./current.wove" (only put_grant_value grant_value_count))
+	(use wove-file "./flow.wove" (only copy_grant_flow grant_count))
+	(use wove-file "./holders.wove" (only carrier_holder_retains_grants))
+	(use wove-file "./temporary_sites.wove" (only current_temporary_site))
+	(use wove-file "./transfer.wove" (only expire_temporary_grant prune_retained_grants))
+	(use wove-file "./types.wove" (only (type GrantValueState) (value temporary_grant_owner)))
 
 	(struct TemporaryGrantRetention
 		(@doc "Current values retain exclusive temporary restrictions; existing historical aliases additionally retain readonly child edges. Neither origin set is current access authority.")
-		(fields (current LoanOrigins) (shared LoanOrigins)))
+		(fields
+			(current LoanOrigins)
+			(shared LoanOrigins)))
 
-	(fn current_temporary_site
-		(@doc "Only an actual surviving operand or the just-published result keeps its original temporary occupied. An inherited parent ID inside a result's origins cannot revive the consumed argument value.")
-		(params (context &ProvenanceContext) (site i32) (result_site i32)) (returns bool)
-		(body
-			(if (site.eq result_site) (then (return true)))
-			(if (call carrier_holder_retains_site &context site) (then (return true)))
-			(for
-				(@doc "The readable retained prefix excludes released consumers and stale scratch backing.")
-				(let index) (range 0u32 context/evaluation/retained)
-				(body
-					(let temporary (call provenance_temporary &context/evaluation index))
-					(if (temporary/site.eq site) (then (return true)))))
-			(return false)))
-
-	(fn temporary_grant_retention
+	(fn temporary_grant_retention (params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns TemporaryGrantRetention)
 		(@doc "Reuse existing provenance capture and shared histories. Moved-from carrier history cannot keep its former unique temporary owner alive; actual readonly child history retains the parent through the dependency graph.")
-		(params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns TemporaryGrantRetention)
 		(body
 			(let-mut current 0u32)
 			(let-mut shared 0u32)
-			(for
+
+			(for (let binding) &context/flow/bindings
 				(@doc "Current binding contents retain their genuine live backings; historical contents additionally restrict readonly leases without becoming unique value owners.")
-				(let binding) &context/flow/bindings
 				(body
-					(set shared (call join_origin_sets (&mut context/values/loan_sets) shared binding/history/identity))
-					(if
+					(set
+						shared
+						(call join_origin_sets
+							(&mut context/values/loan_sets)
+							shared
+							binding/history/identity))
+
+					(if binding/has_value
 						(@doc "Only definitely occupied current contents supply current roots. Unknown actual contents conservatively retain possible restrictions.")
-						binding/has_value
 						(then
-							(let captured (call capture_value_loans (&mut context/values) &context/flow binding/value (LoanOrigins:new (identity 0u32))))
-							(set current (call join_origin_sets (&mut context/values/loan_sets) current captured/identity))
-							(set shared (call join_origin_sets (&mut context/values/loan_sets) shared captured/identity))))))
-			(for
+							(let captured
+								(call capture_value_loans
+									(&mut context/values)
+									&context/flow
+									binding/value
+									(LoanOrigins:new (identity 0u32))))
+							(set
+								current
+								(call join_origin_sets
+									(&mut context/values/loan_sets)
+									current
+									captured/identity))
+							(set
+								shared
+								(call join_origin_sets
+									(&mut context/values/loan_sets)
+									shared
+									captured/identity))))))
+
+			(for (let index) (range 0u32 context/evaluation/retained)
 				(@doc "Only surviving actual consumers keep operand roots; an expired temporary's own grant bookkeeping is deliberately absent.")
-				(let index) (range 0u32 context/evaluation/retained)
 				(body
 					(let temporary (call provenance_temporary &context/evaluation index))
-					(set current (call join_origin_sets (&mut context/values/loan_sets) current temporary/history/identity))
-					(set shared (call join_origin_sets (&mut context/values/loan_sets) shared temporary/history/identity))))
-			(if
+					(set
+						current
+						(call join_origin_sets
+							(&mut context/values/loan_sets)
+							current
+							temporary/history/identity))
+					(set
+						shared
+						(call join_origin_sets
+							(&mut context/values/loan_sets)
+							shared
+							temporary/history/identity))))
+
+			(if result_site.not-ltz?
 				(@doc "A root result remains current until its statement destination is installed, even when it has no enclosing operand consumer.")
-				result_site.not-ltz
 				(then
-					(let captured (call capture_value_loans (&mut context/values) &context/flow result (LoanOrigins:new (identity 0u32))))
-					(set current (call join_origin_sets (&mut context/values/loan_sets) current captured/identity))
-					(set shared (call join_origin_sets (&mut context/values/loan_sets) shared captured/identity))))
-			(for
+					(let captured
+						(call capture_value_loans
+							(&mut context/values)
+							&context/flow
+							result
+							(LoanOrigins:new (identity 0u32))))
+					(set
+						current
+						(call join_origin_sets
+							(&mut context/values/loan_sets)
+							current
+							captured/identity))
+					(set
+						shared
+						(call join_origin_sets
+							(&mut context/values/loan_sets)
+							shared
+							captured/identity))))
+
+			(for (let index) (range 0u32 context/evaluation/held)
 				(@doc "Materialized whole carriers have explicit full-expression holders beyond their immediate operand consumers. Moved or ended bundles do not retain their former exclusive restrictions.")
-				(let index) (range 0u32 context/evaluation/held)
 				(body
 					(let holder (call provenance_holder &context/evaluation index))
-					(if
-						(@doc "Possible live holder obligations retain backing without granting current ownership after a branch join.")
-						(call carrier_holder_retains_grants &context holder)
-						(then
-							(let captured (call capture_value_loans (&mut context/values) &context/flow holder/value (LoanOrigins:new (identity 0u32))))
-							(set current (call join_origin_sets (&mut context/values/loan_sets) current captured/identity))
-							(set shared (call join_origin_sets (&mut context/values/loan_sets) shared captured/identity))))))
-			(return (TemporaryGrantRetention:new (current (LoanOrigins:new (identity current))) (shared (LoanOrigins:new (identity shared)))))))
 
-	(fn finish_carrier_holders
+					(if (call carrier_holder_retains_grants &context holder)
+						(@doc "Possible live holder obligations retain backing without granting current ownership after a branch join.")
+						(then
+							(let captured
+								(call capture_value_loans
+									(&mut context/values)
+									&context/flow
+									holder/value
+									(LoanOrigins:new (identity 0u32))))
+							(set
+								current
+								(call join_origin_sets
+									(&mut context/values/loan_sets)
+									current
+									captured/identity))
+							(set
+								shared
+								(call join_origin_sets
+									(&mut context/values/loan_sets)
+									shared
+									captured/identity))))))
+
+			(let option_current
+				(call exclusive_option_current_loans
+					(&mut context/values)
+					&context/flow/exclusive_options
+					(LoanOrigins:new (identity current))))
+			(let option_shared
+				(call exclusive_option_histories
+					(&mut context/values)
+					&context/flow/exclusive_options
+					(LoanOrigins:new (identity shared))))
+			(set current option_current/identity)
+			(set shared option_shared/identity)
+			(return
+				(TemporaryGrantRetention:new
+					(current (LoanOrigins:new (identity current)))
+					(shared (LoanOrigins:new (identity shared)))))))
+
+	(fn finish_carrier_holders (params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns bool)
 		(@doc "End explicit physical holders at the existing full-expression completion boundary, after destination/result transfer and consumer release. A surviving dependent child cannot extend a temporary carrier slot into a binding or return.")
-		(params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns bool)
 		(body
-			(let-mut holders ([]ProvenanceHolder:alloc 0))
-			(for
+			(let-mut holders ([]ProvenanceHolder:alloc 0u32))
+
+			(for (let index) (range 0u32 context/evaluation/held)
 				(@doc "Copy only this evaluation's actual holder prefix before releasing it. Raw parent restrictions and inherited origins cannot manufacture a holder.")
-				(let index) (range 0u32 context/evaluation/held)
-				(body (holders.push (call provenance_holder &context/evaluation index))))
+				(body
+					(:push holders (call provenance_holder &context/evaluation index))))
+
 			(set context/evaluation/held 0u32)
-			(if ((call retire_completed_grant_temporaries (&mut context) result_site result).not) (then (return false)))
-			(for
+			(if (:not? (call retire_completed_grant_temporaries (&mut context) result_site result))
+				(then (return false)))
+
+			(for (let holder) &holders
 				(@doc "Every remaining old holder-owned field means a child still needs physical storage whose boundary has ended. Whole ownership transferred to a destination has different current owner keys.")
-				(let holder) &holders
-				(body (if (call carrier_holder_retains_grants &context holder) (then (return false)))))
+				(body
+					(if (call carrier_holder_retains_grants &context holder)
+						(then (return false)))))
+
 			(return true)))
 
-	(fn retained_evaluation_storage
+	(fn retained_evaluation_storage (params (context (mut ProvenanceContext))) (returns StorageOrigins)
 		(@doc "Carry ordinary operand roots and explicitly still-owned carrier holders across a nested lexical exit. Vacated holder snapshots cannot retain a former exclusive value or invent live backing storage.")
-		(params (context (mut ProvenanceContext))) (returns StorageOrigins)
 		(body
 			(let roots (call temporary_storage_origins (&mut context/values) &context/evaluation))
 			(let-mut current roots/identity)
-			(for
+
+			(for (let index) (range 0u32 context/evaluation/held)
 				(@doc "Only actual still-owned holder obligations retain their original storage graph after immediate operand release.")
-				(let index) (range 0u32 context/evaluation/held)
 				(body
 					(let holder (call provenance_holder &context/evaluation index))
-					(if
+
+					(if (call carrier_holder_retains_grants &context holder)
 						(@doc "Unknown holder facts conservatively retain unknown backing; this query grants no access or storage-lifetime extension.")
-						(call carrier_holder_retains_grants &context holder)
 						(then
 							(let value (call provenance_value &context/values holder/value))
-							(set current (call join_origin_sets (&mut context/values/storage_sets) current value/storage/identity))))))
+							(set
+								current
+								(call join_origin_sets
+									(&mut context/values/storage_sets)
+									current
+									value/storage/identity))))))
+
 			(return (StorageOrigins:new (identity current)))))
 
-	(fn retained_evaluation_loans
+	(fn retained_evaluation_loans (params (context (mut ProvenanceContext))) (returns LoanOrigins)
 		(@doc "Carry actual whole-holder backing obligations across nested scope pruning, separately from current-access authority and from histories of moved or ended holders.")
-		(params (context (mut ProvenanceContext))) (returns LoanOrigins)
 		(body
 			(let roots (call temporary_loan_origins (&mut context/values) &context/evaluation))
 			(let-mut current roots/identity)
-			(for
+
+			(for (let index) (range 0u32 context/evaluation/held)
 				(@doc "A full-expression holder outlives intermediate operand consumers, while a transferred value's old holder supplies no new root.")
-				(let index) (range 0u32 context/evaluation/held)
 				(body
 					(let holder (call provenance_holder &context/evaluation index))
-					(if
+
+					(if (call carrier_holder_retains_grants &context holder)
 						(@doc "Actual current owner keys retain possible restrictions without reviving definite occupancy after a join.")
-						(call carrier_holder_retains_grants &context holder)
 						(then
-							(let captured (call capture_value_loans (&mut context/values) &context/flow holder/value (LoanOrigins:new (identity 0u32))))
-							(set current (call join_origin_sets (&mut context/values/loan_sets) current captured/identity))))))
+							(let captured
+								(call capture_value_loans
+									(&mut context/values)
+									&context/flow
+									holder/value
+									(LoanOrigins:new (identity 0u32))))
+							(set
+								current
+								(call join_origin_sets
+									(&mut context/values/loan_sets)
+									current
+									captured/identity))))))
+
 			(return (LoanOrigins:new (identity current)))))
 
-	(fn retire_completed_grant_temporaries
+	(fn retire_completed_grant_temporaries (params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns bool)
 		(@doc "Publish the result first, release the consumer's operand roots, then retire newly unretained leaves. Dependent children retain restricted parents without extending physical storage lifetime or reviving expired argument access.")
-		(params (context (mut ProvenanceContext)) (result_site i32) (result u32)) (returns bool)
 		(body
-			(if (((call grant_count &context/flow/grants).eqz).and ((call grant_value_count &context/flow/grants).eqz)) (then (return context/flow/grants/valid)))
+			(call expire_completed_exclusive_options (&mut context) result_site)
+
+			(if
+				(:and?
+					(:eqz? (call grant_count &context/flow/grants))
+					(:eqz? (call grant_value_count &context/flow/grants)))
+				(@doc "Even a grant-free None must retire at the real consumer boundary before returning through the existing empty-grant fast path.")
+				(then
+					(call retire_completed_exclusive_options (&mut context) result_site)
+					(return context/flow/grants/valid)))
+
 			(let source (call copy_grant_flow &context/flow/grants))
-			(for
+
+			(for (let row) &source/rows
 				(@doc "Expiry changes definite access only; no original lender, backing path or dependency is replaced.")
-				(let row) &source/rows
 				(body
 					(if
+						(:and?
+							row/active
+							(:eq? row/owner/kind temporary_grant_owner)
+							(:not?
+								(call current_temporary_site &context row/owner/site result_site)))
 						(@doc "Only a released actual operand loses occupancy; inherited origin IDs in another value cannot keep that old temporary usable.")
-						((row/active.and (row/owner/kind.eq temporary_grant_owner)).and
-						((call current_temporary_site &context row/owner/site result_site).not))
-						(then (let expired (call expire_temporary_grant (&mut context/flow/grants) row/identity))))))
-			(for
+						(then
+							(let expired
+								(call expire_temporary_grant
+									(&mut context/flow/grants)
+									row/identity))))))
+
+			(for (let value) &source/values
 				(@doc "A consumed temporary's immutable proof is retained data, never a definitely occupied whole value.")
-				(let value) &source/values
 				(body
 					(if
+						(:and?
+							value/occupied
+							(:eq? value/owner/kind temporary_grant_owner)
+							(:not?
+								(call current_temporary_site &context value/owner/site result_site)))
 						(@doc "A whole temporary expires independently of its immutable proof and of any child-retained grant restriction.")
-						((value/occupied.and (value/owner/kind.eq temporary_grant_owner)).and
-						((call current_temporary_site &context value/owner/site result_site).not))
 						(then
-							(let cleared (call put_grant_value (&mut context/flow/grants) (GrantValueState:new
-								(owner value/owner) (proof 0u32) (scope value/scope) (occupied false) (writable false))))))))
+							(let cleared
+								(call put_grant_value
+									(&mut context/flow/grants)
+									(GrantValueState:new
+										(owner value/owner)
+										(proof 0u32)
+										(scope value/scope)
+										(occupied false)
+										(writable false))))))))
+
 			(let retained (call temporary_grant_retention (&mut context) result_site result))
-			(set context/flow/grants (call prune_retained_grants &context/flow/grants &context/values retained/current retained/shared))
-			(return context/flow/grants/valid)))
-)
+			(set
+				context/flow/grants
+				(call prune_retained_grants
+					&context/flow/grants
+					&context/values
+					retained/current
+					retained/shared))
+			(call retire_completed_exclusive_options (&mut context) result_site)
+			(return context/flow/grants/valid))))

@@ -1,0 +1,85 @@
+(module scalar_exclusive_option_temporaries
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Retire affine option availability at the existing released-operand boundary while retaining every live child or acquisition restriction.")
+
+	(use wove-file "../context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../grants/flow.wove" (only grant_state grant_has_child))
+	(use wove-file "../grants/temporary_sites.wove" (only current_temporary_site))
+	(use wove-file "../grants/types.wove" (only (value temporary_grant_owner) same_grant_owner))
+	(use wove-file "../values.wove" (only (type LoanOrigins)))
+	(use wove-file "./types.wove" (only (type ExclusiveOptionState) exclusive_option_count exclusive_option_at remove_exclusive_option_at))
+
+	(fn expire_completed_exclusive_options (params (context (mut ProvenanceContext)) (result_site i32)) (returns void)
+		(@doc "The actual released consumer frontier ends temporary option availability even for None, which has no grant. Named availability and histories retain their existing lexical duration.")
+		(body
+			(let count (call exclusive_option_count &context/flow/exclusive_options))
+
+			(for (let index) (range 0u32 count)
+				(@doc "Read one current row at a time without retaining a field borrow across its owner update.")
+				(body
+					(let-mut state (call exclusive_option_at &context/flow/exclusive_options index))
+
+					(if
+						(:and?
+							(:eq? state/owner/kind temporary_grant_owner)
+							(:not?
+								(call current_temporary_site &context state/owner/site result_site)))
+						(@doc "Only an actual released temporary loses availability and its own retention root. Surviving children retain grant restrictions through the existing child-first graph.")
+						(then
+							(set state/available false)
+							(set state/history (LoanOrigins:new (identity 0u32)))
+							(:set context/flow/exclusive_options/rows index state)))))))
+
+	(fn exclusive_option_site_restricted (params (context &ProvenanceContext) (state ExclusiveOptionState)) (returns bool)
+		(@doc "An ended option site remains unavailable for reuse while its old acquisition, any descendant, or another current owner occurrence survives. Unknown proof stays closed.")
+		(body
+			(if
+				(:or?
+					(:or?.not? state/absent state/present)
+					(:and? state/present state/correlated.not?))
+				(@doc "Unknown presence or a lost present-occurrence certificate cannot certify a fresh dynamic instance.")
+				(then (return true)))
+
+			(let previous (call grant_state &context/flow/grants state/occurrence/identity))
+
+			(if
+				(:or?
+					previous/active
+					(call grant_has_child &context/flow/grants state/occurrence/identity))
+				(@doc "A moved destination or surviving child still owns or restricts the original acquisition, so the source site cannot restart it.")
+				(then (return true)))
+
+			(for (let row) &context/flow/grants/rows
+				(@doc "A live grant at this exact source owner blocks reuse independently of the frozen certificate's original identity.")
+				(body
+					(if (:and? row/active (call same_grant_owner row/owner state/owner))
+						(@doc "No new temporary may overwrite a still-active acquisition at its checked slot.")
+						(then (return true)))))
+
+			(return false)))
+
+	(fn retire_completed_exclusive_options (params (context (mut ProvenanceContext)) (result_site i32)) (returns void)
+		(@doc "After ordinary child-first grant pruning, remove only truly ended temporary option slots. Absence can retire without a grant; a surviving acquisition or child prevents constructor-site reuse.")
+		(body
+			(let-mut remaining (call exclusive_option_count &context/flow/exclusive_options))
+
+			(while remaining.nez?
+				(@doc "Walk backward so removing a retired slot cannot skip or retarget another actual current owner.")
+				(body
+					(set remaining remaining.dec)
+					(let state (call exclusive_option_at &context/flow/exclusive_options remaining))
+
+					(if
+						(:and?
+							(:eq? state/owner/kind temporary_grant_owner)
+							(:not?
+								(call current_temporary_site &context state/owner/site result_site)))
+						(@doc "The same actual consumer frontier must authorize both availability retirement and eventual removal; a presence test never reaches this for a named owner.")
+						(then
+							(if (:not? (call exclusive_option_site_restricted &context state))
+								(@doc "Every prior occurrence is ended before this bounded source site becomes fresh again.")
+								(then
+									(call remove_exclusive_option_at
+										(&mut context/flow/exclusive_options)
+										remaining))))))))))
