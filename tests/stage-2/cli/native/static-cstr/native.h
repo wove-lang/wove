@@ -8,6 +8,20 @@
 #include <stddef.h>
 
 static const char *fixture_retained;
+static const char *fixture_saved;
+
+/* Save the exact address supplied to C for later retention observations. */
+static inline int fixture_remember(void)
+{
+	fixture_saved = fixture_retained;
+	return fixture_saved == NULL ? -1 : 0;
+}
+
+/* Rejected registration preserves the pointer; replacement uses new backing. */
+static inline int fixture_same(void)
+{
+	return fixture_saved == fixture_retained;
+}
 
 /* Keep the caller's pointer, including when replacing an existing registration. */
 static inline int fixture_register(int severity, const char *text)
