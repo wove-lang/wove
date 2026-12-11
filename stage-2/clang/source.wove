@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc `Fill the archived C probe template without opening files or invoking a tool.
 
-	Pass the bytes of templates/probe_header.tmpl.h. Its two literal <@.h>
+	Pass the bytes of runtime/templates/clang/probe_header.tmpl.h. Its two literal <@.h>
 	tokens are replaced by the supplied header name. Bare names become
 	angle-bracket names. A supplied angle-bracket or quoted header stays in
 	that form. Append optional C declarations after the probe.
@@ -12,135 +12,138 @@
 	1 invalid header, 2 invalid template marker count, 3 unrepresentable
 	output size, and 4 insufficient output. Failures leave output intact.`)
 
-	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
 	(use wove-file "../c/headers.wove" (only c_header_form))
+	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
 
 	(struct ProbeSource
 		(@doc "Report how much generated C probe text was written and the full capacity required.")
-		(fields (error u32) (written u32) (required u32)))
+		(fields
+			(error u32)
+			(written u32)
+			(required u32)))
 
-	(fn probe_marker
+	(fn probe_marker (params (template &[]u8) (at u32)) (returns bool)
 		(@doc "Match the template's complete <@.h> token at a checked byte offset.")
-		(params (template &[]u8) (at u32))
-		(returns bool)
-		(body (return (((at.le template.len).and ((template.len.sub at).not-lt 5u32)).and
-			((template[at].eq 60u8).and
-				((template[at.inc].eq 64u8).and
-					((template[(at.add 2u32)].eq 46u8).and
-						((template[(at.add 3u32)].eq 104u8).and
-							(template[(at.add 4u32)].eq 62u8)))))))))
+		(body
+			(return
+				(:and?
+					(:lte? at template.len)
+					(:not-lt? (:sub template.len at) 5u32)
+					(:eq? template[at] 60u8)
+					(:eq? template[at.inc] 64u8)
+					(:eq? template[(:add at 2u32)] 46u8)
+					(:eq? template[(:add at 3u32)] 104u8)
+					(:eq? template[(:add at 4u32)] 62u8)))))
 
-	(fn probe_marker_count
+	(fn probe_marker_count (params (template &[]u8)) (returns i32)
 		(@doc "Require one availability test site and one include site in the supplied template.")
-		(params (template &[]u8))
-		(returns i32)
 		(body
 			(let-mut at 0u32)
 			(let-mut count 0i32)
-			(while
+
+			(while (:lt? at template.len)
 				(@doc "Both complete markers will be replaced and all other template bytes copied.")
-				(at.lt template.len)
 				(body
-					(if
+					(if (call probe_marker &template at)
 						(@doc "A third marker is already enough to reject this template.")
-						(call probe_marker &template at)
 						(then
-							(count.set count.inc)
-							(if
+							(:set count count.inc)
+
+							(if (:lt? 2i32 count)
 								(@doc "Bound the count independently of the supplied template length.")
-								(2i32.lt count)
 								(then (return count)))))
-					(at.set at.inc)))
+
+					(:set at at.inc)))
+
 			(return count)))
 
-	(fn probe_size
+	(fn probe_size (params (template u32) (header u32) (extra u32)) (returns BytePosition)
 		(@doc "Measure two literal marker replacements in the full unsigned byte domain.")
-		(params (template u32) (header u32) (extra u32)) (returns BytePosition)
 		(body
-			(if (template.lt 10u32) (then (return (call no_byte_position))))
-			(let size ((template.sub 10u32).to-u64.add
-				((header.to-u64.mul 2u64).add extra.to-u64)))
-			(if (size.gt u64:MAX-U32) (then (return (call no_byte_position))))
+			(if (:lt? template 10u32)
+				(then (return (call no_byte_position))))
+			(let size (:add (:sub.to-u64 template 10u32) (:mul header.to-u64 2u64) extra.to-u64))
+			(if (:gt? size u64:MAX-U32)
+				(then (return (call no_byte_position))))
 			(return (call byte_position size.to-u32))))
 
-	(fn copy_probe_bytes
+	(fn copy_probe_bytes (params (fragment &[]u8) (output (mut []u8)) (start u32)) (returns u32)
 		(@doc "Copy a complete fragment after the caller has checked the total output size.")
-		(params (fragment &[]u8) (output (mut []u8)) (start u32))
-		(returns u32)
 		(body
 			(let-mut at 0u32)
-			(while
-				(@doc "The fragment's bytes remain in their original order.")
-				(at.lt fragment.len)
-				(body
-					(output.set (start.add at) fragment[at])
-					(at.set at.inc)))
-			(return (start.add at))))
 
-	(fn write_probe_header
+			(while (:lt? at fragment.len)
+				(@doc "The fragment's bytes remain in their original order.")
+				(body
+					(:set output (:add start at) fragment[at])
+					(:set at at.inc)))
+
+			(return (:add start at))))
+
+	(fn write_probe_header (params (header &[]u8) (form u32) (output (mut []u8)) (start u32)) (returns u32)
 		(@doc "Write the intended literal header operand without involving C macro expansion.")
-		(params (header &[]u8) (form u32) (output (mut []u8)) (start u32))
-		(returns u32)
 		(body
-			(if
+			(if (:eq? form 2u32)
 				(@doc "A literal name already carries the requested delimiters.")
-				(form.eq 2u32)
 				(then (return (call copy_probe_bytes &header (&mut output) start))))
-			(output.set start 60u8)
-			(let end (call copy_probe_bytes &header (&mut output)
-				start.inc))
-			(output.set end 62u8)
+
+			(:set output start 60u8)
+			(let end (call copy_probe_bytes &header (&mut output) start.inc))
+			(:set output end 62u8)
 			(return end.inc)))
 
-	(fn render_clang_probe
+	(fn render_clang_probe (params (template &[]u8) (header &[]u8) (extra &[]u8) (output (mut []u8))) (returns ProbeSource)
 		(@doc "Fill both include operands and append extra C source after successful size checks.")
-		(params (template &[]u8) (header &[]u8) (extra &[]u8) (output (mut []u8)))
-		(returns ProbeSource)
 		(body
 			(let form (call c_header_form &header))
-			(if
+
+			(if form.eqz?
 				(@doc "Reject an ill-formed literal before writing a preprocessing directive.")
-				form.eqz
 				(then (return (ProbeSource:new (error 1u32) (written 0u32) (required 0u32)))))
-			(if
+
+			(if (:ne? (call probe_marker_count &template) 2i32)
 				(@doc "Check the template's marker contract before measuring replacements.")
-				((call probe_marker_count &template).not-eq 2i32)
 				(then (return (ProbeSource:new (error 2u32) (written 0u32) (required 0u32)))))
+
 			(let-mut width header.len)
-			(if
+
+			(if (:eq? form 1u32)
 				(@doc "A bare header needs two additional delimiter bytes.")
-				(form.eq 1u32)
 				(then
-					(if
+					(if (:lt? 4294967293u32 width)
 						(@doc "Check the extra delimiter bytes before adding them.")
-						(4294967293u32.lt width)
-						(then (return (ProbeSource:new (error 3u32) (written 0u32) (required 0u32)))))
-					(width.set (width.add 2u32))))
+						(then
+							(return (ProbeSource:new (error 3u32) (written 0u32) (required 0u32)))))
+
+					(:set width (:add width 2u32))))
+
 			(let size (call probe_size template.len width extra.len))
-			(if
+
+			(if size/known.not?
 				(@doc "A source larger than the slice index range cannot be rendered.")
-				size/known.not
 				(then (return (ProbeSource:new (error 3u32) (written 0u32) (required 0u32)))))
-			(if
+
+			(if (:lt? output.len size/value)
 				(@doc "Report exact capacity without modifying the caller's buffer.")
-				(output.len.lt size/value)
 				(then (return (ProbeSource:new (error 4u32) (written 0u32) (required size/value)))))
+
 			(let-mut at 0u32)
 			(let-mut written 0u32)
-			(while
+
+			(while (:lt? at template.len)
 				(@doc "Replace only the complete marker token and keep the rest of the C text verbatim.")
-				(at.lt template.len)
 				(body
-					(if
+					(if (call probe_marker &template at)
 						(@doc "A marker writes the full delimited name and consumes five template bytes.")
-						(call probe_marker &template at)
 						(then
-							(written.set (call write_probe_header &header form
-								(&mut output) written))
-							(at.set (at.add 5u32)))
+							(:set
+								written
+								(call write_probe_header &header form (&mut output) written))
+							(:set at (:add at 5u32)))
 						(else
-							(output.set written template[at])
-							(written.set written.inc)
-							(at.set at.inc)))))
+							(:set output written template[at])
+							(:set written written.inc)
+							(:set at at.inc)))))
+
 			(let end (call copy_probe_bytes &extra (&mut output) written))
 			(return (ProbeSource:new (error 0u32) (written end) (required size/value))))))

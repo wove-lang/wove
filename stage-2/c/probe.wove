@@ -10,27 +10,39 @@
 	AST workspace. The index
 	and presence fact retain diagnostic details from the captured document.`)
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+	(use wove-file "../clang/index.wove" (only (type ClangIndex) (type ClangDeclaration) clang_index clang_index_result clang_declaration))
 	(use wove-file "../clang/source.wove" (only render_clang_probe))
+	(use wove-file "../clang/values.wove" (only (type ProbeWord) clang_enum_value clang_probe_u32))
+	(use wove-file "../io/process.wove" (only run_process_capture run_process_capture_to_stderr (type ProcessCapture)))
+	(use wove-file "../json/frame.wove" (only json_frame))
+	(use wove-file "../json/reader.wove" (only (type JsonNode)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/copy.wove" (only append_bytes))
-	(use wove-file "../clang/index.wove"
-		(only (type ClangIndex) (type ClangDeclaration) clang_index clang_index_result clang_declaration))
-	(use wove-file "../clang/values.wove" (only (type ProbeWord) clang_enum_value clang_probe_u32))
-	(use wove-file "../json/reader.wove" (only (type JsonNode)))
-	(use wove-file "../json/frame.wove" (only json_frame))
-	(use wove-file "../io/process.wove" (only run_process_capture run_process_capture_to_stderr (type ProcessCapture)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
 
 	(struct ProbeRun
 		(@doc "Record the Clang probe outcome and how many bytes fit in the capture.")
-		(fields (error u32) (status i32) (length u32)))
+		(fields
+			(error u32)
+			(status i32)
+			(length u32)))
 
 	(struct QuerySite
 		(@doc "Retain the original Wove import span while Clang probes its selected header.")
-		(fields (file i32) (start u32) (end u32)))
+		(fields
+			(file i32)
+			(start u32)
+			(end u32)))
+
 	(struct HeaderQuery
 		(@doc "Combine capture and AST indexing results with the exact presence fact for the requested header.")
-		(fields (site QuerySite) (run ProbeRun) (index ClangIndex) (fact ProbeWord) (error u32) (present bool)))
+		(fields
+			(site QuerySite)
+			(run ProbeRun)
+			(index ClangIndex)
+			(fact ProbeWord)
+			(error u32)
+			(present bool)))
 
 	(let enum_kind "EnumDecl")
 	(let probe_enum "wvpr_c_probe")
@@ -40,226 +52,217 @@
 	(let selection_marker "enum wvpr_header_begin { wvpr_header_begin_marker = 0 };\n")
 	(let probe_thread_option "-pthread\0")
 
-	(fn probe_defaults_width
+	(fn probe_defaults_width (params) (returns u32)
 		(@doc "Measure the standalone probe's thread option without selecting a C dialect.")
-		(params) (returns u32)
-		(body (return probe_thread_option.len)))
-
-	(fn write_probe_defaults
-		(@doc "Prepend standalone defaults before the caller's target and frontend flags.")
-		(params (output (mut []u8))) (returns WriteResult)
 		(body
-			(if
+			(return probe_thread_option.len)))
+
+	(fn write_probe_defaults (params (output (mut []u8))) (returns WriteResult)
+		(@doc "Prepend standalone defaults before the caller's target and frontend flags.")
+		(body
+			(if (:lt? output.len (call probe_defaults_width))
 				(@doc "Require room for the complete thread option before writing it.")
-				(output.len.lt (call probe_defaults_width))
 				(then (return (call write_failed))))
+
 			(let next (call append_bytes &probe_thread_option (&mut output) 0u32))
 			(return (call written_offset next))))
 
-
-	(fn probe_run_at
+	(fn probe_run_at (params (error u32) (status i32) (length u32)) (returns ProbeRun)
 		(@doc "Keep the child status and the number of bytes that fit in the capture.")
-		(params (error u32) (status i32) (length u32))
-		(returns ProbeRun)
-		(body (return (ProbeRun:new (error error) (status status) (length length)))))
+		(body
+			(return (ProbeRun:new (error error) (status status) (length length)))))
 
-	(fn probe_options_complete
+	(fn probe_options_complete (params (options &[]u8)) (returns bool)
 		(@doc "Accept empty options or a packed list whose final argument has its terminator.")
-		(params (options &[]u8))
-		(returns bool)
 		(body
 			(let length options.len)
-			(return (length.eqz.or
-				options[length.dec].eqz))))
+			(return (:or? length.eqz? options[length.dec].eqz?))))
 
-	(fn capture_probe
+	(fn capture_probe (params (program &[]u8) (arguments &[]u8) (output (mut []u8))) (returns ProbeRun)
 		(@doc "Classify bounded frontend stdout in the same way for either C probe driver.")
-		(params (program &[]u8) (arguments &[]u8) (output (mut []u8)))
-		(returns ProbeRun)
 		(body
-			(let captured (call run_process_capture &program &arguments
-				(&mut output)))
+			(let captured (call run_process_capture &program &arguments (&mut output)))
 			(return (call probe_capture_result captured))))
 
-	(fn capture_probe_to_stderr
+	(fn capture_probe_to_stderr (params (program &[]u8) (arguments &[]u8) (diagnostics i32) (output (mut []u8))) (returns ProbeRun)
 		(@doc "Capture the AST and send the frontend's trace and diagnostics to a caller-owned descriptor.")
-		(params (program &[]u8) (arguments &[]u8) (diagnostics i32) (output (mut []u8)))
-		(returns ProbeRun)
 		(body
-			(let captured (call run_process_capture_to_stderr &program &arguments
-				diagnostics (&mut output)))
+			(let captured
+				(call run_process_capture_to_stderr &program &arguments diagnostics (&mut output)))
 			(return (call probe_capture_result captured))))
 
-	(fn probe_capture_result
+	(fn probe_capture_result (params (captured ProcessCapture)) (returns ProbeRun)
 		(@doc "Interpret the shared native capture independently of stderr routing.")
-		(params (captured ProcessCapture)) (returns ProbeRun)
 		(body
 			(let status captured/status)
 			(let length captured/length)
-			(if
+
+			(if status.nez?
 				(@doc "A launch, capture, or child failure takes precedence over parsing the child's bytes.")
-				status.not-eqz
 				(then (return (call probe_run_at 4u32 status length))))
-			(if
+
+			(if captured/overflow
 				(@doc "Distinguish a bounded capture from a malformed complete document.")
-				captured/overflow
 				(then (return (call probe_run_at 5u32 status length))))
+
 			(return (call probe_run_at 0u32 status length))))
 
-	(fn query_result
+	(fn query_result (params (site QuerySite) (run ProbeRun) (index ClangIndex) (fact ProbeWord) (error u32)) (returns HeaderQuery)
 		(@doc "Only a complete valid probe can publish the header presence bit.")
-		(params (site QuerySite) (run ProbeRun) (index ClangIndex) (fact ProbeWord) (error u32))
-		(returns HeaderQuery)
-		(body (return (HeaderQuery:new (site site) (run run) (index index)
-			(fact fact) (error error)
-			(present (error.eqz.and (fact/value.eq 1u32)))))))
+		(body
+			(return
+				(HeaderQuery:new
+					(site site)
+					(run run)
+					(index index)
+					(fact fact)
+					(error error)
+					(present (:and? error.eqz? (:eq? fact/value 1u32)))))))
 
-	(fn query_failed
+	(fn query_failed (params (site QuerySite) (run ProbeRun)) (returns HeaderQuery)
 		(@doc "Preserve transport information while marking the AST slots unavailable.")
-		(params (site QuerySite) (run ProbeRun)) (returns HeaderQuery)
-		(body (return (call query_result site run
-			(call clang_index_result 0u32 0u32 0u32 0i32 0i32 0u32) ProbeWord:alloc
-			run/error))))
+		(body
+			(return
+				(call query_result
+					site
+					run
+					(call clang_index_result 0u32 0u32 0u32 0i32 0i32 0u32)
+					(struct:alloc ProbeWord)
+					run/error))))
 
-	(fn query_indexed
+	(fn query_indexed (params (source &[]u8) (site QuerySite) (run ProbeRun) (index ClangIndex) (nodes &[]JsonNode) (entries &[]ClangDeclaration) (names &[]u8)) (returns HeaderQuery)
 		(@doc "Validate one translation unit and read the exact enum member that establishes presence.")
-		(params (source &[]u8) (site QuerySite) (run ProbeRun) (index ClangIndex)
-			(nodes &[]JsonNode) (entries &[]ClangDeclaration) (names &[]u8))
-		(returns HeaderQuery)
 		(body
 			(let code index/error)
-			(if
+
+			(if code.gtz?
 				(@doc "Scratch exhaustion is separate from malformed JSON and retains the reader's detail.")
-				code.gtz
 				(then
 					(let-mut error 6u32)
-					(if
+
+					(if (:or? (:eq? code 11u32) (:eq? code 14u32) (:eq? code 15u32))
 						(@doc "JSON rows, declaration rows, and decoded names are caller-provided capacities.")
-						((code.eq 11u32).or
-							((code.eq 14u32).or (code.eq 15u32)))
-						(then (error.set 7u32)))
-					(return (call query_result site run index ProbeWord:alloc error))))
+						(then (:set error 7u32)))
+
+					(return (call query_result site run index (struct:alloc ProbeWord) error))))
+
 			(let tail (call json_frame &source index/end))
-			(if
+
+			(if (:or? tail/error.gtz? (:lt? tail/start tail/end))
 				(@doc "A single staged source must produce a single AST document and optional trailing layout.")
-				(tail/error.gtz.or
-					(tail/start.lt tail/end))
 				(then
-					(let detail (ProbeWord:new (error 10u32)
-						(start tail/start) (end tail/end) (value 0u32)))
+					(let detail
+						(ProbeWord:new (error 10u32) (start tail/start) (end tail/end) (value 0u32)))
 					(return (call query_result site run index detail 6u32))))
-			(let enumeration (call clang_declaration index &entries &names
-				&enum_kind &probe_enum))
-			(let fact (call clang_probe_u32 &source
-				(call clang_enum_value &source index &nodes
-					enumeration &header_present)))
-			(if
+
+			(let enumeration (call clang_declaration index &entries &names &enum_kind &probe_enum))
+			(let fact
+				(call clang_probe_u32
+					&source
+					(call clang_enum_value &source index &nodes enumeration &header_present)))
+
+			(if (:or? fact/error.gtz? (:lt? 1u32 fact/value))
 				(@doc "Missing, malformed, and out-of-domain presence values are invalid probe output.")
-				(fact/error.gtz.or (1u32.lt fact/value))
 				(then (return (call query_result site run index fact 6u32))))
+
 			(return (call query_result site run index fact 0u32))))
 
-	(fn index_capture
+	(fn index_capture (params (capture &[]u8) (site QuerySite) (run ProbeRun) (nodes (mut []JsonNode)) (entries (mut []ClangDeclaration)) (names (mut []u8))) (returns HeaderQuery)
 		(@doc "Index only the populated prefix of the caller's immutable capture view.")
-		(params (capture &[]u8) (site QuerySite) (run ProbeRun)
-			(nodes (mut []JsonNode)) (entries (mut []ClangDeclaration)) (names (mut []u8)))
-		(returns HeaderQuery)
 		(body
 			(let length run/length)
-			(let index (call clang_index &capture[0..length] 0u32
-				(&mut nodes) (&mut entries) (&mut names)))
-			(return (call query_indexed &capture[0..length] site run
-				index &nodes &entries &names))))
+			(let index
+				(call clang_index
+					&capture[0u32..length]
+					0u32
+					(&mut nodes)
+					(&mut entries)
+					(&mut names)))
+			(return
+				(call query_indexed &capture[0u32..length] site run index &nodes &entries &names))))
 
-	(fn render_probe_template
+	(fn render_probe_template (params (template &[]u8) (header &[]u8) (extra &[]u8)) (returns []u8)
 		(@doc "Allocate and fill the selected portion of the C probe template.")
-		(params (template &[]u8) (header &[]u8) (extra &[]u8))
-		(returns []u8)
 		(body
-			(let-mut measure ([]u8:alloc 0))
-			(let size (call render_clang_probe &template &header
-				&extra (&mut measure)))
-			(if
+			(let-mut measure ([]u8:alloc 0u32))
+			(let size (call render_clang_probe &template &header &extra (&mut measure)))
+
+			(if (:ne? size/error 4u32)
 				(@doc "Only a capacity result has a valid positive size to allocate.")
-				(size/error.not-eq 4u32)
 				(then
-					(let empty ([]u8:alloc 0))
+					(let empty ([]u8:alloc 0u32))
 					(return (move empty))))
+
 			(let-mut source ([]u8:alloc size/required))
-			(let rendered (call render_clang_probe &template &header
-				&extra (&mut source)))
-			(if
+			(let rendered (call render_clang_probe &template &header &extra (&mut source)))
+
+			(if rendered/error.gtz?
 				(@doc "Never launch a query with an incomplete translation unit.")
-				rendered/error.gtz
 				(then
-					(let empty ([]u8:alloc 0))
+					(let empty ([]u8:alloc 0u32))
 					(return (move empty))))
+
 			(return (move source))))
 
-	(fn render_header_source
+	(fn render_header_source (params (header &[]u8) (extra &[]u8)) (returns []u8)
 		(@doc "Render the standalone probe with its compatibility feature defaults.")
-		(params (header &[]u8) (extra &[]u8)) (returns []u8)
 		(body
-			(let template (embed "../clang/templates/probe_header.tmpl.h"))
-			(return (call render_probe_template &template
-				&header &extra))))
+			(let template (embed "../../runtime/templates/clang/probe_header.tmpl.h"))
+			(return (call render_probe_template &template &header &extra))))
 
-	(fn render_probe_body
+	(fn render_probe_body (params (template &[]u8) (header &[]u8)) (returns []u8)
 		(@doc "Start at the header test so only the supplied frontend defines feature macros.")
-		(params (template &[]u8) (header &[]u8)) (returns []u8)
 		(body
 			(let length template.len)
 			(let width header_directive.len)
-			(let limit (length.sub width))
-			(let empty ([]u8:alloc 0))
+			(let limit (:sub length width))
+			(let empty ([]u8:alloc 0u32))
 			(let-mut at 0u32)
-			(while
+
+			(while (:not-lt? limit at)
 				(@doc "Find the first complete include-test directive after the standalone prelude.")
-				(limit.not-lt at)
 				(body
-					(if
+					(if (call same_bytes &template at (:add at width) &header_directive 0u32 width)
 						(@doc "The include-test directive starts the common template body.")
-						(call same_bytes &template at (at.add width)
-							&header_directive 0u32 width)
-						(then (return (call render_probe_template &template[at..length]
-							&header &empty))))
-					(at.set at.inc)))
+						(then
+							(return
+								(call render_probe_template &template[at..length] &header &empty))))
+
+					(:set at at.inc)))
+
 			(return (move empty))))
 
-	(fn probe_context_width
+	(fn probe_context_width (params (prefix_length u32) (source_length u32)) (returns WriteResult)
 		(@doc "Measure the complete context in the u32 byte domain without allocating or reserving a failure endpoint.")
-		(params (prefix_length u32) (source_length u32)) (returns WriteResult)
 		(body
-			(let width (source_length.to-u64.add
-				(prefix_length.to-u64.add
-					selection_marker.len.to-u64)))
-			(if
+			(let width (:add source_length.to-u64 prefix_length.to-u64 selection_marker.len.to-u64))
+
+			(if (:or? source_length.eqz? (:lt? u64:MAX-U32 width))
 				(@doc "An invalid template or unrepresentable context cannot produce a partial probe.")
-				(source_length.eqz.or (u64:MAX-U32.lt width))
 				(then (return (call write_failed))))
+
 			(return (call written_offset width.to-u32))))
 
-	(fn prepend_probe_context
+	(fn prepend_probe_context (params (prefix &[]u8) (source &[]u8)) (returns []u8)
 		(@doc "Put preceding C includes before the selected header's availability check.")
-		(params (prefix &[]u8) (source &[]u8)) (returns []u8)
 		(body
 			(let width (call probe_context_width prefix.len source.len))
-			(if
+
+			(if width/complete.not?
 				(@doc "Reject invalid input before allocating or copying any partial context.")
-				width/complete.not
 				(then
-					(let empty ([]u8:alloc 0))
+					(let empty ([]u8:alloc 0u32))
 					(return (move empty))))
+
 			(let-mut output ([]u8:alloc width/next))
 			(let next (call append_bytes &prefix (&mut output) 0u32))
 			(let boundary (call append_bytes &selection_marker (&mut output) next))
 			(let end (call append_bytes &source (&mut output) boundary))
 			(return (move output))))
 
-	(fn render_frontend_header_source
+	(fn render_frontend_header_source (params (prefix &[]u8) (header &[]u8)) (returns []u8)
 		(@doc "Render the probe with the caller's frontend settings and earlier includes.")
-		(params (prefix &[]u8) (header &[]u8)) (returns []u8)
 		(body
-			(let template (embed "../clang/templates/probe_header.tmpl.h"))
+			(let template (embed "../../runtime/templates/clang/probe_header.tmpl.h"))
 			(let source (call render_probe_body &template &header))
 			(return (call prepend_probe_context &prefix &source)))))
