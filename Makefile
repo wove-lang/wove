@@ -472,6 +472,12 @@ $(STAGE2)/generics/callable-capacity: tests/stage-2/generics/callable_capacity.w
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
+# Close provenance classifications against raw and unrelated internal domains.
+.PHONY: test-native-provenance-kind-types
+test-stage-2-provenance-sets: test-native-provenance-kind-types
+test-native-provenance-kind-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "tests/stage-2/provenance_sets/inline_refusals/cases.jsonc" --value source_root "$(CURDIR)"
+
 # Check exact immutable provenance unions, unknown facts, hash collisions, and finite convergence.
 .PHONY: test-stage-2-provenance-sets
 test-stage-2-language: test-stage-2-provenance-sets

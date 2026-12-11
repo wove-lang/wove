@@ -8,8 +8,9 @@
 	(use wove-file "../../array/types.wove" (only is_array_owner))
 	(use wove-file "../../flow.wove" (only (type ScalarStatement) (value owned_parameter_binding)))
 	(use wove-file "../../records.wove" (only (type ScalarRecord) is_record_type record_index is_payload_enum is_generic_template member_value_type read_enum_variant array_owner_element))
+	(use wove-file "../shape.wove" (only (type OwnedShape)))
 	(use wove-file "../types.wove" (only origin_free_value_type))
-	(use wove-file "./schema.wove" (only (type OwnedValues) (type OwnedShape) (type OwnedSource) owned_node_count owned_node pending_owned_node owned_source_is_call))
+	(use wove-file "./schema.wove" (only (type OwnedValues) (type OwnedSource) owned_node_count owned_node pending_owned_node owned_source_is_call))
 
 	(fn owning_aggregate_candidate (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Only ordinary finite Wove aggregates with owned arrays can request this additional schema. Native, borrowed and exclusive payloads retain their existing roles.")
@@ -57,17 +58,22 @@
 	(fn capture_owned_node (params (values (mut OwnedValues)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (index u32) (remaining u32)) (returns bool)
 		(@doc "Resolve one exact finite canonical shape. Arrays stop at complete origin-free elements; enum variants retain unit versus payload explicitly, with no borrowed or native-owner widening.")
 		(body
-			(if (:or? remaining.eqz? (:not-lt? index (call owned_node_count &values)))
+			(if (:not-lt? index (call owned_node_count &values))
 				(@doc "Exhausted or malformed recursion cannot publish a partially complete root.")
 				(then (return false)))
 
 			(let-mut row (call owned_node &values index))
+			(set row/shape OwnedShape:Unknown)
+			(:set values/rows index row)
+
+			(if remaining.eqz?
+				(@doc "An interrupted recapture cannot retain an earlier published node shape.")
+				(then (return false)))
 
 			(if (call origin_free_value_type &records row/type)
 				(@doc "Existing complete nonretaining representations need no backing source path.")
 				(then
 					(set row/shape OwnedShape:Leaf)
-					(set row/complete true)
 					(:set values/rows index row)
 					(return true)))
 
@@ -80,9 +86,7 @@
 						(@doc "Retaining or nested owned elements remain outside this bounded independent aggregate producer.")
 						(then (return false)))
 
-					(set row/shape OwnedShape:Array)
-					(set row/element element)
-					(set row/complete true)
+					(set row/shape (OwnedShape:Array element))
 					(:set values/rows index row)
 					(return true)))
 
@@ -157,9 +161,7 @@
 
 					(if unit
 						(@doc "A declared unit has no descriptor/backing child.")
-						(then
-							(set child/shape OwnedShape:Unit)
-							(set child/complete true)))
+						(then (set child/shape OwnedShape:Unit)))
 
 					(:push values/rows child)
 					(set member original/next_sibling)))
@@ -173,9 +175,9 @@
 				(body
 					(let child (call owned_node &values (:add first offset)))
 
-					(if child/complete.not?
-						(@doc "Only explicit genuine units were completed by reservation.")
-						(then
+					(match child/shape
+						(@doc "Explicit units need no subtree; only an unknown child still requires descendant capture.")
+						(case Unknown
 							(if
 								(:not?
 									(call capture_owned_node
@@ -186,16 +188,18 @@
 										(&mut bindings)
 										(:add first offset)
 										remaining.dec))
-								(@doc "A failed nested shape leaves the containing source incomplete.")
-								(then (return false)))))))
+								(@doc "Failed nested capture leaves the containing source unknown.")
+								(then (return false))))
+						(case _))))
 
 			(set row/first first)
 			(set row/count count)
-			(set row/shape (if enumeration
-				(@doc "The exact declared nominal layout selects its record or enum component domain.")
-				(then OwnedShape:Enum)
-				(else OwnedShape:Record)))
-			(set row/complete true)
+			(set
+				row/shape
+				(if enumeration
+					(@doc "The exact declared nominal layout selects its record or enum component domain.")
+					(then (OwnedShape:Enum count))
+					(else (OwnedShape:Record count))))
 			(:set values/rows index row)
 			(return true)))
 
@@ -262,7 +266,7 @@
 						(@doc "An unsupported complete schema stays unknown; it supplies no new semantic authority or fabricated source.")
 						(then
 							(let-mut row (call owned_node &values index))
-							(set row/complete false)
+							(set row/shape OwnedShape:Unknown)
 							(:set values/rows index row)))))
 
 			(if (:gt? (call owned_node_count &values) (:sub u32:MAX nodes.len))
