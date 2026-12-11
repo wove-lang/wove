@@ -229,7 +229,8 @@ def emission_key(arguments, assets, environment):
 	assert position is not None, arguments
 	first = position + 1
 	assert (len(arguments) - first) % 3 == 0, arguments
-	files = tuple((arguments[index + 2], Path(arguments[index + 2]).read_bytes())
+	# Alias rows retain their ordered identity and spelling but supply no separate source body.
+	files = tuple((arguments[index + 2], None if arguments[index + 2] == "-" else Path(arguments[index + 2]).read_bytes())
 		for index in range(first, len(arguments), 3))
 	return tuple(arguments), tuple(assets), tuple(sorted(environment.items())), files
 
