@@ -192,6 +192,28 @@ cannot stand for glibc. These declarations remain unchanged pending an exact
 applicable contract; no blanket backing requirement or nullable guarantee is
 inferred from the other memory APIs.
 
+## Native temporary paths
+
+`mkstemp(template)`, `mkostemp(template, flags)`, `mkstemps(template, suffixlen)`
+and `mkostemps(template, suffixlen, flags)` preserve the original terminated
+mutable template, every native operand and the raw descriptor or negative
+failure result. Callers close successful descriptors and remove their paths.
+Suffix lengths, flags, errno and invalid-template outcomes remain native
+behavior; the providers impose no replacement flags policy.
+
+`mkdtemp(template)` returns the actual opaque `CharCursor (from template)` or
+native null. Its result retains the original exclusive lender, including on
+failure, without an owned snapshot, copy-back or pointer access. Callers remove
+successful directories. The two compiler callers reserve a checked terminator,
+consume the pointer predicate, then reuse their original owned path without
+its logical trailing NUL. The registered `temporary-paths` group exercises
+both bridge origins under native declaration and feature-profile selection.
+
+`realpath` remains allocation-mode-only: its present declaration requires a
+null resolved argument and returns an owned optional snapshot. The complete
+caller-provided resolved-buffer mode still needs a capacity and conditional
+ownership contract; this temporary-path slice does not restore that mode.
+
 ## Actual descriptor control
 
 `fcntl(fd, command, ...)` is exposed under its actual name. The existing generic
