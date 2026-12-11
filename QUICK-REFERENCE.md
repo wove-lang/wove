@@ -243,7 +243,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
-| Terminated original input | `(@pragma (c-ext-cstr-view text))`; shared `u8` or authored native `char` view contains NUL within its extent. Add `c-ext-nullable` for explicit absence. |
+| Terminated original view | `(@pragma (c-ext-cstr-view text))`; shared or exclusive `u8`/authored native `char` view contains NUL within its extent. A separate `c-ext-bytes` bound on `u8` is independent of termination. Unbounded views may declare explicit nullability. |
 | Owned handle | `(type File (@pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Read diagnostics after initialization | `(c-ext-init-read object)` on a fixed native function’s `&Storage` formal permits reads after a completed successful or failed initialization attempt; add `c-ext-nullable` for explicit `null`. |
 | Managed native scalar field | Combine native `struct` fields with `c-ext-owned ... storage`; `owner/field` reads the declared scalar from the active native object. |
