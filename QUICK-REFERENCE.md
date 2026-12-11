@@ -251,6 +251,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native array spare capacity | Pair `(c-ext-array buffer count)` with `(c-ext-array-spare buffer count N)` on a fixed function. Writable present DATA must contain N initialized elements beyond the initial named prefix; N is an unsigned u32 decimal literal. |
 | Native element width | `(c-ext-element-size buffer width)` checks the original integer `width` against target-native element size. |
 | Readonly callback sources | `(c-ext-callback-source compare (object key) (element buffer))` names ordered outer sources for exact readonly callback inputs. |
+| Native linear search | `(specialize lfind K T)` reads a shared base; `(specialize lsearch T)` takes a writable base with one initialized spare slot and the same T for key/elements. Both take key/base/mutable-count/width/comparator and return an opaque base-borrowed result. |
 | Native collections | `(specialize qsort i32)` takes base/count/width/comparator; `(specialize bsearch i64 i32)` takes key/base/count/width/comparator and returns opaque `SearchResult`. |
 | Explicit zero-access promise | `(c-ext-array-zero-access buffer)` promises no access through `buffer` and no callback invocation when its named count is zero; only then may its element-width check be conditional. |
 | Null only at zero count | Pair `(c-ext-nullable-when-zero buffer count)` with `(c-ext-array buffer count)` on a fixed prototype. The same by-value integer formal must be zero for explicit null; present views retain capacity and loan checks. |

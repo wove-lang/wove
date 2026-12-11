@@ -256,9 +256,16 @@ native pointer validity remains the caller's obligation.
 The opaque nullable `SearchResult` retains only the original base lender.
 It supports presence checks, with no readable projection or ownership.
 See the [native lfind contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/lfind.3.html).
-`lsearch` insertion still needs a separate spare-capacity/initialization
-contract and remains unsupported; no selector, wrapper or hidden operand is
-added to `lfind`.
+`lsearch<T>` exposes the actual five operands with the same canonical T for
+key and mutable base, since insertion copies one element-width key object.
+Its generic `c-ext-array-spare base count 1` contract requires one initialized
+spare element inside the original view on every invocation, including found
+and zero-prefix calls. It preserves the original pointer/count/width and
+base-only opaque result lifetime. Width equality also applies at count zero;
+there is no zero-access promise. See the [native lsearch contract](https://man7.org/linux/man-pages/man3/lsearch.3.html).
+
+`hsearch` key/data retention and returned-entry lifetimes, and native tree/list
+callback and returned-alias transports, remain disabled.
 
 <a id="archived-disabled-material"></a>
 
