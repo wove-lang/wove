@@ -3,511 +3,736 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check fixed-array initializers, loans, and indexed access to inline storage.")
 
-	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext)))
-
-	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
-
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value array_length_kind)
-		(value array_replace_kind)
-		(value fixed_index_kind)
-		(value fixed_mut_loan)
-		(value fixed_owned_replace_kind)
-		(value fixed_owner_borrow)
-		(value fixed_owner_store)
-		(value fixed_owner_take)
-		(value fixed_replace_kind)
-		(value fixed_shared_loan)
-		(value fixed_store_kind)
-		(value fixed_subarray_place)
-		(value pending_exact_move)
-		(value unvisited_expression_kind)))
-
-	(use wove-file "./optional/types.wove" (only optional_record_payload))
-
-	(use wove-file "./array/types.wove" (only is_optional_owner))
-
+	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../ir/expression/kinds.wove" (only (value array_length_kind) (value array_replace_kind) (value fixed_index_kind) (value fixed_mut_loan) (value fixed_owned_replace_kind) (value fixed_owner_borrow) (value fixed_owner_store) (value fixed_owner_take) (value fixed_replace_kind) (value fixed_shared_loan) (value fixed_store_kind) (value fixed_subarray_place) (value pending_exact_move) (value unvisited_expression_kind)))
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
-
-	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row static_array_view_row indexed_record_place_row reference_element_value_row))
-
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
+	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/module.wove" (only form_parts))
-
-
-	(use wove-file "./flow.wove" (only (type ScalarStatement)  ))
-
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "./array/types.wove" (only is_optional_owner is_array_owner array_owner_type))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row static_array_view_row indexed_record_place_row reference_element_value_row))
+	(use wove-file "./flow.wove" (only (type ScalarStatement)))
 	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-
-	(use wove-file "./loans.wove" (only runtime_expression writable_place
-		check_writable_field fixed_access_base find_conflicting_loan loan_conflict_at indexed_array_origin
-		(value infer_shared_array) (value infer_shared_record_place)))
-
+	(use wove-file "./loans.wove" (only runtime_expression writable_place check_writable_field fixed_access_base find_conflicting_loan loan_conflict_at indexed_array_origin (value infer_shared_array) (value infer_shared_record_place)))
+	(use wove-file "./optional/types.wove" (only optional_record_payload))
 	(use wove-file "./places.wove" (only loan_place_origin loan_place_operand))
-
-	(use wove-file "./array/types.wove" (only is_array_owner array_owner_type))
-	(use wove-file "./records.wove" (only fixed_array_element is_scoped_storage_value is_shared_wove_reference (type ScalarRecord) fixed_array_type invalid_array_type
-		record_index is_fixed_array is_record_type record_receiver_type is_place_reference shared_record_reference_type is_shared_record_reference_to
-		place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type encode_place_type owner_view_type))
-
-	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at entry_keyword is_reborrow_keyword
-
-		  (value fixed_take_request)))
-
+	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./records.wove" (only fixed_array_element is_scoped_storage_value is_shared_wove_reference (type ScalarRecord) fixed_array_type invalid_array_type record_index is_fixed_array is_record_type record_receiver_type is_place_reference shared_record_reference_type is_shared_record_reference_to place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type encode_place_type owner_view_type))
+	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at entry_keyword is_reborrow_keyword (value fixed_take_request)))
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value)))
 
-	(fn static_array_view_type
+	(fn static_array_view_type (params (records &[]ScalarRecord) (array_type u32) (expected u32)) (returns u32)
 		(@doc "Match a read-only descriptor to a registered static array's exact element identity.")
-		(params (records &[]ScalarRecord) (array_type u32) (expected u32))
-		(returns u32)
 		(body
-			(if
+			(if (:not? (call is_record_type array_type))
 				(@doc "Only registered fixed layouts have inline storage and an authored extent.")
-				((call is_record_type array_type).not)
 				(then (return 0u32)))
-			(let layout records[(call record_index array_type).to-u32])
-			(if
+
+			(let layout records[(:to-u32 (call record_index array_type))])
+
+			(if (:or? (:not? (call is_fixed_array layout)) layout/owns_arrays)
 				(@doc "Only immutable, non-owning fixed storage supplies a static shared descriptor.")
-				(((call is_fixed_array layout).not).or layout/owns_arrays)
 				(then (return 0u32)))
-			(if
+
+			(if (call is_shared_wove_reference &records (call fixed_array_element &records layout))
 				(@doc "A shared-reference inline element uses raw pointer stride, while its heap descriptor codec uses guarded slots. Keep this unrepresented whole-array view transport closed.")
-				(call is_shared_wove_reference &records (call fixed_array_element &records layout))
 				(then (return 0u32)))
-			(if
+
+			(if (:eq? expected infer_shared_array)
 				(@doc "Inference uses the existing canonical shared-view codec, including its byte descriptor representation.")
-				(expected.eq infer_shared_array)
-				(then (return (call owner_view_type
-					(call array_owner_type (call encode_place_type (call fixed_array_element &records layout))) false))))
+				(then
+					(return
+						(call owner_view_type
+							(call array_owner_type
+								(call encode_place_type (call fixed_array_element &records layout)))
+							false))))
+
 			(let-mut type expected)
-			(if
+
+			(if (call is_reborrow_keyword expected)
 				(@doc "Explicit borrow keywords carry the descriptor code for their access mode one below them.")
-				(call is_reborrow_keyword expected)
-				(then (type.set expected.dec)))
+				(then (:set type expected.dec)))
+
 			(if
+				(:or?
+					(:not? (call is_readable_slice type))
+					(call is_writable_slice type)
+					(:ne?
+						(call fixed_array_element &records layout)
+						(call slice_element_type &records type)))
 				(@doc "Static storage satisfies only a shared view with the exact declared element.")
-				((((call is_readable_slice type).not).or (call is_writable_slice type)).or
-					((call fixed_array_element &records layout).not-eq (call slice_element_type &records type)))
 				(then (return 0u32)))
+
 			(return type)))
 
-	(fn plan_static_array_view
+	(fn plan_static_array_view (params (reference SourceNode) (index i32) (binding ScalarExpression) (expected u32) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Capture a module table's original storage as a matching shared view with its exact extent.")
-		(params (reference SourceNode) (index i32) (binding ScalarExpression) (expected u32)
-			(records &[]ScalarRecord) (expressions (mut []ScalarExpression)))
-		(returns EntryRead)
 		(body
 			(let type (call static_array_view_type &records binding/type expected))
-			(if
+
+			(if type.eqz?
 				(@doc "A mismatched element, access mode, or storage shape points at the explicit borrow.")
-				type.eqz
 				(then (return (call entry_at reference -1i32 24u32))))
-			(let layout records[(call record_index binding/type).to-u32])
-			(expressions.set index.to-u32
+
+			(let layout records[(:to-u32 (call record_index binding/type))])
+			(:set
+				expressions
+				index.to-u32
 				(call static_array_view_row type binding/target binding/type layout/fixed_extent))
 			(return (call entry_at reference index 0u32))))
 
-	(fn plan_fixed_slice_loan
-		(@doc `Lend a fixed array in its original local or projected storage.`)
-		(params (nodes &[]SourceNode) (reference SourceNode) (index i32) (statement i32)
-			(expected u32) (array_type u32) (binding ScalarExpression) (place i32)
-			(records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
-		(returns EntryRead)
+	(fn plan_fixed_slice_loan (params (nodes &[]SourceNode) (reference SourceNode) (index i32) (statement i32) (expected u32) (array_type u32) (binding ScalarExpression) (place i32) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+		(@doc "Lend a fixed array in its original local or projected storage.")
 		(body
-			(if
+			(if (:not? (call is_record_type array_type))
 				(@doc "Only registered fixed layouts provide an inline array view.")
-				((call is_record_type array_type).not)
 				(then (return (call entry_at reference -1i32 24u32))))
+
 			(let-mut type expected)
-			(if
+
+			(if (call is_reborrow_keyword expected)
 				(@doc "Byte borrow keywords are adjacent to their corresponding descriptor type codes.")
-				(call is_reborrow_keyword expected)
-				(then (type.set expected.dec)))
-			(let layout records[(call record_index array_type).to-u32])
+				(then (:set type expected.dec)))
+
+			(let layout records[(:to-u32 (call record_index array_type))])
 			(let writable (call is_writable_slice type))
+
 			(if
+				(:or?
+					(:not? (call is_fixed_array layout))
+					layout/owns_arrays
+					(:ne?
+						(call fixed_array_element &records layout)
+						(call slice_element_type &records type))
+					(:and? writable (:not? (call writable_place binding))))
 				(@doc "A whole inline view needs copyable elements laid out like the requested slice.")
-				((((call is_fixed_array layout).not).or layout/owns_arrays).or
-					(((call fixed_array_element &records layout).not-eq (call slice_element_type &records type)).or
-						(writable.and ((call writable_place binding).not))))
 				(then (return (call entry_at reference -1i32 24u32))))
-			(if
+
+			(if (call is_shared_wove_reference &records (call fixed_array_element &records layout))
 				(@doc "Whole inline reference-element loans cannot reuse the guarded heap-slot view codec; direct initialized element loads remain the supported pointer-value path.")
-				(call is_shared_wove_reference &records (call fixed_array_element &records layout))
 				(then (return (call entry_at reference -1i32 24u32))))
+
 			(let origin (call loan_place_origin binding place))
 			(let target origin/target)
 			(let local_binding origin/local)
-			(let conflict (call find_conflicting_loan &nodes &expressions &statements
-					index statement target local_binding origin/path writable &records &parameters (&mut loan_context)))
-			(if
+			(let conflict
+				(call find_conflicting_loan
+					&nodes
+					&expressions
+					&statements
+					index
+					statement
+					target
+					local_binding
+					origin/path
+					writable
+					&records
+					&parameters
+					(&mut loan_context)))
+
+			(if conflict/present
 				(@doc "Earlier arguments retain their overlapping loans until the call returns.")
-				conflict/present
 				(then (return (call loan_conflict_at reference conflict))))
+
 			(let-mut kind fixed_shared_loan)
-			(if writable (then (kind.set fixed_mut_loan)))
-			(expressions.set index.to-u32
-				(ScalarExpression:new (kind kind) (type type) (target target)
-					(first (call loan_place_operand &expressions place)) (start 0u32) (end 0u32) (negative false)
-					(borrowed_owner local_binding) (mutable_place false) (projection place)
-					(auxiliary_first 0i32) (auxiliary_second 0i32) (extent_check -1i32) (word 0u32) (array_extent (ArrayExtent:new (known true) (value layout/fixed_extent)))
-					(bytes_start 0u32) (bytes_end 0u32)
-					(path_start 0u32) (path_end 0u32) (path_selected false)))
+			(if writable
+				(then (:set kind fixed_mut_loan)))
+			(:set
+				expressions
+				index.to-u32
+				(ScalarExpression:new
+					(kind kind)
+					(type type)
+					(target target)
+					(first (call loan_place_operand &expressions place))
+					(start 0u32)
+					(end 0u32)
+					(negative false)
+					(borrowed_owner local_binding)
+					(mutable_place false)
+					(projection place)
+					(auxiliary_first 0i32)
+					(auxiliary_second 0i32)
+					(extent_check -1i32)
+					(word 0u32)
+					(array_extent (ArrayExtent:new (known true) (value layout/fixed_extent)))
+					(bytes_start 0u32)
+					(bytes_end 0u32)
+					(path_start 0u32)
+					(path_end 0u32)
+					(path_selected false)
+					(argument_mode CArgumentMode:Value)))
 			(return (call entry_at reference index 0u32))))
 
-	(fn plan_fixed_initializer
-		(@doc `Seed the typed list or the one repeated value from an exact array layout.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(index i32) (kind u32) (first i32) (expected u32) (records &[]ScalarRecord)
-			(expressions (mut []ScalarExpression)) (bindings (mut BindingView)) (file i32) (source_base u32))
-		(returns EntryRead)
+	(fn plan_fixed_initializer (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (first i32) (expected u32) (records &[]ScalarRecord) (expressions (mut []ScalarExpression)) (bindings (mut BindingView)) (file i32) (source_base u32)) (returns EntryRead)
+		(@doc "Seed the typed list or the one repeated value from an exact array layout.")
 		(body
-			(if first.ltz (then (return (call entry_at node -1i32 24u32))))
-			(let spelling nodes[first.to-u32])
-			(let type (call fixed_array_type &source &nodes
-				&records spelling (&mut bindings) file source_base))
-			(if
-				(@doc "The initializer spells its exact element and extent even when its type is inferred.")
-				type.eqz
-				(then (return (call invalid_array_type &source &nodes
-					spelling (&mut bindings) file source_base))))
-			(return (call seed_fixed_initializer &source &nodes node index
-				kind spelling type expected
-				&records (&mut expressions)))))
-
-	(fn seed_fixed_initializer
-		(@doc `Apply a resolved fixed layout to the children of a list or repeat.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32)
-			(spelling SourceNode) (type u32) (expected u32) (records &[]ScalarRecord)
-			(expressions (mut []ScalarExpression)))
-		(returns EntryRead)
-		(body
-			(if
-				(@doc "The enclosing use must accept the complete structural type.")
-				((call value_matches_type expected type).not)
+			(if first.ltz?
 				(then (return (call entry_at node -1i32 24u32))))
-			(let layout records[(call record_index type).to-u32])
+			(let spelling nodes[first.to-u32])
+			(let type
+				(call fixed_array_type
+					&source
+					&nodes
+					&records
+					spelling
+					(&mut bindings)
+					file
+					source_base))
+
+			(if type.eqz?
+				(@doc "The initializer spells its exact element and extent even when its type is inferred.")
+				(then
+					(return
+						(call invalid_array_type
+							&source
+							&nodes
+							spelling
+							(&mut bindings)
+							file
+							source_base))))
+
+			(return
+				(call seed_fixed_initializer
+					&source
+					&nodes
+					node
+					index
+					kind
+					spelling
+					type
+					expected
+					&records
+					(&mut expressions)))))
+
+	(fn seed_fixed_initializer (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (spelling SourceNode) (type u32) (expected u32) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(@doc "Apply a resolved fixed layout to the children of a list or repeat.")
+		(body
+			(if (:not? (call value_matches_type expected type))
+				(@doc "The enclosing use must accept the complete structural type.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let layout records[(:to-u32 (call record_index type))])
 			(let element (call fixed_array_element &records layout))
 			(let owning layout/owns_arrays)
-			(if
+
+			(if (:and? owning (:eq? kind 72u32))
 				(@doc "Repeating any owning element would duplicate its storage.")
-				(owning.and (kind.eq 72u32))
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(let values spelling/next_sibling)
 			(let-mut operand values)
 			(let-mut remaining layout/fixed_extent)
-			(if (kind.eq 72u32) (then (remaining.set 1u32)))
-			(while
+			(if (:eq? kind 72u32)
+				(then (:set remaining 1u32)))
+
+			(while (:and? remaining.gtz? (:lt? -1i32 operand))
 				(@doc "Seed elements left to right and require the exact operand count.")
-				(remaining.gtz.and (-1i32.lt operand))
 				(body
 					(let-mut operand_kind 0u32)
-					(if
+
+					(if owning
 						(@doc "A fixed owning initializer takes the exact source owner once.")
-						owning
 						(then
 							(let child nodes[operand.to-u32])
 							(let form (call form_parts &source &nodes child))
-							(if
+
+							(if (:eq? (call entry_keyword &source &nodes form/head) 43u32)
 								(@doc "Explicit moves use the ordinary evaluating transfer checks.")
-								(u32:eq (call entry_keyword &source &nodes
-									form/head) 43u32)
 								(then (set operand_kind pending_exact_move)))))
+
 					(let-mut incoming_type element)
-					(if (element.eq 34u32) (then (set incoming_type 35u32)))
-					(expressions.set operand.to-u32
+					(if (:eq? element 34u32)
+						(then (set incoming_type 35u32)))
+					(:set
+						expressions
+						operand.to-u32
 						(call expression_row operand_kind incoming_type -1i32 -1i32 0u32 0u32 false))
 					(set operand nodes[operand.to-u32]/next_sibling)
 					(set remaining remaining.dec)))
-			(if
+
+			(if (:or? remaining.gtz? (:lt? -1i32 operand))
 				(@doc "Report a list length mismatch or extra repeat operand at the initializer.")
-				(remaining.gtz.or (-1i32.lt operand))
 				(then (return (call entry_at node -1i32 24u32))))
-			(expressions.set index.to-u32
+
+			(:set
+				expressions
+				index.to-u32
 				(call expression_row kind type -1i32 values 0u32 0u32 false))
 			(return (call entry_at node index 0u32))))
 
-	(fn store_fixed_access
+	(fn store_fixed_access (params (node SourceNode) (caller ScalarFunction) (receiver i32) (index i32) (kind u32) (type u32) (view_start u32) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Record the checked slot operation and the original source span used by its bounds check.")
-		(params (node SourceNode) (caller ScalarFunction) (receiver i32) (index i32) (kind u32) (type u32)
-			(view_start u32) (expressions (mut []ScalarExpression)))
-		(returns EntryRead)
 		(body
-			(expressions.set index.to-u32
+			(:set
+				expressions
+				index.to-u32
 				(call runtime_expression kind type node receiver caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn finish_heap_fixed_access
+	(fn finish_heap_fixed_access (params (node SourceNode) (reference SourceNode) (caller ScalarFunction) (receiver i32) (index i32) (element u32) (moving bool) (writable bool) (view_start u32) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Keep an owning fixed element in its heap slot or transfer it from the original owner.")
-		(params (node SourceNode) (reference SourceNode) (caller ScalarFunction) (receiver i32) (index i32)
-			(element u32) (moving bool) (writable bool) (view_start u32) (expressions (mut []ScalarExpression)))
-		(returns EntryRead)
 		(body
-			(if
+			(if moving
 				(@doc "A mutable view can lend a place. A take must come directly from a mutable owner.")
-				moving
 				(then
-					(if
+					(if (:ne? expressions[receiver.to-u32]/kind 39u32)
 						(@doc "The direct owner produces a mutable owner loan in the checked receiver row.")
-						(u32:not-eq expressions[receiver.to-u32]/kind 39u32)
 						(then (return (call entry_at reference -1i32 24u32))))
-					(return (call store_fixed_access node caller receiver index
-						fixed_owner_take element view_start (&mut expressions)))))
-			(return (call store_fixed_access node caller receiver index
-				fixed_subarray_place (call place_reference_type element writable)
-				view_start (&mut expressions)))))
 
-	(fn finish_owned_fixed_access
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_owner_take
+							element
+							view_start
+							(&mut expressions)))))
+
+			(return
+				(call store_fixed_access
+					node
+					caller
+					receiver
+					index
+					fixed_subarray_place
+					(call place_reference_type element writable)
+					view_start
+					(&mut expressions)))))
+
+	(fn finish_owned_fixed_access (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (reference SourceNode) (caller ScalarFunction) (receiver i32) (value i32) (index i32) (kind u32) (expected u32) (writable bool) (statement i32) (view_start u32) (layout ScalarRecord) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Check the original inline owner and plan a loan, transfer, or replacement of its exact element.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (reference SourceNode)
-			(caller ScalarFunction) (receiver i32) (value i32) (index i32) (kind u32) (expected u32) (writable bool)
-			(statement i32) (view_start u32) (layout ScalarRecord) (records &[]ScalarRecord)
-			(statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext)))
-		(returns EntryRead)
 		(body
 			(let base (call fixed_access_base &expressions receiver))
 			(let place expressions[base.to-u32])
 			(let-mut home base)
 			(let-mut path -1i32)
-			(if
+
+			(if (:eq? place/kind 52u32)
 				(@doc "A projected fixed field keeps its path under the original record place.")
-				(place/kind.eq 52u32)
 				(then
-					(home.set place/projection)
-					(path.set base)))
-			(if home.ltz (then (return (call entry_at reference -1i32 24u32))))
+					(:set home place/projection)
+					(:set path base)))
+
+			(if home.ltz?
+				(then (return (call entry_at reference -1i32 24u32))))
 			(let binding expressions[home.to-u32])
 			(let type binding/type)
 			(let heap (call is_readable_slice type))
 			(let kind_of_binding binding/kind)
-			(let local_binding ((kind_of_binding.eq 6u32).or
-				(heap.and binding/borrowed_owner)))
-			(let moving (expected.eq fixed_take_request))
+			(let local_binding
+				(:or? (:eq? kind_of_binding 6u32) (:and? heap binding/borrowed_owner)))
+			(let moving (:eq? expected fixed_take_request))
 			(let-mut can_move local_binding)
 			(let-mut can_write (call writable_place binding))
-			(if
+
+			(if heap
 				(@doc "A heap projection inherits descriptor permissions and only a direct owner permits a nested take.")
-				heap
 				(then
-					(can_move.set (kind_of_binding.eq 39u32))
-					(can_write.set (call is_writable_slice type))))
+					(:set can_move (:eq? kind_of_binding 39u32))
+					(:set can_write (call is_writable_slice type))))
+
 			(if
+				(:or?
+					(:or?.not? heap local_binding (call is_place_reference type))
+					(:and? moving can_move.not?)
+					(:and? writable can_write.not?))
 				(@doc "Access stays tied to its original place, including an owning heap element's captured view.")
-				((((heap.or (local_binding.or (call is_place_reference type))).not).or
-						(moving.and can_move.not)).or
-					(writable.and can_write.not))
 				(then (return (call entry_at reference -1i32 24u32))))
-			(let conflict (call find_conflicting_loan &nodes &expressions
-					&statements receiver statement
-					binding/target local_binding path writable &records &parameters (&mut loan_context)))
-			(if
+
+			(let conflict
+				(call find_conflicting_loan
+					&nodes
+					&expressions
+					&statements
+					receiver
+					statement
+					binding/target
+					local_binding
+					path
+					writable
+					&records
+					&parameters
+					(&mut loan_context)))
+
+			(if conflict/present
 				(@doc "After shape and permission checks, preserve the exact conflicting loan.")
-				conflict/present
 				(then (return (call loan_conflict_at reference conflict))))
-			(if
+
+			(if (:eq? kind 36u32)
 				(@doc "Fixed length counts all slots even after an individual element has moved.")
-				(kind.eq 36u32)
-				(then (return (call store_fixed_access node caller receiver index
-					36u32 11u32 view_start (&mut expressions)))))
+				(then
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							36u32
+							11u32
+							view_start
+							(&mut expressions)))))
+
 			(let element (call fixed_array_element &records layout))
-			(if
+
+			(if (:or? (:eq? kind 40u32) (:eq? kind array_replace_kind))
 				(@doc "Replacement installs one exact fresh or explicitly moved owner.")
-				((kind.eq 40u32).or (kind.eq array_replace_kind))
 				(then
 					(let child nodes[value.to-u32])
 					(let parts (call form_parts &source &nodes child))
 					(let tag (call entry_keyword &source &nodes parts/head))
 					(let-mut seed 0u32)
-					(if (tag.eq 43u32) (then (seed.set pending_exact_move)))
-					(expressions.set value.to-u32
+					(if (:eq? tag 43u32)
+						(then (:set seed pending_exact_move)))
+					(:set
+						expressions
+						value.to-u32
 						(call expression_row seed element -1i32 -1i32 0u32 0u32 false))
-					(if
+
+					(if (:eq? kind array_replace_kind)
 						(@doc "Exchange keeps the old owner live until the replacement is captured and returns that exact owner.")
-						(kind.eq array_replace_kind)
 						(then
 							(if
+								(:or?.not?
+									(:eq? expected 42u32)
+									(call value_matches_type expected element))
 								(@doc "Infer a local owner result or match the exact surrounding element type.")
-								(((expected.eq 42u32).or (call value_matches_type expected element)).not)
 								(then (return (call entry_at node -1i32 24u32))))
-							(return (call store_fixed_access node caller receiver index
-								fixed_owned_replace_kind element view_start (&mut expressions)))))
-					(return (call store_fixed_access node caller receiver index
-						fixed_owner_store 0u32 view_start (&mut expressions)))))
-			(if
+
+							(return
+								(call store_fixed_access
+									node
+									caller
+									receiver
+									index
+									fixed_owned_replace_kind
+									element
+									view_start
+									(&mut expressions)))))
+
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_owner_store
+							0u32
+							view_start
+							(&mut expressions)))))
+
+			(if moving
 				(@doc "Transfer the selected owner and clear its presence.")
-				moving
-				(then (return (call store_fixed_access node caller receiver index
-					fixed_owner_take element view_start (&mut expressions)))))
+				(then
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_owner_take
+							element
+							view_start
+							(&mut expressions)))))
+
 			(if
+				(:and?
+					(:or? (:eq? expected 57u32) (:eq? expected postfix_receiver_value))
+					(:or?
+						(call is_optional_owner element)
+						(:gtz? (call optional_record_payload &records element))))
 				(@doc "Optional inspection reads the initialized slot's value once, preserving its occupancy and exact contained type.")
-				(((expected.eq 57u32).or (expected.eq postfix_receiver_value)).and ((call is_optional_owner element).or
-					((call optional_record_payload &records element).gtz)))
-				(then (return (call store_fixed_access node caller receiver index fixed_owner_borrow element view_start (&mut expressions)))))
+				(then
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_owner_borrow
+							element
+							view_start
+							(&mut expressions)))))
+
 			(if
+				(:and?
+					(:or? (call is_array_read_expectation expected) (:eq? expected 56u32))
+					(call is_record_type element)
+					(call is_fixed_array records[(:to-u32 (call record_index element))]))
 				(@doc "Another fixed subscript uses the stored inner array as an original place.")
-				(((call is_array_read_expectation expected).or (expected.eq 56u32)).and
-					((call is_record_type element).and
-						(call is_fixed_array records[(call record_index element).to-u32])))
-				(then (return (call store_fixed_access node caller receiver index
-					fixed_subarray_place (call place_reference_type element writable)
-					view_start (&mut expressions)))))
+				(then
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_subarray_place
+							(call place_reference_type element writable)
+							view_start
+							(&mut expressions)))))
+
 			(if
+				(:and?
+					(call is_array_owner element)
+					(:or?
+						(call is_array_read_expectation expected)
+						(call is_reborrow_keyword expected)))
 				(@doc "A heap element lends its exact descriptor for a nested read or an explicit loan.")
-				((call is_array_owner element).and
-					((call is_array_read_expectation expected).or (call is_reborrow_keyword expected)))
-				(then (return (call store_fixed_access node caller receiver index
-					fixed_owner_borrow (call owner_view_type element writable)
-					view_start (&mut expressions)))))
-			(if
+				(then
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_owner_borrow
+							(call owner_view_type element writable)
+							view_start
+							(&mut expressions)))))
+
+			(if (:eq? expected infer_shared_record_place)
 				(@doc "The same borrowable inline record slot can supply a shared address for a field path.")
-				(expected.eq infer_shared_record_place)
 				(then
 					(let reference_type (call shared_record_reference_type &records element))
-					(if reference_type.eqz (then (return (call entry_at node -1i32 24u32))))
+					(if reference_type.eqz?
+						(then (return (call entry_at node -1i32 24u32))))
 					(let origin (call indexed_array_origin &expressions receiver))
-					(let address (call runtime_expression fixed_owner_borrow
-						reference_type node receiver caller view_start))
-					(expressions.set index.to-u32 (call indexed_record_place_row address
-						origin/target origin/local origin/path))
+					(let address
+						(call runtime_expression
+							fixed_owner_borrow
+							reference_type
+							node
+							receiver
+							caller
+							view_start))
+					(:set
+						expressions
+						index.to-u32
+						(call indexed_record_place_row
+							address
+							origin/target
+							origin/local
+							origin/path))
 					(return (call entry_at node index 0u32))))
+
 			(if
+				(:and?
+					(call is_place_reference expected)
+					(:eq? element (call place_reference_target &records expected)))
 				(@doc "A named record lends a reference only at its exact nominal type.")
-				((call is_place_reference expected).and
-					(element.eq (call place_reference_target &records expected)))
-				(then (return (call store_fixed_access node caller receiver index
-					fixed_owner_borrow expected view_start (&mut expressions)))))
+				(then
+					(return
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_owner_borrow
+							expected
+							view_start
+							(&mut expressions)))))
+
 			(return (call entry_at node -1i32 24u32))))
 
-	(fn fixed_shared_element_context
+	(fn fixed_shared_element_context (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (expected u32)) (returns bool)
 		(@doc "Match the existing shared-row contexts for a shared descriptor stored inline: an explicit shared loan or a direct immutable local initializer. Mutable descriptor locals remain excluded by result type.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (expected u32)) (returns bool)
 		(body
-			(if (expected.eq 35u32) (then (return true)))
-			(if (bool:or (expected.not-eq 42u32) (node/parent.ltz.or (node/parent.to-u32.not-lt nodes.len)))
+			(if (:eq? expected 35u32)
+				(then (return true)))
+			(if
+				(:or?
+					(:ne? expected 42u32)
+					node/parent.ltz?
+					(:not-lt? node/parent.to-u32 nodes.len))
 				(then (return false)))
 			(let parent (call form_parts &source &nodes nodes[node/parent.to-u32]))
-			(return (u32:eq (call entry_keyword &source &nodes parent/head) 15u32))))
+			(return (:eq? (call entry_keyword &source &nodes parent/head) 15u32))))
 
-	(fn finish_fixed_access
-		(@doc `Complete an access to checked inline storage, retaining writable places for stores.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (reference SourceNode) (caller ScalarFunction)
-			(receiver i32) (value i32) (index i32) (kind u32) (expected u32) (projected bool) (view_start u32)
-			(records &[]ScalarRecord) (expressions (mut []ScalarExpression)))
-		(returns EntryRead)
+	(fn finish_fixed_access (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (reference SourceNode) (caller ScalarFunction) (receiver i32) (value i32) (index i32) (kind u32) (expected u32) (projected bool) (view_start u32) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
+		(@doc "Complete an access to checked inline storage, retaining writable places for stores.")
 		(body
-			(let replace (kind.eq array_replace_kind))
-			(let store ((kind.eq 40u32).or replace))
+			(let replace (:eq? kind array_replace_kind))
+			(let store (:or? (:eq? kind 40u32) replace))
 			(let array expressions[receiver.to-u32])
 			(let type (call record_receiver_type array/type))
-			(let projecting ((kind.eq 37u32).and (expected.eq 56u32)))
+			(let projecting (:and? (:eq? kind 37u32) (:eq? expected 56u32)))
+
 			(if
+				(:and?.not?
+					(call is_record_type type)
+					(call is_fixed_array records[(:to-u32 (call record_index type))]))
 				(@doc "Only a fixed value has a statically checked extent.")
-				(((call is_record_type type).and
-					(call is_fixed_array records[(call record_index type).to-u32])).not)
 				(then (return (call entry_at reference -1i32 24u32))))
-			(let layout records[(call record_index type).to-u32])
-			(if
+
+			(let layout records[(:to-u32 (call record_index type))])
+
+			(if layout/owns_arrays
 				(@doc "An owning fixed temporary must be bound before any projected access.")
-				layout/owns_arrays
 				(then (return (call entry_at reference -1i32 24u32))))
-			(if
+
+			(if (:eq? kind 36u32)
 				(@doc "A length reads the registered extent after any receiver evaluation.")
-				(kind.eq 36u32)
 				(then
-					(expressions.set index.to-u32
-						(call runtime_expression array_length_kind 11u32 node receiver caller view_start))
+					(:set
+						expressions
+						index.to-u32
+						(call runtime_expression
+							array_length_kind
+							11u32
+							node
+							receiver
+							caller
+							view_start))
 					(return (call entry_at node index 0u32))))
+
 			(let-mut lowered fixed_index_kind)
-			(if store (then (lowered.set fixed_store_kind)))
-			(if replace (then (lowered.set fixed_replace_kind)))
+			(if store
+				(then (:set lowered fixed_store_kind)))
+			(if replace
+				(then (:set lowered fixed_replace_kind)))
 			(let element (call fixed_array_element &records layout))
+
 			(if
+				(:and?
+					store.not?
+					(call is_shared_wove_reference &records element)
+					(:or?
+						(:eq? expected 42u32)
+						(:eq? expected element)
+						(:eq? expected infer_shared_record_place)))
 				(@doc "A shared-reference element is copied as its initialized pointer value. Field receivers use the same value mode, while explicit indexed borrows retain their independent rejection gate.")
-				((store.not.and (call is_shared_wove_reference &records element)).and
-					((expected.eq 42u32).or ((expected.eq element).or (expected.eq infer_shared_record_place))))
 				(then
-					(expressions.set index.to-u32 (call reference_element_value_row
-						(call runtime_expression fixed_index_kind element node receiver caller view_start)))
+					(:set
+						expressions
+						index.to-u32
+						(call reference_element_value_row
+							(call runtime_expression
+								fixed_index_kind
+								element
+								node
+								receiver
+								caller
+								view_start)))
 					(return (call entry_at node index 0u32))))
-			(if
+
+			(if (:and? replace (call is_scoped_storage_value &records element))
 				(@doc "A retaining inline exchange remains closed until its old-value snapshot and new capture are represented together at the commit boundary.")
-				(bool:and replace (call is_scoped_storage_value &records element))
 				(then (return (call entry_at node -1i32 24u32))))
+
 			(let-mut reference_type expected)
-			(if
+
+			(if (:eq? expected infer_shared_record_place)
 				(@doc "A field path requests the same shared indexed reference as an explicit whole-element helper loan.")
-				(expected.eq infer_shared_record_place)
 				(then
-					(reference_type.set (call shared_record_reference_type &records element))
-					(if reference_type.eqz (then (return (call entry_at node -1i32 24u32))))))
-			(if
+					(:set reference_type (call shared_record_reference_type &records element))
+					(if reference_type.eqz?
+						(then (return (call entry_at node -1i32 24u32))))))
+
+			(if (call is_shared_record_reference_to &records reference_type element)
 				(@doc "An exact shared record loan uses the original checked inline element address instead of copying its value.")
-				(call is_shared_record_reference_to &records reference_type element)
 				(then
-					(let checked (call store_fixed_access node caller receiver index
-						fixed_subarray_place reference_type view_start (&mut expressions)))
-					(if
+					(let checked
+						(call store_fixed_access
+							node
+							caller
+							receiver
+							index
+							fixed_subarray_place
+							reference_type
+							view_start
+							(&mut expressions)))
+
+					(if (:eq? expected infer_shared_record_place)
 						(@doc "The indexed field root transports its original array provenance without changing its address or bounds check.")
-						(expected.eq infer_shared_record_place)
 						(then
 							(let origin (call indexed_array_origin &expressions receiver))
-							(expressions.set index.to-u32 (call indexed_record_place_row expressions[index.to-u32]
-								origin/target origin/local origin/path))))
+							(:set
+								expressions
+								index.to-u32
+								(call indexed_record_place_row
+									expressions[index.to-u32]
+									origin/target
+									origin/local
+									origin/path))))
+
 					(return checked)))
+
 			(let-mut result element)
-			(if
+
+			(if (:or? store projecting)
 				(@doc "An update or subarray projection must retain the original writable place.")
-				(store.or projecting)
 				(then
-					(if
+					(if projected
 						(@doc "A projected destination follows the same writable-place rules as field assignment.")
-						projected
 						(then
-							(let place (call check_writable_field &nodes
-								receiver &records &expressions))
-							(if
+							(let place
+								(call check_writable_field &nodes receiver &records &expressions))
+
+							(if place/error.gtz?
 								(@doc "Preserve the source of an invalid or immutable field place.")
-								place/error.gtz
 								(then (return place))))
 						(else
 							(if
+								(:or?.not?
+									array/mutable_place
+									(:eq? array/kind fixed_subarray_place))
 								(@doc "A destination has writable local storage or a checked subarray address.")
-								((array/mutable_place.or
-									(array/kind.eq fixed_subarray_place)).not)
 								(then (return (call entry_at reference -1i32 24u32))))))
-					(if
+
+					(if projecting
 						(@doc "Capture an inner array's address when an enclosing store needs the original row.")
-						projecting
 						(then
 							(if
+								(:and?.not?
+									(call is_record_type element)
+									(call is_fixed_array
+										records[(:to-u32 (call record_index element))]))
 								(@doc "The enclosing access needs another complete fixed layout.")
-								(((call is_record_type element).and
-									(call is_fixed_array records[(call record_index element).to-u32])).not)
 								(then (return (call entry_at node -1i32 24u32))))
-							(lowered.set fixed_subarray_place)
-							(result.set (call place_reference_type element true)))
+
+							(:set lowered fixed_subarray_place)
+							(:set result (call place_reference_type element true)))
 						(else
 							(let-mut incoming_type element)
-							(if (element.eq 34u32) (then (set incoming_type 35u32)))
-							(expressions.set value.to-u32
-								(call expression_row unvisited_expression_kind incoming_type -1i32 -1i32 0u32 0u32 false))
-							(if
+							(if (:eq? element 34u32)
+								(then (set incoming_type 35u32)))
+							(:set
+								expressions
+								value.to-u32
+								(call expression_row
+									unvisited_expression_kind
+									incoming_type
+									-1i32
+									-1i32
+									0u32
+									0u32
+									false))
+
+							(if replace
 								(@doc "An exchange checks its returned element against the surrounding value context.")
-								replace
 								(then
 									(if
+										(:or?.not?
+											(:eq? expected 42u32)
+											(call value_matches_type expected element))
 										(@doc "Infer a local owner result or match the exact surrounding element type.")
-										(((expected.eq 42u32).or (call value_matches_type expected element)).not)
 										(then (return (call entry_at node -1i32 24u32)))))
-								(else (result.set 0u32))))))
+								(else (:set result 0u32))))))
 				(else
 					(if
+						(:or?.not?
+							(call value_matches_type expected element)
+							(:and?
+								(:eq? element 34u32)
+								(call fixed_shared_element_context &source &nodes node expected)))
 						(@doc "A load must provide the element type required by its enclosing expression.")
-						(bool:not (bool:or (call value_matches_type expected element)
-							(bool:and (element.eq 34u32) (call fixed_shared_element_context &source &nodes node expected))))
 						(then (return (call entry_at node -1i32 24u32))))))
-			(expressions.set index.to-u32
+
+			(:set
+				expressions
+				index.to-u32
 				(call runtime_expression lowered result node receiver caller view_start))
 			(return (call entry_at node index 0u32)))))
