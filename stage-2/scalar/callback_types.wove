@@ -4,136 +4,169 @@
 	(@doc "Read native signatures for synchronous error and file-walk callbacks.")
 
 	(use wove-file "../c/arguments.wove" (only is_c_sync_callback_mode))
-	(use wove-file "../source/types.wove" (only void_type))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
+	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only void_type))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./signatures.wove" (only read_signature_head))
 	(use wove-file "./syntax.wove" (only entry_form scalar_type (value fn_type_kind)))
 
 	(struct CallbackShape
 		(@doc "Describe a bounded native callback signature, including unavailable parameter and traversal information.")
-		(fields (arity i32) (status i32) (unavailable i32) (walk i32) (start u32) (end u32) (error u32)))
+		(fields
+			(arity i32)
+			(status i32)
+			(unavailable i32)
+			(walk i32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
 	(let c_string "c-cstr")
 	(let optional_record "c-optional-record")
 	(let mutable_record "c-mut-record")
 
-	(fn callback_shape_at
+	(fn callback_shape_at (params (node SourceNode) (error u32)) (returns CallbackShape)
 		(@doc "Initialize a shape without any registered C operands.")
-		(params (node SourceNode) (error u32)) (returns CallbackShape)
 		(body
-			(return (CallbackShape:new (arity 0i32) (status -1i32) (unavailable -1i32) (walk -1i32)
-				(start node/start) (end node/end) (error error)))))
+			(return
+				(CallbackShape:new
+					(arity 0i32)
+					(status -1i32)
+					(unavailable -1i32)
+					(walk -1i32)
+					(start node/start)
+					(end node/end)
+					(error error)))))
 
-	(fn callback_word
+	(fn callback_word (params (source &[]u8) (node SourceNode) (word &[]u8)) (returns bool)
 		(@doc "Match a bare native callback word by its original bytes.")
-		(params (source &[]u8) (node SourceNode) (word &[]u8)) (returns bool)
 		(body
-			(return ((node/kind.eq 1u32).and
-				(call same_bytes &source node/start node/end
-					&word 0u32 word.len)))))
+			(return
+				(:and?
+					(:eq? node/kind 1u32)
+					(call same_bytes &source node/start node/end &word 0u32 word.len)))))
 
-	(fn callback_identifier
+	(fn callback_identifier (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(@doc "Require an identifier token that can be emitted unchanged into C.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(body
-			(if index.ltz (then (return false)))
+			(if index.ltz?
+				(then (return false)))
 			(let node nodes[index.to-u32])
-			(return ((node/kind.eq 1u32).and
-				(call is_c_identifier &source node/start node/end)))))
+			(return
+				(:and? (:eq? node/kind 1u32) (call is_c_identifier &source node/start node/end)))))
 
-	(fn callback_record_tag
+	(fn callback_record_tag (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (word &[]u8)) (returns i32)
 		(@doc "Read the first operand of the requested native struct parameter form.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)
-			(word &[]u8)) (returns i32)
 		(body
 			(let parts (call form_parts &source &nodes node))
 			(let head parts/head)
 			(let tag parts/operands)
+
 			(if
+				(:and?
+					head.not-ltz?
+					(call callback_word &source nodes[head.to-u32] &word)
+					(call callback_identifier &source &nodes tag))
 				(@doc "Require the correct pointer shape and a portable C struct tag.")
-				(head.not-ltz.and
-					((call callback_word &source nodes[head.to-u32] &word).and
-						(call callback_identifier &source &nodes tag)))
 				(then (return tag)))
+
 			(return -1i32)))
 
-	(fn read_callback_shape
+	(fn read_callback_shape (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CallbackShape)
 		(@doc "Read an adapted C string callback and its optional file-walk records.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CallbackShape)
 		(body
-			(let type (call entry_form &source &nodes
-				node fn_type_kind 23u32))
-			(if type/error.gtz (then (return (call callback_shape_at node 0u32))))
-			(let signature (call read_signature_head &source &nodes
-				node type/operand false false))
-			(let first signature/params)
-			(if
-				(@doc "A c-cstr formal distinguishes the adapted native shape from an ordinary scalar signature.")
-				(first.ltz.or ((call callback_word &source
-					nodes[first.to-u32] &c_string).not))
+			(let type (call entry_form &source &nodes node fn_type_kind 23u32))
+			(if type/error.gtz?
 				(then (return (call callback_shape_at node 0u32))))
+			(let signature (call read_signature_head &source &nodes node type/operand false false))
+			(let first signature/params)
+
+			(if (:or? first.ltz? (:not? (call callback_word &source nodes[first.to-u32] &c_string)))
+				(@doc "A c-cstr formal distinguishes the adapted native shape from an ordinary scalar signature.")
+				(then (return (call callback_shape_at node 0u32))))
+
 			(let result (call scalar_type &source &nodes signature/type_node))
 			(let second nodes[first.to-u32]/next_sibling)
-			(if
+
+			(if (:or? (:ne? result 5u32) signature/body.not-ltz? second.ltz?)
 				(@doc "This synchronous native signature returns int and has no Wove body.")
-				((result.not-eq 5u32).or
-					(signature/body.not-ltz.or second.ltz))
 				(then (return (call callback_shape_at node 23u32))))
+
 			(if
+				(:and?
+					(:eq? (call scalar_type &source &nodes second) 5u32)
+					nodes[second.to-u32]/next_sibling.ltz?)
 				(@doc "A path followed by one int is the synchronous error callback shape.")
-				(((call scalar_type &source &nodes second).eq 5u32).and
-					(i32:ltz nodes[second.to-u32]/next_sibling))
-				(then (return (CallbackShape:new (arity 2i32) (status -1i32) (unavailable -1i32) (walk -1i32)
-					(start node/start) (end node/end) (error 0u32)))))
+				(then
+					(return
+						(CallbackShape:new
+							(arity 2i32)
+							(status -1i32)
+							(unavailable -1i32)
+							(walk -1i32)
+							(start node/start)
+							(end node/end)
+							(error 0u32)))))
+
 			(let optional nodes[second.to-u32])
-			(let status (call callback_record_tag &source &nodes
-				optional &optional_record))
-			(if status.ltz (then (return (call callback_shape_at optional 23u32))))
-			(let unavailable nodes[status.to-u32]/next_sibling)
-			(if
-				(@doc "The third native argument is compared with this header constant before exposing status storage.")
-				(((call callback_identifier &source &nodes unavailable).not).or
-					(i32:not-ltz nodes[unavailable.to-u32]/next_sibling))
+			(let status (call callback_record_tag &source &nodes optional &optional_record))
+			(if status.ltz?
 				(then (return (call callback_shape_at optional 23u32))))
-			(let visit optional/next_sibling)
+			(let unavailable nodes[status.to-u32]/next_sibling)
+
 			(if
+				(:or?
+					(:not? (call callback_identifier &source &nodes unavailable))
+					nodes[unavailable.to-u32]/next_sibling.not-ltz?)
+				(@doc "The third native argument is compared with this header constant before exposing status storage.")
+				(then (return (call callback_shape_at optional 23u32))))
+
+			(let visit optional/next_sibling)
+
+			(if (:ne? (call scalar_type &source &nodes visit) 5u32)
 				(@doc "Keep the visit discriminator in its original signed C int domain.")
-				((call scalar_type &source &nodes visit).not-eq 5u32)
 				(then (return (call callback_shape_at node 23u32))))
+
 			(let fourth nodes[visit.to-u32]/next_sibling)
 			(let-mut walk -1i32)
 			(let-mut arity 3i32)
-			(if
+
+			(if fourth.not-ltz?
 				(@doc "The extended form has one additional non-const struct pointer in the C ABI.")
-				fourth.not-ltz
 				(then
-					(arity.set 4i32)
+					(:set arity 4i32)
 					(let field nodes[fourth.to-u32])
-					(walk.set (call callback_record_tag &source &nodes
-						field &mutable_record))
+					(:set walk (call callback_record_tag &source &nodes field &mutable_record))
+
 					(if
+						(:or?
+							walk.ltz?
+							field/next_sibling.not-ltz?
+							nodes[walk.to-u32]/next_sibling.not-ltz?)
 						(@doc "The walk record has an exact tag and ends the fixed signature.")
-						(walk.ltz.or (field/next_sibling.not-ltz.or
-							(i32:not-ltz nodes[walk.to-u32]/next_sibling)))
 						(then (return (call callback_shape_at field 23u32))))))
-			(return (CallbackShape:new (arity arity) (status status) (unavailable unavailable) (walk walk)
-				(start node/start) (end node/end) (error 0u32)))))
 
-	(fn is_adapted_callback
+			(return
+				(CallbackShape:new
+					(arity arity)
+					(status status)
+					(unavailable unavailable)
+					(walk walk)
+					(start node/start)
+					(end node/end)
+					(error 0u32)))))
+
+	(fn is_adapted_callback (params (mode CArgumentMode) (type u32)) (returns bool)
 		(@doc "Distinguish a foreign-only callback slot from a first-class scalar function value.")
-		(params (mode u8) (type u32)) (returns bool)
 		(body
-			(return ((call is_c_sync_callback_mode mode).and (type.eq (call void_type))))))
+			(return (:and? (call is_c_sync_callback_mode mode) (:eq? type (call void_type))))))
 
-	(fn callback_formal_shape
+	(fn callback_formal_shape (params (source &[]u8) (nodes &[]SourceNode) (name i32)) (returns CallbackShape)
 		(@doc "Recover the validated native callback signature from its containing parameter form.")
-		(params (source &[]u8) (nodes &[]SourceNode) (name i32)) (returns CallbackShape)
 		(body
 			(let parameter nodes[nodes[name.to-u32]/parent.to-u32])
 			(let parts (call form_parts &source &nodes parameter))
-			(return (call read_callback_shape &source &nodes
-				nodes[parts/operands.to-u32]))))
-)
+			(return (call read_callback_shape &source &nodes nodes[parts/operands.to-u32])))))

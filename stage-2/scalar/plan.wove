@@ -12,7 +12,8 @@
 	Retain source-level call sites before either inspection or lowering.
 	Array borrow inference uses expectation codes below defining record types.`)
 
-	(use wove-file "../c/arguments.wove" (only (value c_macro_type_mode) (value c_macro_member_mode) is_c_storage_init_read_mode (value c_value_mode) (value c_consume_mode) is_c_null_mode accepts_c_null accepts_c_null_value (value c_storage_shared_mode) (value c_storage_mut_mode) (value c_storage_consume_mode) (value c_handle_mut_mode) is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) (value c_shared_handle_slot_mode) is_c_static_string_mode (value c_retained_callback_mode) (value c_nullable_handle_shared_mode)))
+	(use wove-file "../c/arguments.wove" (only is_c_storage_init_read_mode is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
+	(use wove-file "../c/mode.wove" (only (type CArgumentMode) storage_init_read_marker))
 	(use wove-file "../diagnostics/argv_facts.wove" (only no_argv_option_facts))
 	(use wove-file "../diagnostics/array_count_facts.wove" (only no_array_count_facts))
 	(use wove-file "../diagnostics/binding_names.wove" (only binding_name_context))
@@ -308,18 +309,18 @@
 
 			(return completed)))
 
-	(fn storage_argument_mode (params (reference u32)) (returns u8)
+	(fn storage_argument_mode (params (reference u32)) (returns CArgumentMode)
 		(@doc "Classify a validated native storage formal by its written access mode.")
 		(body
 			(if (:eq? reference 1u32)
 				(@doc "A shared formal lends the initialized object's read-only address.")
-				(then (return c_storage_shared_mode)))
+				(then (return CArgumentMode:StorageShared)))
 
 			(if (:eq? reference 2u32)
 				(@doc "An ordinary mutable storage formal requires an active object.")
-				(then (return c_storage_mut_mode)))
+				(then (return CArgumentMode:StorageMut)))
 
-			(return c_storage_consume_mode)))
+			(return CArgumentMode:StorageConsume)))
 
 	(fn read_parameters (params (source &[]u8) (nodes &[]SourceNode) (first i32) (parameters (mut []ScalarParameter)) (start i32) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope FunctionScope) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns EntryRead)
 		(@doc "Check each parameter's unique spelling, metadata, and exact type.")
@@ -477,7 +478,7 @@
 
 					(call set_type_use_context (&mut bindings/type_uses) capture_context)
 					(let type_node nodes[operand.to-u32])
-					(let-mut token_mode 0u8)
+					(let-mut token_mode CArgumentMode:Value)
 
 					(if native
 						(@doc "Only native C macro signatures recognize token types.")
@@ -485,11 +486,11 @@
 
 					(let-mut declared_type 0u32)
 
-					(if token_mode.gtz?
+					(if (:ne? token_mode CArgumentMode:Value)
 						(@doc "A checked token formal occupies a syntax slot with no runtime value type.")
 						(then (:set declared_type (call void_type))))
 
-					(if (:and? native token_mode.eqz? checked/error.gtz?)
+					(if (:and? native (:eq? token_mode CArgumentMode:Value) checked/error.gtz?)
 						(@doc "The adapted signature is a direct native-only argument and has no Wove function value.")
 						(then
 							(let callback (call read_callback_shape &source &nodes type_node))
@@ -542,7 +543,9 @@
 					(if
 						(:and?
 							(:or? declared_type.gtz? checked/error.eqz?)
-							(:or? token_mode.gtz? (:or?.not? native_alias native_view)))
+							(:or?
+								(:ne? token_mode CArgumentMode:Value)
+								(:or?.not? native_alias native_view)))
 						(@doc "Native aliases in scalar and slice positions resolve in the defining bridge.")
 						(then (if declared_type.eqz?
 							(@doc "Only ordinary parameters take their type from the view or scalar reader.")
@@ -637,11 +640,11 @@
 										(else
 											(if reference.eqz?
 												(@doc "A bare pointer handle transfers ownership and a mutable reference lends it exclusively.")
-												(then (:set mode c_consume_mode))
+												(then (:set mode CArgumentMode:Consume))
 												(else
 													(if (:eq? reference 2u32)
 														(@doc "A mutable reference retains the pointer ABI and requires an exclusive loan.")
-														(then (:set mode c_handle_mut_mode))))))))
+														(then (:set mode CArgumentMode:HandleMut))))))))
 								(else
 									(if reference.gtz?
 										(@doc "A place reference retains its exact pointee and mutability.")
@@ -670,9 +673,12 @@
 									type
 									checked/owner_access))
 
-							(if (:and? (:eq? checked/owner_access 3u32) mode.eqz?)
+							(if
+								(:and?
+									(:eq? checked/owner_access 3u32)
+									(:eq? mode CArgumentMode:Value))
 								(@doc "A bare pointer handle transfers ownership through the ordinary native consume mode.")
-								(then (:set mode c_consume_mode)))))
+								(then (:set mode CArgumentMode:Consume)))))
 
 					(if native.not?
 						(@doc "Ordinary native owner loans retain the same checked access mode as compile-time signature requirements.")
@@ -4316,7 +4322,7 @@
 
 			(return statements[defining.to-u32]/target)))
 
-	(fn plan_c_macro_token (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (argument i32) (previous i32) (mode u8) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression))) (returns EntryRead)
+	(fn plan_c_macro_token (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (argument i32) (previous i32) (mode CArgumentMode) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Resolve a native type spelling or a declared member without evaluating either operand.")
 		(body
 			(let node nodes[argument.to-u32])
@@ -4325,7 +4331,7 @@
 				(then (return (call entry_at node -1i32 24u32))))
 			(let name nodes[token.to-u32])
 
-			(if (:eq? mode c_macro_type_mode)
+			(if (:eq? mode CArgumentMode:MacroType)
 				(@doc "A type token must resolve to an imported native record view in the caller.")
 				(then
 					(let type
@@ -4988,7 +4994,7 @@
 					(let operand nodes[argument.to-u32])
 					(let mode param/c_mode)
 
-					(if (:eq? mode c_retained_callback_mode)
+					(if (:eq? mode CArgumentMode:RetainedCallback)
 						(@doc "A retained callback must be a direct reference to a checked Wove function.")
 						(then
 							(let checked
@@ -5011,7 +5017,10 @@
 							(:set formal formal.inc)
 							(continue)))
 
-					(if (:or? (:eq? mode c_macro_type_mode) (:eq? mode c_macro_member_mode))
+					(if
+						(:or?
+							(:eq? mode CArgumentMode:MacroType)
+							(:eq? mode CArgumentMode:MacroMember))
 						(@doc "Native type and member tokens bypass runtime expression planning.")
 						(then
 							(let checked
@@ -6385,18 +6394,18 @@
 					view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn native_owner_argument_row (params (kind u32) (type u32) (node SourceNode) (origin i32) (caller ScalarFunction) (view_start u32) (mode u8)) (returns ScalarExpression)
+	(fn native_owner_argument_row (params (kind u32) (type u32) (node SourceNode) (origin i32) (caller ScalarFunction) (view_start u32) (mode CArgumentMode)) (returns ScalarExpression)
 		(@doc "Retain native state permission on the existing checked loan without changing its identity or provenance category.")
 		(body
 			(let-mut row (call runtime_expression kind type node origin caller view_start))
 
 			(if (call is_c_storage_init_read_mode mode)
 				(@doc "Only an explicitly declared diagnostic argument changes the runtime storage gate.")
-				(then (:set row/auxiliary_second mode.to-i32)))
+				(then (:set row/auxiliary_second (call storage_init_read_marker mode))))
 
 			(return row)))
 
-	(fn plan_handle_borrow (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (reference_index i32) (caller ScalarFunction) (statement i32) (expected u32) (mode u8) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_handle_borrow (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (reference_index i32) (caller ScalarFunction) (statement i32) (expected u32) (mode CArgumentMode) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Borrow the exact resource and record whether the original place is held exclusively.
 
 		Keep the evaluated owner or foreign pointer as the loan operand. The loan
@@ -6466,7 +6475,7 @@
 							(call is_c_exclusive_owner_mode mode)
 							(call is_c_storage_init_mode mode)
 							(call is_c_handle_init_mode mode)
-							(:eq? mode c_shared_handle_slot_mode))
+							(:eq? mode CArgumentMode:SharedHandleSlot))
 						(@doc "Only an explicit readonly pointer loan of the exact canonical Owner is representable in this slice.")
 						(then (return (call entry_at node -1i32 24u32))))
 
@@ -6520,7 +6529,7 @@
 			(let local_owner (:eq? resolved/kind 6u32))
 			(let owner_parameter (:eq? resolved/kind 2u32))
 
-			(if (:and? (:eq? mode c_shared_handle_slot_mode) (:or? implicit local_owner.not?))
+			(if (:and? (:eq? mode CArgumentMode:SharedHandleSlot) (:or? implicit local_owner.not?))
 				(@doc "A read-only slot loan requires an explicit original owner place.")
 				(then (return (call entry_at node -1i32 24u32))))
 
@@ -6577,7 +6586,7 @@
 
 			(let-mut kind (call native_handle_borrow_kind))
 
-			(if (:eq? mode c_shared_handle_slot_mode)
+			(if (:eq? mode CArgumentMode:SharedHandleSlot)
 				(@doc "A qualified slot loan captures the pointer's original address.")
 				(then (:set kind native_handle_slot_borrow_kind)))
 
@@ -6667,7 +6676,7 @@
 
 			(return checked)))
 
-	(fn plan_projected_handle_loan (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (caller ScalarFunction) (statement i32) (expected u32) (mode u8) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_projected_handle_loan (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (caller ScalarFunction) (statement i32) (expected u32) (mode CArgumentMode) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Lend the exact native pointer field, retaining its original storage path for the duration of the call.")
 		(body
 			(let exclusive (call is_c_exclusive_owner_mode mode))
@@ -6704,7 +6713,7 @@
 
 			(let-mut kind (call native_handle_borrow_kind))
 
-			(if (:eq? mode c_shared_handle_slot_mode)
+			(if (:eq? mode CArgumentMode:SharedHandleSlot)
 				(@doc "A qualified slot loan captures the pointer's original address.")
 				(then (:set kind native_handle_slot_borrow_kind)))
 
@@ -7287,7 +7296,7 @@
 					record
 					(&mut expressions)))))
 
-	(fn plan_indexed_handle_loan (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (caller ScalarFunction) (statement i32) (expected u32) (mode u8) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_indexed_handle_loan (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (place i32) (caller ScalarFunction) (statement i32) (expected u32) (mode CArgumentMode) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Reuse the ordinary indexed loan checker and the original native contract, with no copied resource or independent place model.")
 		(body
 			(let row (call owning_element_index &records expected))
@@ -7326,7 +7335,7 @@
 					origin/projection))
 			(let-mut kind (call native_handle_borrow_kind))
 
-			(if (:eq? mode c_shared_handle_slot_mode)
+			(if (:eq? mode CArgumentMode:SharedHandleSlot)
 				(@doc "Qualified shared and initialization formals retain their existing original-slot capture mode.")
 				(then (:set kind native_handle_slot_borrow_kind)))
 
@@ -7343,13 +7352,15 @@
 				(call native_owner_argument_row kind expected node place caller view_start mode))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_view (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (caller ScalarFunction) (statement i32) (expected u32) (mode u8) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_view (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (caller ScalarFunction) (statement i32) (expected u32) (mode CArgumentMode) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Check a call loan and select its named or projected storage.")
 		(body
 			(if
 				(:and?
 					(call is_native_owner expected)
-					(:or? (:eq? mode c_value_mode) (:eq? mode c_nullable_handle_shared_mode)))
+					(:or?
+						(:eq? mode CArgumentMode:Value)
+						(:eq? mode CArgumentMode:NullableHandleShared)))
 				(@doc "A library-owned pointer handle can be supplied directly to its shared native formal.")
 				(then
 					(let tag (call place_keyword &source &nodes node))
@@ -10056,7 +10067,7 @@
 							caller
 							statement
 							type
-							c_storage_shared_mode
+							CArgumentMode:StorageShared
 							view_start
 							&parameters
 							&records
@@ -10172,7 +10183,7 @@
 					caller
 					statement
 					type
-					c_storage_shared_mode
+					CArgumentMode:StorageShared
 					view_start
 					&parameters
 					&records
@@ -10477,7 +10488,7 @@
 							caller
 							statement
 							owner
-							c_value_mode
+							CArgumentMode:Value
 							view_start
 							&functions
 							&parameters
@@ -10498,7 +10509,7 @@
 
 			(let formal expressions[index.to-u32]/target)
 			(let native_argument (:and? (call is_native_owner expected) formal.not-ltz?))
-			(let-mut mode c_value_mode)
+			(let-mut mode CArgumentMode:Value)
 
 			(if native_argument
 				(@doc "Only a planned native owner argument carries a formal mode here.")
@@ -10528,7 +10539,9 @@
 			(if
 				(:and?
 					native_argument
-					(:or? (:eq? mode c_value_mode) (:eq? mode c_nullable_handle_shared_mode))
+					(:or?
+						(:eq? mode CArgumentMode:Value)
+						(:eq? mode CArgumentMode:NullableHandleShared))
 					(:eq? tag 9u32))
 				(@doc "A direct declared-from shared native result can enter the exact readonly Owner formal using its checked pointer carrier; no owning or exclusive argument can use this route.")
 				(then
