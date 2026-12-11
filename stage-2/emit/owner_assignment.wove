@@ -3,20 +3,18 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Capture an assignment destination after the replacement value is ready, and retire its previous owner.")
 
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement) (value owner_field_assignment)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
-	(use wove-file "../scalar/records.wove" (only is_owning_record record_index (type ScalarRecord)))
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner))
-	(use wove-file "./owned_aggregates.wove" (only open_owner_helper))
-	(use wove-file "./records.wove" (only write_field_place write_value_type))
-	(use wove-file "./owners.wove" (only native_owner_contract write_native_destructor))
+	(use wove-file "../scalar/records.wove" (only is_owning_record record_index (type ScalarRecord)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
 	(use wove-file "./c_storage.wove" (only open_storage_address))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./owned_aggregates.wove" (only open_owner_helper))
+	(use wove-file "./owners.wove" (only native_owner_contract write_native_destructor))
+	(use wove-file "./records.wove" (only write_field_place write_value_type))
 	(use wove-file "./text.wove" (only c_byte c_literal_text write_local_name write_temporary_name))
 
 	(let slot_address "=&(")
@@ -31,142 +29,262 @@
 
 	(struct ReplacementSlot
 		(@doc "Identify the emitted temporary that preserves a replacement value during an owner assignment.")
-		(fields (row i32)))
+		(fields
+			(row i32)))
 
-	(fn write_replacement_slot
+	(fn write_replacement_slot (params (nodes &[]SourceNode) (slot ReplacementSlot) (dereference bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Use the reservation-aware statement temporary with a suffix distinct from the saved value.")
-		(params (nodes &[]SourceNode) (slot ReplacementSlot) (dereference bool)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(if
+
+			(if dereference
 				(@doc "The slot temporary is a pointer to the owner value.")
-				dereference
-				(then (cursor.set (call c_byte (&mut output) cursor 42u8 writing))))
-			(let name (call write_temporary_name &nodes
-				slot/row
-				(&mut output) cursor &name_plan writing))
+				(then (:set cursor (call c_byte (&mut output) cursor 42u8 writing))))
+
+			(let name
+				(call write_temporary_name &nodes slot/row (&mut output) cursor &name_plan writing))
 			(let suffix (call c_byte (&mut output) name 95u8 writing))
 			(return (call c_byte (&mut output) suffix 114u8 writing))))
 
-	(fn write_previous_owner_drop
+	(fn write_previous_owner_drop (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32) (slot ReplacementSlot) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Retire the captured slot using the exact aggregate, array, or native destructor.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(type u32) (slot ReplacementSlot) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
-			(if
+			(if (call is_owning_record &records type)
 				(@doc "Aggregate cleanup follows the original slot so partially moved fields remain safe.")
-				(call is_owning_record &records type)
 				(then
-					(let open (call open_owner_helper &source &nodes
-						records[(call record_index type).to-u32] false
-						(&mut output) offset &name_plan writing))
-					(let address (call write_replacement_slot &nodes slot false
-						(&mut output) open &name_plan writing))
-					(return (call c_literal_text &end_call
-						(&mut output) address writing))))
-			(if
+					(let open
+						(call open_owner_helper
+							&source
+							&nodes
+							records[(:to-u32 (call record_index type))]
+							false
+							(&mut output)
+							offset
+							&name_plan
+							writing))
+					(let address
+						(call write_replacement_slot
+							&nodes
+							slot
+							false
+							(&mut output)
+							open
+							&name_plan
+							writing))
+					(return (call c_literal_text &end_call (&mut output) address writing))))
+
+			(if (:not? (call is_native_owner type))
 				(@doc "Array and optional array owners share null-safe descriptor cleanup.")
-				((call is_native_owner type).not)
 				(then
-					(let open (call c_literal_text &array_drop (&mut output)
-						offset writing))
-					(let value (call write_replacement_slot &nodes slot true
-						(&mut output) open &name_plan writing))
-					(return (call c_literal_text &end_call
-						(&mut output) value writing))))
+					(let open (call c_literal_text &array_drop (&mut output) offset writing))
+					(let value
+						(call write_replacement_slot
+							&nodes
+							slot
+							true
+							(&mut output)
+							open
+							&name_plan
+							writing))
+					(return (call c_literal_text &end_call (&mut output) value writing))))
+
 			(let contract (call native_owner_contract &source &nodes type))
 			(let storage contract/storage)
-			(if
+
+			(if contract/drop.ltz?
 				(@doc "A runtime-only tail owner releases its allocation without a native destructor.")
-				contract/drop.ltz
 				(then
 					(let start (call c_literal_text &storage_drop (&mut output) offset writing))
-					(let previous (call write_replacement_slot &nodes slot true
-						(&mut output) start &name_plan writing))
+					(let previous
+						(call write_replacement_slot
+							&nodes
+							slot
+							true
+							(&mut output)
+							start
+							&name_plan
+							writing))
 					(return (call c_literal_text &end_call (&mut output) previous writing))))
+
 			(let-mut cursor offset)
-			(if
+
+			(if storage
 				(@doc "Caller-owned storage checks activation. A pointer owner checks presence.")
-				storage
-				(then (cursor.set (call c_literal_text &storage_guard
-					(&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &pointer_guard
-					(&mut output) cursor writing))))
-			(cursor.set (call write_replacement_slot &nodes slot true
-				(&mut output) cursor &name_plan writing))
-			(if
-				(@doc "The active-storage guard has an additional call to close.")
-				storage
-				(then (cursor.set (call c_literal_text &storage_end
-					(&mut output) cursor writing))))
-			(cursor.set (call c_literal_text &drop_call
-				(&mut output) cursor writing))
-			(cursor.set (call write_native_destructor &source &nodes
-				type (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 40u8 writing))
-			(if
-				(@doc "Pass the native object address inside its Wove storage wrapper.")
-				storage
-				(then (cursor.set (call open_storage_address &source &nodes
-					type false (&mut output) cursor writing))))
-			(cursor.set (call write_replacement_slot &nodes slot true
-				(&mut output) cursor &name_plan writing))
-			(if
-				(@doc "Close the native address and destructor call before releasing storage.")
-				storage
-				(then (cursor.set (call c_byte (&mut output) cursor 41u8 writing))))
-			(cursor.set (call c_literal_text &end_call
-				(&mut output) cursor writing))
-			(if
-				(@doc "Allocated native storage is released even when no destructor ran.")
-				storage
 				(then
-					(cursor.set (call c_literal_text &storage_drop
-						(&mut output) cursor writing))
-					(cursor.set (call write_replacement_slot &nodes slot true
-						(&mut output) cursor &name_plan writing))
-					(cursor.set (call c_literal_text &end_call
-						(&mut output) cursor writing))))
+					(:set cursor (call c_literal_text &storage_guard (&mut output) cursor writing)))
+				(else
+					(:set cursor (call c_literal_text &pointer_guard (&mut output) cursor writing))))
+
+			(:set
+				cursor
+				(call write_replacement_slot
+					&nodes
+					slot
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+
+			(if storage
+				(@doc "The active-storage guard has an additional call to close.")
+				(then (:set cursor (call c_literal_text &storage_end (&mut output) cursor writing))))
+
+			(:set cursor (call c_literal_text &drop_call (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_native_destructor
+					&source
+					&nodes
+					type
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_byte (&mut output) cursor 40u8 writing))
+
+			(if storage
+				(@doc "Pass the native object address inside its Wove storage wrapper.")
+				(then
+					(:set
+						cursor
+						(call open_storage_address
+							&source
+							&nodes
+							type
+							false
+							(&mut output)
+							cursor
+							writing))))
+
+			(:set
+				cursor
+				(call write_replacement_slot
+					&nodes
+					slot
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+
+			(if storage
+				(@doc "Close the native address and destructor call before releasing storage.")
+				(then (:set cursor (call c_byte (&mut output) cursor 41u8 writing))))
+
+			(:set cursor (call c_literal_text &end_call (&mut output) cursor writing))
+
+			(if storage
+				(@doc "Allocated native storage is released even when no destructor ran.")
+				(then
+					(:set cursor (call c_literal_text &storage_drop (&mut output) cursor writing))
+					(:set
+						cursor
+						(call write_replacement_slot
+							&nodes
+							slot
+							true
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(:set cursor (call c_literal_text &end_call (&mut output) cursor writing))))
+
 			(return cursor)))
 
-	(fn write_owner_assignment
+	(fn write_owner_assignment (params (source &[]u8) (nodes &[]SourceNode) (statement ScalarStatement) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (temporary i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Capture the original slot once, drop the old owner, and install the already evaluated value.")
-		(params (source &[]u8) (nodes &[]SourceNode) (statement ScalarStatement)
-			(parameters &[]ScalarParameter) (records &[]ScalarRecord)
-			(expressions &[]ScalarExpression) (temporary i32) (tree_base i32)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let type statement/type)
-			(let target statement/target)
+			(let-mut target statement/target)
+
+			(if (:eq? statement/kind owner_field_assignment)
+				(@doc "An ordinary owning field replacement extracts its actual checked place from the destination enum.")
+				(then
+					(match
+						(@doc "A write-only native pointer destination is never an owning replacement place.")
+						statement/field_destination
+						(case Ordinary (let place) (set target place))
+						(case NativePreparation (let _) (return (call write_failed))))))
+
 			(let open (call c_byte (&mut output) offset 123u8 writing))
-			(let typed (call write_value_type &source &nodes
-				&records type (&mut output) open &name_plan writing))
+			(let typed
+				(call write_value_type
+					&source
+					&nodes
+					&records
+					type
+					(&mut output)
+					open
+					&name_plan
+					writing))
 			(let slot (ReplacementSlot:new (row temporary)))
-			(let address (call write_replacement_slot &nodes slot true
-				(&mut output) typed &name_plan writing))
-			(let-mut cursor (call c_literal_text &slot_address
-				(&mut output) address writing))
-			(if
+			(let address
+				(call write_replacement_slot
+					&nodes
+					slot
+					true
+					(&mut output)
+					typed
+					&name_plan
+					writing))
+			(let-mut cursor (call c_literal_text &slot_address (&mut output) address writing))
+
+			(if (:eq? statement/kind owner_field_assignment)
 				(@doc "A field destination projects the original local or mutable reference.")
-				(statement/kind.eq owner_field_assignment)
-				(then (cursor.set (call write_field_place &source &nodes
-					&expressions &parameters &records target tree_base
-					(&mut output) cursor &name_plan writing)))
-				(else (cursor.set (call write_local_name &source &nodes
-					target tree_base (&mut output) cursor &name_plan writing))))
-			(cursor.set (call c_literal_text &end_call
-				(&mut output) cursor writing))
-			(cursor.set (call write_previous_owner_drop &source &nodes
-				&records type slot (&mut output) cursor &name_plan writing))
-			(cursor.set (call write_replacement_slot &nodes slot true
-				(&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 61u8 writing))
-			(cursor.set (call write_temporary_name &nodes temporary
-				(&mut output) cursor &name_plan writing))
-			(return (call c_literal_text &close_block
-				(&mut output) cursor writing))))
-)
+				(then
+					(:set
+						cursor
+						(call write_field_place
+							&source
+							&nodes
+							&expressions
+							&parameters
+							&records
+							target
+							tree_base
+							(&mut output)
+							cursor
+							&name_plan
+							writing)))
+				(else
+					(:set
+						cursor
+						(call write_local_name
+							&source
+							&nodes
+							target
+							tree_base
+							(&mut output)
+							cursor
+							&name_plan
+							writing))))
+
+			(:set cursor (call c_literal_text &end_call (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_previous_owner_drop
+					&source
+					&nodes
+					&records
+					type
+					slot
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set
+				cursor
+				(call write_replacement_slot
+					&nodes
+					slot
+					true
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_byte (&mut output) cursor 61u8 writing))
+			(:set
+				cursor
+				(call write_temporary_name &nodes temporary (&mut output) cursor &name_plan writing))
+			(return (call c_literal_text &close_block (&mut output) cursor writing)))))

@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Discharge ordered provenance obligations before a canonical statement contributes accepted flow to its successor. Checked ownership, type, access and initialization decisions are not replanned.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value aggregate_unfilled_value) (value native_preparation_place_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value aggregate_unfilled_value)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../array/types.wove" (only is_array_owner))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
@@ -146,39 +146,28 @@
 					(return (call entry_at node site 0u32))))
 
 			(let field (:or? (:eq? kind field_assignment) (:eq? kind owner_field_assignment)))
+			(let-mut target_place statement/target)
 
 			(if field
-				(@doc "A field destination is captured before its RHS. Its current parent contents are reconstructed at commit time, preserving any permitted disjoint RHS mutation.")
+				(@doc "Capture the actual enum-owned destination before its RHS; preparation evaluates only its original owner and never an old member value.")
 				(then
-					(let vacant
-						(:and?
-							(:eq? kind owner_field_assignment)
-							(call vacant_local_record_destination
-								(&mut context)
-								&records
-								&expressions
-								statement/target)))
-					(let preparation
-						(:eq?
-							expressions[statement/target.to-u32]/kind
-							native_preparation_place_kind))
-					(let target
-						(if preparation
-							(@doc "Capture only the original owner before the RHS; a preparation destination has no old native pointer value to load.")
-							(then
-								(call walk_checked_value_with_contracts
-									(&mut context)
-									&contracts
-									&nodes
-									&records
-									&statements
-									&expressions
-									expressions[statement/target.to-u32]/first
-									site
-									nodes.len))
-							(else
+					(match
+						(@doc "Ordinary projections and write-only native destinations own different pre-RHS evaluation paths.")
+						statement/field_destination
+						(case Ordinary
+							(let place)
+							(set target_place place)
+							(let vacant
+								(:and?
+									(:eq? kind owner_field_assignment)
+									(call vacant_local_record_destination
+										(&mut context)
+										&records
+										&expressions
+										place)))
+							(let checked
 								(if vacant
-									(@doc "A certified taken field has a live local destination slot but no old value to capture. Present, indexed and reference destinations keep their existing value walk.")
+									(@doc "A certified taken field retains a destination but has no old contents to capture.")
 									(then
 										(call check_static_destination_accesses
 											(&mut context)
@@ -186,7 +175,7 @@
 											&records
 											&statements
 											&expressions
-											statement/target
+											place
 											nodes.len))
 									(else
 										(call walk_checked_value_with_contracts
@@ -196,21 +185,36 @@
 											&records
 											&statements
 											&expressions
-											statement/target
+											place
 											site
-											nodes.len))))))
-					(if target/error.nez?
-						(then (return target)))))
+											nodes.len))))
 
-			(if (:and? (:eq? kind parameter_assignment) statement/target.not-ltz?)
+							(if checked/error.nez?
+								(@doc "Preserve the ordinary destination's original ownership or access diagnostic.")
+								(then (return checked))))
+						(case NativePreparation
+							(let destination)
+							(let checked
+								(call walk_checked_value_with_contracts
+									(&mut context)
+									&contracts
+									&nodes
+									&records
+									&statements
+									&expressions
+									destination/receiver
+									site
+									nodes.len))
+
+							(if checked/error.nez?
+								(@doc "The exact original receiver must be available before evaluating the RHS.")
+								(then (return checked)))))))
+
+			(if (:and? (:eq? kind parameter_assignment) target_place.not-ltz?)
 				(@doc "A canonical guarded output destination evaluates its original immutable nullable pointer and mandatory presence trap before any RHS operand.")
 				(then
 					(let destination
-						(call output_destination_origin
-							&context
-							&records
-							&expressions
-							statement/target))
+						(call output_destination_origin &context &records &expressions target_place))
 
 					(if destination/target.not-ltz?
 						(@doc "No general computed lvalue enters this pre-RHS evaluation route.")
@@ -223,7 +227,7 @@
 									&records
 									&statements
 									&expressions
-									statement/target
+									target_place
 									site
 									nodes.len))
 
@@ -296,13 +300,9 @@
 			(if (:eq? kind parameter_assignment)
 				(@doc "A formal output store checks the completed RHS and exact lender before initializing or replacing the caller's descriptor.")
 				(then
-					(let place expressions[statement/target.to-u32])
+					(let place expressions[target_place.to-u32])
 					(let destination
-						(call output_destination_origin
-							&context
-							&records
-							&expressions
-							statement/target))
+						(call output_destination_origin &context &records &expressions target_place))
 					(let-mut parameter place/target)
 
 					(if destination/target.not-ltz?
@@ -328,31 +328,38 @@
 				(@doc "Every reachable explicit normal return must discharge every required output write before leaving its current flow state.")
 				(then (return (call entry_at node -1i32 24u32))))
 
-			(let preparation
+			(let-mut scalar_store false)
+
+			(if field
+				(@doc "Only the same typed destination selects the native preparation transition after all RHS effects.")
+				(then
+					(match
+						(@doc "A successful write-only preparation keeps all source history and bypasses ordinary parent reconstruction.")
+						statement/field_destination
+						(case NativePreparation
+							(let destination)
+							(let stored
+								(call checked_native_preparation_store
+									(&mut context)
+									&nodes
+									&records
+									&statements
+									&expressions
+									destination
+									incoming))
+
+							(if stored/error.nez?
+								(@doc "A retired, replaced or overlapping original owner cannot receive the captured pointer.")
+								(then (return stored)))
+
+							(set scalar_store true))
+						(case Ordinary (let _)))))
+
+			(if
 				(:and?
 					field
-					(:eq? expressions[statement/target.to-u32]/kind native_preparation_place_kind)))
-
-			(if preparation
-				(@doc "Revalidate the same current original target after every RHS effect, then retain all sources without reconstructing or reading native contents.")
-				(then
-					(let stored
-						(call checked_native_preparation_store
-							(&mut context)
-							&nodes
-							&records
-							&statements
-							&expressions
-							statement/target
-							incoming))
-
-					(if stored/error.nez?
-						(@doc "No field facts or emitted write may target a retired, replaced or overlapping original owner.")
-						(then (return stored)))))
-
-			(let-mut scalar_store preparation)
-
-			(if (:and? field (call origin_free_value_type &records statement/type))
+					scalar_store.not?
+					(call origin_free_value_type &records statement/type))
 				(@doc "A proved origin-free pointee or inline physical slot write changes no retained lender. Both paths recheck actual mutable permission after the RHS; retaining stores keep their existing reconstruction and lifetime path.")
 				(then
 					(set
@@ -361,7 +368,7 @@
 							(&mut context)
 							&records
 							&expressions
-							statement/target
+							target_place
 							incoming))
 
 					(if scalar_store.not?
@@ -373,7 +380,7 @@
 									(&mut context)
 									&records
 									&expressions
-									statement/target
+									target_place
 									incoming))))
 
 					(if scalar_store.not?
@@ -385,7 +392,7 @@
 									(&mut context)
 									&records
 									&expressions
-									statement/target
+									target_place
 									incoming))))))
 
 			(let declaring (:or? (:eq? kind 15u32) (:eq? kind 16u32)))
@@ -428,12 +435,12 @@
 							&context/flow
 							incoming
 							(LoanOrigins:new (identity 0u32))))
-					(let-mut destination statement/target)
+					(let-mut destination target_place)
 
 					(if field
 						(@doc "Static field destinations use the actual named containing binding's lifetime; indexed/reference destinations need their dedicated holder transfer and stay closed here.")
 						(then
-							(let-mut place statement/target)
+							(let-mut place target_place)
 							(let-mut remaining expressions.len)
 
 							(while
@@ -540,7 +547,7 @@
 											(&mut context)
 											&records
 											&expressions
-											statement/target
+											target_place
 											incoming
 											expressions.len))
 									(if stored.not?
