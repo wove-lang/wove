@@ -1182,6 +1182,8 @@ class FunctionEmitter:
 		# Once the family is known, the canonical handler checks the operation and its operands.
 		if isinstance(kind, (BufferType, FixedArrayType)):
 			family = "[]"
+		elif isinstance(kind, Record) and kind.tag_variants is not None and operation in {"eq", "not-eq"}:
+			family = "enum"
 		elif isinstance(kind, (Record, RecordRef)):
 			family = "struct"
 		elif isinstance(kind, (OptionalOwner, NativePointerOwner)) and f"owner:{operation}" == OWNER_NULL_OPERATION:
@@ -1964,11 +1966,14 @@ class FunctionEmitter:
 			return self.make_record(expr)
 
 		# A copyable aggregate starts with the same zeroed fields as a new array element.
-		if expr.tag == "struct:alloc":
+		if expr.tag in {"struct:alloc", "enum:alloc"}:
 			element, = form(expr, arity=1).operands
 			kind = read_owned_element(element, self.records)
 			# The seed allocates standalone layouts with copyable fields.
 			if not isinstance(kind, Record) or not copyable(kind):
+				raise SourceError(element.line)
+			# The canonical enum spelling names only the existing fieldless zero-value contract.
+			if expr.tag == "enum:alloc" and kind.tag_variants is None:
 				raise SourceError(element.line)
 			return self.temporary(kind, f"({c_type(kind)}){{0}}")
 
@@ -2201,6 +2206,17 @@ class FunctionEmitter:
 					return self.temporary(result, f"((void){value.c}, {truth})")
 				left, right = ("0", value.c) if reverse else (value.c, "0")
 				return self.temporary(result, f"{left} {operator} {right}")
+
+		# Fieldless comparisons preserve nominal identity and evaluate each operand exactly once.
+		if expr.tag in {"enum:eq", "enum:not-eq"}:
+			left, right = form(expr, arity=2).operands
+			first = self.expression(left)
+			# Payload enums and ordinary records have no implicit equality contract.
+			if not isinstance(first.kind, Record) or first.kind.tag_variants is None:
+				raise SourceError(left.line)
+			second = self.typed(right, first.kind)
+			operator = "==" if expr.tag == "enum:eq" else "!="
+			return self.temporary(BOOL, f"{first.c} {operator} {second.c}")
 
 		binary = BINARY_OPS.get(expr.tag)
 		# Evaluate both exact-type operands in source order.

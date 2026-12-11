@@ -63,6 +63,7 @@ One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Names
 | `count`, `(count.set 4i32)` = `(set count 4i32)` | Read the nearest binding; replace writable storage with the same type. Scope starts after the initializer. |
 | `(fn name (params ...) (returns T) (body ...))` | Each signature/body form exactly once; keep `(params)` when empty. |
 | `(call twice 21i32)`, `(return value)`, `(return)` | Exact argument/result types; a non-void result needs a value context. |
+| `(:eq? state State:Ready)` / `(:ne? state State:Empty)` | Equality and inequality for values of the same fieldless enum type; receiver forms also work. |
 | `(type Unary (fn-type (params i32) (returns i32)))` | Callable type alias; named and inline types work in parameters, fields, and arrays. |
 | `(fn-ref twice)`, `(call f 21i32)` | Take/call a Wove or eligible native function value. `call` resolves bindings before named functions. |
 
