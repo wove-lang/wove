@@ -54,7 +54,7 @@ BLAKE2B_SHARED_INPUTS := tests/support/source_probe/arguments.wove
 SEED_BLAKE2B_PROBE := $(STAGE1)/hashing/blake2b
 JSON_FIXTURES := tests/stage-2/json
 JSON_CASES := $(JSON_FIXTURES)/cases.tsv
-JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors control_escapes reader reader_errors utf8 frame)
+JSON_PROGRAMS := $(addprefix $(STAGE2)/json/,writer writer_errors control_escapes reader reader_errors utf8 frame kinds)
 # JSON helpers import production modules and retain only their own fixture membership here.
 JSON_UNIT_INPUTS := $(JSON_FIXTURES)/. $(shell find $(JSON_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 BYTE_SPAN_FIXTURES := tests/stage-2/byte_spans
