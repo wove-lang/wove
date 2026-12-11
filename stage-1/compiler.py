@@ -683,6 +683,17 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 			yield f"{WORKER_DROPS[kind.family]}({expression});"
 	# Inline record members keep their original descriptors.
 	elif isinstance(kind, Record):
+		# Only the selected payload owns storage; empty variants never inspect their inactive field.
+		if kind.worker_variants is not None:
+			payload = kind.fields["payload"]
+			statements = list(drop_statements(payload.kind, f"{expression}.{payload.c_name}"))
+			# Copyable outcomes need no discriminator or cleanup work.
+			if statements:
+				tag = next(index for index, (_, present) in enumerate(kind.worker_variants) if present)
+				yield f"if ({expression}.wv_tag == {tag}) {{"
+				yield from (f"    {statement}" for statement in statements)
+				yield "}"
+			return
 		# Each member recursively drops any owned values still in its slot.
 		for member in reversed(kind.fields.values()):
 			yield from drop_statements(member.kind, f"{expression}.{member.c_name}")
@@ -2363,7 +2374,7 @@ class FunctionEmitter:
 		if isinstance(value.kind, Record) and value.kind.tag_variants is not None:
 			from tag_enums import emit_match
 			return emit_match(self, self.temporary(value.kind, value.c), written, node)
-		# The native PID consumer uses only exhaustive matches on its copyable submission outcome.
+		# Empty-or-record outcomes share exhaustive arms and ordinary lexical payload cleanup.
 		if isinstance(value.kind, Record) and value.kind.worker_variants is not None:
 			from worker_outcomes import emit_match
 			return emit_match(self, value, written, node)
@@ -3657,11 +3668,12 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 			# An earlier unresolved field cannot smuggle an owning payload into inline copied storage.
 			if isinstance(member.kind, FixedArrayType) and not copyable(member.kind.element):
 				raise SourceError(member.line, sources[record])
-		# Submission outcomes retain only an ordinary copyable Wove record payload.
+		# The trusted source needs ordinary records with copyable or safely detachable owned fields.
 		if record.worker_variants is not None:
 			payload = record.fields["payload"]
-			# The seed consumer never transfers ownership through an enum payload.
-			if not isinstance(payload.kind, Record) or payload.kind.native or not copyable(payload.kind):
+			# Native resources and other ownership representations retain their existing boundary.
+			if (not isinstance(payload.kind, Record) or payload.kind.native
+				or not (copyable(payload.kind) or detached_owner_field(payload.kind))):
 				raise SourceError(payload.line, sources[record])
 		active.remove(record)
 		emitted.add(record)

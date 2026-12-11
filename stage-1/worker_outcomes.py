@@ -1,7 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Lower the copyable two-variant submission outcome used by native PID jobs."""
+"""Lower the compiler's empty-or-record outcomes, including detached array owners."""
 
 from syntax import Form, SourceError, form, identifier
 
@@ -29,9 +29,30 @@ def read_outcome(node, index):
 	}, worker_variants=tuple((choice.tag, bool(choice.operands)) for choice in written))
 
 
-# Match both copyable variants once, with ordinary lexical cleanup in each selected arm.
+# Construct the exact nominal variant, consuming an owning record through its ordinary expression.
+def construct(emitter, node, kind, variant):
+	from compiler import c_type
+
+	variants = dict(kind.worker_variants)
+	# Leave other nominal operations to their original handlers.
+	if variant not in variants:
+		return None
+	operands = node.operands if isinstance(node, Form) else ()
+	# A selected variant has exactly its declared record payload or no operands.
+	if len(operands) != int(variants[variant]):
+		raise SourceError(node.line)
+	tag = list(variants).index(variant)
+	fields = f".wv_tag = {tag}"
+	# Typed evaluation retains explicit moves and rejects copies of owning payloads.
+	if operands:
+		payload = emitter.typed(operands[0], kind.fields["payload"].kind)
+		fields += f", .wv_job = {payload.c}"
+	return emitter.temporary(kind, f"({c_type(kind)}){{{fields}}}")
+
+
+# Match both variants once, transferring owning payloads into the selected lexical arm.
 def emit_match(emitter, subject, written, node):
-	from compiler import Binding, Value, checked_form
+	from compiler import Binding, Value, c_type, checked_form, owns
 
 	variants = dict(subject.kind.worker_variants)
 	arms = []
@@ -67,9 +88,15 @@ def emit_match(emitter, subject, written, node):
 		emitter.moved = incoming.copy()
 		emitter.emit_line(f"if ({subject.c}.wv_tag == {names.index(name)}) {{" if position == 0 else "} else {")
 		emitter.scopes.append({})
-		# The copyable PID payload does not acquire or transfer an owned field.
+		# Owning payloads leave their subject slot empty before any arm can return or move them.
 		if binding is not None:
-			emitter.scopes[-1][binding] = Binding(Value(subject.kind.fields["payload"].kind, f"{subject.c}.wv_job"))
+			kind = subject.kind.fields["payload"].kind
+			payload = Value(kind, f"{subject.c}.wv_job")
+			# Copyable PID outcomes retain their original value-only binding behavior.
+			if owns(kind):
+				payload = emitter.temporary(kind, payload.c)
+				emitter.emit_line(f"{subject.c}.wv_job = ({c_type(kind)}){{0}};")
+			emitter.scopes[-1][binding] = Binding(payload)
 		if emitter.scoped_statements(body):
 			continuing.append(emitter.moved.copy())
 	emitter.emit_line("}")

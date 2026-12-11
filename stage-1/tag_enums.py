@@ -1,7 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Lower compiler-used nominal fieldless enums without changing worker payloads."""
+"""Resolve compiler-used nominal fieldless and empty-or-record enum forms."""
 
 from syntax import Atom, Form, SourceError, form, identifier
 
@@ -13,7 +13,7 @@ def read_enum(node, index):
 
 	variants, = form(node, "enum", 1).operands
 	choices = tuple(checked_form(choice) for choice in checked_form(variants, "variants").operands)
-	# Keep the existing empty-or-record worker contract on its original path.
+	# Keep the existing empty-or-record layout on its original path.
 	if any(choice.operands for choice in choices):
 		return read_outcome(node, index)
 	name, = node.names
@@ -21,26 +21,30 @@ def read_enum(node, index):
 		tag_variants=tuple(choice.tag for choice in choices))
 
 
-# Resolve nullary construction through the same nominal type table used by fields and formals.
+# Resolve variant construction through the same nominal type table used by fields and formals.
 def construct(emitter, node):
 	from compiler import Record
 
-	# Quoted text and nonempty forms are never nullary variant values.
+	# Quoted text retains its original string interpretation.
 	if isinstance(node, Atom):
 		# A quoted atom retains its original string interpretation.
 		if node.quoted:
 			return None
 		spelling = node.text
 	else:
-		# Payload-bearing forms stay outside nullary construction.
-		if node.operands:
-			return None
 		spelling = node.tag
 	name, separator, variant = spelling.partition(":")
 	kind = emitter.records.get(name) if separator else None
+	# Payload outcomes consume only their declared record through the shared ownership machinery.
+	if isinstance(kind, Record) and kind.worker_variants is not None:
+		from worker_outcomes import construct
+		return construct(emitter, node, kind, variant)
 	# Other nominal operations retain their original scalar, record and native handlers.
 	if not isinstance(kind, Record) or kind.tag_variants is None or variant not in kind.tag_variants:
 		return None
+	# A fieldless variant has no payload operands.
+	if isinstance(node, Form) and node.operands:
+		raise SourceError(node.line)
 	return emitter.temporary(kind, f"({kind.c_name}){kind.tag_variants.index(variant)}")
 
 

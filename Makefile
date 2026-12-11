@@ -2322,6 +2322,14 @@ $(addprefix $(STAGE1)/record_reassignment/,control.tracked owners.tracked): $(ST
 	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Preserve original payload storage and exact cleanup across consuming enum arms and field restoration.
+$(addprefix $(STAGE1)/owning_enums/,roundtrip.tracked cleanup.tracked): $(STAGE1)/owning_enums/%.tracked: \
+	$(OWNERSHIP_TESTS)/owning_enums/%.tracking.c $(STAGE1)/owning_enums/%.tracked.o \
+	$(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+$(STAGE1)/owning_enums/roundtrip.c: $(OWNERSHIP_TESTS)/owning_enums/identity.h
+
 # Check selected owning-record results and recursive cleanup through the existing allocator ledger.
 $(addprefix $(STAGE1)/owned_if/,control.tracked cleanup.tracked): $(STAGE1)/owned_if/%.tracked: \
 	$(OWNERSHIP_TESTS)/owned_if/%.tracking.c $(STAGE1)/owned_if/%.tracked.o \
