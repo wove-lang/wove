@@ -239,6 +239,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Scoped native pointer | `(type Cursor (@pragma (c-ext-scoped pointer)) (c-type "char *"))`; `cursor.is-null` or `(:is-null cursor)` returns bool and retains its lenders. |
 | Typed native null | `(Cursor:null)` constructs a null value of that exact scoped pointer alias, without backing, lenders or ownership. |
 | Native scoped output | `(out (mut Cursor) (from input) (writes always))` replaces an initialized `(&mut cursor)`; `(writes maybe)` retains both possible lenders. `c-ext-nullable out` permits native `null`. |
+| Original byte cursor | `(type Cursor (@pragma (c-ext-scoped pointer) (c-ext-byte-cursor)) (c-type "const char *"))`; `(Cursor:at &input index)` constructs an original readonly byte/character boundary at a `u32` index in `0..=input.len`. |
 | Native interior position | `(@pragma (c-ext-interior-result input))` or `(c-ext-interior-output out input)` promises an original shared byte/character window. `(native:position cursor &input)` returns `(optional u32)`. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |

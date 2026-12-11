@@ -1622,6 +1622,38 @@ conversion to the declared C type and creates no backing, lender or destructor.
 Ordinary copies preserve its certified null fact. Native `null`/`NULL` call
 argument rules remain separate.
 
+An authored scoped pointer alias may explicitly opt into original byte cursor
+construction with a separate type-level marker:
+
+```wove
+(type Cursor
+  (@pragma (c-ext-scoped pointer) (c-ext-byte-cursor))
+  (c-type "const char *"))
+
+(let cursor (Cursor:at &input index))
+```
+
+The source must be an admitted exact original readonly `u8` or native `char`
+window. The index must have exactly type `u32`; both operands are evaluated once,
+in written order. The runtime checks the inclusive boundary `0..=input.len`
+before calculating an address. The result has the exact authored nominal type,
+points into the original backing without copying, and retains that source's
+lenders and exact-window relation. The length boundary is one-past and grants
+no dereference authority. A present-empty source produces its nonnull boundary;
+a null-backed empty source produces null at zero without null arithmetic.
+An out-of-bounds index traps at the authored constructor before its consumer runs.
+
+The opt-in is trusted bridge metadata, independent of the C spelling. Generic
+`c-ext-scoped pointer` alone grants no construction, and raw aliases, opaque
+scoped values and unrelated nominal aliases do not acquire this capability.
+The marker accepts no operands and cannot be repeated. Construction supplies no
+ownership, mutation, arbitrary native cast or additional native field authority.
+Whole source/cursor copies retain established facts; distinct or ambiguous
+windows, range-derived sources and unproved ordinary helper window transfers
+remain unavailable under the existing position rules. Ordinary declared-from
+helpers can return the scoped cursor and retain its lenders without proving a
+caller-side position relation.
+
 A synchronous native bridge may additionally declare
 `(@pragma (c-ext-interior-result input))` on a pointer-qualified scoped result,
 or `(@pragma (c-ext-interior-output output input))` for a native cursor output.
