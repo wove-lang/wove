@@ -237,6 +237,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Scoped native value | `(type Cursor (@pragma (c-ext-scoped)) (c-type "cursor_t"))`; direct by-value loans require `(returns Cursor (from input))`. Original mutable source views retain exclusive restrictions. |
 | Scoped native pointer | `(type Cursor (@pragma (c-ext-scoped pointer)) (c-type "char *"))`; `cursor.is-null` or `(:is-null cursor)` returns bool and retains its lenders. |
 | Native scoped output | `(out (mut Cursor) (from input) (writes always))` replaces an initialized `(&mut cursor)`; `(writes maybe)` retains both possible lenders. `c-ext-nullable out` permits native `null`. |
+| Native interior position | `(@pragma (c-ext-interior-result input))` or `(c-ext-interior-output out input)` promises an original shared byte/character window. `(native:position cursor &input)` returns `(optional u32)`. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
 | Non-null byte backing | `(c-ext-nonnull buffer)` or `(c-ext-nonnull left right)` requires original bounded `u8` backing even at zero count; extent and permissions stay unchanged. |

@@ -3,136 +3,217 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Complete existing checked raw view reborrows with fresh actual child leases, preserving descriptor contents, source permission and conservative range overlap.")
 
-	(use wove-file "../../../ir/expression/kinds.wove" (only (value local_slice_view) (value local_slice_projection)
-		(value array_range_kind) (value range_view_loan_kind) (value fixed_mut_loan)))
-
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_readable_slice is_writable_slice slice_element_type))
-
+	(use wove-file "../../../ir/expression/kinds.wove" (only (value local_slice_view) (value local_slice_projection) (value array_range_kind) (value range_view_loan_kind) (value fixed_mut_loan)))
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../../owners.wove" (only owned_field_loan_kind))
-
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_readable_slice is_writable_slice slice_element_type))
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
 	(use wove-file "../leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer))
-
-	(use wove-file "../values.wove" (only (type ValueComponent) (type LoanOrigins) provenance_value provenance_component
-		intern_provenance_shape retain_checked_shape retain_provenance_history))
-
 	(use wove-file "../sets.wove" (only singleton_origin_set))
-
-	(use wove-file "./source_values.wove" (only unknown_grant_source single_direct_grant
-		named_raw_grant_source evaluated_raw_grant_source))
-
-	(use wove-file "./recipes.wove" (only (type GrantRecipe) register_grant_recipe))
-
+	(use wove-file "../source_windows.wove" (only no_exact_source_window))
+	(use wove-file "../values.wove" (only retain_exact_source_window (type ValueComponent) (type LoanOrigins) provenance_value provenance_component intern_provenance_shape retain_checked_shape retain_provenance_history))
+	(use wove-file "./backing.wove" (only checked_grant_backing))
 	(use wove-file "./derived.wove" (only acquire_derived_grant))
-
+	(use wove-file "./flow.wove" (only grant_state))
+	(use wove-file "./original.wove" (only acquire_original_grant))
+	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
+	(use wove-file "./raw_formals.wove" (only raw_grant_formal))
+	(use wove-file "./recipes.wove" (only (type GrantRecipe) register_grant_recipe))
+	(use wove-file "./source_values.wove" (only unknown_grant_source single_direct_grant named_raw_grant_source evaluated_raw_grant_source))
 	(use wove-file "./types.wove" (only (type GrantOwner) (value temporary_grant_owner)))
 
-	(use wove-file "./original.wove" (only acquire_original_grant))
-
-	(use wove-file "./backing.wove" (only checked_grant_backing))
-
-	(use wove-file "./flow.wove" (only grant_state))
-
-	(use wove-file "./raw_formals.wove" (only raw_grant_formal))
-
-	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
-
-	(fn retag_raw_view
+	(fn retag_raw_view (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (source u32) (type u32) (identity u32) (whole bool)) (returns u32)
 		(@doc "Reuse only a complete actual descriptor's exact element and represented contents. The new direct lease replaces its parent's direct authority; actual parent restrictions remain in GrantFlow rather than a copied exclusive Loan ID.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (source u32) (type u32) (identity u32)) (returns u32)
 		(body
 			(let fact (call provenance_value &context/values source))
-			(if
-				(@doc "Exact descriptor kind, element identity and effective permission must agree with the original checked reborrow. Equal byte widths never authorize a reinterpretation or permission upgrade.")
-				((fact/checked_shape.not.or ((call is_readable_slice fact/type).not)).or
-					(((call is_readable_slice type).not).or
-						(((call slice_element_type &records fact/type).not-eq (call slice_element_type &records type)).or
-							((call is_writable_slice type).and ((call is_writable_slice fact/type).not)))))
-				(then (return 0u32)))
-			(let-mut components ([]ValueComponent:alloc 0))
-			(for
-				(@doc "Current initialized contents and genuine storage identities survive descriptor reborrowing; no empty element summary or fresh backing allocation is invented.")
-				(let offset) (range 0u32 fact/count)
-				(body (components.push (call provenance_component &context/values (fact/first.add offset)))))
-			(let loans (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) identity))))
-			(let value (call intern_provenance_shape (&mut context/values) type fact/element fact/inline_state loans fact/direct_storage &components))
-			(let retained (call retain_provenance_history (&mut context/values) value fact/passive_loans))
-			(return (call retain_checked_shape (&mut context/values) retained true))))
 
-	(fn completed_raw_view_reborrow
-		(@doc "At the actual original checked capture, derive one fresh view child from its current named or evaluated parent. Runtime range guards prove subset only; dynamic indices/ranges conservatively overlap their complete parent and never gain sibling-disjointness from IDs.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
-		(body
-			(if (context/raw_formals/enabled.not.or (site.ltz.or (site.to-u32.not-lt expressions.len))) (then (return (call incomplete_raw_borrow false))))
-			(let row expressions[site.to-u32])
-			(if ((call is_readable_slice row/type).not) (then (return (call incomplete_raw_borrow false))))
-			(let-mut implicit false)
 			(if
+				(:or?
+					fact/checked_shape.not?
+					(:not? (call is_readable_slice fact/type))
+					(:not? (call is_readable_slice type))
+					(:ne?
+						(call slice_element_type &records fact/type)
+						(call slice_element_type &records type))
+					(:and? (call is_writable_slice type) (:not? (call is_writable_slice fact/type))))
+				(@doc "Exact descriptor kind, element identity and effective permission must agree with the original checked reborrow. Equal byte widths never authorize a reinterpretation or permission upgrade.")
+				(then (return 0u32)))
+
+			(let-mut components ([]ValueComponent:alloc 0u32))
+
+			(for (let offset) (range 0u32 fact/count)
+				(@doc "Current initialized contents and genuine storage identities survive descriptor reborrowing; no empty element summary or fresh backing allocation is invented.")
+				(body
+					(:push
+						components
+						(call provenance_component &context/values (:add fact/first offset)))))
+
+			(let loans
+				(LoanOrigins:new
+					(identity (call singleton_origin_set (&mut context/values/loan_sets) identity))))
+			(let value
+				(call intern_provenance_shape
+					(&mut context/values)
+					type
+					fact/element
+					fact/inline_state
+					loans
+					fact/direct_storage
+					&components))
+			(let retained
+				(call retain_provenance_history (&mut context/values) value fact/passive_loans))
+			(let checked (call retain_checked_shape (&mut context/values) retained true))
+			(let window (if whole
+				(@doc "Only an actual whole-descriptor copy retains the source occurrence; conservative range backing cannot prove exact contents.")
+				(then fact/window)
+				(else (call no_exact_source_window))))
+			(return (call retain_exact_source_window (&mut context/values) checked window))))
+
+	(fn completed_raw_view_reborrow (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns RawBorrowCompletion)
+		(@doc "At the actual original checked capture, derive one fresh view child from its current named or evaluated parent. Runtime range guards prove subset only; dynamic indices/ranges conservatively overlap their complete parent and never gain sibling-disjointness from IDs.")
+		(body
+			(if
+				(:or?
+					context/raw_formals/enabled.not?
+					site.ltz?
+					(:not-lt? site.to-u32 expressions.len))
+				(then (return (call incomplete_raw_borrow false))))
+			(let row expressions[site.to-u32])
+			(if (:not? (call is_readable_slice row/type))
+				(then (return (call incomplete_raw_borrow false))))
+			(let-mut implicit false)
+
+			(if (:and? (:eq? row/kind 2u32) (:not? (call is_writable_slice row/type)))
 				(@doc "The existing array reader can request a readonly descriptor from an original mutable formal. Its actual body-use row acquires a fresh shared child through this same worker; it never copies or retags the formal's exclusive authority in place.")
-				((row/kind.eq 2u32).and ((call is_writable_slice row/type).not))
 				(then
 					(let formal (call raw_grant_formal &context/raw_formals row/target))
 					(set implicit (call is_writable_slice formal/type))))
-			(let ranged ((row/kind.eq array_range_kind).or (row/kind.eq range_view_loan_kind)))
-			(let named (((row/kind.eq 35u32).or (row/kind.eq 39u32)).or
-				(((row/kind.eq local_slice_view).or (row/kind.eq local_slice_projection)).or implicit)))
-			(if (ranged.not.and named.not) (then (return (call incomplete_raw_borrow false))))
+
+			(let ranged
+				(:or? (:eq? row/kind array_range_kind) (:eq? row/kind range_view_loan_kind)))
+			(let named
+				(:or?
+					(:eq? row/kind 35u32)
+					(:eq? row/kind 39u32)
+					(:eq? row/kind local_slice_view)
+					(:eq? row/kind local_slice_projection)
+					implicit))
+			(if (:and? ranged.not? named.not?)
+				(then (return (call incomplete_raw_borrow false))))
 			(let-mut source (call unknown_grant_source))
 			(let-mut operand site)
-			(if
+
+			(if ranged
 				(@doc "A range retains its already evaluated exact receiver; a named loan uses its actual current original binding/formal fact instead of reconstructing source syntax.")
-				ranged
-				(then (set operand row/first) (set source (call evaluated_raw_grant_source &context &expressions row/first)))
-				(else (set source (call named_raw_grant_source &context row/target (if implicit (then false) (else row/borrowed_owner))))))
-			(if source/identity.eqz (then (return (call incomplete_raw_borrow false))))
-			(if source/known.not (then (return (call incomplete_raw_borrow true))))
+				(then
+					(set operand row/first)
+					(set source (call evaluated_raw_grant_source &context &expressions row/first)))
+				(else
+					(set
+						source
+						(call named_raw_grant_source
+							&context
+							row/target
+							(if implicit
+								(then false)
+								(else row/borrowed_owner))))))
+
+			(if source/identity.eqz?
+				(then (return (call incomplete_raw_borrow false))))
+			(if source/known.not?
+				(then (return (call incomplete_raw_borrow true))))
 			(let identity site.to-u32.inc)
 			(let exclusive (call is_writable_slice row/type))
-			(let recipe (GrantRecipe:new (identity identity) (site site) (source operand) (type row/type) (exclusive exclusive) (relative 1u32)))
+			(let recipe
+				(GrantRecipe:new
+					(identity identity)
+					(site site)
+					(source operand)
+					(type row/type)
+					(exclusive exclusive)
+					(relative 1u32)))
+
 			(if
+				(:not?
+					(call register_grant_recipe
+						(&mut context/grant_recipes)
+						&context/backing_paths
+						context/formal_grants/source_limit
+						recipe))
 				(@doc "Original reborrow metadata is immutable and source-domain bounded before replay can reuse it. Active acquisition-site reuse is still checked separately against current flow.")
-				((call register_grant_recipe (&mut context/grant_recipes) &context/backing_paths context/formal_grants/source_limit recipe).not)
 				(then (return (call incomplete_raw_borrow true))))
-			(let value (call retag_raw_view (&mut context) &records source/value row/type identity))
+
+			(let value
+				(call retag_raw_view
+					(&mut context)
+					&records
+					source/value
+					row/type
+					identity
+					ranged.not?))
 			(let result (call known_origin_transfer &context value))
-			(if result/known.not (then (return (call incomplete_raw_borrow true))))
-			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
-			(let requirements ([]u32:alloc 0))
-			(let scope context/function_body)
-			(if
-				(@doc "Publish no current child until actual parent ownership, permission, suspension, all competing overlaps and inherited lifetime obligations have passed.")
-				((call acquire_derived_grant (&mut context) &records &expressions identity source/identity owner source/owner
-					scope 0u32 &requirements).not)
+			(if result/known.not?
 				(then (return (call incomplete_raw_borrow true))))
+			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+			(let requirements ([]u32:alloc 0u32))
+			(let scope context/function_body)
+
+			(if
+				(:not?
+					(call acquire_derived_grant
+						(&mut context)
+						&records
+						&expressions
+						identity
+						source/identity
+						owner
+						source/owner
+						scope
+						0u32
+						&requirements))
+				(@doc "Publish no current child until actual parent ownership, permission, suspension, all competing overlaps and inherited lifetime obligations have passed.")
+				(then (return (call incomplete_raw_borrow true))))
+
 			(return (RawBorrowCompletion:new (handled true) (result result)))))
 
-	(fn complete_original_raw_view
+	(fn complete_original_raw_view (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (result ProvenanceTransfer)) (returns bool)
 		(@doc "Track only an actual newly captured original mutable owner/fixed/field view after the existing complete descriptor transfer. Standalone raw value rules stay unchanged, and unsupported pointer/owned-field transitions cannot invent a root from an inherited lender ID.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(site i32) (result ProvenanceTransfer)) (returns bool)
 		(body
-			(if context/raw_formals/enabled.not (then (return true)))
-			(let row expressions[site.to-u32])
-			(if ((call is_writable_slice row/type).not) (then (return true)))
-			(if
-				(@doc "Only original semantic acquisition rows create roots. A field copy, ordinary call, local value read or formal use cannot manufacture another exclusive owner.")
-				(((row/kind.not-eq 39u32).and (row/kind.not-eq fixed_mut_loan)).and (row/kind.not-eq (call owned_field_loan_kind)))
+			(if context/raw_formals/enabled.not?
 				(then (return true)))
-			(let fact (call provenance_value &context/values result/value))
-			(if (result/known.not.or (fact/checked_shape.not.or (fact/type.not-eq row/type))) (then (return false)))
-			(let identity (call single_direct_grant &context result/value))
-			(if (identity.not-eq site.to-u32.inc) (then (return false)))
-			(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
+			(let row expressions[site.to-u32])
+			(if (:not? (call is_writable_slice row/type))
+				(then (return true)))
+
 			(if
+				(:and?
+					(:ne? row/kind 39u32)
+					(:ne? row/kind fixed_mut_loan)
+					(:ne? row/kind (call owned_field_loan_kind)))
+				(@doc "Only original semantic acquisition rows create roots. A field copy, ordinary call, local value read or formal use cannot manufacture another exclusive owner.")
+				(then (return true)))
+
+			(let fact (call provenance_value &context/values result/value))
+			(if (:or? result/known.not? fact/checked_shape.not? (:ne? fact/type row/type))
+				(then (return false)))
+			(let identity (call single_direct_grant &context result/value))
+			(if (:ne? identity site.to-u32.inc)
+				(then (return false)))
+			(let backing (call checked_grant_backing (&mut context) &records &expressions identity))
+
+			(if (:or? backing/known.not? backing/path.eqz?)
 				(@doc "Existing unrepresented storage paths keep their original conservative raw history. They cannot acquire an unusable capability or enter a Carrier constructor merely because the descriptor representation is known.")
-				(backing/known.not.or backing/path.eqz)
 				(then
 					(let state (call grant_state &context/flow/grants identity))
-					(return state/identity.eqz)))
+					(return state/identity.eqz?)))
+
 			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
 			(let scope context/function_body)
-			(return (call acquire_original_grant (&mut context) &records &expressions identity owner scope))))
-)
+			(return
+				(call acquire_original_grant
+					(&mut context)
+					&records
+					&expressions
+					identity
+					owner
+					scope)))))

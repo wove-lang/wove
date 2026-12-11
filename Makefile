@@ -1253,6 +1253,12 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/boolean-operators/format.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/unary-receivers.jsonc"
 
+# Preserve native interior metadata and original-window projections through formatting.
+.PHONY: test-native-position-format
+NATIVE_CLI_WORK += test-native-position-format
+test-native-position-format: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/native-position/format.jsonc"
+
 # Preserve native-pointer null syntax through complete semantic formatting and rechecking.
 .PHONY: test-native-scoped-pointer-format
 NATIVE_CLI_WORK += test-native-scoped-pointer-format
