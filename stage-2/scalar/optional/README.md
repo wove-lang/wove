@@ -68,7 +68,8 @@ and descriptor representation, but has a distinct canonical identity and is
 affine. Named forwarding requires `move`, even for known absence. Presence tests
 retain availability and backing restrictions; consuming unwrap keeps the runtime
 presence guard and transfers the payload only on its normal present successor.
-No optional slot reference, replacement, result, aggregate, worker or native ABI
+Written outer extent promises remain closed rather than being erased into the
+unbounded descriptor key. No optional slot reference, replacement, result, aggregate, worker or native ABI
 transport is introduced.
 
 The ordered flow owns current option certificates beside grants and bindings.

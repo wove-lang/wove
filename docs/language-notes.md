@@ -969,7 +969,8 @@ Mutable array views have an affine ordinary option form, for example
 `(optional (mut []u32))`. Direct Wove helpers, including concrete generic
 specializations, may consume these options. Their elements must satisfy the
 existing origin-free value rules. The descriptor retains its exact element
-type and runtime length, including a present empty view.
+type and runtime length, including a present empty view. Explicit outer count promises remain closed; this option
+form uses an unbounded descriptor.
 
 `optional:none` evaluates no payload and allocates no placeholder storage.
 `optional:some` transfers an actual exclusive view into the option. Immutable
