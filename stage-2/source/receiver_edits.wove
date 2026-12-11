@@ -3,8 +3,15 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Expand single checked receiver heads into explicit operations while keeping their original operands and metadata.")
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+	(use wove-file "../json/text.wove" (only (as json_keyword write_fragment)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) receiver_fact_type))
+	(use wove-file "../scalar/generics/workspace.wove" (only subtree_limit))
+	(use wove-file "../scalar/receivers.wove" (only (value array_receiver_family) (value owner_receiver_family) (value optional_receiver_family) (value worker_receiver_family) (value native_receiver_family) (value record_receiver_family) (value enum_receiver_family)))
+	(use wove-file "../scalar/syntax.wove" (only entry_keyword))
+	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../text/bytes.wove" (only write_byte))
+	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
 	(use wove-file "./edits.wove" (only record_source_edit publish_source_edits (type SourceEdit)))
 	(use wove-file "./generics.wove" (only function_generic_list))
 	(use wove-file "./graph.wove" (only (type GraphBinding)))
@@ -13,17 +20,7 @@
 	(use wove-file "./paths.wove" (only (type SuppliedFile)))
 	(use wove-file "./receiver_words.wove" (only (value receiver_call_head)))
 	(use wove-file "./scan.wove" (only is_disabled_form is_metadata_form new_source_node (type SourceNode)))
-	(use wove-file "./types.wove" (only is_builtin_integer_value is_signed_integer_value
-		(value f16_type) (value f32_type) (value f64_type) (value f80_type) (value f128_type)))
-	(use wove-file "../scalar/generics/workspace.wove" (only subtree_limit))
-	(use wove-file "../scalar/receivers.wove" (only
-		(value array_receiver_family) (value owner_receiver_family) (value optional_receiver_family)
-		(value worker_receiver_family) (value native_receiver_family) (value record_receiver_family)))
-	(use wove-file "../scalar/syntax.wove" (only entry_keyword))
-	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
-	(use wove-file "../text/bytes.wove" (only write_byte))
-	(use wove-file "../json/text.wove" (only (as json_keyword write_fragment)))
-	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32))
+	(use wove-file "./types.wove" (only is_builtin_integer_value is_signed_integer_value (value f16_type) (value f32_type) (value f64_type) (value f80_type) (value f128_type)))
 
 	(let array_name "[]")
 	(let owner_name "owner")
@@ -31,208 +28,316 @@
 	(let worker_name "worker")
 	(let native_name "native")
 	(let struct_name "struct")
+	(let enum_name "enum")
 	(let bool_name "bool")
 
 	(struct ReceiverEdits
 		(@doc "Return complete replacement prefixes or one diagnostic against the untouched input.")
-		(fields (count i32) (written u32) (error u32) (file i32) (start u32) (end u32)))
+		(fields
+			(count i32)
+			(written u32)
+			(error u32)
+			(file i32)
+			(start u32)
+			(end u32)))
 
-	(fn receiver_edit_error
+	(fn receiver_edit_error (params (error u32) (file i32) (base u32) (head SourceNode)) (returns ReceiverEdits)
 		(@doc "Preserve the original span without exposing a partial result.")
-		(params (error u32) (file i32) (base u32) (head SourceNode)) (returns ReceiverEdits)
-		(body (return (ReceiverEdits:new (count 0i32) (written 0u32) (error error)
-			(file file) (start (head/start.sub base)) (end (head/end.sub base))))))
-
-	(fn float_width
-		(@doc "Translate a checked floating type into the width spelled in its source name.")
-		(params (type u32)) (returns u32)
 		(body
-			(if (type.eq f16_type) (then (return 16u32)))
-			(if (type.eq f32_type) (then (return 32u32)))
-			(if (type.eq f64_type) (then (return 64u32)))
-			(if (type.eq f80_type) (then (return 80u32)))
-			(if (type.eq f128_type) (then (return 128u32)))
+			(return
+				(ReceiverEdits:new
+					(count 0i32)
+					(written 0u32)
+					(error error)
+					(file file)
+					(start (:sub head/start base))
+					(end (:sub head/end base))))))
+
+	(fn float_width (params (type u32)) (returns u32)
+		(@doc "Translate a checked floating type into the width spelled in its source name.")
+		(body
+			(if (:eq? type f16_type)
+				(then (return 16u32)))
+			(if (:eq? type f32_type)
+				(then (return 32u32)))
+			(if (:eq? type f64_type)
+				(then (return 64u32)))
+			(if (:eq? type f80_type)
+				(then (return 80u32)))
+			(if (:eq? type f128_type)
+				(then (return 128u32)))
 			(return 0u32)))
 
-	(fn write_receiver_namespace
+	(fn write_receiver_namespace (params (family u32) (type u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Spell the selected operation family or the exact integer, floating, or boolean receiver type.")
-		(params (family u32) (type u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
-			(if (family.eq array_receiver_family) (then (return (call write_fragment (&mut output) start &array_name))))
-			(if (family.eq owner_receiver_family) (then (return (call write_fragment (&mut output) start &owner_name))))
-			(if (family.eq optional_receiver_family) (then (return (call write_fragment (&mut output) start &optional_name))))
-			(if (family.eq worker_receiver_family) (then (return (call write_fragment (&mut output) start &worker_name))))
-			(if (family.eq native_receiver_family) (then (return (call write_fragment (&mut output) start &native_name))))
-			(if (family.eq record_receiver_family) (then (return (call write_fragment (&mut output) start &struct_name))))
-			(if (type.eq 12u32) (then (return (call write_fragment (&mut output) start &bool_name))))
-			(if
+			(if (:eq? family array_receiver_family)
+				(then (return (call write_fragment (&mut output) start &array_name))))
+			(if (:eq? family owner_receiver_family)
+				(then (return (call write_fragment (&mut output) start &owner_name))))
+			(if (:eq? family optional_receiver_family)
+				(then (return (call write_fragment (&mut output) start &optional_name))))
+			(if (:eq? family worker_receiver_family)
+				(then (return (call write_fragment (&mut output) start &worker_name))))
+			(if (:eq? family native_receiver_family)
+				(then (return (call write_fragment (&mut output) start &native_name))))
+
+			(if (:eq? family enum_receiver_family)
+				(@doc "The checked fieldless enum comparison has a nominal namespace independent of its layout identity.")
+				(then (return (call write_fragment (&mut output) start &enum_name))))
+
+			(if (:eq? family record_receiver_family)
+				(then (return (call write_fragment (&mut output) start &struct_name))))
+			(if (:eq? type 12u32)
+				(then (return (call write_fragment (&mut output) start &bool_name))))
+
+			(if (call is_builtin_integer_value type)
 				(@doc "Use the checked signedness and bit width for integer operations and conversions.")
-				(call is_builtin_integer_value type)
 				(then
-					(let prefix (if (call is_signed_integer_value type) (then 105u8) (else 117u8)))
+					(let prefix (if (call is_signed_integer_value type)
+						(then 105u8)
+						(else 117u8)))
 					(let checked (call write_byte (&mut output) start prefix))
-					(let width ((call integer_byte_width type).mul 8i32))
+					(let width (:mul (call integer_byte_width type) 8i32))
 					(return (call write_decimal_u32 (&mut output) checked width.to-u32))))
+
 			(let width (call float_width type))
-			(if width.eqz (then (return (call write_failed))))
+			(if width.eqz?
+				(then (return (call write_failed))))
 			(let checked (call write_byte (&mut output) start 102u8))
 			(return (call write_decimal_u32 (&mut output) checked width))))
 
-	(fn write_receiver_operand
+	(fn write_receiver_operand (params (arena &[]u8) (operand SourceNode) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Insert the original binding once as the first explicit operand.")
-		(params (arena &[]u8) (operand SourceNode) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let gap (call write_byte (&mut output) start 32u8))
-			(return (call write_fragment (&mut output) gap
-				&arena[operand/start..operand/end]))))
+			(return (call write_fragment (&mut output) gap &arena[operand/start..operand/end]))))
 
-	(fn edit_receiver
+	(fn edit_receiver (params (arena &[]u8) (nodes &[]SourceNode) (head SourceNode) (fact ScalarExpression) (file i32) (base u32) (state ReceiverEdits) (probe (mut []SourceNode)) (edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(@doc "Replace the head and move its implicit receiver after any authored metadata.")
-		(params (arena &[]u8) (nodes &[]SourceNode)
-			(head SourceNode) (fact ScalarExpression) (file i32) (base u32) (state ReceiverEdits)
-			(probe (mut []SourceNode)) (edits (mut []SourceEdit)) (output (mut []u8)))
-		(returns ReceiverEdits)
 		(body
 			(let form nodes[head/parent.to-u32])
 			(let parts (call form_parts &arena &nodes form))
 			(let receiver nodes[parts/operands.to-u32])
 			(let type (call receiver_fact_type fact))
-			(let bare (form/start.eq head/start))
+			(let bare (:eq? form/start head/start))
 			(let first state/written)
-			(let spelling (if bare (then (call write_byte (&mut output) (call written_offset first) 40u8)) (else (call written_offset first))))
+			(let spelling
+				(if bare
+					(then (call write_byte (&mut output) (call written_offset first) 40u8))
+					(else (call written_offset first))))
 			(let prefix (call write_receiver_namespace fact/start type (&mut output) spelling))
 			(let colon (call write_byte (&mut output) prefix 58u8))
-			(let keyword_end (call write_fragment (&mut output) colon
-				&arena[receiver/end.inc..head/end]))
-			(if keyword_end/complete.not (then (return (call receiver_edit_error 16u32 file base head))))
-			(probe.set 0 (call new_source_node 1u32 spelling/next keyword_end/next -1i32))
-			(if
+			(let keyword_end
+				(call write_fragment (&mut output) colon &arena[receiver/end.inc..head/end]))
+			(if keyword_end/complete.not?
+				(then (return (call receiver_edit_error 16u32 file base head))))
+			(:set probe 0u32 (call new_source_node 1u32 spelling/next keyword_end/next -1i32))
+
+			(if (:ne? (call entry_keyword &output &probe 0i32) fact/target.to-u32)
 				(@doc "Require the spelled explicit keyword to select the same operation as the checked receiver.")
-				((call entry_keyword &output &probe 0i32).not-eq fact/target.to-u32)
 				(then (return (call receiver_edit_error 24u32 file base head))))
+
 			(let-mut count state/count)
 			(let-mut end keyword_end)
-			(if
+
+			(if parts/metadata.not-ltz?
 				(@doc "A metadata prefix stays before the inserted first operand, with its exact original bytes.")
-				parts/metadata.not-ltz
 				(then
 					(let-mut tail parts/metadata)
-					(while
+
+					(while (:ne? nodes[tail.to-u32]/next_sibling parts/operands)
 						(@doc "The checked tree links the last attached metadata form to the implicit receiver.")
-						(i32:not-eq nodes[tail.to-u32]/next_sibling parts/operands)
-						(body (tail.set nodes[tail.to-u32]/next_sibling)))
+						(body
+							(:set tail nodes[tail.to-u32]/next_sibling)))
+
 					(let insertion nodes[tail.to-u32]/end)
-					(end.set (call write_receiver_operand &arena receiver (&mut output) keyword_end))
+					(:set
+						end
+						(call write_receiver_operand &arena receiver (&mut output) keyword_end))
 					(let next receiver/next_sibling)
-					(if
+
+					(if (:and? next.not-ltz? (:eq? nodes[next.to-u32]/start insertion))
 						(@doc "An operand touching the metadata needs a separator after the inserted binding.")
-						(next.not-ltz.and (u32:eq nodes[next.to-u32]/start insertion))
-						(then (end.set (call write_byte (&mut output) end 32u8))))
-					(count.set (call record_source_edit file base head/start head/end first keyword_end/next
-						(&mut edits) count))
-					(if count.ltz (then (return (call receiver_edit_error 16u32 file base head))))
-					(if end/complete.not (then (return (call receiver_edit_error 16u32 file base head))))
-					(count.set (call record_source_edit file base insertion insertion keyword_end/next end/next
-						(&mut edits) count)))
+						(then (:set end (call write_byte (&mut output) end 32u8))))
+
+					(:set
+						count
+						(call record_source_edit
+							file
+							base
+							head/start
+							head/end
+							first
+							keyword_end/next
+							(&mut edits)
+							count))
+					(if count.ltz?
+						(then (return (call receiver_edit_error 16u32 file base head))))
+					(if end/complete.not?
+						(then (return (call receiver_edit_error 16u32 file base head))))
+					(:set
+						count
+						(call record_source_edit
+							file
+							base
+							insertion
+							insertion
+							keyword_end/next
+							end/next
+							(&mut edits)
+							count)))
 				(else
-					(end.set (call write_receiver_operand &arena receiver (&mut output) keyword_end))
-					(if bare (then (end.set (call write_byte (&mut output) end 41u8))))
-					(if end/complete.not (then (return (call receiver_edit_error 16u32 file base head))))
-					(count.set (call record_source_edit file base head/start head/end first end/next (&mut edits) count))))
-			(if count.ltz (then (return (call receiver_edit_error 16u32 file base head))))
-			(return (ReceiverEdits:new (count count) (written end/next) (error 0u32) (file file) (start 0u32) (end 0u32)))))
+					(:set
+						end
+						(call write_receiver_operand &arena receiver (&mut output) keyword_end))
+					(if bare
+						(then (:set end (call write_byte (&mut output) end 41u8))))
+					(if end/complete.not?
+						(then (return (call receiver_edit_error 16u32 file base head))))
+					(:set
+						count
+						(call record_source_edit
+							file
+							base
+							head/start
+							head/end
+							first
+							end/next
+							(&mut edits)
+							count))))
 
-	(fn has_checked_receiver
+			(if count.ltz?
+				(then (return (call receiver_edit_error 16u32 file base head))))
+			(return
+				(ReceiverEdits:new
+					(count count)
+					(written end/next)
+					(error 0u32)
+					(file file)
+					(start 0u32)
+					(end 0u32)))))
+
+	(fn has_checked_receiver (params (head SourceNode) (fact ScalarExpression)) (returns bool)
 		(@doc "Match the facts recorded on a plain receiver's compiler-only head row.")
-		(params (head SourceNode) (fact ScalarExpression)) (returns bool)
-		(body (return ((head/kind.eq receiver_call_head).and (fact/kind.eqz.and fact/target.gtz)))))
-
-	(fn unproved_template_receiver
-		(@doc "Find an active generic receiver whose authored type was not proved by the monomorphic plan.")
-		(params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree)
-			(nodes &[]SourceNode) (bindings &[]GraphBinding)) (returns ReceiverEdits)
 		(body
-			(for
+			(return (:and? (:eq? head/kind receiver_call_head) fact/kind.eqz? fact/target.gtz?))))
+
+	(fn unproved_template_receiver (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (bindings &[]GraphBinding)) (returns ReceiverEdits)
+		(@doc "Find an active generic receiver whose authored type was not proved by the monomorphic plan.")
+		(body
+			(for (let binding) &bindings
 				(@doc "Only active defining Wove functions introduce editable template bodies.")
-				(let binding) &bindings
 				(body
 					(if
+						(:and?.not?
+							(:eq? binding/provider 3u32)
+							binding/namespace.eqz?
+							(:eq? binding/file binding/owner))
 						(@doc "Skip foreign declarations, imports, and aliases of the same definition.")
-						(((binding/provider.eq 3u32).and
-							(bool:and binding/namespace.eqz (binding/file.eq binding/owner))).not)
 						(then (continue)))
+
 					(let file binding/file)
 					(let input files[file.to-u32])
-					(if input/bundled (then (continue)))
-					(let tree trees[file.to-u32])
-					(let declaration (tree/base.add binding/declaration))
-					(if
-						(@doc "Ordinary authored functions have concrete receiver facts from the checker.")
-						((call function_generic_list &arena &nodes nodes[declaration.to-u32]).ltz)
+					(if input/bundled
 						(then (continue)))
-					(let limit (call subtree_limit &nodes declaration (tree/base.add tree/rows)))
+					(let tree trees[file.to-u32])
+					(let declaration (:add tree/base binding/declaration))
+
+					(if (:ltz? (call function_generic_list &arena &nodes nodes[declaration.to-u32]))
+						(@doc "Ordinary authored functions have concrete receiver facts from the checker.")
+						(then (continue)))
+
+					(let limit (call subtree_limit &nodes declaration (:add tree/base tree/rows)))
 					(let-mut row declaration.inc)
-					(while
+
+					(while (:lt? row limit)
 						(@doc "A specialization's type cannot rewrite the shared source of a template.")
-						(row.lt limit)
 						(body
 							(let head nodes[row.to-u32])
-							(if
-								(@doc "Skip disabled code and metadata, which supply no checked receiver operands.")
-								((call is_disabled_form &arena &nodes head).or
-									(call is_metadata_form &arena &nodes head))
-								(then
-									(row.set (call subtree_limit &nodes row limit))
-									(continue)))
-							(if
-								(@doc "Only single plain receivers belong to this rewrite's scope.")
-								(head/kind.eq receiver_call_head)
-								(then
-									(let parts (call form_parts &arena &nodes nodes[head/parent.to-u32]))
-									(if
-										(@doc "Report the authored receiver when its template is still generic.")
-										(parts/operands.not-ltz.and (u32:eq nodes[parts/operands.to-u32]/kind 1u32))
-										(then (return (call receiver_edit_error 24u32 file input/source_start head))))))
-							(row.set row.inc)))))
-			(return ReceiverEdits:alloc)))
 
-	(fn write_receiver_edits
+							(if
+								(:or?
+									(call is_disabled_form &arena &nodes head)
+									(call is_metadata_form &arena &nodes head))
+								(@doc "Skip disabled code and metadata, which supply no checked receiver operands.")
+								(then
+									(:set row (call subtree_limit &nodes row limit))
+									(continue)))
+
+							(if (:eq? head/kind receiver_call_head)
+								(@doc "Only single plain receivers belong to this rewrite's scope.")
+								(then
+									(let parts
+										(call form_parts &arena &nodes nodes[head/parent.to-u32]))
+
+									(if
+										(:and?
+											parts/operands.not-ltz?
+											(:eq? nodes[parts/operands.to-u32]/kind 1u32))
+										(@doc "Report the authored receiver when its template is still generic.")
+										(then
+											(return
+												(call receiver_edit_error
+													24u32
+													file
+													input/source_start
+													head))))))
+
+							(:set row row.inc)))))
+
+			(return (struct:alloc ReceiverEdits))))
+
+	(fn write_receiver_edits (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (bindings &[]GraphBinding) (expressions &[]ScalarExpression) (edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(@doc "Stage every checked single-receiver edit before copying a complete result to the caller.")
-		(params (arena &[]u8) (files &[]SuppliedFile)
-			(trees &[]ScalarTree) (nodes &[]SourceNode)
-			(bindings &[]GraphBinding) (expressions &[]ScalarExpression)
-			(edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(body
-			(let-mut state (call unproved_template_receiver &arena &files
-				&trees &nodes &bindings))
-			(if state/error.gtz (then (return state)))
+			(let-mut state (call unproved_template_receiver &arena &files &trees &nodes &bindings))
+			(if state/error.gtz?
+				(then (return state)))
 			(let-mut pending ([]SourceEdit:alloc edits.len))
 			(let-mut bytes ([]u8:alloc output.len))
-			(let-mut probe ([]SourceNode:alloc 1))
-			(for
+			(let-mut probe ([]SourceNode:alloc 1u32))
+
+			(for (let file input) &files
 				(@doc "Emit edit rows in file order. Bundled and aliased rows do not supply editable definitions.")
-				(let file input) &files
 				(body
 					(let tree trees[file])
-					(if (input/bundled.or (input/identity.not-eq file.to-i32)) (then (continue)))
+					(if (:or? input/bundled (:ne? input/identity file.to-i32))
+						(then (continue)))
 					(let-mut row tree/base)
-					(let limit (tree/base.add tree/rows))
-					(while
+					(let limit (:add tree/base tree/rows))
+
+					(while (:lt? row limit)
 						(@doc "Plain receiver heads occur in source order, independent of any synthetic fields and brackets.")
-						(row.lt limit)
 						(body
 							(let head nodes[row.to-u32])
 							(let fact expressions[row.to-u32])
-							(if
+
+							(if (call has_checked_receiver head fact)
 								(@doc "Active, checked single receivers are the only sites this rewrite visits.")
-								(call has_checked_receiver head fact)
 								(then
-									(state.set (call edit_receiver &arena &nodes
-										head fact file.to-i32 input/source_start state
-										(&mut probe) (&mut pending) (&mut bytes)))
-									(if state/error.gtz (then (return state)))))
-							(row.set row.inc)))))
-			(call publish_source_edits &pending state/count
-				&bytes[0..state/written] (&mut edits) (&mut output))
-			(return state)))
-)
+									(:set
+										state
+										(call edit_receiver
+											&arena
+											&nodes
+											head
+											fact
+											file.to-i32
+											input/source_start
+											state
+											(&mut probe)
+											(&mut pending)
+											(&mut bytes)))
+									(if state/error.gtz?
+										(then (return state)))))
+
+							(:set row row.inc)))))
+
+			(call publish_source_edits
+				&pending
+				state/count
+				&bytes[0u32..state/written]
+				(&mut edits)
+				(&mut output))
+			(return state))))

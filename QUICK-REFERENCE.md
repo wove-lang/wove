@@ -165,6 +165,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Allocate a struct | `Header:alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
 | Construct an enum | `(Status:new Failed 7i32)`, `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status:alloc`: first variant, zeroed payload. |
+| `(:eq? state State:Ready)` / `(:ne? state State:Empty)` | Equality and inequality for values of the same fieldless enum type; receiver forms also work. |
 | Chain reads | `rows[i]/header/size.gtz`: index, field path, typed operation. |
 | Checked field bound | `(size (@invariant (min-val 0i32)) i32)`; `check` reports provable violations. |
 
