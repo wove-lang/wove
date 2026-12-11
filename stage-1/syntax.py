@@ -85,6 +85,13 @@ TAG = re.compile("@?" + WORD.pattern + "|" + QUALIFIED_PART + ":" + OPERATION_PA
 	+ r"|\[\](?::" + QUALIFIED_PART + r")?|&(?:mut)?")
 # Only compiler-needed constructor spellings enter the existing array family.
 ARRAY_CONSTRUCTOR_OPERATIONS = frozenset(("new", "repeat", "alloc", "try-alloc"))
+# Shared compiler source needs named fixed types with one existing atomic extent.
+BRACED_TYPE_ATOM = re.compile(
+	r"(?P<base>(?:\[\]|&)+[A-Za-z_][A-Za-z0-9_]*)\{"
+	r"(?P<extent>[A-Za-z_][A-Za-z0-9_]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:u32)?)\}"
+	r"(?::(?P<operation>[A-Za-z_][A-Za-z0-9_-]*))?"
+)
+
 # Admit only inferred operations backed by the seed's existing typed lowering.
 INFERRED_OPERATIONS = frozenset((
 	"add", "sub", "mul", "div", "rem", "inc", "dec", "and", "or", "xor", "not",
@@ -341,6 +348,32 @@ def wrap_type_prefix(element: Node, operators: tuple[str, ...], line: int) -> No
 	return element
 
 
+# Retain a fixed extent on the nearest array, using the seed's existing canonical forms.
+def braced_type_atom(token: str, line: int) -> tuple[Node, str | None] | None:
+	matched = BRACED_TYPE_ATOM.fullmatch(token)
+	# Other syntax remains with its ordinary parser, including unsupported extent expressions.
+	if matched is None:
+		return None
+	base = matched["base"]
+	operators, terminal = type_prefix_parts(base)
+	# A brace extent needs an array rather than only a shared permission prefix.
+	if "[]" not in operators:
+		raise SourceError(line)
+	element: Node = Atom(base[terminal:], line)
+	extent = Atom(matched["extent"], line)
+	sized = False
+	# The closest array gets the extent; outer prefixes retain their original meanings.
+	for operator in reversed(operators):
+		# Shared permission keeps its existing type-only marker.
+		if operator == "&":
+			element = SharedTypePrefix("type:shared-prefix", (element,), line, tag_line=line)
+		else:
+			operands = (element,) if sized else (element, extent)
+			element = Form("[]", operands, line, tag_line=line)
+			sized = True
+	return element, matched["operation"]
+
+
 # Fold Wove syntax into forms while retaining opaque metadata and original source lines.
 def parse(source: str) -> Form:
 	# Keep logical lines and raw string values consistent with file input.
@@ -516,6 +549,29 @@ def parse(source: str) -> Form:
 						and open_head(stack[-2][1]) == "fn"
 						and declaration_context(stack[:-2], "fn") == "wove"):
 					body_depth = depth
+			# The actual compiler's formatted fixed scratch arrays reuse their existing canonical layout.
+			braced = braced_type_atom(token, line) if metadata_depth < 0 else None
+			# Only the seed subset is expanded here; other tokens retain ordinary admission.
+			if braced is not None:
+				type_node, operation = braced
+				# Constructor heads retain their complete fixed type as the implicit first operand.
+				if operation is not None:
+					# A constructor operation must occupy the form head.
+					if not head or operation not in ARRAY_CONSTRUCTOR_OPERATIONS:
+						raise SourceError(line)
+					node = ArrayConstructorHead("[]:" + operation, line,
+						receiver=type_node, operation=operation)
+				# Redundant outer parentheses keep an ordinary array tag and its canonical operands.
+				elif head:
+					# Only an array descriptor can supply the surrounding form tag.
+					if not isinstance(type_node, Form) or type_node.tag != "[]":
+						raise SourceError(line)
+					stack[-1][1].extend((Atom("[]", line), *type_node.operands))
+					continue
+				else:
+					node = type_node
+				stack[-1][1].append(node)
+				continue
 			# A complete named array type before a colon uses the same existing prefix grammar.
 			if metadata_depth < 0 and head and token.startswith("[]") and ":" in token:
 				receiver, operation = token.rsplit(":", 1)

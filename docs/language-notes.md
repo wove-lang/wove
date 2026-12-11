@@ -382,6 +382,20 @@ the distinction between an inline fixed array and its named borrowed view.
 
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
+`[]T{N}` is the compact fixed-array spelling of `([] T N)` and `([]T N)`.
+The braces must immediately follow the element type and contain exactly one
+extent expression, using the same compile-time rules above. For example,
+`[]u8{4}`, `[]u8{Count}` and `[]u8{(:add 2u32 2u32)}` retain the same type,
+layout and authored extent locations as their parenthesized forms. Exact views
+can use `&[]u8{4}`; constructor types can use `([]u8{4}:new ...)`.
+
+An ungrouped extent attaches to the nearest array prefix: `[][]u8{4}` owns
+an array of fixed four-byte arrays. Group the element to size an enclosing
+array: `[]([]u8){4}` is a fixed four-element array of owned byte arrays, and
+`[]([]u8{4}){2}` is a fixed two-element array of fixed four-byte arrays.
+Grouped specialized element types work the same way. Separate dimensions need
+separate array prefixes; `[]u8{4}{2}` is invalid.
+
 A generic struct can declare an owned-array field such as
 `(struct Buffer (generic (type T)) (fields (items ([] T))))`.
 Each application uses its exact concrete element type, including through mixed
