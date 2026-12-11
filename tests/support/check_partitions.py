@@ -94,7 +94,7 @@ def check_headers():
 		inventory = result.stdout.splitlines()
 		assert inventory and len(inventory) == len(set(inventory))
 		auxiliary = {"test-stage-2-header-shards", "test-native-utime-oracle",
-			"test-native-spawn-deployment", "test-native-stdlib-termination"}
+			"test-native-spawn-deployment", "test-native-stdlib-termination", "test-native-loader-paths"}
 		assert auxiliary <= set(inventory)
 		full = run(["-n", "test-stage-2-interop-headers"])
 		assert full.returncode == 0, full.stderr
@@ -121,7 +121,9 @@ def check_headers():
 			assert {name for name, _, _ in partition_contexts} == set(registered)
 			indices = Counter(context for _, context, _ in partition_contexts)
 			assert set(indices) == set(range(4)) and max(indices.values()) - min(indices.values()) <= 1, indices
-			assert {target for target in planned if target in auxiliary} == {sorted(auxiliary, key=inventory.index)[index - 1]}
+			expected_auxiliary = {target for offset, target in enumerate(inventory)
+				if target in auxiliary and offset % 4 == index - 1}
+			assert {target for target in planned if target in auxiliary} == expected_auxiliary
 			selected_contexts.extend(partition_contexts)
 			selected.extend(planned)
 			print(f"Headers {index}/4: {len(planned)} intact work units; observed peak {peak}/4 workers")

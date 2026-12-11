@@ -179,6 +179,7 @@ NATIVE_HEADER_TARGETS := $(foreach group,$(NATIVE_HEADER_GROUPS),$(addprefix tes
 NATIVE_HEADER_EXTRA_utime := test-native-utime-oracle
 NATIVE_HEADER_EXTRA_spawn := test-native-spawn-deployment
 NATIVE_HEADER_EXTRA_stdlib := test-native-stdlib-termination
+NATIVE_HEADER_EXTRA_dlfcn := test-native-loader-paths
 NATIVE_HEADER_AUX_TARGETS := test-stage-2-header-shards $(foreach group,$(NATIVE_HEADER_GROUPS),$(NATIVE_HEADER_EXTRA_$(group)))
 NATIVE_HEADER_WORK := $(NATIVE_HEADER_TARGETS) $(NATIVE_HEADER_AUX_TARGETS)
 NATIVE_HEADER_PARTITION ?=
@@ -1648,6 +1649,10 @@ test-native-macro-modes:
 
 test-native-fcntl-optional:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/fcntl/check_optional.py" "$(TEST_COMPILER)"
+
+# Real loader-owned images expose lexical cleanup without replacing native loader calls.
+test-native-loader-paths:
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/dlfcn/cleanup.jsonc"
 
 test-native-limits:
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/limits/check.py" "$(TEST_COMPILER)" runtime

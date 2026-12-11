@@ -23,20 +23,42 @@ that capability is not a policy for bundled standard header APIs.
 | --- | --- |
 | `arpa/inet.h` | IPv4/IPv6-specific `inet_pton` and `inet_ntop` companions. Raw APIs need caller-selected address families, native address storage and destination extents without a hidden selector. |
 | `dirent.h` | Renamed `readdir_entry` and `readdir64_entry` record views. Existing actual-name declarations remain; further raw record results need correct stream-associated lifetimes and nullable results. |
-| `dlfcn.h` | `dlopen_self` with a hidden null filename. The actual `dlopen` API retains its declared arguments; nullable filename support must preserve the native contract. |
 | `fcntl.h` | Fixed-command `fcntl`/`fcntl64`, typed property companions and fixed-null extended opens. Raw command-dependent record/pointer/union operands need generic variadic contracts. `name_to_handle_at` needs caller-supplied flags with the corresponding mount-ID representation. |
 | `fenv.h` | Named default-environment, no-mask and mode companions. Native sentinel values need representation in the actual pointer contracts. |
-| `fmtmsg.h` | Narrowed message and severity companions. Raw calls need the complete nullable text and argument contracts. |
 | `glob.h` | Fresh fixed-flag `glob`/`glob64` companions. Raw flags, callbacks, offset state, append/reuse transitions and result ownership must remain consistent. |
 | `langinfo.h`, `xlocale.h` | Fixed-item `nl_langinfo`/`nl_langinfo_l` companions. Arbitrary native items can return binary or non-string data; a general item must not be reinterpreted as a C string. Result representation and locale-associated validity need generic support. |
 | `libproc.h` | Version-specific `proc_pid_rusage` companions. The raw flavor and matching native result layout must be supplied and checked together. |
 | `locale.h` | `newlocale` with a hidden null base. The actual base parameter needs nullable handle representation and correct ownership transitions for existing locales. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. Actual-name type-generic declarations need supported native operand/result selection without renamed APIs. |
-| `stdio.h` | Runtime-owned stream companions for `flockfile`, `ftrylockfile` and `funlockfile`. Actual-name operations retain explicit stream arguments. |
 | `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. |
 | `sys/time.h` | Fixed-null `gettimeofday` and renamed timezone companion. Raw nullable output and timezone arguments must retain their native types and target-specific contract. |
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
 | `wordexp.h` | Fresh `wordexp` with hidden `WRDE_DOOFFS`. Raw flags require correct offsets, callback-free native execution semantics, partial-result ownership and append/reuse transitions. Existing release/type declarations do not imply an available initializer. |
+
+## Native loader paths and explicit stream locks
+
+`dlopen(path, flags)` accepts a terminated caller path or native null for the
+main program. Optional GNU `dlmopen(namespace, path, flags)` retains all three
+caller operands; a null path requires `LM_ID_BASE`. Native flags, namespace and
+search rules, dependency constructors, errors and reference counts remain the
+caller's obligations. Successful `Library` values retain the existing owned
+`dlclose` reference; failed null results acquire no resource. `dlerror` retains
+its copied diagnostic contract. No self-open wrapper or hidden selector is added.
+See the [native loader contract](https://man7.org/linux/man-pages/man3/dlopen.3.html).
+The registered `dlfcn` group covers both bridge origins and real image cleanup;
+GNU execution requires an available native declaration.
+
+Actual-name `flockfile`, `ftrylockfile` and `funlockfile` already retain explicit
+borrowed `File` arguments. The registered `stdio-locks` group exercises recursive
+acquisition, balanced release, another thread's lock observations and owner
+cleanup. Callers must balance their locks before releasing the stream and obey
+native threading and lock ordering requirements.
+
+`fmtmsg` already declares all six native arguments with nullable terminated
+label, text, action and tag. Its generic nullable-text prerequisite is resolved.
+Native member/profile qualification remains incomplete: the existing `fmtmsg`
+directory contains an oracle header without a registered executable fixture.
+This does not claim that provider's native behavior has been tested.
 
 ## Actual terminated character APIs
 
