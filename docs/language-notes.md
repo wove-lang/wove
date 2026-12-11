@@ -623,8 +623,9 @@ specialization uses the concrete result's existing carrier and lender checks.
 
 Fieldless enum values support equality and inequality only with the same canonical
 enum type. Use `(:eq? left right)` and `(:ne? left right)`, or the corresponding
-`left.eq? right` and `left.ne? right` receiver forms. Canonical `enum:eq` and
-`enum:not-eq` (including their question-mark aliases) take the same two values.
+`left.eq? right` and `left.ne? right` receiver forms. Canonical `(enum:eq? left right)` and `(enum:ne? left right)` take the same
+two values. The compatibility spellings `enum:eq` and `enum:not-eq` retain
+the same meaning.
 The result is `bool`; operands evaluate once, from left to right. Imported aliases
 and generic specializations preserve nominal identity. Equal ordinal values from
 different enum types cannot compare. Payload enums and enum ordering are not
