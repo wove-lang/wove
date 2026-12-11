@@ -2317,6 +2317,12 @@ class FunctionEmitter:
 		# Pool and receipt-queue transfers are not needed by the trusted loader source.
 		if isinstance(kind, WorkerType):
 			raise SourceError(node.line)
+		# Transfer a direct affine borrowed option without releasing its caller-owned backing.
+		if isinstance(kind, OptionalView) and kind.payload.access == MUT and unwrap is None and not projected:
+			result = self.temporary(kind, value.c)
+			self.moved.add(binding)
+			self.emit_line(f"{value.c} = ({c_type(kind)}){{0}};")
+			return result
 		# Only an owning value can be transferred.
 		if not owns(kind):
 			raise SourceError(node.line)
