@@ -326,14 +326,21 @@ native-width count and exact opaque `MemoryCursor (from buffer)` result. Its
 exclusive lender and non-null backing rules include zero count. NUL bytes have
 no special meaning. Runtime controls use the real GNU symbol where declared.
 
-`strlcat(destination, source, capacity)` and `strfry(text)` still need a generic
-original **mutable terminated view** contract: `c-ext-cstr-view` currently admits
-shared views only. `strlcat` additionally needs the destination's termination
-check independent of its supplied capacity; an existing destination terminator
-may validly lie beyond that prefix, including capacity zero. Requiring a NUL
-inside capacity would narrow the native contract. `strfry` needs its original
-mutable terminated storage and opaque original `char *` result without adding
-a count operand. Byte extents alone omit these termination requirements, and
-a copied adapter would lose original storage identity. These declarations stay
-absent until that shared boundary supports the complete contracts; see
-[the mutable terminated-view capability issue](https://github.com/wove-lang/wove/issues/2904).
+## Original mutable terminated strings
+
+Optional `strlcat(destination, source, capacity)` checks each original view for
+NUL and independently bounds the destination's supplied capacity. An existing
+destination terminator may lie beyond that prefix, including capacity zero.
+The full native `Size` operands/result and original buffers are preserved. A
+truncated prefix with no NUL inside capacity is not rewritten or silently sized.
+
+Linux optional `strfry(text)` shuffles the original bytes before NUL and returns
+the exact opaque `CharCursor (from text)`, retaining its exclusive lender. It
+adds no count argument, pointer access or view recovery. Native headers select
+availability; the tests use real GNU execution and check permutation, original
+identity and preserved guards/tail without fixing a random order.
+
+Both use original mutable `c-ext-cstr-view` inputs without copying, scratch or
+copy-back. The generic pragma promises input termination only and rescans each
+call; native post-call guarantees remain API-specific. Tokenizers still need
+their separate retained mutable state and alias-output contracts.
