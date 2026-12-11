@@ -59,3 +59,31 @@ a callee-result presence claim. Result checking follows only complete typed
 readonly option locals when discharging transparent descriptor leases. It still
 rejects wrong formals and callee-owned backing and does not invent mutable grant
 authority. This slice changes no native reference ABI or Stage 1 source.
+
+## Affine mutable view values
+
+Direct ordinary Wove helpers and immutable locals may hold an exact optional
+mutable array view with origin-free elements. It shares the explicit presence
+and descriptor representation, but has a distinct canonical identity and is
+affine. Named forwarding requires `move`, even for known absence. Presence tests
+retain availability and backing restrictions; consuming unwrap keeps the runtime
+presence guard and transfers the payload only on its normal present successor.
+Written outer extent promises remain closed rather than being erased into the
+unbounded descriptor key. No optional slot reference, replacement, result, aggregate, worker or native ABI
+transport is introduced.
+
+The ordered flow owns current option certificates beside grants and bindings.
+Availability is separate from immutable evaluated value facts. A complete
+certificate records the exact current payload occurrence whenever present;
+unknown presence never grants unconditional mutable access. None has no backing
+occurrence. Joint flow joins use both current predecessor tables and conservative
+restriction histories; incompatible acquisitions remain nontransportable.
+
+Constructors, explicit moves, binding installation, guarded unwrap and direct
+call handoffs prove current source, exact type, fresh destination, parent and
+lifetime obligations before publication. Optional-only calls capture every
+ordinary operand too. Call-local prepared metadata exists only for a consuming
+optional call, and a consuming owner carries it through the shared call core.
+All fallible result work precedes the final nonfailing vacancy/grant publication;
+a failure retains earlier evaluated explicit moves. Real consumer/scope retirement
+clears temporary None and consumed slots without shortening named histories.

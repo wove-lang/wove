@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Evaluate provisional canonical checked rows in language order before provenance acceptance. Replay calls the same transfer/query routines and never invokes the syntax planner or deferred finalizer.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value optional_none) (value optional_some) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind)))
 	(use wove-file "../../source/array_growth.wove" (only is_array_growth))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../borrowed_places.wove" (only is_temporary_carrier_borrow))
@@ -18,7 +18,7 @@
 	(use wove-file "../output/roles.wove" (only (value output_unwrap_read_use)))
 	(use wove-file "../output/schema.wove" (only output_formal))
 	(use wove-file "../owners.wove" (only is_owner_take native_handle_consume_kind native_storage_mut_borrow_kind))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type is_scoped_native_value is_optional_readonly_view))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type is_scoped_native_value is_optional_readonly_view is_optional_exclusive_view))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at scalar_operator))
 	(use wove-file "./access.wove" (only (value operand_access)))
 	(use wove-file "./complete.wove" (only completed_checked_provenance retain_completed_provenance))
@@ -37,8 +37,13 @@
 	(use wove-file "./grants/scalar_stores.wove" (only borrowed_scalar_store))
 	(use wove-file "./inline/shapes.wove" (only inline_argument inline_shape_count))
 	(use wove-file "./inline/values.wove" (only complete_inline_actual))
-	(use wove-file "./leaf.wove" (only unknown_provenance_transfer))
+	(use wove-file "./leaf.wove" (only unknown_provenance_transfer known_origin_transfer))
 	(use wove-file "./native_owners.wove" (only native_owner_move_has_current_value))
+	(use wove-file "./optional/choices.wove" (only normalize_exclusive_option_arm completed_exclusive_option_choice))
+	(use wove-file "./optional/construct.wove" (only completed_exclusive_option_constructor))
+	(use wove-file "./optional/current.wove" (only named_exclusive_option_source))
+	(use wove-file "./optional/moves.wove" (only checked_exclusive_option_move))
+	(use wove-file "./optional/unwrap.wove" (only checked_exclusive_option_unwrap))
 	(use wove-file "./reference.wove" (only checked_reference_payload))
 	(use wove-file "./store.wove" (only checked_heap_store_provenance checked_fixed_store_provenance take_current_local_place))
 	(use wove-file "./values.wove" (only provenance_value join_provenance_values))
@@ -99,7 +104,19 @@
 							(&mut context)))
 					(if access/present
 						(then (return (call loan_conflict_at node access))))
-					(let result (call checked_carrier_move (&mut context) &expressions site))
+					(let result
+						(if (call is_optional_exclusive_view &records row/type)
+							(@doc "The same finalized whole-move representation dispatches affine options to their conditional current-slot transition; ordinary carriers keep their original worker.")
+							(then
+								(call checked_exclusive_option_move
+									(&mut context)
+									&nodes
+									&records
+									&statements
+									&expressions
+									site
+									consumer))
+							(else (call checked_carrier_move (&mut context) &expressions site))))
 					(if result/known.not?
 						(then (return (call entry_at node -1i32 24u32))))
 					(if
@@ -287,6 +304,104 @@
 					(&mut context)))
 			(if access/present
 				(then (return (call loan_conflict_at node access))))
+
+			(if
+				(:and?
+					(call is_optional_exclusive_view &records row/type)
+					(:or? (:eq? row/kind 2u32) (:eq? row/kind 6u32)))
+				(@doc "An actual named affine operand needs current availability even for a nonconsuming presence query. No constant or initialized historical value can bypass this ordered source-place check.")
+				(then
+					(let source (call named_exclusive_option_source &context &records row))
+
+					(if source/known.not?
+						(@doc "Moved None and Some are unavailable alike; a presence test grants no copy, payload access or loan retirement.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(let result (call known_origin_transfer &context source/value))
+
+					(if
+						(:or?
+							result/known.not?
+							(:not?
+								(call retain_completed_provenance
+									(&mut context)
+									site
+									consumer
+									result/value)))
+						(@doc "Publish only the actual current initialized snapshot through the existing consumer frontier.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(return (call entry_at node site 0u32))))
+
+			(if
+				(:and?
+					(:eq? row/kind optional_view_unwrap)
+					row/first.not-ltz?
+					(:lt? row/first.to-u32 expressions.len)
+					(call is_optional_exclusive_view &records expressions[row/first.to-u32]/type))
+				(@doc "An affine optional payload transfers only on this actual runtime-guarded normal successor. It cannot fall back to readonly extraction or copying a mutable descriptor.")
+				(then
+					(let result
+						(call checked_exclusive_option_unwrap
+							(&mut context)
+							&nodes
+							&records
+							&statements
+							&expressions
+							site
+							consumer))
+
+					(if result/normal.not?
+						(@doc "Known absence retains the emitted trap and publishes no descriptor or continuation authority.")
+						(then
+							(set context/flow/reachable false)
+							(return (call entry_at node site 0u32))))
+
+					(if
+						(:or?
+							result/known.not?
+							(:not?
+								(call retain_completed_provenance
+									(&mut context)
+									site
+									consumer
+									result/value)))
+						(@doc "Every successful extraction retains its actual payload through the existing consumer frontier before releasing the evaluated option operand.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(return (call entry_at node site 0u32))))
+
+			(if
+				(:and?
+					(call is_optional_exclusive_view &records row/type)
+					(:or? (:eq? row/kind optional_none) (:eq? row/kind optional_some)))
+				(@doc "The same ordered operand walk and original access query precede affine optional construction. Its exact producer publishes availability and grants before this existing consumer retention boundary.")
+				(then
+					(let result
+						(call completed_exclusive_option_constructor
+							(&mut context)
+							&nodes
+							&records
+							&statements
+							&expressions
+							site
+							consumer))
+
+					(if result/known.not?
+						(@doc "A failed current occurrence, representation, lifetime or fresh destination cannot fall back to copying mutable descriptor bits.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(if
+						(:not?
+							(call retain_completed_provenance
+								(&mut context)
+								site
+								consumer
+								result/value))
+						(@doc "Keep the newly established option live through its actual enclosing consumer before releasing payload operands.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(return (call entry_at node site 0u32))))
 
 			(if (:eq? row/kind (call native_handle_consume_kind))
 				(@doc "The checked native consuming argument retains its existing actual access and exact original-place contract. A represented owning association can transfer to a constructor; an unrepresented raw handoff still creates no opaque native-content value.")
@@ -693,7 +808,21 @@
 							site
 							remaining))
 					(if checked/error.nez?
-						(then (return checked)))))
+						(then (return checked)))
+
+					(if
+						(:not?
+							(call normalize_exclusive_option_arm
+								(&mut context)
+								&nodes
+								&records
+								&statements
+								&expressions
+								first
+								site
+								consumer))
+						(@doc "Move the actual normal affine arm to the one shared result slot before saving its predecessor; all nonoptional choices retain their existing path.")
+						(then (return (call entry_at nodes[first.to-u32] -1i32 24u32))))))
 
 			(let-mut left (call new_provenance_flow false))
 			(let-mut value 0u32)
@@ -743,7 +872,21 @@
 							site
 							remaining))
 					(if checked/error.nez?
-						(then (return checked))))
+						(then (return checked)))
+
+					(if
+						(:not?
+							(call normalize_exclusive_option_arm
+								(&mut context)
+								&nodes
+								&records
+								&statements
+								&expressions
+								last
+								site
+								consumer))
+						(@doc "The alternate normal affine arm uses the same source transfer and result slot before the actual joint flow merge.")
+						(then (return (call entry_at nodes[last.to-u32] -1i32 24u32)))))
 				(else (set context/flow/reachable false)))
 
 			(if context/flow/reachable
@@ -764,6 +907,22 @@
 			(let joined (call join_provenance_flows (&mut context/values) &left &context/flow))
 			(set context/flow (move joined))
 			(set context/evaluation (move scratch))
+
+			(if (:and? context/flow/reachable (call is_optional_exclusive_view &records row/type))
+				(@doc "The joined current result certificate, not a component-count mismatch between Some and None, supplies the abstract initialized bits on a normal successor.")
+				(then
+					(let completed
+						(call completed_exclusive_option_choice
+							(&mut context)
+							&records
+							site
+							row/type))
+
+					(if completed/known.not?
+						(@doc "Ambiguous acquisitions keep their joined restrictions and fail before result publication.")
+						(then (return (call entry_at nodes[site.to-u32] -1i32 24u32))))
+
+					(set value completed/value)))
 
 			(if context/flow/reachable
 				(@doc "Branch-local operand scratch ends only after extracting the joined result, while the copied incoming outer temporaries survive unchanged.")

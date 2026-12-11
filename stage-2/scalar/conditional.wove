@@ -3,19 +3,18 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check the shape and execution paths of a conditional value.")
 
-	(use wove-file "./records.wove" (only is_optional_output_slot_reference))
-	(use wove-file "./output/roles.wove" (only (value output_forward_use)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value parameter_reference_kind) (value pending_scoped_native_is_null)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value array_remove_kind) (value array_try_alloc_kind) (value array_try_push_kind) (value conditional_else) (value conditional_then) (value conditional_value) (value enum_payload_constructor) (value fixed_list_kind) (value match_value_case) (value optional_none) (value optional_some) (value pending_array_read) (value pending_conditional) (value pending_field_read) (value pending_indirect_call) (value pending_match_value) (value pending_optional_read) (value pending_optional_some) (value pending_receiver_value) (value unvisited_expression_kind) (value worker_map_kind)))
-	(use wove-file "./control/branches.wove" (only branch_type_mismatch_at))
-	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row))
+	(use wove-file "../ir/expression/kinds.wove" (only (value borrowed_carrier_move_kind) (value pending_exact_move) (value parameter_reference_kind) (value pending_scoped_native_is_null) (value array_remove_kind) (value array_try_alloc_kind) (value array_try_push_kind) (value conditional_else) (value conditional_then) (value conditional_value) (value enum_payload_constructor) (value fixed_list_kind) (value match_value_case) (value optional_none) (value optional_some) (value pending_array_read) (value pending_conditional) (value pending_field_read) (value pending_indirect_call) (value pending_match_value) (value pending_optional_read) (value pending_optional_some) (value pending_receiver_value) (value unvisited_expression_kind) (value worker_map_kind)))
 	(use wove-file "../source/enum_forms.wove" (only))
+	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar))
-	(use wove-file "./owners.wove" (only is_lexical_owner))
-	(use wove-file "./records.wove" (only is_callable_type is_native_integer is_record_type is_owning_record is_scoped_record (type ScalarRecord)))
-	(use wove-file "./syntax.wove" (only is_direct_call entry_at entry_form is_native_owner_constructor is_worker_collect (type EntryRead)))
+	(use wove-file "./control/branches.wove" (only branch_type_mismatch_at))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row))
 	(use wove-file "./flow.wove" (only within_scope))
+	(use wove-file "./output/roles.wove" (only (value output_forward_use)))
+	(use wove-file "./owners.wove" (only is_lexical_owner))
+	(use wove-file "./records.wove" (only is_optional_output_slot_reference is_optional_exclusive_view is_callable_type is_native_integer is_record_type is_owning_record is_scoped_record (type ScalarRecord)))
+	(use wove-file "./syntax.wove" (only entry_keyword is_direct_call entry_at entry_form is_native_owner_constructor is_worker_collect (type EntryRead)))
 
 	(fn is_pending_value (params (kind u32)) (returns bool)
 		(@doc "Identify a value that needs checked child types before its own final type is available.")
@@ -27,14 +26,14 @@
 
 			(return
 				(:or?
-					(:or?
-						(:or? (:eq? kind pending_receiver_value) (:eq? kind pending_conditional))
-						(:or? (:eq? kind pending_optional_some) (:eq? kind pending_optional_read)))
-					(:or?
-						(:eq? kind pending_match_value)
-						(:or?
-							(:eq? kind pending_indirect_call)
-							(:or? (:eq? kind pending_field_read) (:eq? kind pending_array_read))))))))
+					(:eq? kind pending_receiver_value)
+					(:eq? kind pending_conditional)
+					(:eq? kind pending_optional_some)
+					(:eq? kind pending_optional_read)
+					(:eq? kind pending_match_value)
+					(:eq? kind pending_indirect_call)
+					(:eq? kind pending_field_read)
+					(:eq? kind pending_array_read)))))
 
 	(fn read_conditional_arm (params (source &[]u8) (nodes &[]SourceNode) (arm SourceNode) (tag u32)) (returns EntryRead)
 		(@doc "Read the single evaluated operand of a then or else form.")
@@ -49,6 +48,18 @@
 				(then (return (call entry_at arm -1i32 24u32))))
 
 			(return form)))
+
+	(fn conditional_arm_seed (params (source &[]u8) (nodes &[]SourceNode) (site i32) (expected u32)) (returns ScalarExpression)
+		(@doc "Preserve the expected arm type while routing an authored explicit move through the existing evaluating move planner; this seed grants no copyability or current source authority.")
+		(body
+			(let form (call form_parts &source &nodes nodes[site.to-u32]))
+			(let keyword (call entry_keyword &source &nodes form/head))
+			(let kind
+				(if (:eq? keyword 43u32)
+					(@doc "Only the ordinary explicit move spelling requests an evaluating affine/owner transfer; every other arm uses its original deferred value path.")
+					(then pending_exact_move)
+					(else unvisited_expression_kind)))
+			(return (call expression_row kind expected -1i32 -1i32 0u32 0u32 false))))
 
 	(fn plan_conditional (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (expected u32) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Check a value if and seed its predicate and both arm operands in source order.")
@@ -81,8 +92,8 @@
 
 			(let left then_form/operand)
 			(let right else_form/operand)
-			(let arm
-				(call expression_row unvisited_expression_kind expected -1i32 -1i32 0u32 0u32 false))
+			(let left_seed (call conditional_arm_seed &source &nodes left expected))
+			(let right_seed (call conditional_arm_seed &source &nodes right expected))
 			(:set
 				expressions
 				condition.to-u32
@@ -95,8 +106,8 @@
 				expressions
 				last.to-u32
 				(call expression_row conditional_else 0u32 -1i32 right 0u32 0u32 false))
-			(:set expressions left.to-u32 arm)
-			(:set expressions right.to-u32 arm)
+			(:set expressions left.to-u32 left_seed)
+			(:set expressions right.to-u32 right_seed)
 			(:set
 				expressions
 				index.to-u32
@@ -113,12 +124,22 @@
 				(then
 					(return
 						(:or?
-							(:or? (:eq? row/kind optional_none) (:eq? row/kind optional_some))
-							(:or?
-								(:eq? row/kind conditional_value)
-								(:and?
-									(:eq? row/kind parameter_reference_kind)
-									(:eq? row/word output_forward_use)))))))
+							(:eq? row/kind optional_none)
+							(:eq? row/kind optional_some)
+							(:eq? row/kind conditional_value)
+							(:and?
+								(:eq? row/kind parameter_reference_kind)
+								(:eq? row/word output_forward_use))))))
+
+			(if (call is_optional_exclusive_view &records type)
+				(@doc "Affine option choices accept only a fresh constructor, an explicit whole move or an already checked choice; no named branch may implicitly copy availability.")
+				(then
+					(return
+						(:or?
+							(:eq? row/kind optional_none)
+							(:eq? row/kind optional_some)
+							(:eq? row/kind borrowed_carrier_move_kind)
+							(:eq? row/kind conditional_value)))))
 
 			(if (call is_lexical_owner &records type)
 				(@doc "The selected arm must produce its own value. Removal transfers ownership from the vector.")
@@ -128,28 +149,24 @@
 					(if
 						(:or?
 							(:eq? kind fixed_list_kind)
-							(:or?
-								(:or?
-									(:eq? kind array_try_alloc_kind)
-									(:eq? kind array_try_push_kind))
-								(:or? (:eq? kind optional_none) (:eq? kind optional_some))))
+							(:eq? kind array_try_alloc_kind)
+							(:eq? kind array_try_push_kind)
+							(:eq? kind optional_none)
+							(:eq? kind optional_some))
 						(@doc "An owning fixed list or optional constructor supplies its own value to the selected arm.")
 						(then (return true)))
 
 					(return
 						(:or?
 							(:eq? kind array_remove_kind)
-							(:or?
-								(:or?
-									(:or? (call is_direct_call kind) (:eq? kind worker_map_kind))
-									(:or? (:eq? kind 41u32) (call is_worker_collect kind)))
-								(:or?
-									(:or?
-										(call is_native_owner_constructor kind)
-										(:or?
-											(:eq? kind 50u32)
-											(:eq? kind enum_payload_constructor)))
-									(:eq? kind conditional_value)))))))
+							(call is_direct_call kind)
+							(:eq? kind worker_map_kind)
+							(:eq? kind 41u32)
+							(call is_worker_collect kind)
+							(call is_native_owner_constructor kind)
+							(:eq? kind 50u32)
+							(:eq? kind enum_payload_constructor)
+							(:eq? kind conditional_value)))))
 
 			(return (call copyable_choice_type &records type))))
 
@@ -158,15 +175,14 @@
 		(body
 			(return
 				(:or?
-					(:or?
-						(call is_callable_type type)
-						(:or? (call is_builtin_scalar type) (call is_native_integer type)))
+					(call is_callable_type type)
+					(call is_builtin_scalar type)
+					(call is_native_integer type)
 					(:and?
 						(call is_record_type type)
-						(:not?
-							(:or?
-								(call is_owning_record &records type)
-								(call is_scoped_record &records type))))))))
+						(:or?.not?
+							(call is_owning_record &records type)
+							(call is_scoped_record &records type)))))))
 
 	(fn finish_conditional_value (params (nodes &[]SourceNode) (index i32) (row ScalarExpression) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Compare exact arm types and publish the result after both values have been checked.")
@@ -186,10 +202,9 @@
 			(let type then_value/type)
 
 			(if
-				(:not?
-					(:and?
-						(:eq? type else_value/type)
-						(call conditional_arm_is_value &records else_value)))
+				(:and?.not?
+					(:eq? type else_value/type)
+					(call conditional_arm_is_value &records else_value))
 				(@doc "The else value must have the same exact type and be valid in a value slot.")
 				(then
 					(return
@@ -222,9 +237,8 @@
 					(if
 						(:and?
 							(:eq? kind match_value_case)
-							(:and?
-								(call within_scope nodes[parent.to-u32] site)
-								(:not? (call within_scope arm site))))
+							(call within_scope nodes[parent.to-u32] site)
+							(:not? (call within_scope arm site)))
 						(@doc "Another arm of the same value match cannot observe this transfer.")
 						(then (return false)))
 
@@ -241,9 +255,8 @@
 							(if
 								(:or?
 									(call within_scope nodes[parent.to-u32] site)
-									(:or?
-										(:and? then_arm (:eq? literal 4u32))
-										(:and? then_arm.not? (:eq? literal 5u32))))
+									(:and? then_arm (:eq? literal 4u32))
+									(:and? then_arm.not? (:eq? literal 5u32)))
 								(@doc "An alternate arm is exclusive. A literal predicate can exclude an arm at the join.")
 								(then (return false)))))
 
