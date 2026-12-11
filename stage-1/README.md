@@ -53,7 +53,7 @@ created by pooled try-submit and handled by an exhaustive statement match.
 It preserves nominal payload identity and ordinary lexical arm cleanup. The compiler also uses generic nominal copyable fieldless enums: nullary
 variant values, zero/default-first construction, typed fields/arrays and
 parameter/results, and exhaustive or final-wildcard statement matches lower
-with the same signed ordinal representation as Stage 2. Owning enum payloads
+with the same signed ordinal representation as Stage 2. Copyable single-payload enums also support a final wildcard statement arm; the payload retains its exact nominal type, and the subject is captured once. Owning payload matches retain their existing exhaustive-arm requirement. Owning enum payloads
 and match expressions remain outside this actual-use slice. Pool and permit absence checks borrow their lexical slots.
 
 Shared value prefixes reuse canonical borrow checking: `&row/field`,
