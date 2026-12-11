@@ -98,7 +98,7 @@ INFERRED_OPERATIONS = frozenset((
 	"eq", "not-eq", "lt", "le", "gt", "ge", "not-lt", "not-gt",
 	"eqz", "not-eqz", "ltz", "not-ltz", "gtz", "not-gtz", "lez", "shl", "shr", "rotr",
 	"to-i32", "to-u8", "to-u32", "to-i64", "to-u64", "len", "set", "push", "get", "remove",
-	"is-null", "unwrap", "truncate",
+	"is-null", "unwrap", "truncate", "range",
 ))
 NUL_OR_ESCAPED_BACKSLASH = re.compile(r"\\\\|\\0")
 
@@ -263,7 +263,8 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	# Inferred executable heads do not reopen the obsolete colon metadata grammar.
 	elif (isinstance(head, Atom) and not head.quoted
 			and head.text.startswith(":") and (head.text[1:] in INFERRED_OPERATIONS or boolean_alias(head.text[1:]) in INFERRED_OPERATIONS)):
-		tag = head.text
+		# Inferred range borrows reuse the existing canonical projection and its checks.
+		tag = "[]:range" if head.text == ":range" else head.text
 	else:
 		tag = identifier(head, TAG)
 	# The old attachment forms are reserved so they fail at their old spelling.
