@@ -690,7 +690,7 @@ test-stage-2-source: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-source: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-source: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-source: export WOVE_TEST_TRACKED_RUNTIME = $(STAGE1)/runtime.tracked.o
-test-stage-2-source: $(SOURCE_SCAN) $(CHARACTER_PROGRAM) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value $(STAGE2)/source/constructors $(STAGE2)/source/expression-receivers
+test-stage-2-source: $(SOURCE_SCAN) $(NAMING_FACTS) $(CHARACTER_PROGRAM) test-seed-source-abi $(STAGE1)/runtime.tracked.o $(ARRAY_SYNTAX_HEADS) $(ARRAY_SYNTAX_KEYWORDS) $(STAGE2)/source/array-prefix $(STAGE2)/source/shared-prefix $(STAGE2)/source/shared-value $(STAGE2)/source/constructors $(STAGE2)/source/expression-receivers
 	"$(SOURCE_SCAN)"
 	"$(CHARACTER_PROGRAM)"
 	"$(ARRAY_SYNTAX_HEADS)"
@@ -702,7 +702,7 @@ test-stage-2-source: $(SOURCE_SCAN) $(CHARACTER_PROGRAM) test-seed-source-abi $(
 	"$(STAGE2)/source/expression-receivers"
 	"$(STAGE2)/source/bracket-ranges"
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" tests/support/source_probe/transport.jsonc
-	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc
+	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/cases.jsonc --names "$(NAMING_FACTS)"
 	$(PYTHON) tests/stage-2/check_streams.py "$(SOURCE_SCAN)" \
 		tests/stage-2/lexer_layouts.tsv tests/stage-2/lexer_errors.tsv tests/stage-2/source_forms.tsv \
 		tests/stage-2/source_trees.tsv tests/stage-2/source_metadata.tsv tests/stage-2/source_renderings.tsv \
