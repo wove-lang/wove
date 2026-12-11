@@ -3,28 +3,30 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Ask Clang's driver for per-input JSON arguments when opaque link responses can mix frontend settings and foreign inputs.")
 
-	(use wove-file "../../text/write_result.wove" (only written_offset))
-	(use wove-file "../../text/packed.wove" (only argument_end))
-	(use wove-file "../../text/copy.wove" (only append_bytes))
-	(use wove-file "../../text/equal.wove" (only equal_bytes))
-	(use wove-file "../../json/frame.wove" (only json_frame))
-	(use wove-file "../../json/reader.wove" (only (type JsonNode) json_parse json_decode_string))
+	(use c-header "<fcntl.h>" (only openat AT_FDCWD O_RDONLY O_CLOEXEC O_NOFOLLOW O_NONBLOCK (type Mode)))
+	(use c-header "<unistd.h>" (only close unlinkat))
 	(use wove-file "../../clang/fields.wove" (only clang_field))
 	(use wove-file "../../io/process.wove" (only copy_argument capture_process_in_at))
-
-	(use wove-file "../tool/tool.wove" (only selected_context_tool))
 	(use wove-file "../../io/write.wove" (only write_all))
+	(use wove-file "../../json/frame.wove" (only json_frame))
+	(use wove-file "../../json/kind.wove" (only (type JsonKind)))
+	(use wove-file "../../json/reader.wove" (only (type JsonNode) json_parse json_decode_string))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/equal.wove" (only equal_bytes))
+	(use wove-file "../../text/packed.wove" (only argument_end))
+	(use wove-file "../../text/write_result.wove" (only written_offset))
 	(use wove-file "../arguments.wove" (only write_plain_argument))
+	(use wove-file "../bin/cleanup.wove" (only open_directory))
 	(use wove-file "../files.wove" (only descriptor_stamp verify_open_file))
 	(use wove-file "../paths.wove" (only directory_width join_file_path))
-	(use wove-file "../bin/cleanup.wove" (only open_directory))
+	(use wove-file "../tool/tool.wove" (only selected_context_tool))
 	(use wove-file "./options.wove" (only vacant_output))
-	(use c-header "<unistd.h>" (only close unlinkat))
-	(use c-header "<fcntl.h>" (only openat AT_FDCWD O_RDONLY O_CLOEXEC O_NOFOLLOW O_NONBLOCK (type Mode)))
 
 	(struct ObjectContext
 		(@doc "Keep normalized generated-input options separate from the untouched opaque ordered-link arguments.")
-		(fields (status i32) (options []u8)))
+		(fields
+			(status i32)
+			(options []u8)))
 
 	(let file_key "file")
 	(let arguments_key "arguments")
@@ -39,232 +41,299 @@
 	(let database "-MJ")
 	(let dump_directory "-dumpdir")
 
-	(fn empty_context
+	(fn empty_context (params (status i32)) (returns ObjectContext)
 		(@doc "Unusable native observations never authorize partial compiler arguments.")
-		(params (status i32)) (returns ObjectContext)
-		(body (return (ObjectContext:new (status status) (options ([]u8:alloc 0))))))
+		(body
+			(return (ObjectContext:new (status status) (options ([]u8:alloc 0u32))))))
 
-	(fn link_response_options
+	(fn link_response_options (params (prefix &[]u8) (common u32)) (returns bool)
 		(@doc "Use option provenance to request native normalization only for response words in the link-list portion.")
-		(params (prefix &[]u8) (common u32)) (returns bool)
 		(body
 			(let-mut cursor common)
-			(while
+
+			(while (:lt? cursor prefix.len)
 				(@doc "Only complete packed argv words are inspected; Clang alone reads response-file syntax and contents.")
-				(cursor.lt prefix.len)
 				(body
 					(let end (call argument_end &prefix cursor))
-					(if (end.eq prefix.len) (then (return true)))
-					(if
-						(@doc "A leading @ in an effective link-list word requires Clang's expanded per-input context.")
-						((end.gt cursor).and (prefix[cursor].eq 64u8))
+					(if (:eq? end prefix.len)
 						(then (return true)))
-					(cursor.set end.inc)))
+
+					(if (:and? (:gt? end cursor) (:eq? prefix[cursor] 64u8))
+						(@doc "A leading @ in an effective link-list word requires Clang's expanded per-input context.")
+						(then (return true)))
+
+					(:set cursor end.inc)))
+
 			(return false)))
 
-	(fn context_marker
+	(fn context_marker (params (name &[]u8) (unit &[]u8)) (returns []u8)
 		(@doc "Tie a query-only argument boundary to this private generated input without changing or adding a source unit.")
-		(params (name &[]u8) (unit &[]u8)) (returns []u8)
 		(body
-			(if
+			(if (:gt? name.len (:sub u32:MAX unit.len))
 				(@doc "The query marker's complete value must fit one owned argument.")
-				(name.len.gt (u32:MAX.sub unit.len))
-				(then (return ([]u8:alloc 0))))
-			(let-mut bytes ([]u8:alloc (name.len.add unit.len)))
+				(then (return ([]u8:alloc 0u32))))
+
+			(let-mut bytes ([]u8:alloc (:add name.len unit.len)))
 			(let at (call append_bytes &name (&mut bytes) 0u32))
 			(let end (call append_bytes &unit (&mut bytes) at))
 			(return (move bytes))))
 
-	(fn context_string
+	(fn context_string (params (source &[]u8) (node JsonNode)) (returns []u8)
 		(@doc "Decode a native JSON string into its own byte owner; structural callers already require a string node.")
-		(params (source &[]u8) (node JsonNode)) (returns []u8)
 		(body
-			(let-mut scratch ([]u8:alloc (node/end.sub node/start)))
+			(let-mut scratch ([]u8:alloc (:sub node/end node/start)))
 			(let value (call json_decode_string &source node/start node/end (&mut scratch)))
-			(if value/error.gtz (then (return ([]u8:alloc 0))))
-			(return (call copy_argument (& scratch[0..value/written])))))
+			(if value/error.gtz?
+				(then (return ([]u8:alloc 0u32))))
+			(return (call copy_argument &scratch[0u32..value/written]))))
 
-	(fn context_arguments
+	(fn context_arguments (params (source &[]u8) (nodes &[]JsonNode) (array i32)) (returns [][]u8)
 		(@doc "Read Clang's already expanded JSON argument array without interpreting foreign inputs or option values.")
-		(params (source &[]u8) (nodes &[]JsonNode) (array i32)) (returns [][]u8)
 		(body
 			(let-mut count 0u32)
 			(let-mut row nodes[array.to-u32]/first_child)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Count only direct string arguments before allocating their exact owner inventory.")
-				row.not-ltz
 				(body
 					(let node nodes[row.to-u32])
-					(if (node/kind.not-eq 3u32) (then (return ([][]u8:alloc 0))))
-					(count.set count.inc)
-					(row.set node/next_sibling)))
-			(let-mut words ([][]u8:alloc count))
-			(row.set nodes[array.to-u32]/first_child)
+					(if (:ne? node/kind JsonKind:String)
+						(then (return ([]([] u8):alloc 0u32))))
+					(:set count count.inc)
+					(:set row node/next_sibling)))
+
+			(let-mut words ([]([] u8):alloc count))
+			(:set row nodes[array.to-u32]/first_child)
 			(let-mut index 0u32)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Decode every original argument once into its already allocated owner slot.")
-				row.not-ltz
 				(body
 					(let node nodes[row.to-u32])
 					(let word (call context_string &source node))
-					(words.set index (move word))
-					(index.set index.inc)
-					(row.set node/next_sibling)))
+					(:set words index (move word))
+					(:set index index.inc)
+					(:set row node/next_sibling)))
+
 			(return (move words))))
 
-	(fn context_prefix
+	(fn context_prefix (params (words &[][]u8) (prefix &[]u8) (common u32) (begin &[]u8) (finish &[]u8)) (returns []u8)
 		(@doc "Keep original compiler options, normalized link-list frontend effects, and Clang's effective target defaults. Exclude only the query's provenance markers and implicit link-output dump directory.")
-		(params (words &[][]u8) (prefix &[]u8) (common u32) (begin &[]u8) (finish &[]u8)) (returns []u8)
 		(body
 			(let-mut first 0u32)
 			(let-mut last 0u32)
 			(let-mut starts 0u32)
 			(let-mut stops 0u32)
 			(let-mut width common.to-u64)
-			(for
+
+			(for (let index) (range 0u32 words.len)
 				(@doc "Only exact query-owned -D/value boundaries delimit provenance; duplicate markers invalidate the observation.")
-				(let index) (range 0u32 words.len)
 				(body
-					(let word (& words[index]))
-					(width.set (width.add word.len.to-u64.inc))
-					(if
+					(let word &words[index])
+					(:set width (:add width word.len.to-u64.inc))
+
+					(if (:and? index.gtz? (call equal_bytes &words[index.dec] &define_flag))
 						(@doc "Marker values must immediately follow Clang's canonical -D word.")
-						(bool:and index.gtz (call equal_bytes (& words[index.dec]) &define_flag))
 						(then
-							(if (call equal_bytes (& words[index]) &begin) (then (first.set index.inc) (starts.set starts.inc)))
-							(if (call equal_bytes (& words[index]) &finish) (then (last.set index.dec) (stops.set stops.inc)))))))
+							(if (call equal_bytes &words[index] &begin)
+								(then
+									(:set first index.inc)
+									(:set starts starts.inc)))
+							(if (call equal_bytes &words[index] &finish)
+								(then
+									(:set last index.dec)
+									(:set stops stops.inc)))))))
+
 			(if
+				(:or?
+					(:gt? width u64:MAX-U32)
+					(:ne? starts 1u32)
+					(:ne? stops 1u32)
+					(:gt? first last))
 				(@doc "Require one ordered pair and representable storage before constructing any actual compile argv.")
-				((width.gt u64:MAX-U32).or ((starts.not-eq 1u32).or ((stops.not-eq 1u32).or (first.gt last))))
-				(then (return ([]u8:alloc 0))))
+				(then (return ([]u8:alloc 0u32))))
+
 			(let-mut output ([]u8:alloc width.to-u32))
-			(let copied (call append_bytes (& prefix[0..common]) (&mut output) 0u32))
+			(let copied (call append_bytes &prefix[0u32..common] (&mut output) 0u32))
 			(let-mut written (call written_offset copied))
 			(let-mut cursor first)
-			(while
-				(@doc "The selected compilation record excludes other input files. Retain its expanded link options and implicit frontend context exactly.")
-				(cursor.lt words.len)
-				(body
-					(if
-						(@doc "The closing query marker is two native argument words and never reaches a real compile.")
-						(cursor.eq last)
-						(then (cursor.set (cursor.add 2u32)) (continue)))
-					(let word (& words[cursor]))
-					(if
-						(@doc "Only the native link query's implicit dump directory is omitted; explicit original compiler/link dump settings remain before the closing marker.")
-						((cursor.gt last).and (call equal_bytes &word &dump_directory))
-						(then
-							(if (cursor.inc.not-lt words.len) (then (return ([]u8:alloc 0))))
-							(cursor.set (cursor.add 2u32)) (continue)))
-					(written.set (call write_plain_argument &word (&mut output) written))
-					(cursor.set cursor.inc)))
-			(if written/complete.not (then (return ([]u8:alloc 0))))
-			(return (call copy_argument (& output[0..written/next])))))
 
-	(fn read_object_context
+			(while (:lt? cursor words.len)
+				(@doc "The selected compilation record excludes other input files. Retain its expanded link options and implicit frontend context exactly.")
+				(body
+					(if (:eq? cursor last)
+						(@doc "The closing query marker is two native argument words and never reaches a real compile.")
+						(then
+							(:set cursor (:add cursor 2u32))
+							(continue)))
+
+					(let word &words[cursor])
+
+					(if (:and? (:gt? cursor last) (call equal_bytes &word &dump_directory))
+						(@doc "Only the native link query's implicit dump directory is omitted; explicit original compiler/link dump settings remain before the closing marker.")
+						(then
+							(if (:not-lt? cursor.inc words.len)
+								(then (return ([]u8:alloc 0u32))))
+							(:set cursor (:add cursor 2u32))
+							(continue)))
+
+					(:set written (call write_plain_argument &word (&mut output) written))
+					(:set cursor cursor.inc)))
+
+			(if written/complete.not?
+				(then (return ([]u8:alloc 0u32))))
+			(return (call copy_argument &output[0u32..written/next]))))
+
+	(fn read_object_context (params (records &[]u8) (unit &[]u8) (prefix &[]u8) (common u32) (begin &[]u8) (finish &[]u8)) (returns []u8)
 		(@doc "Select exactly one per-input JSON compilation record for the private generated source, never a foreign input's record.")
-		(params (records &[]u8) (unit &[]u8) (prefix &[]u8) (common u32) (begin &[]u8) (finish &[]u8)) (returns []u8)
 		(body
 			(let-mut cursor 0u32)
-			(let-mut selected ([]u8:alloc 0))
+			(let-mut selected ([]u8:alloc 0u32))
 			(let-mut count 0u32)
-			(while
+
+			(while (:lt? cursor records.len)
 				(@doc "Clang's compilation-database fragments are framed JSON objects separated by one comma and whitespace.")
-				(cursor.lt records.len)
 				(body
 					(let frame (call json_frame &records cursor))
-					(if frame/error.gtz (then (return ([]u8:alloc 0))))
-					(if (frame/start.eq frame/end) (then (break)))
-					(let source (& records[frame/start..frame/end]))
-					(let capacity (source.len.shr 1i32))
+					(if frame/error.gtz?
+						(then (return ([]u8:alloc 0u32))))
+					(if (:eq? frame/start frame/end)
+						(then (break)))
+					(let source &records[frame/start..frame/end])
+					(let capacity (:shr source.len 1i32))
 					(let-mut nodes ([]JsonNode:alloc capacity.inc))
 					(let parsed (call json_parse &source (&mut nodes)))
-					(if parsed/error.gtz (then (return ([]u8:alloc 0))))
+					(if parsed/error.gtz?
+						(then (return ([]u8:alloc 0u32))))
 					(let-mut scratch ([]u8:alloc source.len))
 					(let file (call clang_field &source 0u32 &nodes 0i32 &file_key (&mut scratch)))
-					(let arguments (call clang_field &source 0u32 &nodes 0i32 &arguments_key (&mut scratch)))
-					(if (bool:or file.ltz arguments.ltz) (then (return ([]u8:alloc 0))))
-					(if ((nodes[file.to-u32]/kind.not-eq 3u32).or (nodes[arguments.to-u32]/kind.not-eq 2u32)) (then (return ([]u8:alloc 0))))
-					(let path (call context_string &source nodes[file.to-u32]))
+					(let arguments
+						(call clang_field &source 0u32 &nodes 0i32 &arguments_key (&mut scratch)))
+					(if (:or? file.ltz? arguments.ltz?)
+						(then (return ([]u8:alloc 0u32))))
 					(if
+						(:or?
+							(:ne? nodes[file.to-u32]/kind JsonKind:String)
+							(:ne? nodes[arguments.to-u32]/kind JsonKind:Array))
+						(then (return ([]u8:alloc 0u32))))
+					(let path (call context_string &source nodes[file.to-u32]))
+
+					(if (call equal_bytes &path &unit)
 						(@doc "Only the generated file's record supplies its frontend context; every foreign record remains Clang-owned.")
-						(call equal_bytes &path &unit)
 						(then
 							(let words (call context_arguments &source &nodes arguments))
-							(selected.set (call context_prefix &words &prefix common &begin &finish))
-							(count.set count.inc)))
-					(cursor.set frame/end)
-					(if (cursor.lt records.len) (then (if (records[cursor].eq 44u8) (then (cursor.set cursor.inc)))))))
-			(if (count.not-eq 1u32) (then (return ([]u8:alloc 0))))
+							(:set
+								selected
+								(call context_prefix &words &prefix common &begin &finish))
+							(:set count count.inc)))
+
+					(:set cursor frame/end)
+					(if (:lt? cursor records.len)
+						(then (if (:eq? records[cursor] 44u8)
+							(then (:set cursor cursor.inc)))))))
+
+			(if (:ne? count 1u32)
+				(then (return ([]u8:alloc 0u32))))
 			(return (move selected))))
 
-	(fn discard_context_record
+	(fn discard_context_record (params (directory i32)) (returns void)
 		(@doc "Retire the query record relative to the captured private directory, never through a substituted parent path.")
-		(params (directory i32)) (returns void)
 		(body
 			(let removed (call unlinkat directory &record_name 0i32))
 			(let closed (call close directory))))
 
-	(fn read_context_record
+	(fn read_context_record (params (directory i32)) (returns []u8)
 		(@doc "Open a no-follow regular JSON record relative to its captured directory and retire its name before reading the measured descriptor.")
-		(params (directory i32)) (returns []u8)
 		(body
-			(let flags (O_RDONLY.to-u32.or (O_CLOEXEC.to-u32.or (O_NOFOLLOW.to-u32.or O_NONBLOCK.to-u32))))
-			(let descriptor (call openat directory &record_name flags.to-i32 (int:convert Mode 0i32)))
+			(let flags (:or O_RDONLY.to-u32 O_CLOEXEC.to-u32 O_NOFOLLOW.to-u32 O_NONBLOCK.to-u32))
+			(let descriptor
+				(call openat directory &record_name flags.to-i32 (int:convert Mode 0i32)))
 			(call discard_context_record directory)
-			(if descriptor.ltz (then (return ([]u8:alloc 0))))
+			(if descriptor.ltz?
+				(then (return ([]u8:alloc 0u32))))
 			(let stamp (call descriptor_stamp descriptor))
-			(if
+
+			(if (:or? (:ne? stamp/state 1u8) (:gt? stamp/length 67108864u32))
 				(@doc "An unsuitable or over-budget native record supplies no partial context.")
-				((stamp/state.not-eq 1u8).or (stamp/length.gt 67108864u32))
-				(then (let closed (call close descriptor)) (return ([]u8:alloc 0))))
+				(then
+					(let closed (call close descriptor))
+					(return ([]u8:alloc 0u32))))
+
 			(let-mut records ([]u8:alloc stamp/length))
 			(let complete (call verify_open_file descriptor stamp (&mut records) 0u32 stamp/length))
 			(let closed (call close descriptor))
-			(if (bool:or complete.not closed.not-eqz) (then (return ([]u8:alloc 0))))
+			(if (:or? complete.not? closed.nez?)
+				(then (return ([]u8:alloc 0u32))))
 			(return (move records))))
 
-	(fn observe_object_context
+	(fn observe_object_context (params (program &[]u8) (prefix &[]u8) (common u32) (unit &[]u8) (binary &[]u8) (native_directory &[]u8)) (returns ObjectContext)
 		(@doc "Run only Clang's driver, without compiling or linking any input, and consume its private JSON record. Original response files are never opened by Wove.")
-		(params (program &[]u8) (prefix &[]u8) (common u32) (unit &[]u8) (binary &[]u8) (native_directory &[]u8)) (returns ObjectContext)
 		(body
 			(let record (call join_file_path &binary &record_name))
-			(if ((call vacant_output &record).not) (then (return (call empty_context -1i32))))
+			(if (:not? (call vacant_output &record))
+				(then (return (call empty_context -1i32))))
 			(let begin (call context_marker &begin_name &unit))
 			(let finish (call context_marker &end_name &unit))
-			(let capacity (u64:add prefix.len.to-u64 (256u64.add ((unit.len.to-u64.mul 3u64).add record.len.to-u64))))
-			(if (capacity.gt u64:MAX-U32) (then (return (call empty_context -1i32))))
+			(let capacity
+				(:add prefix.len.to-u64 256u64 (:mul unit.len.to-u64 3u64) record.len.to-u64))
+			(if (:gt? capacity u64:MAX-U32)
+				(then (return (call empty_context -1i32))))
 			(let-mut arguments ([]u8:alloc capacity.to-u32))
-			(let driver (call write_plain_argument &driver_only (&mut arguments) (call written_offset 0u32)))
+			(let driver
+				(call write_plain_argument &driver_only (&mut arguments) (call written_offset 0u32)))
 			(let quieted (call write_plain_argument &quiet (&mut arguments) driver))
-			(let copied (call append_bytes (& prefix[0..common]) (&mut arguments) quieted/next))
-			(let begin_flag (call write_plain_argument &define_flag (&mut arguments) (call written_offset copied)))
+			(let copied (call append_bytes &prefix[0u32..common] (&mut arguments) quieted/next))
+			(let begin_flag
+				(call write_plain_argument
+					&define_flag
+					(&mut arguments)
+					(call written_offset copied)))
 			(let begun (call write_plain_argument &begin (&mut arguments) begin_flag))
-			(let linked (call append_bytes (& prefix[common..prefix.len]) (&mut arguments) begun/next))
-			(let end_flag (call write_plain_argument &define_flag (&mut arguments) (call written_offset linked)))
+			(let linked (call append_bytes &prefix[common..prefix.len] (&mut arguments) begun/next))
+			(let end_flag
+				(call write_plain_argument
+					&define_flag
+					(&mut arguments)
+					(call written_offset linked)))
 			(let ended (call write_plain_argument &finish (&mut arguments) end_flag))
 			(let dialect (call write_plain_argument &language (&mut arguments) ended))
 			(let c (call write_plain_argument &c_language (&mut arguments) dialect))
 			(let input (call write_plain_argument &unit (&mut arguments) c))
 			(let output (call write_plain_argument &database (&mut arguments) input))
 			(let packed (call write_plain_argument &record (&mut arguments) output))
-			(if packed/complete.not (then (return (call empty_context -1i32))))
+			(if packed/complete.not?
+				(then (return (call empty_context -1i32))))
 			(let parent (call directory_width &binary))
-			(if parent.eqz (then (return (call empty_context -1i32))))
-			(let directory (call open_directory AT_FDCWD (& binary[0..parent.dec])))
-			(if directory.ltz (then (return (call empty_context -1i32))))
-			(let-mut diagnostics ([]u8:alloc 262144))
+			(if parent.eqz?
+				(then (return (call empty_context -1i32))))
+			(let directory (call open_directory AT_FDCWD &binary[0u32..parent.dec]))
+			(if directory.ltz?
+				(then (return (call empty_context -1i32))))
+			(let-mut diagnostics ([]u8:alloc 262144u32))
 			(let tool (call selected_context_tool &program))
-			(let capture (call capture_process_in_at &tool/path &program (& arguments[0..packed/next]) -1i32 true (&mut diagnostics) &native_directory))
-			(if
+			(let capture
+				(call capture_process_in_at
+					&tool/path
+					&program
+					&arguments[0u32..packed/next]
+					-1i32
+					true
+					(&mut diagnostics)
+					&native_directory))
+
+			(if (:or? capture/error.nez? capture/overflow capture/status.nez?)
 				(@doc "A failed or truncated driver observation cannot authorize a compile. Preserve its native diagnostics and remove its private record.")
-				(bool:or capture/error.not-eqz (capture/overflow.or capture/status.not-eqz))
 				(then
-					(let relayed (call write_all 2i32 (& diagnostics[0..capture/length])))
+					(let relayed (call write_all 2i32 &diagnostics[0u32..capture/length]))
 					(call discard_context_record directory)
-					(return (call empty_context (if capture/status.eqz (then -1i32) (else capture/status))))))
+					(return
+						(call empty_context
+							(if capture/status.eqz?
+								(then -1i32)
+								(else capture/status))))))
+
 			(let records (call read_context_record directory))
 			(let options (call read_object_context &records &unit &prefix common &begin &finish))
-			(if options.len.eqz (then (return (call empty_context -1i32))))
-			(return (ObjectContext:new (status 0i32) (options (move options))))))
-)
+			(if options.len.eqz?
+				(then (return (call empty_context -1i32))))
+			(return (ObjectContext:new (status 0i32) (options (move options)))))))

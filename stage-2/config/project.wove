@@ -22,467 +22,600 @@
 	profile, and 20 insufficient setting rows.`)
 
 	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureFacts) no_config_failure_facts (value config_unknown_key_cause) (value config_kind_cause) (value config_value_cause) (value config_syntax_cause)))
-
+	(use wove-file "../json/kind.wove" (only (type JsonKind)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode) (value json_expected_colon_cause) json_parse_with_options json_decode_string))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./compiler.wove" (only (type ConfigResult) config_result copy_config_name))
 	(use wove-file "./defaults.wove" (only project_default_scalar))
-	(use wove-file "./schema.wove"
-		(only (type ProjectRule) project_rule_count project_key_bytes project_key_width write_project_schema project_rule
-			project_compiler_rule project_mode_entry_rule))
 	(use wove-file "./entries.wove" (only validate_entry_map))
+	(use wove-file "./schema.wove" (only (type ProjectRule) project_rule_count project_key_bytes project_key_width write_project_schema project_rule project_compiler_rule project_mode_entry_rule))
 	(use wove-file "./values.wove" (only read_project_value))
 
 	(struct ProjectRead
 		(@doc "Report profile selection and any error against the original project configuration.")
-		(fields (error u32) (start u32) (end u32) (default_profile i32) (selected_profile i32) (failure ConfigFailureFacts) (unknown_profile bool)))
+		(fields
+			(error u32)
+			(start u32)
+			(end u32)
+			(default_profile i32)
+			(selected_profile i32)
+			(failure ConfigFailureFacts)
+			(unknown_profile bool)))
+
 	(struct ProjectSetting
 		(@doc "Associate a validated project rule with the scalar value supplied by its selected configuration.")
-		(fields (rule i32) (scalar u32)))
+		(fields
+			(rule i32)
+			(scalar u32)))
+
 	(struct ProjectOptions
 		(@doc "Collect the effective parallelism, formatting, timing, and diagnostic settings for a command.")
-		(fields (jobs u32) (line_width u32)
-			(time bool) (human bool) (max_errors u32) (color bool)))
+		(fields
+			(jobs u32)
+			(line_width u32)
+			(time bool)
+			(human bool)
+			(max_errors u32)
+			(color bool)))
 
 	(let default_profile_name "default")
 
-	(fn project_failure
+	(fn project_failure (params (error u32) (start u32) (end u32)) (returns ProjectRead)
 		(@doc "Report an error with its original byte span and no usable profile rows.")
-		(params (error u32) (start u32) (end u32))
-		(returns ProjectRead)
-		(body (return (ProjectRead:new (unknown_profile false) (failure (call no_config_failure_facts)) (error error) (start start) (end end)
-			(default_profile -1i32) (selected_profile -1i32)))))
-
-	(fn project_schema_failure
-		(@doc "Decorate only an original schema rejection with its already selected field, offending value, scope and validator; no key lookup, decode or profile provenance is reconstructed.")
-		(params (result ConfigResult) (cause u32) (scope u32) (rule i32) (expected u32) (field JsonNode) (bad JsonNode)) (returns ConfigResult)
 		(body
-			(let value_known ((cause.eq config_kind_cause).or (cause.eq config_value_cause)))
+			(return
+				(ProjectRead:new
+					(unknown_profile false)
+					(failure (call no_config_failure_facts))
+					(error error)
+					(start start)
+					(end end)
+					(default_profile -1i32)
+					(selected_profile -1i32)))))
+
+	(fn project_schema_failure (params (result ConfigResult) (cause u32) (scope u32) (rule i32) (expected u32) (field JsonNode) (bad JsonNode)) (returns ConfigResult)
+		(@doc "Decorate only an original schema rejection with its already selected field, offending value, scope and validator; no key lookup, decode or profile provenance is reconstructed.")
+		(body
+			(let value_known (:or? (:eq? cause config_kind_cause) (:eq? cause config_value_cause)))
 			(let-mut rejected result)
-			(rejected/failure.set (ConfigFailureFacts:new (cause cause) (scope scope) (rule rule) (expected expected)
-				(actual (if value_known (then bad/kind) (else 0u32)))
-				(key_start (if field/key_known (then field/key_start) (else 0u32)))
-				(key_end (if field/key_known (then field/key_end) (else 0u32)))
-				(value_start (if value_known (then bad/start) (else 0u32)))
-				(value_end (if value_known (then bad/end) (else 0u32)))
-				(key_known field/key_known) (value_known value_known) (syntax 0u32)))
+			(:set
+				rejected/failure
+				(ConfigFailureFacts:new
+					(cause cause)
+					(scope scope)
+					(rule rule)
+					(expected expected)
+					(actual (if value_known
+						(then bad/kind)
+						(else JsonKind:NoValue)))
+					(key_start (if field/key_known
+						(then field/key_start)
+						(else 0u32)))
+					(key_end (if field/key_known
+						(then field/key_end)
+						(else 0u32)))
+					(value_start (if value_known
+						(then bad/start)
+						(else 0u32)))
+					(value_end (if value_known
+						(then bad/end)
+						(else 0u32)))
+					(key_known field/key_known)
+					(value_known value_known)
+					(syntax 0u32)))
 			(return rejected)))
 
-	(fn project_read_failure
+	(fn project_read_failure (params (result ConfigResult)) (returns ProjectRead)
 		(@doc "Forward the original config code/span and retained schema authority through project preparation and profile validation.")
-		(params (result ConfigResult)) (returns ProjectRead)
 		(body
 			(let-mut rejected (call project_failure result/error result/start result/end))
-			(rejected/failure.set result/failure)
+			(:set rejected/failure result/failure)
 			(return rejected)))
 
-	(fn project_member
+	(fn project_member (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (owner i32) (rule i32)) (returns i32)
 		(@doc "Find a member of an already validated object. An absent object returns -1.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting) (owner i32) (rule i32))
-		(returns i32)
 		(body
-			(if
+			(if owner.ltz?
 				(@doc "Missing profile sections have no values.")
-				owner.ltz
 				(then (return -1i32)))
+
 			(let object nodes[owner.to-u32])
 			(let-mut child object/first_child)
-			(while
+
+			(while child.not-ltz?
 				(@doc "One field per schema rule can appear in a validated object.")
-				child.not-ltz
 				(body
 					(let member settings[child.to-u32])
-					(if
+
+					(if (:eq? member/rule rule)
 						(@doc "The stored rule identifies the decoded key.")
-						(member/rule.eq rule)
 						(then (return child)))
+
 					(let value nodes[child.to-u32])
-					(child.set value/next_sibling)))
+					(:set child value/next_sibling)))
+
 			(return -1i32)))
 
-	(fn validate_project_object
+	(fn validate_project_object (params (source &[]u8) (nodes &[]JsonNode) (settings (mut []ProjectSetting)) (names &[]u8) (rules &[]ProjectRule) (owner i32) (scope u32)) (returns ConfigResult)
 		(@doc "Check one object against its scope. Nested validation follows only the schema's fixed levels.")
-		(params (source &[]u8) (nodes &[]JsonNode) (settings (mut []ProjectSetting))
-			(names &[]u8) (rules &[]ProjectRule) (owner i32) (scope u32))
-		(returns ConfigResult)
 		(body
 			(let object nodes[owner.to-u32])
-			(if
+
+			(if (:ne? object/kind JsonKind:Object)
 				(@doc "Root and profile entries are required to be objects.")
-				(object/kind.not-eq 1u32)
-				(then (return (call project_schema_failure (call config_result 13u32 object/start object/end)
-					config_kind_cause scope -1i32 15u32 object object))))
+				(then
+					(return
+						(call project_schema_failure
+							(call config_result 13u32 object/start object/end)
+							config_kind_cause
+							scope
+							-1i32
+							15u32
+							object
+							object))))
+
 			(let-mut key ([]u8:alloc (call project_key_width)))
 			(let first object/first_child)
 			(let-mut child first)
-			(while
+
+			(while child.not-ltz?
 				(@doc "Validate each member before putting its rule and scalar in the side table.")
-				child.not-ltz
 				(body
 					(let value nodes[child.to-u32])
 					(let start value/key_start)
 					(let end value/key_end)
 					(let decoded (call json_decode_string &source start end (&mut key)))
-					(if
+
+					(if decoded/error.gtz?
 						(@doc "A decoded spelling longer than any schema key is unknown.")
-						decoded/error.gtz
-						(then (return (call project_schema_failure (call config_result 14u32 start end)
-							config_unknown_key_cause scope -1i32 0u32 value value))))
-					(let id (call project_rule &rules &names
-						scope &key decoded/written))
-					(if
+						(then
+							(return
+								(call project_schema_failure
+									(call config_result 14u32 start end)
+									config_unknown_key_cause
+									scope
+									-1i32
+									0u32
+									value
+									value))))
+
+					(let id (call project_rule &rules &names scope &key decoded/written))
+
+					(if id.ltz?
 						(@doc "Every project key must be declared in its containing scope.")
-						id.ltz
-						(then (return (call project_schema_failure (call config_result 14u32 start end)
-							config_unknown_key_cause scope -1i32 0u32 value value))))
+						(then
+							(return
+								(call project_schema_failure
+									(call config_result 14u32 start end)
+									config_unknown_key_cause
+									scope
+									-1i32
+									0u32
+									value
+									value))))
+
 					(let-mut previous first)
-					(while
+
+					(while (:lt? previous child)
 						(@doc "Only preceding siblings have validated rules to compare.")
-						(previous.lt child)
 						(body
 							(let setting settings[previous.to-u32])
-							(if
+
+							(if (:eq? setting/rule id)
 								(@doc "Decoded duplicate keys share a rule ID.")
-								(setting/rule.eq id)
 								(then (return (call config_result 15u32 start end))))
+
 							(let sibling nodes[previous.to-u32])
-							(previous.set sibling/next_sibling)))
+							(:set previous sibling/next_sibling)))
+
 					(let rule rules[id.to-u32])
 					(let kind rule/kind)
-					(let checked (call read_project_value &source &nodes
-						child kind))
+					(let checked (call read_project_value &source &nodes child kind))
 					(let invalid checked/invalid)
-					(if
+
+					(if invalid.not-ltz?
 						(@doc "A list element or a whole field can be the precise origin of a type error.")
-						invalid.not-ltz
 						(then
 							(let bad nodes[invalid.to-u32])
 							(let result (call config_result 16u32 bad/start bad/end))
+
 							(if
+								(:or?
+									(:eq? checked/cause config_kind_cause)
+									(:eq? checked/cause config_value_cause))
 								(@doc "Only the actual value guard's retained kind/domain cause receives schema meaning; unsupported and other errors stay generic.")
-								((checked/cause.eq config_kind_cause).or (checked/cause.eq config_value_cause))
-								(then (return (call project_schema_failure result checked/cause scope id checked/expected value bad))))
+								(then
+									(return
+										(call project_schema_failure
+											result
+											checked/cause
+											scope
+											id
+											checked/expected
+											value
+											bad))))
+
 							(return result)))
-					(if
+
+					(if (:eq? kind 17u32)
 						(@doc "Dynamic entry keys retain their own duplicate and destination-type diagnostics.")
-						(kind.eq 17u32)
 						(then
 							(let checked_map (call validate_entry_map &source &nodes child))
-							(if checked_map/error.gtz (then (return checked_map)))))
-					(settings.set child.to-u32
+							(if checked_map/error.gtz?
+								(then (return checked_map)))))
+
+					(:set
+						settings
+						child.to-u32
 						(ProjectSetting:new (rule id) (scalar checked/scalar)))
-					(if
+
+					(if (:eq? kind 15u32)
 						(@doc "Validate a child object in the scope declared by its field.")
-						(kind.eq 15u32)
 						(then
-							(let section (call validate_project_object &source &nodes
-								(&mut settings) &names &rules
-								child rule/child))
-							(if
+							(let section
+								(call validate_project_object
+									&source
+									&nodes
+									(&mut settings)
+									&names
+									&rules
+									child
+									rule/child))
+
+							(if section/error.gtz?
 								(@doc "Preserve the nested field's original diagnostic.")
-								section/error.gtz
 								(then (return section)))))
-					(child.set value/next_sibling)))
+
+					(:set child value/next_sibling)))
+
 			(return (call config_result 0u32 0u32 0u32))))
 
-	(fn valid_project_name
+	(fn valid_project_name (params (text &[]u8) (width u32)) (returns bool)
 		(@doc "A decoded profile name must be nonempty and fit on one diagnostic line.")
-		(params (text &[]u8) (width u32))
-		(returns bool)
 		(body
 			(let-mut index 0u32)
-			(while
+
+			(while (:lt? index width)
 				(@doc "Check every decoded name byte for NUL or a line break.")
-				(index.lt width)
 				(body
 					(let byte text[index])
-					(if
-						(@doc "The name can be passed as an argument and displayed as one line.")
-						(byte.eqz.or ((byte.eq 10u8).or (byte.eq 13u8)))
-						(then (return false)))
-					(index.set index.inc)))
-			(return width.gtz)))
 
-	(fn project_name_width
+					(if (:or? byte.eqz? (:eq? byte 10u8) (:eq? byte 13u8))
+						(@doc "The name can be passed as an argument and displayed as one line.")
+						(then (return false)))
+
+					(:set index index.inc)))
+
+			(return width.gtz?)))
+
+	(fn project_name_width (params (source &[]u8) (value JsonNode) (text (mut []u8))) (returns u32)
 		(@doc "Decode a previously validated name; the owning profile stands in for an omitted name.")
-		(params (source &[]u8) (value JsonNode) (text (mut []u8)))
-		(returns u32)
 		(body
-			(if
+			(if (:eq? value/kind JsonKind:Object)
 				(@doc "A profile object without a name represents the default profile.")
-				(value/kind.eq 1u32)
 				(then
 					(call copy_config_name &default_profile_name (&mut text) 0u32)
 					(return default_profile_name.len)))
-			(let decoded (call json_decode_string &source value/start
-				value/end (&mut text)))
+
+			(let decoded (call json_decode_string &source value/start value/end (&mut text)))
 			(return decoded/written)))
 
-	(fn project_name_node
+	(fn project_name_node (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (profile i32)) (returns JsonNode)
 		(@doc "Obtain a name value, preserving where an omitted name was implied.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting) (profile i32))
-		(returns JsonNode)
 		(body
 			(let name (call project_member &nodes &settings profile 1i32))
-			(if
+
+			(if name.not-ltz?
 				(@doc "Use the name's span when an explicit name was supplied.")
-				name.not-ltz
 				(then (return nodes[name.to-u32])))
+
 			(return nodes[profile.to-u32])))
 
-	(fn read_profiles
+	(fn read_profiles (params (source &[]u8) (requested &[]u8) (nodes &[]JsonNode) (settings (mut []ProjectSetting)) (names &[]u8) (rules &[]ProjectRule) (profiles i32)) (returns ProjectRead)
 		(@doc "Validate every profile, resolving the requested name and the default layer by their decoded bytes.")
-		(params (source &[]u8) (requested &[]u8) (nodes &[]JsonNode)
-			(settings (mut []ProjectSetting)) (names &[]u8) (rules &[]ProjectRule) (profiles i32))
-		(returns ProjectRead)
 		(body
 			(let width source.len)
 			(let-mut name ([]u8:alloc width))
 			(let-mut previous_name ([]u8:alloc width))
-			(let root nodes[0])
+			(let root nodes[0u32])
 			(let-mut first -1i32)
 			(let-mut list_start root/start)
 			(let-mut list_end root/end)
-			(if
+
+			(if profiles.not-ltz?
 				(@doc "A missing profiles member leaves only the built-in defaults.")
-				profiles.not-ltz
 				(then
 					(let list nodes[profiles.to-u32])
-					(first.set list/first_child)
-					(list_start.set list/start)
-					(list_end.set list/end)))
+					(:set first list/first_child)
+					(:set list_start list/start)
+					(:set list_end list/end)))
+
 			(let default_width default_profile_name.len)
 			(let requested_width requested.len)
-			(let use_default (requested_width.eqz.or
-				(call same_bytes &default_profile_name 0u32 default_width
-					&requested 0u32 requested_width)))
+			(let use_default
+				(:or?
+					requested_width.eqz?
+					(call same_bytes
+						&default_profile_name
+						0u32
+						default_width
+						&requested
+						0u32
+						requested_width)))
 			(let-mut defaults -1i32)
 			(let-mut selected -1i32)
 			(let-mut profile first)
-			(while
+
+			(while profile.not-ltz?
 				(@doc "Validate each profile even if its settings are outside the resolved layers.")
-				profile.not-ltz
 				(body
-					(let checked (call validate_project_object &source &nodes
-						(&mut settings) &names &rules profile 1u32))
-					(if
+					(let checked
+						(call validate_project_object
+							&source
+							&nodes
+							(&mut settings)
+							&names
+							&rules
+							profile
+							1u32))
+
+					(if checked/error.gtz?
 						(@doc "Forward the original profile field error.")
-						checked/error.gtz
 						(then (return (call project_read_failure checked))))
+
 					(let value (call project_name_node &nodes &settings profile))
 					(let length (call project_name_width &source value (&mut name)))
-					(if
+
+					(if (:not? (call valid_project_name &name length))
 						(@doc "Report explicit empty names or decoded control characters at the name value.")
-						((call valid_project_name &name length).not)
 						(then (return (call project_failure 17u32 value/start value/end))))
+
 					(let-mut previous first)
-					(while
+
+					(while (:lt? previous profile)
 						(@doc "Reject repeated names across all profiles, including escape-equivalent names.")
-						(previous.lt profile)
 						(body
 							(let prior (call project_name_node &nodes &settings previous))
-							(let prior_width (call project_name_width &source prior (&mut previous_name)))
-							(if
+							(let prior_width
+								(call project_name_width &source prior (&mut previous_name)))
+
+							(if (call same_bytes &name 0u32 length &previous_name 0u32 prior_width)
 								(@doc "The latest spelling locates a duplicate diagnostic.")
-								(call same_bytes &name 0u32 length
-									&previous_name 0u32 prior_width)
 								(then (return (call project_failure 18u32 value/start value/end))))
+
 							(let object nodes[previous.to-u32])
-							(previous.set object/next_sibling)))
-					(if
+							(:set previous object/next_sibling)))
+
+					(if (call same_bytes &default_profile_name 0u32 default_width &name 0u32 length)
 						(@doc "The canonical default profile supplies the first configuration layer.")
-						(call same_bytes &default_profile_name 0u32 default_width
-							&name 0u32 length)
-						(then (defaults.set profile)))
+						(then (:set defaults profile)))
+
 					(if
+						(:and?
+							use_default.not?
+							(call same_bytes &requested 0u32 requested_width &name 0u32 length))
 						(@doc "A named selection supplies the overriding configuration layer.")
-						(use_default.not.and
-							(call same_bytes &requested 0u32 requested_width
-								&name 0u32 length))
-						(then (selected.set profile)))
+						(then (:set selected profile)))
+
 					(let object nodes[profile.to-u32])
-					(profile.set object/next_sibling)))
-			(if
+					(:set profile object/next_sibling)))
+
+			(if (:and? use_default.not? selected.ltz?)
 				(@doc "The profiles array is where a requested profile name can be added or corrected.")
-				(use_default.not.and selected.ltz)
 				(then
 					(let-mut rejected (call project_failure 19u32 list_start list_end))
-					(rejected/unknown_profile.set true)
+					(:set rejected/unknown_profile true)
 					(return rejected)))
-			(return (ProjectRead:new (failure (call no_config_failure_facts)) (unknown_profile false) (error 0u32) (start 0u32) (end 0u32)
-				(default_profile defaults) (selected_profile selected)))))
 
-	(fn prepare_project_settings
+			(return
+				(ProjectRead:new
+					(failure (call no_config_failure_facts))
+					(unknown_profile false)
+					(error 0u32)
+					(start 0u32)
+					(end 0u32)
+					(default_profile defaults)
+					(selected_profile selected)))))
+
+	(fn prepare_project_settings (params (source &[]u8) (nodes (mut []JsonNode)) (settings (mut []ProjectSetting))) (returns ConfigResult)
 		(@doc "Parse JSONC and initialize the settings rows before applying the project schema.")
-		(params (source &[]u8) (nodes (mut []JsonNode)) (settings (mut []ProjectSetting)))
-		(returns ConfigResult)
 		(body
 			(let parsed (call json_parse_with_options &source (&mut nodes) true))
-			(if
+
+			(if parsed/error.gtz?
 				(@doc "Syntax failures preserve the JSONC reader's original code and byte span.")
-				parsed/error.gtz
 				(then
 					(let-mut rejected (call config_result parsed/error parsed/start parsed/end))
-					(if
+
+					(if (:eq? parsed/cause json_expected_colon_cause)
 						(@doc "Only the reader's actual retained expected-colon cause receives syntax meaning; other JSON errors keep their original generic contract.")
-						(parsed/cause.eq json_expected_colon_cause)
-						(then (rejected/failure/cause.set config_syntax_cause) (rejected/failure/syntax.set 1u32)))
+						(then
+							(:set rejected/failure/cause config_syntax_cause)
+							(:set rejected/failure/syntax 1u32)))
+
 					(return rejected)))
+
 			(let rows parsed/rows)
-			(if
+
+			(if (:lt? settings.len.to-i32 rows)
 				(@doc "Use a side table large enough to index all of the parsed nodes.")
-				(settings.len.to-i32.lt rows)
 				(then (return (call config_result 20u32 parsed/start parsed/end))))
+
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row rows)
 				(@doc "Clear stale settings and distinguish container and list items that have no declared key.")
-				(row.lt rows)
 				(body
-					(settings.set row.to-u32 (ProjectSetting:new (rule -1i32) (scalar 0u32)))
-					(row.set row.inc)))
+					(:set settings row.to-u32 (ProjectSetting:new (rule -1i32) (scalar 0u32)))
+					(:set row row.inc)))
+
 			(return (call config_result 0u32 0u32 0u32))))
 
-	(fn read_project_settings
+	(fn read_project_settings (params (source &[]u8) (requested &[]u8) (nodes &[]JsonNode) (settings (mut []ProjectSetting)) (names &[]u8) (rules &[]ProjectRule)) (returns ProjectRead)
 		(@doc "Validate the parsed tree against the initialized schema, then resolve the requested profile.")
-		(params (source &[]u8) (requested &[]u8)
-			(nodes &[]JsonNode) (settings (mut []ProjectSetting))
-			(names &[]u8) (rules &[]ProjectRule))
-		(returns ProjectRead)
 		(body
-			(let root (call validate_project_object &source &nodes
-				(&mut settings) &names &rules 0i32 0u32))
-			(if
+			(let root
+				(call validate_project_object
+					&source
+					&nodes
+					(&mut settings)
+					&names
+					&rules
+					0i32
+					0u32))
+
+			(if root/error.gtz?
 				(@doc "The root must be a project settings object before selecting a profile.")
-				root/error.gtz
 				(then (return (call project_read_failure root))))
+
 			(let profiles (call project_member &nodes &settings 0i32 0i32))
-			(return (call read_profiles &source &requested
-				&nodes (&mut settings) &names
-				&rules profiles))))
+			(return
+				(call read_profiles
+					&source
+					&requested
+					&nodes
+					(&mut settings)
+					&names
+					&rules
+					profiles))))
 
-	(fn read_project_config_with_schema
+	(fn read_project_config_with_schema (params (source &[]u8) (requested &[]u8) (nodes (mut []JsonNode)) (settings (mut []ProjectSetting)) (names &[]u8) (rules &[]ProjectRule)) (returns ProjectRead)
 		(@doc "Parse and validate a project with the schema its caller already initialized.")
-		(params (source &[]u8) (requested &[]u8)
-			(nodes (mut []JsonNode)) (settings (mut []ProjectSetting))
-			(names &[]u8) (rules &[]ProjectRule))
-		(returns ProjectRead)
 		(body
-			(let prepared (call prepare_project_settings &source
-				(&mut nodes) (&mut settings)))
-			(if
+			(let prepared (call prepare_project_settings &source (&mut nodes) (&mut settings)))
+
+			(if prepared/error.gtz?
 				(@doc "Syntax and setting capacity errors precede schema validation.")
-				prepared/error.gtz
 				(then (return (call project_read_failure prepared))))
-			(return (call read_project_settings &source &requested
-				&nodes (&mut settings) &names &rules))))
 
-	(fn read_project_config
+			(return
+				(call read_project_settings &source &requested &nodes (&mut settings) &names &rules))))
+
+	(fn read_project_config (params (source &[]u8) (requested &[]u8) (nodes (mut []JsonNode)) (settings (mut []ProjectSetting))) (returns ProjectRead)
 		(@doc "Read a project for a caller without a schema. An empty request selects default.")
-		(params (source &[]u8) (requested &[]u8)
-			(nodes (mut []JsonNode)) (settings (mut []ProjectSetting)))
-		(returns ProjectRead)
 		(body
-			(let prepared (call prepare_project_settings &source
-				(&mut nodes) (&mut settings)))
-			(if
-				(@doc "Only a complete parse and settings table need a standalone schema.")
-				prepared/error.gtz
-				(then (return (call project_read_failure prepared))))
-			(let-mut names ([]u8:alloc (call project_key_bytes)))
-			(let-mut rules ([]ProjectRule:alloc (call project_rule_count).to-u32))
-			(call write_project_schema (&mut names) (&mut rules))
-			(return (call read_project_settings &source &requested
-				&nodes (&mut settings) &names &rules))))
+			(let prepared (call prepare_project_settings &source (&mut nodes) (&mut settings)))
 
-	(fn profile_field
+			(if prepared/error.gtz?
+				(@doc "Only a complete parse and settings table need a standalone schema.")
+				(then (return (call project_read_failure prepared))))
+
+			(let-mut names ([]u8:alloc (call project_key_bytes)))
+			(let-mut rules ([]ProjectRule:alloc (:to-u32 (call project_rule_count))))
+			(call write_project_schema (&mut names) (&mut rules))
+			(return
+				(call read_project_settings &source &requested &nodes (&mut settings) &names &rules))))
+
+	(fn profile_field (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (profile i32) (section i32) (subsection i32) (field i32)) (returns i32)
 		(@doc "Read a rule at a path within one profile. Use -1 for unused path segments.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(profile i32) (section i32) (subsection i32) (field i32))
-		(returns i32)
 		(body
 			(let-mut owner profile)
-			(if
+
+			(if section.not-ltz?
 				(@doc "Options may belong to a top-level profile field or a section.")
-				section.not-ltz
-				(then (owner.set (call project_member &nodes
-					&settings owner section))))
-			(if
+				(then (:set owner (call project_member &nodes &settings owner section))))
+
+			(if subsection.not-ltz?
 				(@doc "Build modes and the warning policy add one more level.")
-				subsection.not-ltz
-				(then (owner.set (call project_member &nodes
-					&settings owner subsection))))
+				(then (:set owner (call project_member &nodes &settings owner subsection))))
+
 			(return (call project_member &nodes &settings owner field))))
 
-	(fn project_setting
+	(fn project_setting (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (result ProjectRead) (section i32) (subsection i32) (field i32)) (returns i32)
 		(@doc "Resolve a field from the selected profile, then default. A missing field returns -1.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting) (result ProjectRead)
-			(section i32) (subsection i32) (field i32))
-		(returns i32)
 		(body
-			(let selected (call profile_field &nodes &settings
-				result/selected_profile section subsection field))
-			(if
-				(@doc "Any explicit value, including zero, false, null and empty lists, overrides the default layer.")
-				selected.not-ltz
-				(then (return selected)))
-			(return (call profile_field &nodes &settings
-				result/default_profile section subsection field))))
+			(let selected
+				(call profile_field
+					&nodes
+					&settings
+					result/selected_profile
+					section
+					subsection
+					field))
 
-	(fn profile_entry_map
-		(@doc "A profile's selected mode overrides its baseline map independently for each entry kind.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(profile i32) (mode u32) (kind i32)) (returns i32)
-		(body
-			(let entry (call profile_field &nodes &settings
-				profile 2i32 (mode.to-i32.add 9i32) (call project_mode_entry_rule)))
-			(let selected (call project_member &nodes &settings entry kind))
-			(if
-				(@doc "An explicit empty kind-map clears that kind rather than falling back to baseline entries.")
-				selected.not-ltz
+			(if selected.not-ltz?
+				(@doc "Any explicit value, including zero, false, null and empty lists, overrides the default layer.")
 				(then (return selected)))
+
+			(return
+				(call profile_field
+					&nodes
+					&settings
+					result/default_profile
+					section
+					subsection
+					field))))
+
+	(fn profile_entry_map (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (profile i32) (mode u32) (kind i32)) (returns i32)
+		(@doc "A profile's selected mode overrides its baseline map independently for each entry kind.")
+		(body
+			(let entry
+				(call profile_field
+					&nodes
+					&settings
+					profile
+					2i32
+					(:add mode.to-i32 9i32)
+					(call project_mode_entry_rule)))
+			(let selected (call project_member &nodes &settings entry kind))
+
+			(if selected.not-ltz?
+				(@doc "An explicit empty kind-map clears that kind rather than falling back to baseline entries.")
+				(then (return selected)))
+
 			(return (call profile_field &nodes &settings profile 4i32 -1i32 kind))))
 
-	(fn project_entry_map
+	(fn project_entry_map (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (result ProjectRead) (mode u32) (kind i32)) (returns i32)
 		(@doc "Prefer the selected profile's mode or baseline map before inheriting either map from default.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(result ProjectRead) (mode u32) (kind i32)) (returns i32)
 		(body
-			(let selected (call profile_entry_map &nodes &settings
-				result/selected_profile mode kind))
-			(if selected.not-ltz (then (return selected)))
-			(return (call profile_entry_map &nodes &settings
-				result/default_profile mode kind))))
+			(let selected
+				(call profile_entry_map &nodes &settings result/selected_profile mode kind))
+			(if selected.not-ltz?
+				(then (return selected)))
+			(return (call profile_entry_map &nodes &settings result/default_profile mode kind))))
 
-	(fn resolved_scalar
+	(fn resolved_scalar (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (result ProjectRead) (section i32) (field i32)) (returns u32)
 		(@doc "Use the built-in scalar only when neither resolved profile provides the field.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(result ProjectRead) (section i32) (field i32))
-		(returns u32)
 		(body
-			(let row (call project_setting &nodes &settings
-				result section -1i32 field))
-			(if
+			(let row (call project_setting &nodes &settings result section -1i32 field))
+
+			(if row.ltz?
 				(@doc "Missing values have no row in either configuration layer.")
-				row.ltz
 				(then (return (call project_default_scalar field 0u32))))
+
 			(let setting settings[row.to-u32])
 			(return setting/scalar)))
 
-	(fn project_options
+	(fn project_options (params (nodes &[]JsonNode) (settings &[]ProjectSetting) (result ProjectRead)) (returns ProjectOptions)
 		(@doc "Read the shared typed options with built-in defaults and explicit automatic sizing.")
-		(params (nodes &[]JsonNode) (settings &[]ProjectSetting) (result ProjectRead))
-		(returns ProjectOptions)
 		(body
-			(return (ProjectOptions:new
-				(jobs (call resolved_scalar &nodes &settings
-					result -1i32 7i32))
-				(line_width (call resolved_scalar &nodes &settings
-					result 5i32 25i32))
-				(time (1u32.eq (call resolved_scalar &nodes &settings
-					result -1i32 8i32)))
-				(human (1u32.eq (call resolved_scalar &nodes &settings
-					result -1i32 (call project_compiler_rule 0i32))))
-				(max_errors (call resolved_scalar &nodes &settings
-					result -1i32 (call project_compiler_rule 1i32)))
-				(color (1u32.eq (call resolved_scalar &nodes &settings
-					result -1i32 (call project_compiler_rule 2i32)))))))))
+			(return
+				(ProjectOptions:new
+					(jobs (call resolved_scalar &nodes &settings result -1i32 7i32))
+					(line_width (call resolved_scalar &nodes &settings result 5i32 25i32))
+					(time (:eq? 1u32 (call resolved_scalar &nodes &settings result -1i32 8i32)))
+					(human
+						(:eq?
+							1u32
+							(call resolved_scalar
+								&nodes
+								&settings
+								result
+								-1i32
+								(call project_compiler_rule 0i32))))
+					(max_errors
+						(call resolved_scalar
+							&nodes
+							&settings
+							result
+							-1i32
+							(call project_compiler_rule 1i32)))
+					(color
+						(:eq?
+							1u32
+							(call resolved_scalar
+								&nodes
+								&settings
+								result
+								-1i32
+								(call project_compiler_rule 2i32)))))))))
