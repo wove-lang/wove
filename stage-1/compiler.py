@@ -306,6 +306,7 @@ class NativeFunction:
 	byte_extents: tuple[tuple[int, int | None, int], ...]
 	nonnull_bytes: tuple[int, ...]
 	c_strings: tuple[int, ...]
+	c_string_views: tuple[int, ...]
 	null_only: frozenset[int]
 	nullable: frozenset[int]
 	initializers: frozenset[int]
@@ -1145,12 +1146,16 @@ class FunctionEmitter:
 		receiver, *operands = node.operands
 		operation = node.tag[1:]
 		# Array observations and mutation retain the existing named-place and ownership checks.
-		if operation in ("len", "set", "push", "remove"):
+		if operation in ("len", "set", "push", "remove", "truncate"):
 			_, value = self.project(receiver, named=True)
 			kind = value.kind
 		# Optional binding receivers reuse their declared type without reading or consuming the owner.
 		elif operation in ("is-null", "is-none", "unwrap"):
-			kind = self.binding(receiver, read=True).value.kind
+			# An immediate native pointer result is observed without creating an owner.
+			if operation == "is-null" and isinstance(receiver, Form):
+				kind = self.receiver_probe().expression(receiver).kind
+			else:
+				kind = self.binding(receiver, read=True).value.kind
 		# Projection can inspect an array owner or compute a copyable record without publishing effects.
 		elif operation == "get":
 			_, value = self.receiver_probe().project(receiver)
@@ -1186,7 +1191,8 @@ class FunctionEmitter:
 			family = "enum"
 		elif isinstance(kind, (Record, RecordRef)):
 			family = "struct"
-		elif isinstance(kind, (OptionalOwner, NativePointerOwner)) and f"owner:{operation}" == OWNER_NULL_OPERATION:
+		elif (isinstance(kind, (OptionalOwner, NativePointerOwner))
+			or isinstance(kind, NativeType) and kind.scoped_pointer) and f"owner:{operation}" == OWNER_NULL_OPERATION:
 			family = "owner"
 		elif isinstance(kind, (OptionalOwner, OptionalView)):
 			family = "optional"
@@ -1576,6 +1582,14 @@ class FunctionEmitter:
 		for index in callee.nonnull_bytes:
 			arg_line = sites[index]
 			self.emit_line(f"wvrt_check_c_nonnull_byte_pointer({values[index]}.wvrt_items, -1, {arg_line}, {arg_line});")
+		# Original terminated inputs keep their captured backing and allocate no scratch.
+		for index in callee.c_string_views:
+			mutable = parameters[index] == _MUT_BYTE_VIEW
+			view = f"wvrt_share_mut_slice({values[index]})" if mutable else values[index]
+			arg_line = sites[index]
+			self.emit_line(f"wvrt_check_c_cstr_view({view}, -1, {arg_line}, {arg_line});")
+			cast = "char *" if mutable else "const char *"
+			actuals[index] = f"({cast}){values[index]}.wvrt_items"
 		converted = []
 		# Every converted string uses a byte view and its own source location.
 		for index in callee.c_strings:
@@ -2073,11 +2087,19 @@ class FunctionEmitter:
 		# Inspect absence without consuming or borrowing the payload.
 		if expr.tag == OWNER_NULL_OPERATION:
 			operand, = form(expr, arity=1).operands
-			binding = self.binding(operand)
-			# Optional arrays and native pointer owners can represent absence.
-			if not isinstance(binding.value.kind, (OptionalOwner, NativePointerOwner)) and binding.value.kind not in (POOL, PERMIT):
+			# The compiler consumes borrowed pointer temporaries directly as predicates.
+			if isinstance(operand, Form):
+				value = self.expression(operand)
+				if not isinstance(value.kind, NativeType) or not value.kind.scoped_pointer:
+					raise SourceError(operand.line)
+			else:
+				value = self.binding(operand).value
+			# Borrowed native pointers contribute no owner or release operation.
+			if (not isinstance(value.kind, (OptionalOwner, NativePointerOwner))
+				and not (isinstance(value.kind, NativeType) and value.kind.scoped_pointer)
+				and value.kind not in (POOL, PERMIT)):
 				raise SourceError(operand.line)
-			return self.temporary(BOOL, f"{binding.value.c} == NULL")
+			return self.temporary(BOOL, f"{value.c} == NULL")
 
 		# Move a whole owner or explicitly unwrap and move its present payload.
 		if expr.tag == "move":
@@ -2684,14 +2706,14 @@ class FunctionEmitter:
 				self.emit_line(f"wvrt_array_push_at_span({owner.c}, &{value.c}, -1, {node.line}, {node.line});")
 			return True
 
-		# Truncate the copyable record and u32 owners used by shared compiler metadata.
+		# Truncate byte paths as well as copyable record and u32 compiler metadata.
 		if statement.tag == "[]:truncate":
 			target, count = form(statement, arity=2).operands
 			binding, owner = self.project(target, named=True)
 			kind = owner.kind
 			# Keep writable ownership mandatory; only actual row and inline-field representations are admitted.
 			if (not binding.writable or not isinstance(kind, BufferType) or kind.access != OWNED
-					or not (kind.element == U32 or (isinstance(kind.element, Record) and copyable(kind.element)))):
+					or not (kind.element in (U8, U32) or (isinstance(kind.element, Record) and copyable(kind.element)))):
 				raise SourceError(target.line)
 			captured = self.temporary(kind, owner.c)
 			length = self.array_u32(count)
@@ -3176,7 +3198,12 @@ class NativeDeclarations:
 					elif (isinstance(representation[0], Atom) and not representation[0].quoted
 						and representation[0].text == "storage"):
 						storage_drop = drop
-				kind = NativeType(spelling, owner is not None, storage_drop=storage_drop, pointer_drop=pointer_drop)
+				# The authored pointer marker selects null predicates without interpreting C spelling.
+				scoped_pointer = any(pragma.tag == "c-ext-scoped" and any(
+					isinstance(part, Atom) and part.text == "pointer" for part in pragma.operands)
+					for pragma in native_pragmas(node))
+				kind = NativeType(spelling, owner is not None, storage_drop=storage_drop,
+					pointer_drop=pointer_drop, scoped_pointer=scoped_pointer)
 				self.types[identity] = kind
 				return kind
 			record = self.types[identity] = Record(spelling, {}, native=True)
@@ -3291,6 +3318,7 @@ class NativeDeclarations:
 		nonnull = set()
 		arrays = {}
 		strings = set()
+		string_views = set()
 		vectors = set()
 		null_only = set()
 		nullable = set()
@@ -3359,6 +3387,10 @@ class NativeDeclarations:
 					raise SourceError(pragma.line)
 				(strings if pragma.tag == "c-ext-cstr" else null_only).update(names)
 				continue
+			# The seed reuses the existing descriptor for original terminated byte storage.
+			if pragma.tag == "c-ext-cstr-view":
+				string_views.update(map(identifier, pragma.operands))
+				continue
 			# Vector operands detach call-scoped C strings from a shared row view.
 			if pragma.tag == "c-ext-cstrs":
 				names = tuple(map(identifier, pragma.operands))
@@ -3424,7 +3456,7 @@ class NativeDeclarations:
 			size = positions[factors[0]] if factors else None
 			extents[buffer] = (positions[buffer], size, positions[count])
 		# A view has exactly one supported representation. Null-only operands still have a string ABI.
-		adapted = [*strings, *extents, *arrays, *vectors]
+		adapted = [*strings, *string_views, *extents, *arrays, *vectors]
 		if not null_only <= strings or len(adapted) != len(set(adapted)) or any(
 			isinstance(kind, BufferType) and name not in adapted for name, kind in parameters.items()
 		):
@@ -3459,6 +3491,7 @@ class NativeDeclarations:
 			byte_extents=tuple(extents.values()),
 			nonnull_bytes=tuple(positions[name] for name in parameters if name in nonnull),
 			c_strings=tuple(positions[name] for name in parameters if name in strings),
+			c_string_views=tuple(positions[name] for name in parameters if name in string_views),
 			null_only=frozenset(positions[name] for name in null_only),
 			nullable=frozenset(positions[name] for name in nullable),
 			initializers=frozenset(positions[name] for name in initializers),
