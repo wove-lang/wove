@@ -393,6 +393,8 @@ An ungrouped extent attaches to the nearest array prefix: `[][]u8{4}` owns
 an array of fixed four-byte arrays. Group the element to size an enclosing
 array: `[]([]u8){4}` is a fixed four-element array of owned byte arrays, and
 `[]([]u8{4}){2}` is a fixed two-element array of fixed four-byte arrays.
+`[](& []u8){4}` similarly stores four shared byte views, whereas
+`[]&[]u8{4}` owns an array of shared fixed four-byte views.
 Grouped specialized element types work the same way. Separate dimensions need
 separate array prefixes; `[]u8{4}{2}` is invalid.
 
