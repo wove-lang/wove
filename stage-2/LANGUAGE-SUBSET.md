@@ -188,6 +188,15 @@ optional with `owner:is-null`. Use `(move (optional:unwrap name))` to
 check presence and transfer the exact payload type. An optional that still
 owns a payload drops it at scope exit.
 
+The seed also accepts `(optional (mut []T))` function parameters for supported
+array elements. Construct absence with `(optional:none (mut []T))` or presence
+with `(optional:some (&mut owner))`. A named `capture.is-none` observes presence;
+`capture.unwrap` checks presence and consumes that optional into one local
+mutable view. An empty present view remains distinct from absence. These views
+borrow the caller's original backing and never allocate, copy or release it.
+Optional borrowed results, stored fields and other reference payloads remain
+outside this seed slice.
+
 Ordinary Wove structs can store `(optional ([] T))` fields. Their
 containing structs own those fields and release live payloads in reverse
 field order. Supply every `:new` field explicitly, including `optional:none`

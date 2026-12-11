@@ -30,6 +30,7 @@ typedef struct { const void *wvrt_items; uint32_t wvrt_length; size_t wvrt_eleme
 typedef struct { void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_mut_slice;
 // Optional views keep presence separate from every valid payload length.
 typedef struct { bool wvrt_present; wvrt_slice wvrt_value; } wvrt_optional_slice;
+typedef struct { bool wvrt_present; wvrt_mut_slice wvrt_value; } wvrt_optional_mut_slice;
 
 // Wide integers use the target's native signed and unsigned __int128 ABI.
 #if defined(__SIZEOF_INT128__)

@@ -2243,6 +2243,11 @@ $(STAGE1)/%.tracked.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
 $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Borrowed optional callees preserve both backing allocations until the caller's reverse cleanup.
+$(STAGE1)/optional.mutable_view.tracked: $(OWNERSHIP_TESTS)/optional.mutable_view.tracking.c \
+	$(STAGE1)/optional.mutable_view.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Retain the native oracle declaration as an ordinary C compilation dependency.
 $(STAGE1)/field_move/terminal.c: $(OWNERSHIP_TESTS)/field_move/fixture.h
 
