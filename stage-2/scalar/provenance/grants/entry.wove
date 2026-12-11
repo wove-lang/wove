@@ -4,122 +4,233 @@
 	(@doc "Seed checked incoming carrier contracts once at the ordered function boundary. No runtime acquisition, cleanup owner or concrete source loan is fabricated.")
 
 	(use wove-file "../../records.wove" (only (type ScalarRecord)))
-
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
 	(use wove-file "../flow.wove" (only (type ProvenanceBinding) copy_provenance_flow provenance_binding put_binding_fact))
-
-	(use wove-file "../values.wove" (only (type ValueComponent) (type LoanOrigins) (type StorageOrigins)
-		provenance_value intern_provenance_value retain_checked_shape))
-
 	(use wove-file "../sets.wove" (only singleton_origin_set))
-
-	(use wove-file "./schema.wove" (only formal_carrier_count formal_carrier_at
-		formal_carrier formal_grant formal_outer_grant grant_origin_kind
-		(value consuming_carrier_formal) (value shared_carrier_formal) (value formal_grant_origin) (value formal_outer_origin)))
-
-	(use wove-file "./types.wove" (only (type GrantOwner) (type GrantState) (value formal_grant_owner)))
-
+	(use wove-file "../values.wove" (only (type ValueComponent) (type EnumCaseValue) (type LoanOrigins) (type StorageOrigins) provenance_value intern_provenance_value retain_checked_shape))
+	(use wove-file "./bundles.wove" (only publish_carrier_value))
+	(use wove-file "./entry_values.wove" (only formal_carrier_payload))
 	(use wove-file "./flow.wove" (only grant_count put_grant_state link_grant_requirements))
-
+	(use wove-file "./schema.wove" (only formal_carrier_count formal_carrier_at formal_carrier formal_grant formal_outer_grant grant_origin_kind (value consuming_carrier_formal) (value shared_carrier_formal) (value formal_grant_origin) (value formal_outer_origin)))
 	(use wove-file "./shapes.wove" (only find_carrier_shape carrier_shape carrier_shape_field))
-
+	(use wove-file "./types.wove" (only (type GrantOwner) (type GrantState) (value formal_grant_owner)))
 	(use wove-file "./values.wove" (only (type CarrierOccurrence) intern_carrier_value))
 
-	(use wove-file "./bundles.wove" (only publish_carrier_value))
-
-	(use wove-file "./entry_values.wove" (only formal_carrier_payload))
-
-	(fn seed_formal_carriers
+	(fn seed_formal_carriers (params (context (mut ProvenanceContext)) (records &[]ScalarRecord)) (returns bool)
 		(@doc "Publish all original incoming assumptions atomically before replay. Callee entry assumes the complete signature contract; every caller must independently prove compatible unique actual grants and retained parent obligations.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord)) (returns bool)
 		(body
-			(if context/formal_grants/valid.not (then (return false)))
-			(let count (call formal_carrier_count &context/formal_grants))
-			(if count.eqz (then (return true)))
-			(if context/formal_grants/complete.not (then (return false)))
-			(if
-				(@doc "Only the original reachable entry can create formal roots. Loop replay and an already occupied flow cannot acquire a second incoming instance.")
-				((context/function_body.ltz.or context/flow/reachable.not).or ((call grant_count &context/flow/grants).not-eqz))
+			(if context/formal_grants/valid.not?
 				(then (return false)))
+			(let count (call formal_carrier_count &context/formal_grants))
+			(if count.eqz?
+				(then (return true)))
+			(if context/formal_grants/complete.not?
+				(then (return false)))
+
+			(if
+				(:or?
+					context/function_body.ltz?
+					context/flow/reachable.not?
+					(:nez? (call grant_count &context/flow/grants)))
+				(@doc "Only the original reachable entry can create formal roots. Loop replay and an already occupied flow cannot acquire a second incoming instance.")
+				(then (return false)))
+
 			(let-mut incoming (call copy_provenance_flow &context/flow))
-			(for
+
+			(for (let index) (range 0u32 count)
 				(@doc "Prepare each entire payload, occurrence bundle and distinct outer reference in a private flow. Any failed formal discards the whole incoming transition.")
-				(let index) (range 0u32 count)
 				(body
 					(let row (call formal_carrier_at &context/formal_grants index))
 					(let formal (call formal_carrier &context/formal_grants row/parameter))
-					(if ((formal/binding.ltz.or formal/type.eqz).or (formal/role.gt 2u8)) (then (return false)))
+					(if (:or? formal/binding.ltz? formal/type.eqz? (:gt? formal/role 2u8))
+						(then (return false)))
 					(let old (call provenance_binding &incoming formal/binding.to-u32.inc))
-					(if old/identity.not-eqz (then (return false)))
+					(if old/identity.nez?
+						(then (return false)))
 					(let payload (call formal_carrier_payload (&mut context) &records formal))
 					(let fact (call provenance_value &context/values payload))
-					(if (payload.eqz.or (fact/checked_shape.not.or (fact/type.not-eq formal/type))) (then (return false)))
-					(let shape_identity (call find_carrier_shape &context/carrier_shapes formal/type))
+					(if (:or? payload.eqz? fact/checked_shape.not? (:ne? fact/type formal/type))
+						(then (return false)))
+					(let shape_identity
+						(call find_carrier_shape &context/carrier_shapes formal/type))
 					(let shape (call carrier_shape &context/carrier_shapes shape_identity))
-					(if ((shape/type.not-eq formal/type).or ((shape/root.not-eq formal/root).or (shape/count.not-eq formal/count))) (then (return false)))
-					(let consuming (formal/role.eq consuming_carrier_formal))
-					(let scope (if consuming (then context/function_body) (else -1i32)))
-					(let-mut occurrences ([]CarrierOccurrence:alloc 0))
-					(let-mut parents ([]u32:alloc 0))
-					(for
+					(if
+						(:or?
+							(:ne? shape/type formal/type)
+							(:ne? shape/root formal/root)
+							(:ne? shape/count formal/count))
+						(then (return false)))
+					(let consuming (:eq? formal/role consuming_carrier_formal))
+					(let scope (if consuming
+						(then context/function_body)
+						(else -1i32)))
+					(let-mut occurrences ([]CarrierOccurrence:alloc 0u32))
+					(let-mut parents ([]u32:alloc 0u32))
+
+					(for (let offset) (range 0u32 formal/count)
 						(@doc "Each stored occurrence keeps its original abstract backing identity, exact role and canonical field key. Readonly outer permission cannot upgrade a mutable field.")
-						(let offset) (range 0u32 formal/count)
 						(body
-							(let identity ((context/formal_grants/source_limit.add formal/first).add offset.inc))
+							(let identity
+								(:add context/formal_grants/source_limit formal/first offset.inc))
 							(let leaf (call formal_grant &context/formal_grants identity))
-							(let field (call carrier_shape_field &context/carrier_shapes (shape/first.add offset)))
+							(let field
+								(call carrier_shape_field
+									&context/carrier_shapes
+									(:add shape/first offset)))
+
 							(if
+								(:or?
+									(:ne?
+										(call grant_origin_kind
+											&context/formal_grants
+											&context/loans
+											identity)
+										formal_grant_origin)
+									(:ne? leaf/parameter formal/parameter)
+									(:ne? leaf/role formal/role)
+									(:ne? leaf/field field/field)
+									(:ne? leaf/type field/type))
 								(@doc "The exact captured signature occurrence is the only abstract origin authority; concrete rows cannot occupy its namespace.")
-								(((call grant_origin_kind &context/formal_grants &context/loans identity).not-eq formal_grant_origin).or
-									((leaf/parameter.not-eq formal/parameter).or ((leaf/role.not-eq formal/role).or
-										((leaf/field.not-eq field/field).or (leaf/type.not-eq field/type)))))
 								(then (return false)))
-							(let exclusive (field/exclusive.and (formal/role.not-eq shared_carrier_formal)))
-							(call put_grant_state (&mut incoming/grants) (GrantState:new (identity identity) (parent 0u32)
-								(owner (GrantOwner:new (kind formal_grant_owner) (site formal/parameter) (field field/field)))
-								(scope scope) (exclusive exclusive) (active true) (occupied true)))
-							(if
+
+							(let exclusive
+								(:and? field/exclusive (:ne? formal/role shared_carrier_formal)))
+							(call put_grant_state
+								(&mut incoming/grants)
+								(GrantState:new
+									(identity identity)
+									(parent 0u32)
+									(owner
+										(GrantOwner:new
+											(kind formal_grant_owner)
+											(site formal/parameter)
+											(field field/field)))
+									(scope scope)
+									(exclusive exclusive)
+									(active true)
+									(occupied true)))
+
+							(if field/exclusive
 								(@doc "The outer slot borrows exclusive field capabilities, not the backing of readonly fields. Readonly lender lifetimes remain in the complete payload and its existing histories, without a mutable permission upgrade.")
-								field/exclusive
-								(then (parents.push identity)))
-							(occurrences.push (CarrierOccurrence:new (field field/field) (type field/type)
-								(identity (if field/exclusive (then identity) (else 0u32)))))))
+								(then (:push parents identity)))
+
+							(:push
+								occurrences
+								(CarrierOccurrence:new
+									(field field/field)
+									(type field/type)
+									(identity (if field/exclusive
+										(then identity)
+										(else 0u32)))))))
+
 					(let-mut value payload)
-					(if
+
+					(if consuming
 						(@doc "Only a bare consuming formal owns a complete movable carrier. Borrowed formals cannot transfer the caller's stored grants.")
-						consuming
 						(then
-							(if formal/outer.not-eqz (then (return false)))
-							(let proof (call intern_carrier_value (&mut context/carrier_values) &context/carrier_shapes shape_identity &occurrences))
-							(let owner (GrantOwner:new (kind formal_grant_owner) (site formal/parameter) (field 0u32)))
-							(if ((call publish_carrier_value (&mut incoming/grants) &context/carrier_values &context/carrier_shapes
-								proof owner formal/type scope false).not) (then (return false))))
-						(else
-							(let outer (call formal_outer_grant &context/formal_grants formal/outer))
-							(if
-								(@doc "A borrowed formal's physical slot/reference lease has its own exact original type and role, never a stored backing path.")
-								(((call grant_origin_kind &context/formal_grants &context/loans formal/outer).not-eq formal_outer_origin).or
-									((outer/parameter.not-eq formal/parameter).or ((outer/type.not-eq formal/parameter_type).or (outer/role.not-eq formal/role))))
+							(if formal/outer.nez?
 								(then (return false)))
-							(call put_grant_state (&mut incoming/grants) (GrantState:new (identity formal/outer) (parent 0u32)
-								(owner (GrantOwner:new (kind formal_grant_owner) (site formal/parameter) (field 0u32)))
-								(scope -1i32) (exclusive (formal/role.not-eq shared_carrier_formal)) (active true) (occupied true)))
-							(if ((call link_grant_requirements (&mut incoming/grants) formal/outer &parents).not) (then (return false)))
-							(let lease (call singleton_origin_set (&mut context/values/loan_sets) formal/outer))
-							(let-mut components ([]ValueComponent:alloc 0))
-							(components.push (ValueComponent:new (key 0i32) (value payload)))
-							(let pointer (call intern_provenance_value (&mut context/values) formal/parameter_type
-								(LoanOrigins:new (identity lease)) (StorageOrigins:new (identity 0u32)) &components))
-							(set value (call retain_checked_shape (&mut context/values) pointer true))))
+							(let proof
+								(call intern_carrier_value
+									(&mut context/carrier_values)
+									&context/carrier_shapes
+									shape_identity
+									&occurrences))
+							(let owner
+								(GrantOwner:new
+									(kind formal_grant_owner)
+									(site formal/parameter)
+									(field 0u32)))
+							(if
+								(:not?
+									(call publish_carrier_value
+										(&mut incoming/grants)
+										&context/carrier_values
+										&context/carrier_shapes
+										proof
+										owner
+										formal/type
+										scope
+										false))
+								(then (return false))))
+						(else
+							(let outer
+								(call formal_outer_grant &context/formal_grants formal/outer))
+
+							(if
+								(:or?
+									(:ne?
+										(call grant_origin_kind
+											&context/formal_grants
+											&context/loans
+											formal/outer)
+										formal_outer_origin)
+									(:ne? outer/parameter formal/parameter)
+									(:ne? outer/type formal/parameter_type)
+									(:ne? outer/role formal/role))
+								(@doc "A borrowed formal's physical slot/reference lease has its own exact original type and role, never a stored backing path.")
+								(then (return false)))
+
+							(call put_grant_state
+								(&mut incoming/grants)
+								(GrantState:new
+									(identity formal/outer)
+									(parent 0u32)
+									(owner
+										(GrantOwner:new
+											(kind formal_grant_owner)
+											(site formal/parameter)
+											(field 0u32)))
+									(scope -1i32)
+									(exclusive (:ne? formal/role shared_carrier_formal))
+									(active true)
+									(occupied true)))
+							(if
+								(:not?
+									(call link_grant_requirements
+										(&mut incoming/grants)
+										formal/outer
+										&parents))
+								(then (return false)))
+							(let lease
+								(call singleton_origin_set
+									(&mut context/values/loan_sets)
+									formal/outer))
+							(let-mut components ([]ValueComponent:alloc 0u32))
+							(:push
+								components
+								(ValueComponent:new
+									(key 0i32)
+									(value (EnumCaseValue:Payload payload))))
+							(let pointer
+								(call intern_provenance_value
+									(&mut context/values)
+									formal/parameter_type
+									(LoanOrigins:new (identity lease))
+									(StorageOrigins:new (identity 0u32))
+									&components))
+							(set
+								value
+								(call retain_checked_shape (&mut context/values) pointer true))))
+
 					(let current (call provenance_value &context/values value))
-					(if ((current/type.not-eq formal/parameter_type).or current/checked_shape.not) (then (return false)))
+					(if (:or? (:ne? current/type formal/parameter_type) current/checked_shape.not?)
+						(then (return false)))
+
 					(if
+						(:not?
+							(call put_binding_fact
+								(&mut incoming)
+								(ProvenanceBinding:new
+									(identity formal/binding.to-u32.inc)
+									(declaration formal/binding)
+									(scope context/function_body)
+									(type formal/parameter_type)
+									(has_value true)
+									(value value)
+									(history current/loans))))
 						(@doc "The actual original formal name receives a current fact without a fabricated cleanup-parameter statement. Its retained histories remain independent of exclusive ownership.")
-						((call put_binding_fact (&mut incoming) (ProvenanceBinding:new (identity formal/binding.to-u32.inc)
-							(declaration formal/binding) (scope context/function_body) (type formal/parameter_type)
-							(has_value true) (value value) (history current/loans))).not)
 						(then (return false)))))
+
 			(set context/flow (move incoming))
-			(return true)))
-)
+			(return true))))

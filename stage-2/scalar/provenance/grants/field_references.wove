@@ -3,92 +3,157 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Reborrow a unique stored Carrier pointer while retaining its current S1 selector and complete field parents. Ownership of those pointee fields stays with their actual S1 owner.")
 
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_mutable_place_reference place_reference_target))
-
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
-
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_mutable_place_reference place_reference_target))
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
 	(use wove-file "../leaf.wove" (only known_origin_transfer))
-
-	(use wove-file "./places.wove" (only (type CarrierField) current_carrier_place))
-
+	(use wove-file "../sets.wove" (only singleton_origin_set))
+	(use wove-file "../values.wove" (only (type ValueComponent) (type EnumCaseValue) (type LoanOrigins) provenance_value intern_provenance_value retain_checked_shape retain_provenance_history))
+	(use wove-file "./derived.wove" (only acquire_derived_grant_with_carrier_access))
 	(use wove-file "./outer_references.wove" (only carrier_reference_parents_with_access))
-
-	(use wove-file "./selector_schema.wove" (only (type CarrierSelector) register_carrier_selector))
-
+	(use wove-file "./paths.wove" (only grant_path))
+	(use wove-file "./places.wove" (only (type CarrierField) current_carrier_place))
+	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
 	(use wove-file "./recipes.wove" (only (type GrantRecipe) register_grant_recipe))
-
+	(use wove-file "./selector_schema.wove" (only (type CarrierSelector) register_carrier_selector))
 	(use wove-file "./types.wove" (only (type GrantOwner) (value temporary_grant_owner)))
 
-	(use wove-file "./derived.wove" (only acquire_derived_grant_with_carrier_access))
-
-	(use wove-file "../values.wove" (only (type ValueComponent) (type LoanOrigins)
-		provenance_value intern_provenance_value retain_checked_shape retain_provenance_history))
-
-	(use wove-file "../sets.wove" (only singleton_origin_set))
-
-	(use wove-file "./paths.wove" (only grant_path))
-
-	(use wove-file "./raw_completion.wove" (only (type RawBorrowCompletion) incomplete_raw_borrow))
-
-	(fn completed_stored_carrier_reference
+	(fn completed_stored_carrier_reference (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (source i32) (selected CarrierField) (receiver i32) (relative u32)) (returns RawBorrowCompletion)
 		(@doc "A whole target or exact inline subtree reborrow requires the actual pointer occurrence, canonical selected prefix, effective outer mode and all selected S1 fields. The pointer remains owned by S0; no pointee capability is transferred.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression)
-			(site i32) (source i32) (selected CarrierField) (receiver i32) (relative u32)) (returns RawBorrowCompletion)
 		(body
 			(if
+				(:or?
+					context/raw_formals/enabled.not?
+					site.ltz?
+					(:not-lt? site.to-u32 expressions.len))
 				(@doc "The completed ordered capture domain and original expression site are prerequisites; no legacy pointer fallback may acquire an affine target.")
-				(context/raw_formals/enabled.not.or (site.ltz.or (site.to-u32.not-lt expressions.len)))
 				(then (return (call incomplete_raw_borrow true))))
+
 			(let row expressions[site.to-u32])
 			(let exclusive (call is_mutable_place_reference row/type))
-			(let place (call current_carrier_place &context &records &expressions row/projection expressions.len))
+			(let place
+				(call current_carrier_place
+					&context
+					&records
+					&expressions
+					row/projection
+					expressions.len))
 			(let prefix (call grant_path &context/carrier_shapes/paths place/prefix))
 			(let payload (call provenance_value &context/values place/payload))
 			(let target (call place_reference_target &records row/type))
+
 			(if
+				(:or?
+					relative.eqz?
+					(:ne? prefix/type target)
+					payload/checked_shape.not?
+					(:ne? payload/type target))
 				(@doc "The exact selected subtree and checked physical relative path must agree with the requested nominal target before acquisition.")
-				((relative.eqz.or (prefix/type.not-eq target)).or (payload/checked_shape.not.or (payload/type.not-eq target)))
 				(then (return (call incomplete_raw_borrow true))))
-			(if (place/known.not.or (exclusive.and place/exclusive.not)) (then (return (call incomplete_raw_borrow true))))
+
+			(if (:or? place/known.not? (:and? exclusive place/exclusive.not?))
+				(then (return (call incomplete_raw_borrow true))))
 			(let identity site.to-u32.inc)
-			(let parents (call carrier_reference_parents_with_access (&mut context) &records &expressions place identity exclusive receiver))
-			(if parents/known.not (then (return (call incomplete_raw_borrow true))))
-			(let-mut requirements ([]u32:alloc 0))
-			(for
+			(let parents
+				(call carrier_reference_parents_with_access
+					(&mut context)
+					&records
+					&expressions
+					place
+					identity
+					exclusive
+					receiver))
+			(if parents/known.not?
+				(then (return (call incomplete_raw_borrow true))))
+			(let-mut requirements ([]u32:alloc 0u32))
+
+			(for (let parent) &parents/rows
 				(@doc "Retain every proved S1 field alongside the exact containing selectors; no pointee capability changes owner.")
-				(let parent) &parents/rows
-				(body (requirements.push parent)))
-			(if
+				(body
+					(:push requirements parent)))
+
+			(if selected/selector.nez?
 				(@doc "A borrowed Holder's actual outer lease is an additional S0 restriction, separate from the S1 pointer's primary parent and intrinsic pointee field parents.")
-				selected/selector.not-eqz
-				(then (requirements.push selected/selector)))
-			(let recipe (GrantRecipe:new (identity identity) (site site) (source source) (type row/type) (exclusive exclusive) (relative relative)))
+				(then (:push requirements selected/selector)))
+
+			(let recipe
+				(GrantRecipe:new
+					(identity identity)
+					(site site)
+					(source source)
+					(type row/type)
+					(exclusive exclusive)
+					(relative relative)))
+
 			(if
+				(:not?
+					(call register_grant_recipe
+						(&mut context/grant_recipes)
+						&context/backing_paths
+						context/formal_grants/source_limit
+						recipe))
 				(@doc "Original acquisition-site reuse may repeat only the exact same typed source recipe after its former active occurrence retires.")
-				((call register_grant_recipe (&mut context/grant_recipes) &context/backing_paths context/formal_grants/source_limit recipe).not)
 				(then (return (call incomplete_raw_borrow true))))
-			(let schema (CarrierSelector:new (identity identity) (parent selected/backing) (owner place/owner)
-				(shape place/shape) (prefix place/prefix) (type row/type)))
+
+			(let schema
+				(CarrierSelector:new
+					(identity identity)
+					(parent selected/backing)
+					(owner place/owner)
+					(shape place/shape)
+					(prefix place/prefix)
+					(type row/type)))
+
 			(if
+				(:not?
+					(call register_carrier_selector
+						(&mut context/carrier_selectors)
+						context/formal_grants/source_limit
+						schema))
 				(@doc "A child preserves the same S1 owner and canonical subtree while retaining the actual pointer occurrence as its primary slot parent.")
-				((call register_carrier_selector (&mut context/carrier_selectors) context/formal_grants/source_limit schema).not)
 				(then (return (call incomplete_raw_borrow true))))
-			(let components (([]ValueComponent 1):new (ValueComponent:new (key 0i32) (value place/payload))))
-			(let loans (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) identity))))
+
+			(let components
+				([]ValueComponent{1}:new
+					(ValueComponent:new (key 0i32) (value (EnumCaseValue:Payload place/payload)))))
+			(let loans
+				(LoanOrigins:new
+					(identity (call singleton_origin_set (&mut context/values/loan_sets) identity))))
 			(let original (call provenance_value &context/values selected/value))
-			(let pointer (call intern_provenance_value (&mut context/values) row/type loans original/direct_storage &components))
-			(let retained (call retain_provenance_history (&mut context/values) pointer original/passive_loans))
+			(let pointer
+				(call intern_provenance_value
+					(&mut context/values)
+					row/type
+					loans
+					original/direct_storage
+					&components))
+			(let retained
+				(call retain_provenance_history
+					(&mut context/values)
+					pointer
+					original/passive_loans))
 			(let value (call retain_checked_shape (&mut context/values) retained true))
 			(let result (call known_origin_transfer &context value))
-			(if result/known.not (then (return (call incomplete_raw_borrow true))))
+			(if result/known.not?
+				(then (return (call incomplete_raw_borrow true))))
 			(let owner (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
 			(let scope context/function_body)
+
 			(if
+				(:not?
+					(call acquire_derived_grant_with_carrier_access
+						(&mut context)
+						&records
+						&expressions
+						identity
+						selected/backing
+						owner
+						selected/owner
+						scope
+						selected/selector
+						&requirements
+						receiver))
 				(@doc "The derived transition rechecks the actual unique pointer and every S0/S1 requirement atomically under this exact current receiver. No source selector becomes a reusable grant exemption.")
-				((call acquire_derived_grant_with_carrier_access (&mut context) &records &expressions identity selected/backing owner selected/owner
-					scope selected/selector &requirements receiver).not)
 				(then (return (call incomplete_raw_borrow true))))
-			(return (RawBorrowCompletion:new (handled true) (result result)))))
-)
+
+			(return (RawBorrowCompletion:new (handled true) (result result))))))

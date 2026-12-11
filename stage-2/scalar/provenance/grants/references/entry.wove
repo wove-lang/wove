@@ -4,196 +4,322 @@
 	(@doc "Seed exact demanded incoming reference occurrences without publishing movable pointee bundles. Original formal entry remains unchanged; every caller must establish the corresponding reference-edge contract.")
 
 	(use wove-file "../../../../ir/expression/kinds.wove" (only (value place_borrow_kind)))
-	(use wove-file "../../../loans.wove" (only (value indirect_local_place)))
-
-	(use wove-file "../../../records.wove" (only (type ScalarRecord)))
 	(use wove-file "../../../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../../loans.wove" (only (value indirect_local_place)))
+	(use wove-file "../../../records.wove" (only (type ScalarRecord)))
 	(use wove-file "../../context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../../flow.wove" (only (type ProvenanceBinding) copy_provenance_flow provenance_binding put_binding_fact))
 	(use wove-file "../../leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer unknown_provenance_transfer))
-	(use wove-file "../../values.wove" (only (type ValueComponent) (type LoanOrigins) (type StorageOrigins)
-		provenance_value intern_provenance_value retain_checked_shape))
 	(use wove-file "../../sets.wove" (only singleton_origin_set join_origin_sets))
-	(use wove-file "../schema.wove" (only formal_carrier))
+	(use wove-file "../../values.wove" (only (type ValueComponent) (type EnumCaseValue) (type LoanOrigins) (type StorageOrigins) provenance_value intern_provenance_value retain_checked_shape))
 	(use wove-file "../entry_values.wove" (only incoming_payload_field formal_carrier_payload))
-	(use wove-file "../shapes.wove" (only carrier_shape carrier_shape_field))
-	(use wove-file "../paths.wove" (only grant_path_count))
-	(use wove-file "../types.wove" (only (type GrantState) (type GrantOwner) same_grant_owner))
 	(use wove-file "../flow.wove" (only grant_state put_grant_state link_grant_requirements))
+	(use wove-file "../paths.wove" (only grant_path_count))
+	(use wove-file "../schema.wove" (only formal_carrier))
+	(use wove-file "../shapes.wove" (only carrier_shape carrier_shape_field))
+	(use wove-file "../types.wove" (only (type GrantState) (type GrantOwner) same_grant_owner))
 	(use wove-file "./schema.wove" (only referenced_record referenced_record_count referenced_loan_count reference_witness_count reference_witness_at referenced_owner_kind (value referenced_grant_owner)))
 	(use wove-file "./values.wove" (only referenced_pointer_value))
 
-	(fn seed_reference_scope
+	(fn seed_reference_scope (params (context (mut ProvenanceContext)) (records &[]ScalarRecord)) (returns bool)
 		(@doc "Publish the finite checked incoming representation atomically after original formal/raw entry. Full target occurrences receive their separately validated effective incoming modes; no CarrierValueState, ownership transfer or cloned pointee grant is created.")
-		(params (context (mut ProvenanceContext)) (records &[]ScalarRecord)) (returns bool)
 		(body
-			(if
+			(if context/references/complete.not?
 				(@doc "Standalone entries with no captured cross-function contract retain their old behavior. Partially populated or invalid metadata can never become an incoming premise.")
-				context/references/complete.not
-				(then (return (((call referenced_record_count &context/references).eqz.and (call referenced_loan_count &context/references).eqz).and (call reference_witness_count &context/references).eqz))))
-			(if (context/references/valid.not.or context/references/seeded) (then (return false)))
+				(then
+					(return
+						(:and?
+							(:eqz? (call referenced_record_count &context/references))
+							(:eqz? (call referenced_loan_count &context/references))
+							(:eqz? (call reference_witness_count &context/references))))))
+
+			(if (:or? context/references/valid.not? context/references/seeded)
+				(then (return false)))
 			(let count (call referenced_record_count &context/references))
-			(if
+
+			(if (:and? count.eqz? (:eqz? (call reference_witness_count &context/references)))
 				(@doc "An unchanged legacy entry needs neither a flow copy nor reference publication.")
-				(count.eqz.and ((call reference_witness_count &context/references).eqz))
 				(then (return true)))
+
 			(let paths (call grant_path_count &context/carrier_shapes/paths))
 			(let-mut remaining count)
-			(while
+
+			(while remaining.nez?
 				(@doc "Canonical parent paths precede their targets, so reverse occurrence order builds only explicitly demanded child payloads. Requirement-call DAGs are not expanded here.")
-				remaining.not-eqz
 				(body
 					(let-mut row (call referenced_record &context/references remaining))
 					(let shape (call carrier_shape &context/carrier_shapes row/shape))
-					(if ((row/identity.not-eq remaining).or (shape/type.not-eq row/type)) (then (return false)))
-					(let payload (call incoming_payload_field (&mut context) &records row/parameter row/identity shape/root paths))
+					(if (:or? (:ne? row/identity remaining) (:ne? shape/type row/type))
+						(then (return false)))
+					(let payload
+						(call incoming_payload_field
+							(&mut context)
+							&records
+							row/parameter
+							row/identity
+							shape/root
+							paths))
 					(let fact (call provenance_value &context/values payload))
-					(if ((payload.eqz.or fact/checked_shape.not).or (fact/type.not-eq row/type)) (then (return false)))
+					(if (:or? payload.eqz? fact/checked_shape.not? (:ne? fact/type row/type))
+						(then (return false)))
 					(set row/payload payload)
-					(context/references/rows.set remaining.dec row)
+					(:set context/references/rows remaining.dec row)
 					(set remaining remaining.dec)))
+
 			(let-mut incoming (call copy_provenance_flow &context/flow))
-			(for
+
+			(for (let leaf) &context/references/loans
 				(@doc "Each symbolic lender is a complete permission-capped incoming contract occurrence with its own exact canonical field. An original source/formal/result identity is never overwritten.")
-				(let leaf) &context/references/loans
 				(body
 					(let old (call grant_state &incoming/grants leaf/identity))
-					(if old/identity.not-eqz (then (return false)))
+					(if old/identity.nez?
+						(then (return false)))
 					(let row (call referenced_record &context/references leaf/reference))
-					(if row/identity.eqz (then (return false)))
+					(if row/identity.eqz?
+						(then (return false)))
 					(let shape (call carrier_shape &context/carrier_shapes row/shape))
 					(let-mut exclusive false)
-					(if
+
+					(if (:and? row/exclusive leaf/slot.not?)
 						(@doc "Only the distinct mutable incoming target contract can seed a unique intrinsic leaf. Readonly rows retain their original domain and permission even when their field type is mutable.")
-						(row/exclusive.and leaf/slot.not)
 						(then
-							(let position ((leaf/identity.sub context/references/base).dec))
-							(if ((position.lt row/first).or ((position.sub row/first).not-lt row/count)) (then (return false)))
-							(let field (call carrier_shape_field &context/carrier_shapes (shape/first.add (position.sub row/first))))
-							(if ((field/field.not-eq leaf/field).or (field/type.not-eq leaf/type)) (then (return false)))
+							(let position (:sub.dec leaf/identity context/references/base))
+							(if
+								(:or?
+									(:lt? position row/first)
+									(:not-lt? (:sub position row/first) row/count))
+								(then (return false)))
+							(let field
+								(call carrier_shape_field
+									&context/carrier_shapes
+									(:add shape/first (:sub position row/first))))
+							(if (:or? (:ne? field/field leaf/field) (:ne? field/type leaf/type))
+								(then (return false)))
 							(set exclusive field/exclusive)))
-					(call put_grant_state (&mut incoming/grants) (GrantState:new (identity leaf/identity) (parent 0u32)
-						(owner (GrantOwner:new (kind (call referenced_owner_kind row)) (site row/identity.to-i32) (field leaf/field)))
-						(scope -1i32) (exclusive exclusive) (active true) (occupied true)))))
-			(for
+
+					(call put_grant_state
+						(&mut incoming/grants)
+						(GrantState:new
+							(identity leaf/identity)
+							(parent 0u32)
+							(owner
+								(GrantOwner:new
+									(kind (call referenced_owner_kind row))
+									(site row/identity.to-i32)
+									(field leaf/field)))
+							(scope -1i32)
+							(exclusive exclusive)
+							(active true)
+							(occupied true)))))
+
+			(for (let row) &context/references/rows
 				(@doc "A selected referenced Carrier slot retains every intrinsic exclusive target occurrence, independently of the slot containing the pointer. Shared mode grants no mutable backing authority.")
-				(let row) &context/references/rows
 				(body
-					(if row/outer.eqz (then (continue)))
+					(if row/outer.eqz?
+						(then (continue)))
 					(let shape (call carrier_shape &context/carrier_shapes row/shape))
-					(let-mut parents ([]u32:alloc 0))
-					(for
+					(let-mut parents ([]u32:alloc 0u32))
+
+					(for (let offset) (range 0u32 row/count)
 						(@doc "Complete occurrence multiplicity precedes immutable set union; no sibling field or target type supplies a missing parent.")
-						(let offset) (range 0u32 row/count)
 						(body
-							(let field (call carrier_shape_field &context/carrier_shapes (shape/first.add offset)))
-							(if field/exclusive.not (then (continue)))
-							(let position (row/first.add offset))
+							(let field
+								(call carrier_shape_field
+									&context/carrier_shapes
+									(:add shape/first offset)))
+							(if field/exclusive.not?
+								(then (continue)))
+							(let position (:add row/first offset))
 							(let loans &context/references/loans)
-							(parents.push loans[position]/identity)))
-					(if ((call link_grant_requirements (&mut incoming/grants) row/outer &parents).not) (then (return false)))))
+							(:push parents loans[position]/identity)))
+
+					(if
+						(:not?
+							(call link_grant_requirements (&mut incoming/grants) row/outer &parents))
+						(then (return false)))))
+
 			(set context/references/seeded true)
 			(let witnesses (call reference_witness_count &context/references))
-			(for
+
+			(for (let index) (range 0u32 witnesses)
 				(@doc "Publish only real original signature names. Existing Carrier slots keep their original ownership proof; ordinary wrappers gain no owned Carrier bundle.")
-				(let index) (range 0u32 witnesses)
 				(body
 					(let-mut witness (call reference_witness_at &context/references index))
 					(let-mut value 0u32)
-					(if
+
+					(if witness/reference.eqz?
 						(@doc "An original Carrier formal reuses its established root and exact original field identities while enriching only requested pointer occurrences.")
-						witness/reference.eqz
 						(then
-							(let formal (call formal_carrier &context/formal_grants witness/parameter))
-							(let payload (call formal_carrier_payload (&mut context) &records formal))
+							(let formal
+								(call formal_carrier &context/formal_grants witness/parameter))
+							(let payload
+								(call formal_carrier_payload (&mut context) &records formal))
 							(set value payload)
-							(if
+
+							(if formal/outer.nez?
 								(@doc "The original outer lease remains the physical source slot; referenced target backing never replaces it.")
-								formal/outer.not-eqz
 								(then
-									(let children (([]ValueComponent 1):new (ValueComponent:new (key 0i32) (value payload))))
-									(let loans (LoanOrigins:new (identity (call singleton_origin_set (&mut context/values/loan_sets) formal/outer))))
-									(let pointer (call intern_provenance_value (&mut context/values) formal/parameter_type loans (StorageOrigins:new (identity 0u32)) &children))
-									(set value (call retain_checked_shape (&mut context/values) pointer true)))))
+									(let children
+										([]ValueComponent{1}:new
+											(ValueComponent:new
+												(key 0i32)
+												(value (EnumCaseValue:Payload payload)))))
+									(let loans
+										(LoanOrigins:new
+											(identity
+												(call singleton_origin_set
+													(&mut context/values/loan_sets)
+													formal/outer))))
+									(let pointer
+										(call intern_provenance_value
+											(&mut context/values)
+											formal/parameter_type
+											loans
+											(StorageOrigins:new (identity 0u32))
+											&children))
+									(set
+										value
+										(call retain_checked_shape
+											(&mut context/values)
+											pointer
+											true)))))
 						(else
-							(let root (call referenced_record &context/references witness/reference))
+							(let root
+								(call referenced_record &context/references witness/reference))
 							(set value root/payload)
-							(if root/outer.not-eqz (then (set value (call referenced_pointer_value (&mut context) &records root/parameter_type root/outer))))))
+							(if root/outer.nez?
+								(then
+									(set
+										value
+										(call referenced_pointer_value
+											(&mut context)
+											&records
+											root/parameter_type
+											root/outer))))))
+
 					(let fact (call provenance_value &context/values value))
-					(if ((value.eqz.or fact/checked_shape.not).or (fact/type.not-eq witness/type)) (then (return false)))
+					(if (:or? value.eqz? fact/checked_shape.not? (:ne? fact/type witness/type))
+						(then (return false)))
 					(let old (call provenance_binding &incoming witness/binding.to-u32.inc))
 					(let-mut history fact/loans)
-					(if
+
+					(if old/identity.nez?
 						(@doc "A new original root has no old history to join. Existing Carrier entry retains its original restrictions together with the enriched actual referenced lenders.")
-						old/identity.not-eqz
-						(then (set history (LoanOrigins:new (identity (call join_origin_sets (&mut context/values/loan_sets) old/history/identity fact/loans/identity))))))
+						(then
+							(set
+								history
+								(LoanOrigins:new
+									(identity
+										(call join_origin_sets
+											(&mut context/values/loan_sets)
+											old/history/identity
+											fact/loans/identity))))))
+
 					(if
+						(:not?
+							(call put_binding_fact
+								(&mut incoming)
+								(ProvenanceBinding:new
+									(identity witness/binding.to-u32.inc)
+									(declaration witness/binding)
+									(scope context/function_body)
+									(type witness/type)
+									(has_value true)
+									(value value)
+									(history history))))
 						(@doc "An existing wrapper slot lease wraps only its own completed incoming payload.")
-						((call put_binding_fact (&mut incoming) (ProvenanceBinding:new (identity witness/binding.to-u32.inc) (declaration witness/binding)
-						(scope context/function_body) (type witness/type) (has_value true) (value value) (history history))).not) (then (return false)))
+						(then (return false)))
+
 					(set witness/value value)
-					(context/references/witnesses.set index witness)))
+					(:set context/references/witnesses index witness)))
+
 			(set context/flow (move incoming))
 			(return true)))
 
-	(fn has_reference_formal
+	(fn has_reference_formal (params (context &ProvenanceContext) (parameter i32)) (returns bool)
 		(@doc "Only an explicitly captured ordinary original root overrides the legacy opaque shared-formal reader.")
-		(params (context &ProvenanceContext) (parameter i32)) (returns bool)
 		(body
-			(for
+			(for (let row) &context/references/rows
 				(@doc "Original Carrier formals retain their existing reader; only separately captured nonaffine roots use this entry.")
-				(let row) &context/references/rows
-				(body (if (row/root.and (row/parameter.eq parameter)) (then (return true)))))
+				(body
+					(if (:and? row/root (:eq? row/parameter parameter))
+						(then (return true)))))
+
 			(return false)))
 
-	(fn current_reference_formal_reborrow
+	(fn current_reference_formal_reborrow (params (context &ProvenanceContext) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(@doc "A whole shared reborrow of a separately captured original wrapper formal copies that same current pointer association. It cannot borrow a field, acquire another physical slot or revive an unavailable formal from its type.")
-		(params (context &ProvenanceContext) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(body
-			(if ((row/kind.not-eq place_borrow_kind).or (row/borrowed_owner.or row/auxiliary_second.not-eqz)) (then (return (call unknown_provenance_transfer))))
-			(if ((row/projection.not-eq -1i32).and (row/projection.not-eq indirect_local_place)) (then (return (call unknown_provenance_transfer))))
+			(if
+				(:or?
+					(:ne? row/kind place_borrow_kind)
+					row/borrowed_owner
+					row/auxiliary_second.nez?)
+				(then (return (call unknown_provenance_transfer))))
+			(if (:and? (:ne? row/projection -1i32) (:ne? row/projection indirect_local_place))
+				(then (return (call unknown_provenance_transfer))))
 			(return (call current_reference_formal_at &context row/target row/type))))
 
-	(fn current_reference_formal_value
+	(fn current_reference_formal_value (params (context &ProvenanceContext) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(@doc "Read the exact initialized incoming value under its real original name. Metadata, an old root summary or a same-typed value cannot revive a replaced or unavailable current binding.")
-		(params (context &ProvenanceContext) (row ScalarExpression)) (returns ProvenanceTransfer)
 		(body
-			(if (row/kind.not-eq 2u32) (then (return (call unknown_provenance_transfer))))
+			(if (:ne? row/kind 2u32)
+				(then (return (call unknown_provenance_transfer))))
 			(return (call current_reference_formal_at &context row/target row/type))))
 
-	(fn current_reference_formal_at
+	(fn current_reference_formal_at (params (context &ProvenanceContext) (parameter i32) (type u32)) (returns ProvenanceTransfer)
 		(@doc "Validate a real original wrapper parameter's current entry value and readonly anchors independently of its source spelling or read/reborrow representation.")
-		(params (context &ProvenanceContext) (parameter i32) (type u32)) (returns ProvenanceTransfer)
 		(body
-			(if (context/references/valid.not.or context/references/seeded.not) (then (return (call unknown_provenance_transfer))))
-			(for
+			(if (:or? context/references/valid.not? context/references/seeded.not?)
+				(then (return (call unknown_provenance_transfer))))
+
+			(for (let witness) &context/references/witnesses
 				(@doc "Only the exact original parameter/type association selects an incoming root; no type-only pointee assumption supplies it.")
-				(let witness) &context/references/witnesses
 				(body
-					(if ((witness/parameter.not-eq parameter).or (witness/type.not-eq type)) (then (continue)))
+					(if (:or? (:ne? witness/parameter parameter) (:ne? witness/type type))
+						(then (continue)))
 					(let binding (call provenance_binding &context/flow witness/binding.to-u32.inc))
-					(if
+
+					(if witness/reference.nez?
 						(@doc "The current exact original root and every represented readonly lender must remain initialized; old metadata or a historical capture cannot supply a missing current anchor.")
-						witness/reference.not-eqz
 						(then
-							(let root (call referenced_record &context/references witness/reference))
-							(for
+							(let root
+								(call referenced_record &context/references witness/reference))
+
+							(for (let offset) (range 0u32 root/count)
 								(@doc "Each original shared root field retains its exact occurrence and effective mode across branch and loop flow snapshots.")
-								(let offset) (range 0u32 root/count)
 								(body
-									(let position (root/first.add offset))
+									(let position (:add root/first offset))
 									(let loans &context/references/loans)
 									(let loan loans[position])
-									(let state (call grant_state &context/flow/grants loan/identity))
-									(let owner (GrantOwner:new (kind referenced_grant_owner) (site root/identity.to-i32) (field loan/field)))
-									(if ((state/active.not.or state/exclusive).or (state/occupied.not.or ((call same_grant_owner state/owner owner).not))) (then (return (call unknown_provenance_transfer))))))
-							(if
+									(let state
+										(call grant_state &context/flow/grants loan/identity))
+									(let owner
+										(GrantOwner:new
+											(kind referenced_grant_owner)
+											(site root/identity.to-i32)
+											(field loan/field)))
+									(if
+										(:or?
+											state/active.not?
+											state/exclusive
+											state/occupied.not?
+											(:not? (call same_grant_owner state/owner owner)))
+										(then (return (call unknown_provenance_transfer))))))
+
+							(if root/outer.nez?
 								(@doc "A shared original root pointer keeps its separate incoming slot lease, independently of every stored referent lender.")
-								root/outer.not-eqz
 								(then
 									(let state (call grant_state &context/flow/grants root/outer))
-									(if ((state/active.not.or state/exclusive).or state/occupied.not) (then (return (call unknown_provenance_transfer))))))))
-					(if ((binding/has_value.not.or (binding/type.not-eq type)).or (binding/value.not-eq witness/value)) (then (return (call unknown_provenance_transfer))))
+									(if (:or? state/active.not? state/exclusive state/occupied.not?)
+										(then (return (call unknown_provenance_transfer))))))))
+
+					(if
+						(:or?
+							binding/has_value.not?
+							(:ne? binding/type type)
+							(:ne? binding/value witness/value))
+						(then (return (call unknown_provenance_transfer))))
 					(return (call known_origin_transfer &context binding/value))))
-			(return (call unknown_provenance_transfer))))
-)
+
+			(return (call unknown_provenance_transfer)))))
