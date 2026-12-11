@@ -1313,6 +1313,25 @@ is evaluated once by the width-preserving extent check before entering C;
 negative, oversized and insufficient capacities trap without truncation.
 The original pointer and other native operands are unchanged. Shared and
 mutable views retain their element identity and ordinary loan rules.
+A fixed native function can additionally declare
+`(c-ext-array-spare buffer count N)`. Pair it with the exact existing
+`(c-ext-array buffer count)` relationship, in either metadata order. DATA must
+be a present writable typed view; COUNT is the same admitted by-value integer
+or original mutable integer-reference formal. N is a complete unsigned decimal
+literal from 0 through 4294967295. Exact repeated declarations are accepted;
+conflicting counts or amounts, nullable DATA, macros and variadic signatures
+are rejected.
+
+After the ordinary sign, high-bit, element-layout and prefix checks, the bound
+requires `N <= buffer.len - initial_count`. It reuses the once-read original
+COUNT snapshot and avoids `count + N` overflow. The native pointer, count,
+width, argument evaluation and loans remain unchanged. The extra elements
+must already be initialized inside the supplied original writable view;
+this contract does not allocate, resize the view or initialize storage.
+Every invocation requires the declared margin, including an empty prefix or a
+call that ultimately finds an existing element. Existing explicit zero-access
+promises and element-width obligations retain their separate meaning.
+
 An authored `(c-ext-nullable buffer)` can accompany `c-ext-array` in either
 order on a fixed native function prototype. It accepts the existing explicit
 `null` argument without constructing a view or lending storage. Only that

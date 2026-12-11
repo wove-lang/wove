@@ -498,6 +498,15 @@ void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wv
 	}
 }
 
+// Preserve the original prefix while requiring already initialized writable elements inside the supplied view.
+void wvrt_check_c_array_spare(wvrt_slice wvrt_view, uint32_t wvrt_count, uint32_t wvrt_spare,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	// Subtract only after prefix validation; neither a MAX count nor a MAX spare amount can wrap an addition.
+	if (wvrt_count > wvrt_view.wvrt_length || wvrt_spare > wvrt_view.wvrt_length - wvrt_count) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "insufficient C array spare capacity");
+	}
+}
+
 // A trusted no-access promise may suppress this one width obligation, never other bounds.
 void wvrt_check_c_element_size(bool wvrt_valid, int32_t wvrt_file,
 	uint32_t wvrt_start, uint32_t wvrt_end) {
