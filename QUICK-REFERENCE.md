@@ -236,6 +236,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
 | Scoped native value | `(type Cursor (@pragma (c-ext-scoped)) (c-type "cursor_t"))`; direct by-value loans require `(returns Cursor (from input))`. Original mutable source views retain exclusive restrictions. |
 | Scoped native pointer | `(type Cursor (@pragma (c-ext-scoped pointer)) (c-type "char *"))`; `cursor.is-null` or `(:is-null cursor)` returns bool and retains its lenders. |
+| Typed native null | `(Cursor:null)` constructs a null value of that exact scoped pointer alias, without backing, lenders or ownership. |
 | Native scoped output | `(out (mut Cursor) (from input) (writes always))` replaces an initialized `(&mut cursor)`; `(writes maybe)` retains both possible lenders. `c-ext-nullable out` permits native `null`. |
 | Native interior position | `(@pragma (c-ext-interior-result input))` or `(c-ext-interior-output out input)` promises an original shared byte/character window. `(native:position cursor &input)` returns `(optional u32)`. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |

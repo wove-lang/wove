@@ -1591,6 +1591,14 @@ history. Testing null does not release loans on either branch or grant ownership
 conversion, dereference, bounds or a readable uninitialized slot. Repeated,
 unknown or conflicting pointer qualifiers are Wove pragma errors.
 
+`(Cursor:null)` explicitly constructs a null value of an authored
+`c-ext-scoped pointer` alias. The qualifier resolves to that exact nominal
+type; unqualified scoped values, raw aliases, owners and aggregates do not
+gain null construction or default allocation. The producer emits a null pointer
+conversion to the declared C type and creates no backing, lender or destructor.
+Ordinary copies preserve its certified null fact. Native `null`/`NULL` call
+argument rules remain separate.
+
 A synchronous native bridge may additionally declare
 `(@pragma (c-ext-interior-result input))` on a pointer-qualified scoped result,
 or `(@pragma (c-ext-interior-output output input))` for a native cursor output.
@@ -1616,7 +1624,13 @@ The operation requires the exact original shared window. This slice establishes
 window facts for immutable incoming shared descriptors, original whole heap-array
 owners protected by their existing leases, and immutable module descriptors.
 Whole local view and cursor copies retain an established relation; joins retain
-it only when every possible value has the same exact relation. A maybe-write preserves both old and new
+it only when every possible nonnull value has the same exact relation. A
+certified constructed null alternative has no nonnull value and does not erase
+the other alternative's relation. Null joined with null remains certified null;
+unknown or different nonnull relations remain unknown. A pure certified null
+can yield None for any admitted readonly byte/character source, after both
+operands undergo their ordinary evaluation, availability and borrowing checks.
+A maybe-write preserves both old and new
 possibilities, so unknown or different prior relations remain unavailable even
 when a pointer happened to be NULL. Lifetime loans remain independent and keep
 all original lenders restricted. Narrowed windows, range-derived local views,
