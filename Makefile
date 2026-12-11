@@ -567,8 +567,14 @@ $(STAGE2)/provenance/loans: tests/stage-2/provenance_sets/loans.wove stage-2/sca
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
 		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
 
+# Reject raw bytes and unrelated enums at the nominal internal access APIs.
+.PHONY: test-native-access-boundary-types
+test-stage-2-provenance-sets: test-native-access-boundary-types
+test-native-access-boundary-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "tests/stage-2/provenance_sets/boundaries/cases.jsonc" --value source_root "$(CURDIR)"
+
 # Exercise captured histories and live heap updates through the existing authoritative loan-query entry point.
-$(STAGE2)/provenance/context: tests/stage-2/provenance_sets/context.wove stage-2/scalar/provenance/context.wove stage-2/scalar/loans.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(STAGE2)/provenance/context: tests/stage-2/provenance_sets/context.wove tests/stage-2/provenance_sets/boundaries.wove stage-2/scalar/provenance/context.wove stage-2/scalar/loans.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
 		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
