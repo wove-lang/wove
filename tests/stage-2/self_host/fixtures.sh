@@ -46,11 +46,11 @@ build_fixture "$output/$live"
 "$python" "$retained_checks" newer "$output/$live_unit" "$work/before/$live_unit"
 
 # A newly embedded path is discovered through the normal live source inventory.
-new_asset=stage-2/clang/incremental/nested/probe_header.tmpl.h
+new_asset=runtime/templates/clang/incremental/nested/probe_header.tmpl.h
 mkdir -p "$(dirname "$new_asset")"
 cp "$asset" "$new_asset"
 sleep 1
-sed 's|/clang/templates/|/clang/incremental/nested/|g' stage-2/c/probe.wove > "$work/probe"
+sed 's|/templates/clang/|/templates/clang/incremental/nested/|g' stage-2/c/probe.wove > "$work/probe"
 cp "$work/probe" stage-2/c/probe.wove
 build_fixture "$output/$live"
 save_products
