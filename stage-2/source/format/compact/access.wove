@@ -2,127 +2,200 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
-	(use wove-file "../../scan.wove" (only (type SourceNode) head_matches is_metadata_form))
+	(use wove-file "../../../c/identifiers.wove" (only is_c_identifier))
+	(use wove-file "../../../json/text.wove" (only (as json_keyword write_fragment)))
+	(use wove-file "../../../text/bytes.wove" (only write_byte))
+	(use wove-file "../../../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "../../field_paths.wove" (only field_path_prefix))
 	(use wove-file "../../postfix.wove" (only has_bracket_root))
-	(use wove-file "../../../c/identifiers.wove" (only is_c_identifier))
-	(use wove-file "../../../text/write_result.wove" (only (type WriteResult)))
-	(use wove-file "../../../text/bytes.wove" (only write_byte))
-	(use wove-file "../../../json/text.wove" (only (as json_keyword write_fragment)))
+	(use wove-file "../../scan.wove" (only (type SourceNode) head_matches is_metadata_form))
 
 	(let field_word "struct:get")
 
-	(fn named_access_receiver
+	(fn named_access_receiver (params (source &[]u8) (node SourceNode)) (returns bool)
 		(@doc "Only complete binding and field paths join without introducing grouping or evaluation changes.")
-		(params (source &[]u8) (node SourceNode)) (returns bool)
 		(body
-			(if (node/kind.not-eq 1u32) (then (return false)))
+			(if (:ne? node/kind 1u32)
+				(@doc "Only a complete atom can be a named access receiver.")
+				(then (return false)))
+
 			(let prefix (call field_path_prefix &source node/start node/end))
-			(return (prefix/end.eq node/end))))
+			(return (:eq? prefix/end node/end))))
 
-	(fn compact_field_path
+	(fn compact_field_path (params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (receiver SourceNode)) (returns bool)
 		(@doc "Keep member identities and compose complete named or indexed receivers with the exact two-operand projection shape.")
-		(params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (receiver SourceNode)) (returns bool)
 		(body
-			(if (((call head_matches &source head &field_word).not).or receiver/next_sibling.ltz) (then (return false)))
-			(if (receiver/kind.not-eq 1u32) (then (return false)))
-			(if (((call named_access_receiver &source receiver).or
-				(call has_bracket_root &source receiver/start receiver/end)).not) (then (return false)))
-			(let member nodes[receiver/next_sibling.to-u32])
-			(return ((member/kind.eq 1u32).and (member/next_sibling.ltz.and (call is_c_identifier &source member/start member/end))))))
+			(if
+				(:or?
+					(:not? (call head_matches &source head &field_word))
+					receiver/next_sibling.ltz?)
+				(@doc "A field projection needs the matching head and a field-name operand.")
+				(then (return false)))
 
-	(fn write_field_path
+			(if (:ne? receiver/kind 1u32)
+				(@doc "Field-path shorthand starts from one atomic receiver token.")
+				(then (return false)))
+
+			(if
+				(:or?.not?
+					(call named_access_receiver &source receiver)
+					(call has_bracket_root &source receiver/start receiver/end))
+				(@doc "Only complete named or bracket-root receivers can be joined to a field path.")
+				(then (return false)))
+
+			(let member nodes[receiver/next_sibling.to-u32])
+			(return
+				(:and?
+					(:eq? member/kind 1u32)
+					member/next_sibling.ltz?
+					(call is_c_identifier &source member/start member/end)))))
+
+	(fn write_field_path (params (source &[]u8) (nodes &[]SourceNode) (receiver SourceNode) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Join one already checked receiver and its member without replacing either visible name.")
-		(params (source &[]u8) (nodes &[]SourceNode) (receiver SourceNode)
-			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let member nodes[receiver/next_sibling.to-u32])
-			(let root (call write_fragment (&mut output) start &source[receiver/start..receiver/end]))
+			(let root
+				(call write_fragment (&mut output) start &source[receiver/start..receiver/end]))
 			(let slash (call write_byte (&mut output) root 47u8))
 			(return (call write_fragment (&mut output) slash &source[member/start..member/end]))))
 
 	(let index_word "[]:get")
-	(let if_word "if") (let while_word "while") (let body_word "body")
-	(let then_word "then") (let else_word "else") (let fields_word "fields")
-	(let shared_word "&") (let array_word "[]")
+	(let if_word "if")
+	(let while_word "while")
+	(let body_word "body")
+	(let then_word "then")
+	(let else_word "else")
+	(let fields_word "fields")
+	(let shared_word "&")
+	(let array_word "[]")
 
-	(fn fusable_index
+	(fn fusable_index (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(@doc "Keep nested metadata, multiline controls and compound types visible to their independent layout rules instead of hiding them in a bracket atom.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(body
 			(let root nodes[index.to-u32])
-			(for
+
+			(for (let row) (range index.to-u32 nodes.len)
 				(@doc "Raw nodes are in source order; the operand's original end bounds this descendant scan.")
-				(let row) (range index.to-u32 nodes.len)
 				(body
 					(let node nodes[row])
-					(if (node/start.not-lt root/end) (then (break)))
-					(if (node/kind.not-eq 40u32) (then (continue)))
-					(if (call is_metadata_form &source &nodes node) (then (return false)))
+
+					(if (:not-lt? node/start root/end)
+						(@doc "The fused access scan must stop at the root expression's boundary.")
+						(then (break)))
+
+					(if (:ne? node/kind 40u32)
+						(@doc "Only complete forms can contain nested access candidates.")
+						(then (continue)))
+
+					(if (call is_metadata_form &source &nodes node)
+						(@doc "Metadata inside an access chain prevents fusion that would detach its owner.")
+						(then (return false)))
+
 					(let head nodes[node/first_child.to-u32])
-					(if
+
+					(if (:ne? head/kind 1u32)
 						(@doc "A compound value receiver has an adjacent dot suffix; compound type heads keep their existing exclusion.")
-						(head/kind.not-eq 1u32)
 						(then
-							(if ((head/kind.not-eq 40u32).or head/next_sibling.ltz) (then (return false)))
+							(if (:or? (:ne? head/kind 40u32) head/next_sibling.ltz?)
+								(@doc "A compound receiver needs both its expression and attached suffix.")
+								(then (return false)))
+
 							(let suffix nodes[head/next_sibling.to-u32])
-							(if ((suffix/kind.not-eq 1u32).or ((suffix/start.not-eq head/end).or (source[suffix/start].not-eq 46u8))) (then (return false)))
+
+							(if
+								(:or?
+									(:ne? suffix/kind 1u32)
+									(:ne? suffix/start head/end)
+									(:ne? source[suffix/start] 46u8))
+								(@doc "Accept only a directly attached receiver suffix, preserving all other token boundaries.")
+								(then (return false)))
+
 							(continue)))
+
 					(if
+						(:or?
+							(call head_matches &source head &if_word)
+							(call head_matches &source head &while_word)
+							(call head_matches &source head &body_word)
+							(call head_matches &source head &then_word)
+							(call head_matches &source head &else_word)
+							(call head_matches &source head &fields_word)
+							(call head_matches &source head &shared_word)
+							(call head_matches &source head &array_word))
 						(@doc "These forms have their own line or type rules and must remain in the ordinary source tree.")
-						(((call head_matches &source head &if_word).or (call head_matches &source head &while_word)).or
-							(((call head_matches &source head &body_word).or (call head_matches &source head &then_word)).or
-								(((call head_matches &source head &else_word).or (call head_matches &source head &fields_word)).or
-									((call head_matches &source head &shared_word).or (call head_matches &source head &array_word)))))
 						(then (return false)))))
+
 			(return true)))
 
-	(fn compact_array_index
+	(fn compact_array_index (params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (receiver SourceNode)) (returns bool)
 		(@doc "Require a named array and exactly one complete scalar index; computed indices remain intact inside the brackets.")
-		(params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (receiver SourceNode)) (returns bool)
 		(body
-			(if (((call head_matches &source head &index_word).not).or receiver/next_sibling.ltz) (then (return false)))
-			(if ((call named_access_receiver &source receiver).not) (then (return false)))
-			(let index nodes[receiver/next_sibling.to-u32])
-			(return (index/next_sibling.ltz.and (call fusable_index &source &nodes receiver/next_sibling)))))
+			(if
+				(:or?
+					(:not? (call head_matches &source head &index_word))
+					receiver/next_sibling.ltz?)
+				(@doc "An index shorthand requires the matching access head and an index operand.")
+				(then (return false)))
 
-	(fn write_array_index
+			(if (:not? (call named_access_receiver &source receiver))
+				(@doc "Keep computed array receivers explicit in this named-access rule.")
+				(then (return false)))
+
+			(let index nodes[receiver/next_sibling.to-u32])
+			(return
+				(:and?
+					index/next_sibling.ltz?
+					(call fusable_index &source &nodes receiver/next_sibling)))))
+
+	(fn write_array_index (params (source &[]u8) (nodes &[]SourceNode) (receiver SourceNode) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Join a receiver and index without changing index evaluation or copying only part of a compound operand.")
-		(params (source &[]u8) (nodes &[]SourceNode) (receiver SourceNode)
-			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let index nodes[receiver/next_sibling.to-u32])
-			(let root (call write_fragment (&mut output) start &source[receiver/start..receiver/end]))
+			(let root
+				(call write_fragment (&mut output) start &source[receiver/start..receiver/end]))
 			(let opening (call write_byte (&mut output) root 91u8))
 			(let value (call write_fragment (&mut output) opening &source[index/start..index/end]))
 			(return (call write_byte (&mut output) value 93u8))))
 
 	(let range_word "[]:range")
 
-	(fn compact_array_range
+	(fn compact_array_range (params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (receiver SourceNode)) (returns bool)
 		(@doc "Preserve the half-open bounds and their evaluation order while selecting a named array slice.")
-		(params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (receiver SourceNode)) (returns bool)
 		(body
-			(if (((call head_matches &source head &range_word).not).or receiver/next_sibling.ltz) (then (return false)))
-			(if ((call named_access_receiver &source receiver).not) (then (return false)))
-			(let lower nodes[receiver/next_sibling.to-u32])
-			(if lower/next_sibling.ltz (then (return false)))
-			(let upper nodes[lower/next_sibling.to-u32])
-			(return (upper/next_sibling.ltz.and ((call fusable_index &source &nodes receiver/next_sibling).and
-				(call fusable_index &source &nodes lower/next_sibling))))))
+			(if
+				(:or?
+					(:not? (call head_matches &source head &range_word))
+					receiver/next_sibling.ltz?)
+				(@doc "A range shorthand requires the matching head and its lower-bound operand.")
+				(then (return false)))
 
-	(fn write_array_range
+			(if (:not? (call named_access_receiver &source receiver))
+				(@doc "Keep computed range receivers explicit in this named-access rule.")
+				(then (return false)))
+
+			(let lower nodes[receiver/next_sibling.to-u32])
+
+			(if lower/next_sibling.ltz?
+				(@doc "A range requires both bounds before its delimiters can be condensed.")
+				(then (return false)))
+
+			(let upper nodes[lower/next_sibling.to-u32])
+			(return
+				(:and?
+					upper/next_sibling.ltz?
+					(call fusable_index &source &nodes receiver/next_sibling)
+					(call fusable_index &source &nodes lower/next_sibling)))))
+
+	(fn write_array_range (params (source &[]u8) (nodes &[]SourceNode) (receiver SourceNode) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Join each complete bound around the existing half-open range separator without evaluating either bound.")
-		(params (source &[]u8) (nodes &[]SourceNode) (receiver SourceNode)
-			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let lower nodes[receiver/next_sibling.to-u32])
 			(let upper nodes[lower/next_sibling.to-u32])
-			(let root (call write_fragment (&mut output) start &source[receiver/start..receiver/end]))
+			(let root
+				(call write_fragment (&mut output) start &source[receiver/start..receiver/end]))
 			(let opening (call write_byte (&mut output) root 91u8))
 			(let first (call write_fragment (&mut output) opening &source[lower/start..lower/end]))
 			(let dot (call write_byte (&mut output) first 46u8))
 			(let separator (call write_byte (&mut output) dot 46u8))
 			(let last (call write_fragment (&mut output) separator &source[upper/start..upper/end]))
-			(return (call write_byte (&mut output) last 93u8))))
-)
+			(return (call write_byte (&mut output) last 93u8)))))

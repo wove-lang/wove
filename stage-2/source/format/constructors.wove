@@ -3,84 +3,149 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select constructor parameter lines from existing raw Wove shapes without changing allocation forms.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child is_metadata_form inside_function_body inside_module_initializer))
-	(use wove-file "../receiver_words.wove" (only type_new_separator))
-	(use wove-file "../array_receivers.wove" (only array_type_receiver_separator))
-	(use wove-file "../type_prefix.wove" (only array_type_head_start))
-	(use wove-file "./types.wove" (only outside_metadata))
-	(use wove-file "./compact/constructors.wove" (only constructor_field))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../array_receivers.wove" (only array_type_receiver_separator))
+	(use wove-file "../receiver_words.wove" (only type_new_separator))
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child is_metadata_form inside_function_body inside_module_initializer))
+	(use wove-file "../type_prefix.wove" (only array_type_head_start))
+	(use wove-file "./compact/constructors.wove" (only constructor_field))
+	(use wove-file "./types.wove" (only outside_metadata))
 
 	(let struct_new "struct:new")
 	(let array_new "[]:new")
 	(let array_word "[]")
 	(let new_suffix ":new")
 
-	(fn constructor_kind
+	(fn constructor_kind (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns u32)
 		(@doc "Recognize record and array new expressions only in value contexts, excluding metadata and named field wrappers.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns u32)
 		(body
 			(let node nodes[index.to-u32])
-			(if ((node/kind.not-eq 40u32).or ((call outside_metadata &source &nodes index).not)) (then (return 0u32)))
-			(if (call constructor_field &source &nodes node) (then (return 0u32)))
-			(if
-				(@doc "Only ordinary function bodies and module initializers establish constructor value positions.")
-				(((call inside_function_body &source &nodes index).or (call inside_module_initializer &source &nodes index)).not)
+
+			(if (:or? (:ne? node/kind 40u32) (:not? (call outside_metadata &source &nodes index)))
+				(@doc "Constructor layout applies only to executable forms outside metadata.")
 				(then (return 0u32)))
-			(let head nodes[node/first_child.to-u32])
-			(if (call head_matches &source head &struct_new) (then (return 1u32)))
-			(if (call head_matches &source head &array_new) (then (return 2u32)))
+
+			(if (call constructor_field &source &nodes node)
+				(@doc "Constructor field wrappers are operands rather than new-expression heads.")
+				(then (return 0u32)))
+
 			(if
+				(:or?.not?
+					(call inside_function_body &source &nodes index)
+					(call inside_module_initializer &source &nodes index))
+				(@doc "Only ordinary function bodies and module initializers establish constructor value positions.")
+				(then (return 0u32)))
+
+			(let head nodes[node/first_child.to-u32])
+
+			(if (call head_matches &source head &struct_new)
+				(@doc "Explicit record construction starts a record-field block.")
+				(then (return 1u32)))
+
+			(if (call head_matches &source head &array_new)
+				(@doc "Explicit array construction starts a shared element block.")
+				(then (return 2u32)))
+
+			(if (:and? (:eq? head/kind 40u32) head/next_sibling.not-ltz?)
 				(@doc "A compound array type remains adjacent to its colon-new suffix in the raw tree.")
-				((head/kind.eq 40u32).and head/next_sibling.not-ltz)
 				(then
 					(let suffix nodes[head/next_sibling.to-u32])
 					(let type_head nodes[head/first_child.to-u32])
+
 					(if
+						(:and?
+							(:eq? head/end suffix/start)
+							(call head_matches &source suffix &new_suffix)
+							(:or?
+								(call head_matches &source type_head &array_word)
+								(:gt?
+									(call array_type_head_start
+										&source
+										type_head/start
+										type_head/end
+										source.len)
+									type_head/start)))
 						(@doc "The existing array type prefix reader owns recognition of the complete descriptor's head.")
-						((head/end.eq suffix/start).and ((call head_matches &source suffix &new_suffix).and
-							((call head_matches &source type_head &array_word).or
-								((call array_type_head_start &source type_head/start type_head/end source.len).gt type_head/start))))
 						(then (return 2u32)))
+
 					(return 0u32)))
-			(if (head/kind.not-eq 1u32) (then (return 0u32)))
+
+			(if (:ne? head/kind 1u32)
+				(@doc "Remaining constructor spellings need an atomic type receiver head.")
+				(then (return 0u32)))
+
 			(let array (call array_type_receiver_separator &source head/start head/end))
+
 			(if
+				(:and?
+					array/known
+					(call same_bytes &source array/value head/end &new_suffix 0u32 new_suffix.len))
 				(@doc "Named array descriptors use the same colon boundary as the ordinary compiler receiver reader.")
-				(array/known.and (call same_bytes &source array/value head/end &new_suffix 0u32 new_suffix.len))
 				(then (return 2u32)))
-			(if (struct:get (call type_new_separator &source head/start head/end) known) (then (return 1u32)))
+
+			(if (:get (call type_new_separator &source head/start head/end) known)
+				(@doc "A named nominal constructor uses record-style field layout.")
+				(then (return 1u32)))
+
 			(return 0u32)))
 
-	(fn constructor_parameters
+	(fn constructor_parameters (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns i32)
 		(@doc "Skip the explicit type or attached compound suffix while leaving every metadata entry with its original owner.")
-		(params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns i32)
 		(body
 			(let head nodes[owner/first_child.to-u32])
 			(let first (call first_ordinary_child &source &nodes head))
-			(if first.ltz (then (return -1i32)))
+
+			(if first.ltz?
+				(@doc "An empty constructor has no parameter boundary to move.")
+				(then (return -1i32)))
+
 			(if
+				(:or?
+					(call head_matches &source head &struct_new)
+					(call head_matches &source head &array_new)
+					(:eq? head/kind 40u32))
 				(@doc "Explicit constructors reserve the first ordinary operand for their type; compound heads reserve it for the suffix.")
-				(((call head_matches &source head &struct_new).or (call head_matches &source head &array_new)).or (head/kind.eq 40u32))
 				(then (return (call first_ordinary_child &source &nodes nodes[first.to-u32]))))
+
 			(return first)))
 
-	(fn constructor_line
+	(fn constructor_line (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Start constructors as standalone blocks, then separate record fields or the array's shared element line.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(body
-			(if ((kind.eq 41u32).or node/parent.ltz) (then (return false)))
-			(if
-				(@doc "Every new expression begins below the containing call, binding, return or field header.")
-				(kind.eq 40u32)
-				(then
-					(if (call constructor_kind &source &nodes nodes[node/first_child.to-u32]/parent).gtz (then (return true)))))
-			(if (call is_metadata_form &source &nodes node) (then (return false)))
-			(let family (call constructor_kind &source &nodes node/parent))
-			(if family.eqz (then (return false)))
-			(let first (call constructor_parameters &source &nodes nodes[node/parent.to-u32]))
-			(if first.ltz (then (return false)))
-			(if (family.eq 2u32) (then (return (node/start.eq nodes[first.to-u32]/start))))
-			(return (node/start.not-lt nodes[first.to-u32]/start))))
+			(if (:or? (:eq? kind 41u32) node/parent.ltz?)
+				(@doc "Closing delimiters and root nodes cannot start constructor operand lines.")
+				(then (return false)))
 
-)
+			(if (:eq? kind 40u32)
+				(@doc "Every new expression begins below the containing call, binding, return or field header.")
+				(then
+					(if
+						(:gtz?
+							(call constructor_kind
+								&source
+								&nodes
+								nodes[node/first_child.to-u32]/parent))
+						(@doc "A complete constructor begins below its containing expression header.")
+						(then (return true)))))
+
+			(if (call is_metadata_form &source &nodes node)
+				(@doc "Metadata keeps its own layout rather than becoming a constructor parameter.")
+				(then (return false)))
+
+			(let family (call constructor_kind &source &nodes node/parent))
+
+			(if family.eqz?
+				(@doc "Non-constructor owners cannot impose constructor operand lines.")
+				(then (return false)))
+
+			(let first (call constructor_parameters &source &nodes nodes[node/parent.to-u32]))
+
+			(if first.ltz?
+				(@doc "A constructor with no parameters has no first operand line.")
+				(then (return false)))
+
+			(if (:eq? family 2u32)
+				(@doc "Array elements share one operand line starting at the first element.")
+				(then (return (:eq? node/start nodes[first.to-u32]/start))))
+
+			(return (:not-lt? node/start nodes[first.to-u32]/start)))))
