@@ -3,10 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select existing compact type spellings without dropping dimensions or rewriting value expressions.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode) head_matches declaration_context is_metadata_form
-		(value fn_head) (value struct_head) (value type_head) (value enum_head) (value fields_head)))
-	(use wove-file "../type_prefix.wove" (only type_prefix_end array_type_head_start))
 	(use wove-file "../../c/identifiers.wove" (only is_c_identifier))
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches declaration_context is_metadata_form (value fn_head) (value struct_head) (value type_head) (value enum_head) (value fields_head)))
+	(use wove-file "../type_prefix.wove" (only type_prefix_end array_type_head_start))
 
 	(let array_word "[]")
 	(let shared_word "&")
@@ -21,175 +20,290 @@
 
 	(struct CompactType
 		(@doc "Describe the terminal of a removable unary prefix chain; an inactive plan leaves the authored form intact.")
-		(fields (terminal i32) (prefix_bytes u32) (active bool)))
+		(fields
+			(terminal i32)
+			(prefix_bytes u32)
+			(active bool)))
 
-	(fn outside_metadata
+	(fn outside_metadata (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(@doc "Keep all opaque metadata payloads outside type spelling rewrites, even when they resemble declarations.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(body
 			(let-mut current index)
-			(while
+
+			(while current.gtz?
 				(@doc "Metadata ownership is checked before accepting any inner syntactic role.")
-				current.gtz
 				(body
 					(let node nodes[current.to-u32])
-					(if (call is_metadata_form &source &nodes node) (then (return false)))
-					(current.set node/parent)))
+
+					(if (call is_metadata_form &source &nodes node)
+						(@doc "Metadata payloads are opaque to compact type recognition.")
+						(then (return false)))
+
+					(:set current node/parent)))
+
 			(return true)))
 
-	(fn compact_atom
+	(fn compact_atom (params (source &[]u8) (node SourceNode)) (returns bool)
 		(@doc "Only complete named types and existing named prefixes can become a joined terminal token.")
-		(params (source &[]u8) (node SourceNode)) (returns bool)
 		(body
-			(if (node/kind.not-eq 1u32) (then (return false)))
+			(if (:ne? node/kind 1u32)
+				(@doc "Only atomic head tokens can match the compact type vocabulary.")
+				(then (return false)))
+
 			(let start (call type_prefix_end &source node/start node/end))
 			(return (call is_c_identifier &source start node/end))))
 
-	(fn bound_type_prefix
+	(fn bound_type_prefix (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Recognize an existing bare prefix attached to one following compound type in the raw tree.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if ((node/kind.not-eq 1u32).or node/next_sibling.ltz) (then (return false)))
-			(if ((call type_prefix_end &source node/start node/end).not-eq node/end) (then (return false)))
-			(let next nodes[node/next_sibling.to-u32])
-			(return ((next/kind.eq 40u32).and ((next/start.eq node/end).and next/next_sibling.ltz)))))
+			(if (:or? (:ne? node/kind 1u32) node/next_sibling.ltz?)
+				(@doc "A bound type prefix needs both an atomic prefix and a following sibling.")
+				(then (return false)))
 
-	(fn compact_operand
+			(if (:ne? (call type_prefix_end &source node/start node/end) node/end)
+				(@doc "Partial prefix matches must not consume the rest of an ordinary identifier.")
+				(then (return false)))
+
+			(let next nodes[node/next_sibling.to-u32])
+			(return
+				(:and? (:eq? next/kind 40u32) (:eq? next/start node/end) next/next_sibling.ltz?))))
+
+	(fn compact_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(@doc "Find the one metadata-free target of a unary shared or slice wrapper, including an already attached compound prefix.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
 		(body
-			(if (node/kind.not-eq 40u32) (then (return -1i32)))
+			(if (:ne? node/kind 40u32)
+				(@doc "Only forms can contain a compact type operand.")
+				(then (return -1i32)))
+
 			(let head nodes[node/first_child.to-u32])
+
 			(if
+				(:and?
+					(:gt?
+						(call array_type_head_start &source head/start head/end source.len)
+						head/start)
+					(:or?
+						(:and? head/next_sibling.ltz? (call compact_atom &source head))
+						(call bound_type_prefix &source &nodes head)))
 				(@doc "An already compact unary array head needs only its redundant outer parentheses removed.")
-				(((call array_type_head_start &source head/start head/end source.len).gt head/start).and
-					((head/next_sibling.ltz.and (call compact_atom &source head)).or (call bound_type_prefix &source &nodes head)))
 				(then (return node/first_child)))
+
 			(if
+				(:or?.not?
+					(call head_matches &source head &array_word)
+					(call head_matches &source head &shared_word))
 				(@doc "Mutable permissions and all non-prefix forms retain their parentheses.")
-				(((call head_matches &source head &array_word).or (call head_matches &source head &shared_word)).not)
 				(then (return -1i32)))
+
 			(let operand head/next_sibling)
-			(if operand.ltz (then (return -1i32)))
-			(let child nodes[operand.to-u32])
-			(if (call is_metadata_form &source &nodes child) (then (return -1i32)))
-			(if
-				(@doc "Fixed extents and extra operands keep their containing form.")
-				(child/next_sibling.not-ltz.and ((call bound_type_prefix &source &nodes child).not))
+
+			(if operand.ltz?
+				(@doc "A type prefix without an operand cannot be compacted.")
 				(then (return -1i32)))
+
+			(let child nodes[operand.to-u32])
+
+			(if (call is_metadata_form &source &nodes child)
+				(@doc "Interleaved metadata prevents type compaction from detaching its description.")
+				(then (return -1i32)))
+
+			(if
+				(:and?
+					child/next_sibling.not-ltz?
+					(:not? (call bound_type_prefix &source &nodes child)))
+				(@doc "Fixed extents and extra operands keep their containing form.")
+				(then (return -1i32)))
+
 			(return operand)))
 
-	(fn compact_type_context
+	(fn compact_type_context (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(@doc "Use authored type positions in declarations, callable signatures and explicit array constructors, without requiring a checked project.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(body
-			(if ((call outside_metadata &source &nodes index).not) (then (return false)))
+			(if (:not? (call outside_metadata &source &nodes index))
+				(@doc "Leave metadata type examples exactly as authored.")
+				(then (return false)))
+
 			(let original nodes[index.to-u32])
 			(let-mut child original)
 			(let-mut parent child/parent)
-			(while
+
+			(while parent.gtz?
 				(@doc "Nested type forms inherit an established outer type slot; executable value borrows do not create one.")
-				parent.gtz
 				(body
 					(let owner nodes[parent.to-u32])
 					(let head nodes[owner/first_child.to-u32])
+
 					(if
+						(:and?
+							(:eq? child/kind 40u32)
+							(:eq? child/start head/start)
+							child/next_sibling.not-ltz?)
 						(@doc "A compound receiver with an adjacent colon supplies the existing static type-operation role.")
-						((child/kind.eq 40u32).and ((child/start.eq head/start).and child/next_sibling.not-ltz))
 						(then
 							(let suffix nodes[child/next_sibling.to-u32])
+
 							(if
+								(:and?
+									(:eq? suffix/kind 1u32)
+									(:eq? suffix/start child/end)
+									(:eq? source[suffix/start] 58u8))
 								(@doc "Value dot operations and nonadjacent operands do not establish type receiver context.")
-								((suffix/kind.eq 1u32).and ((suffix/start.eq child/end).and (source[suffix/start].eq 58u8)))
 								(then (return true)))))
+
 					(if
+						(:or?
+							(:and?
+								(call head_matches &source head &type_head)
+								(:nez? (call declaration_context &source &nodes owner 9u32)))
+							(:and?
+								(call head_matches &source head &enum_head)
+								(:nez? (call declaration_context &source &nodes owner 8u32))))
 						(@doc "Aliases and enum payloads supply types after their declared names.")
-						(((call head_matches &source head &type_head).and ((call declaration_context &source &nodes owner 9u32).not-eqz)).or
-							((call head_matches &source head &enum_head).and ((call declaration_context &source &nodes owner 8u32).not-eqz)))
 						(then (return true)))
+
 					(if
+						(:or?
+							(call head_matches &source head &specialize_word)
+							(:and?
+								(:or?
+									(call head_matches &source head &alloc_word)
+									(call head_matches &source head &try_alloc_word)
+									(call head_matches &source head &new_word)
+									(call head_matches &source head &repeat_word))
+								head/next_sibling.not-ltz?
+								(:eq? child/start nodes[head/next_sibling.to-u32]/start)))
 						(@doc "Specialization arguments and the first explicit array-constructor operand retain their existing type shapes.")
-						((call head_matches &source head &specialize_word).or
-							(((call head_matches &source head &alloc_word).or ((call head_matches &source head &try_alloc_word).or
-								((call head_matches &source head &new_word).or (call head_matches &source head &repeat_word)))).and
-								((head/next_sibling.not-ltz).and (child/start.eq nodes[head/next_sibling.to-u32]/start))))
 						(then (return true)))
-					(if
+
+					(if owner/parent.gtz?
 						(@doc "Signature and record slots are interpreted only under their actual containing declaration or callable type.")
-						owner/parent.gtz
 						(then
 							(let container nodes[owner/parent.to-u32])
 							(let tag nodes[container/first_child.to-u32])
 							(let callable (call head_matches &source tag &callable_word))
-							(let function ((call head_matches &source tag &fn_head).and
-								((call declaration_context &source &nodes container 2u32).not-eqz)))
+							(let function
+								(:and?
+									(call head_matches &source tag &fn_head)
+									(:nez? (call declaration_context &source &nodes container 2u32))))
+
 							(if
+								(:or?
+									(:and?
+										(call head_matches &source head &returns_word)
+										(:or? function callable))
+									(:and? (call head_matches &source head &params_word) callable))
 								(@doc "Return types and unnamed callable parameters are direct type operands.")
-								(((call head_matches &source head &returns_word).and (function.or callable)).or
-									((call head_matches &source head &params_word).and callable))
 								(then (return true)))
-							(let fields ((call head_matches &source head &fields_head).and
-								((call head_matches &source tag &struct_head).and
-									((call declaration_context &source &nodes container 7u32).not-eqz))))
+
+							(let fields
+								(:and?
+									(call head_matches &source head &fields_head)
+									(call head_matches &source tag &struct_head)
+									(:nez? (call declaration_context &source &nodes container 7u32))))
+
 							(if
+								(:and?
+									(:or?
+										fields
+										(:and?
+											(call head_matches &source head &params_word)
+											function))
+									(:eq? child/kind 40u32))
 								(@doc "Named parameter and field types follow the bare binding name.")
-								((fields.or ((call head_matches &source head &params_word).and function)).and (child/kind.eq 40u32))
-								(then (return (original/start.not-lt nodes[child/first_child.to-u32]/end))))))
-					(child.set owner)
-					(parent.set owner/parent)))
+								(then
+									(return
+										(:not-lt?
+											original/start
+											nodes[child/first_child.to-u32]/end))))))
+
+					(:set child owner)
+					(:set parent owner/parent)))
+
 			(return false)))
 
-	(fn compact_type_plan
+	(fn compact_type_plan (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns CompactType)
 		(@doc "Measure every removable prefix before emitting the final atom or compound opener as one guarded unit.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns CompactType)
 		(body
 			(let opening nodes[index.to-u32])
+
 			(if
+				(:and?
+					(:ltz? (call compact_operand &source &nodes opening))
+					(:not? (call bound_type_prefix &source &nodes opening)))
 				(@doc "Ordinary source tokens need no type-role ancestry walk.")
-				(((call compact_operand &source &nodes opening).ltz).and ((call bound_type_prefix &source &nodes opening).not))
-				(then (return CompactType:alloc)))
-			(if ((call compact_type_context &source &nodes index).not) (then (return CompactType:alloc)))
+				(then (return (struct:alloc CompactType))))
+
+			(if (:not? (call compact_type_context &source &nodes index))
+				(@doc "Compact type plans require an admitted semantic type position.")
+				(then (return (struct:alloc CompactType))))
+
 			(let-mut current index)
 			(let-mut width 0u32)
-			(while
+
+			(while true
 				(@doc "Each iteration descends one existing raw child or consumes one attached prefix atom.")
-				true
 				(body
 					(let node nodes[current.to-u32])
 					(let operand (call compact_operand &source &nodes node))
-					(if
+
+					(if operand.not-ltz?
 						(@doc "A removable form contributes only its existing head bytes.")
-						operand.not-ltz
 						(then
 							(let head nodes[node/first_child.to-u32])
-							(if (operand.not-eq node/first_child) (then (width.set (width.add (head/end.sub head/start)))))
-							(current.set operand))
-						(else
-							(if
-								(@doc "An attached compound prefix is already spelled compactly and joins the enclosing chain.")
-								(call bound_type_prefix &source &nodes node)
-								(then
-									(width.set (width.add (node/end.sub node/start)))
-									(current.set node/next_sibling))
-								(else (break)))))))
-			(let terminal nodes[current.to-u32])
-			(if
-				(@doc "Quoted or malformed terminal atoms cannot be joined into a valid type token.")
-				(((terminal/kind.eq 40u32).or (call compact_atom &source terminal)).not)
-				(then (return CompactType:alloc)))
-			(return (CompactType:new (terminal current) (prefix_bytes width) (active (current.not-eq index))))))
 
-	(fn compact_element_gap
+							(if (:ne? operand node/first_child)
+								(@doc "Include the prefix head width when compaction starts at a later operand.")
+								(then (:set width (:add width (:sub head/end head/start)))))
+
+							(:set current operand))
+						(else
+							(if (call bound_type_prefix &source &nodes node)
+								(@doc "An attached compound prefix is already spelled compactly and joins the enclosing chain.")
+								(then
+									(:set width (:add width (:sub node/end node/start)))
+									(:set current node/next_sibling))
+								(else (break)))))))
+
+			(let terminal nodes[current.to-u32])
+
+			(if (:or?.not? (:eq? terminal/kind 40u32) (call compact_atom &source terminal))
+				(@doc "Quoted or malformed terminal atoms cannot be joined into a valid type token.")
+				(then (return (struct:alloc CompactType))))
+
+			(return
+				(CompactType:new
+					(terminal current)
+					(prefix_bytes width)
+					(active (:ne? current index))))))
+
+	(fn compact_element_gap (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Join a fixed array head to its first type operand while retaining the extent and enclosing parentheses.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(body
-			(if ((kind.eq 41u32).or node/parent.ltz) (then (return false)))
+			(if (:or? (:eq? kind 41u32) node/parent.ltz?)
+				(@doc "Closing delimiters and roots cannot introduce compact array-element gaps.")
+				(then (return false)))
+
 			(let owner nodes[node/parent.to-u32])
-			(if (owner/kind.not-eq 40u32) (then (return false)))
+
+			(if (:ne? owner/kind 40u32)
+				(@doc "A compact array element must have a complete owning form.")
+				(then (return false)))
+
 			(let head nodes[owner/first_child.to-u32])
-			(if (((call head_matches &source head &array_word).not).or head/next_sibling.ltz) (then (return false)))
-			(if (node/start.not-eq nodes[head/next_sibling.to-u32]/start) (then (return false)))
-			(if (call is_metadata_form &source &nodes node) (then (return false)))
-			(return (((node/kind.eq 40u32).or (call compact_atom &source node)).and
-				(call compact_type_context &source &nodes node/parent)))))
-)
+
+			(if (:or? (:not? (call head_matches &source head &array_word)) head/next_sibling.ltz?)
+				(@doc "The array head needs a following element before its gap can be removed.")
+				(then (return false)))
+
+			(if (:ne? node/start nodes[head/next_sibling.to-u32]/start)
+				(@doc "Only the first array type operand can attach directly to the prefix.")
+				(then (return false)))
+
+			(if (call is_metadata_form &source &nodes node)
+				(@doc "Metadata entries retain their own gap instead of joining the array prefix.")
+				(then (return false)))
+
+			(return
+				(:and?
+					(:or? (:eq? node/kind 40u32) (call compact_atom &source node))
+					(call compact_type_context &source &nodes node/parent))))))

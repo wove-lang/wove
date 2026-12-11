@@ -2,91 +2,137 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
-	(use wove-file "../../scan.wove" (only (type SourceNode) head_matches is_disabled_form))
-	(use wove-file "../../module.wove" (only form_parts))
+	(use wove-file "../../../c/identifiers.wove" (only is_c_identifier))
+	(use wove-file "../../../json/text.wove" (only (as json_keyword write_fragment)))
+	(use wove-file "../../../text/bytes.wove" (only write_byte))
+	(use wove-file "../../../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "../../generics.wove" (only function_generic_list))
+	(use wove-file "../../module.wove" (only form_parts))
 	(use wove-file "../../receiver_words.wove" (only type_new_separator))
+	(use wove-file "../../scan.wove" (only (type SourceNode) head_matches is_disabled_form))
 	(use wove-file "../literals.wove" (only record_initializer_field))
 	(use wove-file "../types.wove" (only compact_atom))
-	(use wove-file "../../../c/identifiers.wove" (only is_c_identifier))
-	(use wove-file "../../../text/write_result.wove" (only (type WriteResult)))
-	(use wove-file "../../../text/bytes.wove" (only write_byte))
-	(use wove-file "../../../json/text.wove" (only (as json_keyword write_fragment)))
 
-	(let struct_word "struct:new") (let new_suffix ":new")
+	(let struct_word "struct:new")
+	(let new_suffix ":new")
 
-	(fn constructor_context
+	(fn constructor_context (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(@doc "Keep uninstantiated templates and inactive source explicit so constructor dispatch cannot be widened without an authored nominal identity.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
 		(body
 			(let-mut current index)
-			(while
+
+			(while current.gtz?
 				(@doc "Existing generic and disabled readers own the enclosing source boundary.")
-				current.gtz
 				(body
 					(let node nodes[current.to-u32])
-					(if ((call is_disabled_form &source &nodes node).or ((call function_generic_list &source &nodes node).not-ltz))
+
+					(if
+						(:or?
+							(call is_disabled_form &source &nodes node)
+							(:not-ltz? (call function_generic_list &source &nodes node)))
+						(@doc "Disabled bodies and unspecialized templates cannot supply constructor type facts.")
 						(then (return false)))
-					(current.set node/parent)))
+
+					(:set current node/parent)))
+
 			(return true)))
 
-	(fn compact_struct_constructor
+	(fn compact_struct_constructor (params (source &[]u8) (nodes &[]SourceNode) (index i32) (head SourceNode) (type SourceNode)) (returns bool)
 		(@doc "A checked explicit struct constructor keeps its visible simple nominal type when that type becomes the colon qualifier.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (head SourceNode) (type SourceNode)) (returns bool)
 		(body
-			(return ((call head_matches &source head &struct_word).and ((type/kind.eq 1u32).and
-				((call is_c_identifier &source type/start type/end).and (call constructor_context &source &nodes index)))))))
+			(return
+				(:and?
+					(call head_matches &source head &struct_word)
+					(:eq? type/kind 1u32)
+					(call is_c_identifier &source type/start type/end)
+					(call constructor_context &source &nodes index)))))
 
-	(fn constructor_field
+	(fn constructor_field (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "A bool-named field remains an initializer wrapper after its enclosing explicit constructor has acquired nominal shorthand.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if (call record_initializer_field &source &nodes node) (then (return true)))
-			(if node/parent.ltz (then (return false)))
+			(if (call record_initializer_field &source &nodes node)
+				(@doc "A checked record-initializer field already establishes a wrapper context.")
+				(then (return true)))
+
+			(if node/parent.ltz?
+				(@doc "A root form has no constructor owner.")
+				(then (return false)))
+
 			(let parent nodes[node/parent.to-u32])
-			(if (parent/kind.not-eq 40u32) (then (return false)))
+
+			(if (:ne? parent/kind 40u32)
+				(@doc "A field wrapper must belong to a complete parent form.")
+				(then (return false)))
+
 			(let head nodes[parent/first_child.to-u32])
-			(if (head/kind.not-eq 1u32) (then (return false)))
+
+			(if (:ne? head/kind 1u32)
+				(@doc "A non-atomic parent head cannot name the explicit constructor family here.")
+				(then (return false)))
+
 			(let separator (call type_new_separator &source head/start head/end))
 			(return separator/known)))
 
-	(fn write_constructor
+	(fn write_constructor (params (source &[]u8) (node SourceNode) (head SourceNode) (type SourceNode) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Move the complete type into its construction or allocation head while retaining metadata from both sides of that operand.")
-		(params (source &[]u8) (node SourceNode) (head SourceNode) (type SourceNode)
-			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let opening (call write_byte (&mut output) start 40u8))
 			(let allocation (call array_allocation_head &source head))
-			(let prefix (if allocation (then (call write_fragment (&mut output) opening &array_word)) (else opening)))
+			(let prefix
+				(if allocation
+					(@doc "Array allocation heads need their descriptor prefix before the constructor type.")
+					(then (call write_fragment (&mut output) opening &array_word))
+					(else opening)))
 			(let qualifier (call write_fragment (&mut output) prefix &source[type/start..type/end]))
-			(let array_suffix (head/start.add 2u32))
-			(let suffix (if (call head_matches &source head &struct_word)
-				(then (call write_fragment (&mut output) qualifier &new_suffix))
-				(else (call write_fragment (&mut output) qualifier &source[array_suffix..head/end]))))
+			(let array_suffix (:add head/start 2u32))
+			(let suffix
+				(if (call head_matches &source head &struct_word)
+					(@doc "Explicit record construction gets a new suffix; array construction retains its existing operation suffix.")
+					(then (call write_fragment (&mut output) qualifier &new_suffix))
+					(else
+						(call write_fragment
+							(&mut output)
+							qualifier
+							&source[array_suffix..head/end]))))
 			(let before (call write_fragment (&mut output) suffix &source[head/end..type/start]))
 			(return (call write_fragment (&mut output) before &source[type/end..node/end]))))
 
-	(let array_new_word "[]:new") (let array_repeat_word "[]:repeat") (let array_word "[]")
-	(let array_alloc_word "[]:alloc") (let array_try_alloc_word "[]:try-alloc")
+	(let array_new_word "[]:new")
+	(let array_repeat_word "[]:repeat")
+	(let array_word "[]")
+	(let array_alloc_word "[]:alloc")
+	(let array_try_alloc_word "[]:try-alloc")
 
-	(fn array_allocation_head
+	(fn array_allocation_head (params (source &[]u8) (head SourceNode)) (returns bool)
 		(@doc "Keep ordinary and recoverable allocation operations distinct while adding their complete array type qualifier.")
-		(params (source &[]u8) (head SourceNode)) (returns bool)
-		(body (return ((call head_matches &source head &array_alloc_word).or
-			(call head_matches &source head &array_try_alloc_word)))))
-
-	(fn compact_array_constructor
-		(@doc "Retain complete checked element types and fixed extents when selecting existing typed array construction and allocation spellings.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (head SourceNode) (type SourceNode)) (returns bool)
 		(body
-			(if
+			(return
+				(:or?
+					(call head_matches &source head &array_alloc_word)
+					(call head_matches &source head &array_try_alloc_word)))))
+
+	(fn compact_array_constructor (params (source &[]u8) (nodes &[]SourceNode) (index i32) (head SourceNode) (type SourceNode)) (returns bool)
+		(@doc "Retain complete checked element types and fixed extents when selecting existing typed array construction and allocation spellings.")
+		(body
+			(if (call array_allocation_head &source head)
 				(@doc "An allocation owns an element type rather than a fixed descriptor; split prefix tokens remain explicit until type compaction can join them.")
-				(call array_allocation_head &source head)
-				(then (return (((type/kind.eq 40u32).or (call compact_atom &source type)).and
-					(call constructor_context &source &nodes index)))))
-			(if ((((call head_matches &source head &array_new_word).or
-				(call head_matches &source head &array_repeat_word)).not).or (type/kind.not-eq 40u32)) (then (return false)))
+				(then
+					(return
+						(:and?
+							(:or? (:eq? type/kind 40u32) (call compact_atom &source type))
+							(call constructor_context &source &nodes index)))))
+
+			(if
+				(:or?
+					(:or?.not?
+						(call head_matches &source head &array_new_word)
+						(call head_matches &source head &array_repeat_word))
+					(:ne? type/kind 40u32))
+				(@doc "Compact array construction requires an admitted new or repeat head and a descriptor form.")
+				(then (return false)))
+
 			(let parts (call form_parts &source &nodes type))
-			(return ((call head_matches &source nodes[parts/head.to-u32] &array_word).and
-				(call constructor_context &source &nodes index)))))
-)
+			(return
+				(:and?
+					(call head_matches &source nodes[parts/head.to-u32] &array_word)
+					(call constructor_context &source &nodes index))))))

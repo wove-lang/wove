@@ -3,23 +3,22 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Spell checked primitive literal atoms as explicit forms without rounding or evaluating them again.")
 
-	(use wove-file "../scan.wove" (only (type SourceNode) head_matches inside_function_body inside_module_initializer))
-	(use wove-file "../literals.wove" (only integer_bound_type))
-	(use wove-file "../receiver_edits.wove" (only write_receiver_namespace))
-	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (value c_macro_integer_argument) (value integer_literal_kind) (value float_literal) (value true_literal_kind) (value false_literal_kind) (value field_projection_kind) (value enum_constructor) (value fn_ref_kind)))
-	(use wove-file "../../text/write_result.wove" (only (type WriteResult)))
-	(use wove-file "../../text/bytes.wove" (only write_byte same_bytes))
 	(use wove-file "../../json/text.wove" (only (as json_keyword write_fragment)))
-
-	(use wove-file "../types.wove" (only builtin_type_keyword))
-	(use wove-file "../module.wove" (only form_parts))
-	(use wove-file "../../scalar/syntax.wove" (only entry_keyword enum_operands is_aggregate_allocation (value enum_short_kind)))
-	(use wove-file "../integer_words.wove" (only integer_atom))
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../../scalar/integer_literals.wove" (only plan_integer_value))
 	(use wove-file "../../scalar/plan.wove" (only plan_suffixed_number plan_character_value boolean_literal_row))
-
+	(use wove-file "../../scalar/syntax.wove" (only entry_keyword enum_operands is_aggregate_allocation (value enum_short_kind)))
+	(use wove-file "../../text/bytes.wove" (only write_byte same_bytes))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "../integer_words.wove" (only integer_atom))
+	(use wove-file "../literals.wove" (only integer_bound_type))
+	(use wove-file "../module.wove" (only form_parts))
+	(use wove-file "../receiver_edits.wove" (only write_receiver_namespace))
+	(use wove-file "../scan.wove" (only (type SourceNode) head_matches inside_function_body inside_module_initializer))
+	(use wove-file "../types.wove" (only builtin_type_keyword))
 	(use wove-file "./types.wove" (only compact_type_context))
+
 	(let true_word "true")
 	(let false_word "false")
 	(let case_word "case")
@@ -27,174 +26,303 @@
 
 	(struct CanonicalLiteral
 		(@doc "Carry a primitive literal's existing checker fact or its original spelling error without inferring any receiver type.")
-		(fields (fact ScalarExpression) (error u32)))
+		(fields
+			(fact ScalarExpression)
+			(error u32)))
 
-	(fn record_initializer_field
+	(fn record_initializer_field (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Recognize a named initializer field by its explicit record-constructor owner rather than interpreting the field's spelling as an operation.")
-		(params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(body
-			(if ((node/kind.not-eq 40u32).or node/parent.ltz) (then (return false)))
-			(let parent nodes[node/parent.to-u32])
-			(if (parent/kind.not-eq 40u32) (then (return false)))
-			(return ((call entry_keyword &source &nodes parent/first_child).eq 50u32))))
+			(if (:or? (:ne? node/kind 40u32) node/parent.ltz?)
+				(@doc "A record field wrapper must be a complete nested form.")
+				(then (return false)))
 
-	(fn boolean_name_operand
+			(let parent nodes[node/parent.to-u32])
+
+			(if (:ne? parent/kind 40u32)
+				(@doc "Only complete initializer forms can own field wrappers.")
+				(then (return false)))
+
+			(return (:eq? (call entry_keyword &source &nodes parent/first_child) 50u32))))
+
+	(fn boolean_name_operand (params (source &[]u8) (nodes &[]SourceNode) (index i32) (owner ScalarExpression)) (returns bool)
 		(@doc "Keep field, variant, callee and declared-type identities separate from boolean values even when their authored names are true or false.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (owner ScalarExpression)) (returns bool)
 		(body
 			(let node nodes[index.to-u32])
 			(let parent nodes[node/parent.to-u32])
 			(let parts (call form_parts &source &nodes parent))
 			(let head nodes[parts/head.to-u32])
 			(let tag (call entry_keyword &source &nodes parts/head))
-			(if
+
+			(if (:and? (:eq? tag field_projection_kind) (:ne? index parts/operands))
 				(@doc "A field projection's trailing bare operand names the member rather than evaluating it.")
-				((tag.eq field_projection_kind).and (index.not-eq parts/operands))
 				(then (return true)))
-			(if
+
+			(if (:eq? index parts/operands)
 				(@doc "Calls, references, nominal constructors and enum cases reserve their first ordinary operand for an identity.")
-				(index.eq parts/operands)
 				(then
-					(if ((((tag.eq 9u32).or (tag.eq fn_ref_kind)).or ((tag.eq 17u32).or ((tag.eq 35u32).or (tag.eq 39u32)))).or
-						((tag.eq 50u32).or ((tag.eq enum_constructor).or (call is_aggregate_allocation tag))))
+					(if
+						(:or?
+							(:eq? tag 9u32)
+							(:eq? tag fn_ref_kind)
+							(:eq? tag 17u32)
+							(:eq? tag 35u32)
+							(:eq? tag 39u32)
+							(:eq? tag 50u32)
+							(:eq? tag enum_constructor)
+							(call is_aggregate_allocation tag))
+						(@doc "Declaration, call and constructor name operands must not be rewritten as Boolean literals.")
 						(then (return true)))
-					(if ((call head_matches &source head &case_word).or (call head_matches &source head &specialize_word))
+
+					(if
+						(:or?
+							(call head_matches &source head &case_word)
+							(call head_matches &source head &specialize_word))
+						(@doc "Case patterns and specialization names are identifiers rather than Boolean values.")
 						(then (return true)))))
+
 			(if
+				(:or?
+					(:eq? tag enum_constructor)
+					(:eq? tag enum_short_kind)
+					(:eq? owner/kind enum_constructor))
 				(@doc "Qualified and explicit enum constructors expose the same variant-name slot through the compiler's ordinary reader.")
-				(((tag.eq enum_constructor).or (tag.eq enum_short_kind)).or (owner/kind.eq enum_constructor))
 				(then
 					(let enumeration (call enum_operands &source &nodes parent 24u32))
-					(if ((enumeration/checked/error.eqz).and
-						((node/start.eq enumeration/variant/start).and (node/end.eq enumeration/variant/end)))
+
+					(if
+						(:and?
+							enumeration/checked/error.eqz?
+							(:eq? node/start enumeration/variant/start)
+							(:eq? node/end enumeration/variant/end))
+						(@doc "Preserve a selected enum variant's name even when it resembles a Boolean literal.")
 						(then (return true)))))
+
 			(return false)))
 
-	(fn canonical_literal_fact
+	(fn canonical_literal_fact (params (source &[]u8) (nodes &[]SourceNode) (index i32) (fact ScalarExpression) (owner ScalarExpression)) (returns CanonicalLiteral)
 		(@doc "Use retained body facts first; explicit primitive atoms in uninstantiated source use the same context-independent literal readers.")
-		(params (source &[]u8) (nodes &[]SourceNode) (index i32) (fact ScalarExpression) (owner ScalarExpression)) (returns CanonicalLiteral)
 		(body
 			(let node nodes[index.to-u32])
-			(if
+
+			(if (call canonical_literal_atom &source node fact)
 				(@doc "Committed expression rows already establish the primitive type and payload extent.")
-				(call canonical_literal_atom &source node fact)
 				(then
-					(if ((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind))
+					(if
+						(:or?
+							(:eq? fact/kind true_literal_kind)
+							(:eq? fact/kind false_literal_kind))
+						(@doc "Existing checked Boolean literal facts need no token-level rediscovery.")
 						(then (return (CanonicalLiteral:new (fact fact) (error 0u32)))))
+
 					(let-mut scratch ([]ScalarExpression:alloc 1u32))
 					(let atom (call integer_atom &source node/start node/end))
+
 					(if
+						(:and?
+							(:eq? fact/kind integer_literal_kind)
+							(:eq? node/kind 1u32)
+							(:lt? atom/digits atom/end)
+							(:eq? atom/end node/end))
 						(@doc "The array operand reader can establish u32 for a bare bracket index; reuse its committed exact type and the ordinary magnitude reader.")
-						((fact/kind.eq integer_literal_kind).and ((node/kind.eq 1u32).and ((atom/digits.lt atom/end).and (atom/end.eq node/end))))
 						(then
-							(let checked (call plan_integer_value &source node node/start node/end fact/type 0i32 (&mut scratch)))
-							(return (CanonicalLiteral:new (fact scratch[0u32]) (error checked/error)))))
-					(let checked (if
-						(@doc "The original literal reader retains lexical payload spans even when another table holds normalized constant bits.")
-						(node/kind.eq 4u32)
-						(then (call plan_character_value &source node fact/type 0i32 (&mut scratch)))
-						(else (call plan_suffixed_number &source node 0i32 fact/type (&mut scratch)))))
+							(let checked
+								(call plan_integer_value
+									&source
+									node
+									node/start
+									node/end
+									fact/type
+									0i32
+									(&mut scratch)))
+							(return
+								(CanonicalLiteral:new (fact scratch[0u32]) (error checked/error)))))
+
+					(let checked
+						(if (:eq? node/kind 4u32)
+							(@doc "The original literal reader retains lexical payload spans even when another table holds normalized constant bits.")
+							(then
+								(call plan_character_value
+									&source
+									node
+									fact/type
+									0i32
+									(&mut scratch)))
+							(else
+								(call plan_suffixed_number
+									&source
+									node
+									0i32
+									fact/type
+									(&mut scratch)))))
 					(return (CanonicalLiteral:new (fact scratch[0u32]) (error checked/error)))))
-			(let absent CanonicalLiteral:alloc)
-			(if
+
+			(let absent (struct:alloc CanonicalLiteral))
+
+			(if fact/kind.gtz?
 				(@doc "A committed nonliteral expression row already identifies a reference or another value; its spelling must not be reinterpreted as a keyword.")
-				fact/kind.gtz
 				(then (return absent)))
-			(if ((node/kind.not-eq 1u32).and (node/kind.not-eq 4u32)) (then (return absent)))
+
+			(if (:and? (:ne? node/kind 1u32) (:ne? node/kind 4u32))
+				(@doc "Only ordinary atoms and integer tokens can supply fallback literal facts.")
+				(then (return absent)))
+
 			(let parent nodes[node/parent.to-u32])
 			(let parts (call form_parts &source &nodes parent))
+
 			(if
+				(:or?
+					(:eq? index parts/head)
+					(:eq? index parts/name)
+					(:eq? index parts/second_name)
+					(:eq? index parts/header))
 				(@doc "Declaration names, field names, tags and C headers are not literal values even when their bytes resemble a primitive word.")
-				((index.eq parts/head).or ((index.eq parts/name).or ((index.eq parts/second_name).or (index.eq parts/header))))
 				(then (return absent)))
+
 			(let head nodes[parts/head.to-u32])
+
 			(if
+				(:and?
+					(:eq? head/kind 1u32)
+					(:gtz?
+						(call builtin_type_keyword &source head/start (:sub head/end head/start)))
+					(:and?.not?
+						owner/kind.eqz?
+						(call record_initializer_field &source &nodes parent)))
 				(@doc "The payload of an already explicit primitive literal is not another expression wrapper, including quoted characters and unsuffixed floats.")
-				((head/kind.eq 1u32).and (((call builtin_type_keyword &source head/start (head/end.sub head/start)).gtz).and
-					((owner/kind.eqz.and (call record_initializer_field &source &nodes parent)).not)))
 				(then (return absent)))
+
 			(let tag (call entry_keyword &source &nodes index))
-			(if
+
+			(if (:or? (:eq? tag 13u32) (:eq? tag 14u32))
 				(@doc "Boolean words have a fixed primitive type without requiring a specialization or target fact.")
-				((tag.eq 13u32).or (tag.eq 14u32))
 				(then
-					(if (call boolean_name_operand &source &nodes index owner) (then (return absent)))
-					(if
-						(@doc "A specialization's unchecked boolean-shaped argument can name a type or supply a value; unavailable role facts must not guess between them.")
-						(call head_matches &source head &specialize_word)
-						(then (return (CanonicalLiteral:new (fact fact) (error 24u32)))))
-					(if (call compact_type_context &source &nodes index) (then (return absent)))
-					(if
-						(@doc "Only executable values and immutable initializers admit bare boolean literal fallback; import and declaration payloads retain names.")
-						(((call inside_function_body &source &nodes node/parent).or (call inside_module_initializer &source &nodes index)).not)
+					(if (call boolean_name_operand &source &nodes index owner)
+						(@doc "Preserve Boolean-looking identifiers in declared-name operand positions.")
 						(then (return absent)))
-					(return (CanonicalLiteral:new (fact (call boolean_literal_row (tag.eq 13u32))) (error 0u32)))))
+
+					(if (call head_matches &source head &specialize_word)
+						(@doc "A specialization's unchecked boolean-shaped argument can name a type or supply a value; unavailable role facts must not guess between them.")
+						(then (return (CanonicalLiteral:new (fact fact) (error 24u32)))))
+
+					(if (call compact_type_context &source &nodes index)
+						(@doc "Type syntax must not be rewritten as a value literal.")
+						(then (return absent)))
+
+					(if
+						(:or?.not?
+							(call inside_function_body &source &nodes node/parent)
+							(call inside_module_initializer &source &nodes index))
+						(@doc "Only executable values and immutable initializers admit bare boolean literal fallback; import and declaration payloads retain names.")
+						(then (return absent)))
+
+					(return
+						(CanonicalLiteral:new
+							(fact (call boolean_literal_row (:eq? tag 13u32)))
+							(error 0u32)))))
+
 			(let first source[node/start])
+
 			(if
+				(:and?
+					(:ne? node/kind 4u32)
+					(:or? (:lt? first 48u8) (:gt? first 57u8))
+					(:ne? first 45u8)
+					(:eqz? (call integer_bound_type &source node/start node/end)))
 				(@doc "Only literal-shaped atoms enter the existing numeric reader; arbitrary names remain source identities.")
-				((node/kind.not-eq 4u32).and (((first.lt 48u8).or (first.gt 57u8)).and
-					((first.not-eq 45u8).and ((call integer_bound_type &source node/start node/end).eqz))))
 				(then (return absent)))
+
 			(let-mut scratch ([]ScalarExpression:alloc 1u32))
-			(let checked (if
-				(@doc "Character and numeric tokens reuse their existing separate literal validation paths.")
-				(node/kind.eq 4u32)
-				(then (call plan_character_value &source node 5u32 0i32 (&mut scratch)))
-				(else (call plan_suffixed_number &source node 0i32 42u32 (&mut scratch)))))
-			(if
+			(let checked
+				(if (:eq? node/kind 4u32)
+					(@doc "Character and numeric tokens reuse their existing separate literal validation paths.")
+					(then (call plan_character_value &source node 5u32 0i32 (&mut scratch)))
+					(else (call plan_suffixed_number &source node 0i32 42u32 (&mut scratch)))))
+
+			(if (:eq? checked/error 24u32)
 				(@doc "Unsuffixed magnitudes and extent counts already belong to explicit forms and need no added wrapper.")
-				(checked/error.eq 24u32)
 				(then (return absent)))
+
 			(return (CanonicalLiteral:new (fact scratch[0u32]) (error checked/error)))))
 
 	(let boolean_prefix "(bool ")
 
-	(fn canonical_literal_atom
+	(fn canonical_literal_atom (params (source &[]u8) (node SourceNode) (fact ScalarExpression)) (returns bool)
 		(@doc "Only authored primitive literal tokens receive explicit wrappers; folded reference facts never replace symbolic names or borrow unrelated payload spans.")
-		(params (source &[]u8) (node SourceNode) (fact ScalarExpression)) (returns bool)
 		(body
-			(if (node/kind.eq 4u32) (then (return (fact/kind.eq integer_literal_kind))))
-			(if (node/kind.not-eq 1u32) (then (return false)))
-			(if
+			(if (:eq? node/kind 4u32)
+				(@doc "Integer tokens require an integer literal fact before expansion.")
+				(then (return (:eq? fact/kind integer_literal_kind))))
+
+			(if (:ne? node/kind 1u32)
+				(@doc "Non-atomic syntax cannot be rendered as one canonical literal atom.")
+				(then (return false)))
+
+			(if (:gtz? (call integer_bound_type &source node/start node/end))
 				(@doc "A named integer bound retains its symbolic source identity even when the checker has folded its value.")
-				((call integer_bound_type &source node/start node/end).gtz)
 				(then (return false)))
-			(if
+
+			(if (:or? (:eq? fact/kind true_literal_kind) (:eq? fact/kind false_literal_kind))
 				(@doc "Boolean constants referenced by name remain references, even if a checked table carries their constant value.")
-				((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind))
-				(then (return ((call same_bytes &source node/start node/end &true_word 0u32 true_word.len).or
-					(call same_bytes &source node/start node/end &false_word 0u32 false_word.len)))))
+				(then
+					(return
+						(:or?
+							(call same_bytes
+								&source
+								node/start
+								node/end
+								&true_word
+								0u32
+								true_word.len)
+							(call same_bytes
+								&source
+								node/start
+								node/end
+								&false_word
+								0u32
+								false_word.len)))))
+
 			(if
+				(:and?
+					(:ne? fact/kind integer_literal_kind)
+					(:ne? fact/kind c_macro_integer_argument)
+					(:ne? fact/kind float_literal))
 				(@doc "The native literal-token row preserves the same checked integer spelling after its formal-argument validation.")
-				(((fact/kind.not-eq integer_literal_kind).and (fact/kind.not-eq c_macro_integer_argument)).and (fact/kind.not-eq float_literal))
 				(then (return false)))
+
 			(let first source[node/start])
-			(if
+
+			(if (:or? (:lt? first 48u8) (:gt? first 57u8))
 				(@doc "Numeric tokens begin with a decimal digit or a minus sign; named bounds remain symbolic leaves.")
-				((first.lt 48u8).or (first.gt 57u8))
-				(then (return (first.eq 45u8))))
+				(then (return (:eq? first 45u8))))
+
 			(return true)))
 
-	(fn write_canonical_literal
+	(fn write_canonical_literal (params (source &[]u8) (node SourceNode) (fact ScalarExpression) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Use the checked type and magnitude span; preserve floating decimal bytes so formatting cannot introduce double rounding.")
-		(params (source &[]u8) (node SourceNode) (fact ScalarExpression)
-			(output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
-			(if
+			(if (:or? (:eq? fact/kind true_literal_kind) (:eq? fact/kind false_literal_kind))
 				(@doc "Boolean spellings are already complete payload words; only their explicit type wrapper is missing.")
-				((fact/kind.eq true_literal_kind).or (fact/kind.eq false_literal_kind))
 				(then
 					(let prefix (call write_fragment (&mut output) start &boolean_prefix))
-					(let value (call write_fragment (&mut output) prefix &source[node/start..node/end]))
+					(let value
+						(call write_fragment (&mut output) prefix &source[node/start..node/end]))
 					(return (call write_byte (&mut output) value 41u8))))
+
 			(let opening (call write_byte (&mut output) start 40u8))
 			(let type (call write_receiver_namespace 0u32 fact/type (&mut output) opening))
 			(let gap (call write_byte (&mut output) type 32u8))
 			(let-mut value gap)
-			(if
+
+			(if (:eq? node/kind 4u32)
 				(@doc "A character is the existing i32 literal payload; retain its authored escape sequence.")
-				(node/kind.eq 4u32)
-				(then (value.set (call write_fragment (&mut output) gap &source[node/start..node/end])))
-				(else (value.set (call write_fragment (&mut output) gap &source[node/start..fact/end]))))
-			(return (call write_byte (&mut output) value 41u8))))
-)
+				(then
+					(:set
+						value
+						(call write_fragment (&mut output) gap &source[node/start..node/end])))
+				(else
+					(:set
+						value
+						(call write_fragment (&mut output) gap &source[node/start..fact/end]))))
+
+			(return (call write_byte (&mut output) value 41u8)))))
