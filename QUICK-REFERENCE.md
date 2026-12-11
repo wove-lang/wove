@@ -248,6 +248,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native array call bound | `(c-ext-array buffer COUNT)` accepts a literal, integer parameter or selected native integer constant. Parameter names win; imported constant aliases keep the original C name. Present capacity is checked before C without narrowing. Add `(c-ext-nullable buffer)` on a fixed prototype to also accept explicit `null`. |
 | Native element width | `(c-ext-element-size buffer width)` checks the original integer `width` against target-native element size. |
 | Readonly callback sources | `(c-ext-callback-source compare (object key) (element buffer))` names ordered outer sources for exact readonly callback inputs. |
+| Native collections | `(specialize qsort i32)` takes base/count/width/comparator; `(specialize bsearch i64 i32)` takes key/base/count/width/comparator and returns opaque `SearchResult`. |
 | Explicit zero-access promise | `(c-ext-array-zero-access buffer)` promises no access through `buffer` and no callback invocation when its named count is zero; only then may its element-width check be conditional. |
 | Null only at zero count | Pair `(c-ext-nullable-when-zero buffer count)` with `(c-ext-array buffer count)` on a fixed prototype. The same by-value integer formal must be zero for explicit null; present views retain capacity and loan checks. |
 | Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
