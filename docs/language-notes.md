@@ -62,13 +62,22 @@ contracts, hidden fixed operands, string conversion or snapshot ownership.
 Those declarations retain their ordinary direct-call
 behavior and reject a function reference instead of discarding their contracts.
 
+Ordinary Wove helpers accept readonly bool/numeric references such as
+`(params (value &i32))`. Reading `value` copies its initialized primitive value;
+`&value` forwards the original shared pointee to another synchronous helper.
+Immutable local aliases retain the original loan, and multiple shared inputs may
+refer to the same storage. Mutation through a shared formal or an exclusive
+reborrow is rejected. After a synchronous call returns, or a named alias's enclosing block ends, the original mutable binding can be changed through its usual exclusive access. This adds no stored
+primitive-reference field, reference result, callable-reference or owning/scoped
+transport. Primitive target availability remains unchanged.
+
 A native `c-ext-callback-sync` signature may also use readonly references to
-native scalar aliases, for example `(fn-type (params &Scalar &Scalar i32)
+bool/numeric primitives or native scalar aliases, for example `(fn-type (params &Scalar &Scalar i32)
 (returns i32))` with `(type Scalar (c-type "int"))`. This is a native callback
 adaptation role. It does not make reference-bearing signatures eligible for
 stored function values, retained callbacks or worker endpoints. Scalar value
 inputs and scalar or `void` results use their usual exact types; each receiver
-reference must have the same canonical native scalar type and readonly mode.
+reference must have the same canonical primitive or native scalar type and readonly mode.
 
 Writing `&Scalar` in that trusted native callback declaration promises a
 nonnull, correctly aligned, live, initialized object of that exact type, readable
@@ -82,7 +91,7 @@ Native prototypes are emitted from the authored types and checked by Clang.
 This does not supply the pointee type, extent or lender mapping needed by
 `const void *` collection comparators.
 
-A synchronous callback can explicitly erase one readonly native-scalar
+A synchronous callback can explicitly erase one readonly primitive or native-scalar
 reference's native ABI spelling with `(& Scalar (@pragma (c-ext-void-ptr)))`.
 The receiver still takes the exact canonical `&Scalar`; the generated native
 trampoline takes `const void *` for that leaf and forwards the original object

@@ -117,7 +117,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | --- | --- |
 | `[]T` = `([] T)` | Growable owner. Prefixes nest: `[][]u8`, `[](& u32)`. |
 | `([]T N)` = `([] T N)` | Inline fixed layout; exact `u32` extent or generic constant. |
-| `&T` = `(& T)` | Shared reference/view: `&Header`, `&[]u8`, `&([] u8 4u32)`. |
+| `&T` = `(& T)` | Shared reference/view: `&Header`, `&[]u8`, `&([] u8 4u32)`; helper primitive formal `&i32` reads its pointee. |
 | `(mut T)` | Exclusive reference/view: `(mut Header)`, `(mut []u8)`. |
 | `&[]&[]u8` | Shared array of shared byte views; the entry argument type. |
 

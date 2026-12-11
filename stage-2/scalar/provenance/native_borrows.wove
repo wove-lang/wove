@@ -3,20 +3,20 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain original lender leases for checked shared scalar addresses, native pointer loans and declared-from calls without constructing opaque referents or changing ownership.")
 
-	(use wove-file "../records.wove" (only shared_native_owner_borrow_owner (type ScalarRecord)))
-	(use wove-file "../records.wove" (only is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_storage_scalar_type native_scalar_kind))
-	(use wove-file "../native_owner_types.wove" (only is_native_owner))
-	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
 	(use wove-file "../descriptor/origin.wove" (only owner_loan_origin))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
+	(use wove-file "../native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
+	(use wove-file "../records.wove" (only shared_native_owner_borrow_owner (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_storage_scalar_type native_scalar_kind is_readonly_scalar_type builtin_reference_target))
+	(use wove-file "../reference_reads.wove" (only is_readonly_scalar_read))
+	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance))
-	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins) (type ValueComponent) provenance_value intern_provenance_value retain_checked_shape))
-	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set))
-	(use wove-file "./loans.wove" (only register_provenance_loan))
 	(use wove-file "./grants/raw_formals.wove" (only incoming_raw_parameter))
-	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "./loans.wove" (only register_provenance_loan))
+	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set))
+	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins) (type ValueComponent) provenance_value intern_provenance_value retain_checked_shape proven_leaf_value))
 
 	(fn checked_native_borrow_value (params (context (mut ProvenanceContext)) (type u32) (loans LoanOrigins)) (returns ProvenanceTransfer)
 		(@doc "Only an initialized checked carrier and a genuine nonempty lender lease form this value. An empty child list retains no claim about the opaque native object's contents.")
@@ -40,6 +40,10 @@
 	(fn is_native_scalar_formal_borrow (params (context &ProvenanceContext) (records &[]ScalarRecord) (row ScalarExpression)) (returns bool)
 		(@doc "Recognize an original readonly native-scalar formal role without granting its value proof. Even an invalid or incomplete retained signature cannot reinterpret that known borrowed formal as fresh storage.")
 		(body
+			(if (call is_readonly_scalar_read row)
+				(@doc "The finalized readonly read role stays fail closed even without any incoming signature metadata; copied scalar representation cannot supply the missing witness.")
+				(then (return true)))
+
 			(if
 				(:or?
 					row/target.ltz?
@@ -64,15 +68,14 @@
 						(:and?
 							(call is_place_reference formal/type)
 							(:not? (call is_mutable_place_reference formal/type))
-							(:gtz?
-								(call native_scalar_kind
-									&records
-									(call place_reference_target &records formal/type)))))))
+							(call is_readonly_scalar_type
+								&records
+								(call place_reference_target &records formal/type))))))
 
 			(return false)))
 
 	(fn checked_native_scalar_formal_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression)) (returns ProvenanceTransfer)
-		(@doc "An exact original readonly native-scalar formal lends one initialized native value for this invocation. Its declared incoming lease is not a Wove address acquisition, local storage root or caller-side parent.")
+		(@doc "An exact original readonly primitive or native-scalar formal lends one initialized value for this invocation. Its declared incoming lease is not a Wove address acquisition, local storage root or caller-side parent.")
 		(body
 			(if
 				(:or?
@@ -85,26 +88,40 @@
 						(:or?
 							(:ne? row/kind (call place_borrow_kind))
 							(:ne? row/projection -1i32)
-							row/auxiliary_second.nez?))
-					(:not? (call is_place_reference row/type))
-					(call is_mutable_place_reference row/type))
+							row/auxiliary_second.nez?)))
 				(@doc "Only a complete original function entry and its canonical whole formal read or readonly reborrow supply incoming authority.")
 				(then (return (call unknown_provenance_transfer))))
 
-			(let target (call place_reference_target &records row/type))
-
-			(if (:eqz? (call native_scalar_kind &records target))
-				(@doc "Observed exact native scalar identity supplies the one-value pointee domain; opaque pointers, records and owners remain excluded.")
-				(then (return (call unknown_provenance_transfer))))
-
 			(let formal (call incoming_raw_parameter &context/raw_formals row/target))
+			(let primitive_read (call is_readonly_scalar_read row))
+			(let-mut reference row/type)
+
+			(if primitive_read
+				(@doc "The existing finalized scalar dereference row reads the exact primitive pointee of its original formal. It does not create another reference or storage root.")
+				(then
+					(if
+						(:or?
+							row/mutable_place.not?
+							(:ne? (call builtin_reference_target formal/type) row/type))
+						(@doc "Only an exact finalized primitive dereference of that original formal can copy the initialized pointee.")
+						(then (return (call unknown_provenance_transfer))))
+
+					(set reference formal/type)))
 
 			(if
 				(:or?
+					(:not? (call is_place_reference reference))
+					(call is_mutable_place_reference reference)
 					(:ne? formal/parameter row/target)
 					formal/binding.ltz?
-					(:ne? formal/type row/type))
-				(@doc "A body use or compatible type cannot invent a missing original signature witness.")
+					(:ne? formal/type reference))
+				(@doc "A read or compatible representation cannot replace the original exact readonly signature witness.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let target (call place_reference_target &records reference))
+
+			(if (:not? (call is_readonly_scalar_type &records target))
+				(@doc "Only exact primitive or existing observed native scalar identity supplies one initialized pointee; callable, scoped and owning values remain excluded.")
 				(then (return (call unknown_provenance_transfer))))
 
 			(let identity formal/binding.to-u32.inc)
@@ -119,6 +136,13 @@
 						false))
 				(@doc "Register the real original readonly formal anchor once; repeated reads and helper reborrows retain the same invocation lifetime. Distinct formal anchors do not imply disjoint readonly backing.")
 				(then (return (call unknown_provenance_transfer))))
+
+			(if primitive_read
+				(@doc "After the original incoming lease proves the initialized read, the copied bool/numeric value has no borrowed contents. Returning it cannot return its source pointer or extend that loan.")
+				(then
+					(let value (call proven_leaf_value (&mut context/values) row/type))
+					(let checked (call retain_checked_shape (&mut context/values) value true))
+					(return (call known_origin_transfer &context checked))))
 
 			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
 			(return
