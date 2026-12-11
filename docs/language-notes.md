@@ -1051,6 +1051,18 @@ operations and their handler signatures are unchanged.
 | Return a shared native handle | A Wove function can declare `(params (source &File)) (returns &File (from source))` and return `(& source)`. A generic helper can use `(& T)` in both positions when `T` specializes to that owner. The result keeps the exact defining pointer-owner type and the caller's original lender loan. |
 | Pass an absent native handle loan | A fixed native function with `(params (stream &File))` and `(c-ext-nullable stream)` accepts explicit `null`, as in `(call fflush null)`. Absence uses the declared native pointer type and creates no owner or loan. A present argument keeps its exact owner identity, single evaluation and call-scoped shared loan; a null owner still cannot be borrowed. The same contract applies to user bridge pointer-owner types. |
 
+Ordinary native declarations invoke the actual C function even when its header
+also defines a function-like macro of that name. An explicit `c-ext-macro`
+declaration invokes the macro expansion. This selection is the same in combined,
+module and foreign-unit emission; macros retain their original native context.
+
+An explicit macro can take the existing readonly or mutable scalar and plain
+native-record references, including `c-ext-nullable` native references. Each
+argument evaluates once before expansion and retains its exact native pointer
+type, original storage, access permission and call-scoped loan. Explicit absence
+uses the declared typed null pointer. Callback, owner, scoped-output and result
+transport keep their separate admission rules.
+
 The zero-operand `(c-count)` form is available only as the extent of a declared
 native inline scalar field. It preserves the authored fixed-array contract and
 the element's exact defining type. A checked field access lowers the count to
