@@ -760,6 +760,22 @@ and returned under its ordinary `from` contract, preserving its actual source
 through the move. The record's separately owned allocation keeps its local
 cleanup lifetime.
 
+Finite owning enum values can move through containing records and ordinary Wove
+helper parameters and results. A payloadless alternative still belongs to the
+move-only enum type. Consuming statement matches transfer the active payload;
+matching, restoring or replacing a value never makes a consumed old binding
+available again. A present empty owned array remains an owned descriptor and is
+distinct from a payloadless alternative.
+
+This independent aggregate transfer covers ordinary finite record/enum shapes
+whose array leaves have origin-free elements. It does not add borrowed enum
+pointee, native ABI, worker or retained-reference transport. Existing default
+allocation rules remain: owning enums need an explicit variant, while an
+admitted unfilled ordinary record slot must be initialized before it is read or
+moved. A shared view of an owned array field remains shared; an explicit mutable
+field view retains its checked exclusive mode and all overlapping-loan and
+lifetime restrictions.
+
 ### Move-only borrowed Carriers
 
 An ordinary Wove struct can retain mutable array views and mutable references
