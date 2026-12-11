@@ -1,12 +1,12 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Lower the compiler's empty-or-record outcomes, including detached array owners."""
+"""Lower compiler-used single-payload outcomes and scalar case-query values."""
 
 from syntax import Form, SourceError, form, identifier
 
 
-# Retain a nominal empty-or-record outcome without adding general seed enum support.
+# Retain the compiler-used single scalar/record payload with its authored empty alternatives.
 def read_outcome(node, index):
 	from compiler import C_TYPE, U32, Record, RecordField, checked_form
 
@@ -14,12 +14,14 @@ def read_outcome(node, index):
 	name, = node.names
 	symbol = identifier(name)
 	choices = checked_form(variants, "variants").operands
-	# The shared consumer needs exactly one empty and one single-record variant.
-	if symbol in C_TYPE or len(choices) != 2:
+	# The actual compiler query has several empty alternatives and one typed payload.
+	if symbol in C_TYPE or len(choices) < 2:
 		raise SourceError(node.line)
 	written = [checked_form(choice) for choice in choices]
-	# Preserve authored tag order and reject duplicate or multi-payload variants.
-	if written[0].tag == written[1].tag or sorted(len(choice.operands) for choice in written) != [0, 1]:
+	# Preserve authored ordinals and the existing one-payload storage contract.
+	if (len({choice.tag for choice in written}) != len(written)
+		or sum(bool(choice.operands) for choice in written) != 1
+		or any(len(choice.operands) > 1 for choice in written)):
 		raise SourceError(variants.line)
 	payload = next(choice for choice in written if choice.operands)
 	kind, = payload.operands
@@ -50,7 +52,7 @@ def construct(emitter, node, kind, variant):
 	return emitter.temporary(kind, f"({c_type(kind)}){{{fields}}}")
 
 
-# Match both variants once, transferring owning payloads into the selected lexical arm.
+# Match the exact alternatives once, preserving existing owning payload extraction and cleanup.
 def emit_match(emitter, subject, written, node):
 	from compiler import Binding, Value, c_type, checked_form, owns
 
@@ -86,7 +88,13 @@ def emit_match(emitter, subject, written, node):
 	# Each exhaustive arm starts with the same outer ownership state and a fresh local scope.
 	for position, (name, binding, body) in enumerate(arms):
 		emitter.moved = incoming.copy()
-		emitter.emit_line(f"if ({subject.c}.wv_tag == {names.index(name)}) {{" if position == 0 else "} else {")
+		# Empty middle alternatives retain their authored discriminator instead of becoming a catch-all.
+		if position == 0:
+			emitter.emit_line(f"if ({subject.c}.wv_tag == {names.index(name)}) {{")
+		elif position == len(arms) - 1:
+			emitter.emit_line("} else {")
+		else:
+			emitter.emit_line(f"}} else if ({subject.c}.wv_tag == {names.index(name)}) {{")
 		emitter.scopes.append({})
 		# Owning payloads leave their subject slot empty before any arm can return or move them.
 		if binding is not None:
