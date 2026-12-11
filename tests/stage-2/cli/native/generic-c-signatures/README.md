@@ -12,8 +12,10 @@ real C23 `stdckdint.h` proof uses independent result/operand types for signed an
 unsigned arithmetic, narrowing overflow, subtraction and multiplication.
 
 The shared-owner macro reads the original allocation directly, independently of
-translation-unit-local fixture registry state. Shared scalar macro loans remain
-rejected under the existing fixed-function rule.
+translation-unit-local fixture registry state. An explicitly declared generic
+scalar macro reads the original readonly scalar through its specialized native
+pointer type; its build-and-run control returns 42 under strict native warnings
+and address/undefined sanitizers.
 
 The existing native-owner fixture records original live objects and exact drops.
 Generic native creation, shared/exclusive pointer and storage loans, explicit
