@@ -10,21 +10,38 @@
 	(use wove-file "./layout.wove" (only render_source_gap))
 	(use wove-file "./model.wove" (only (type RenderGap) (type RenderResult) (type RenderOptions)))
 	(use wove-file "./tokens.wove" (only render_source_token))
-	(use wove-file "./types.wove" (only (type CompactType) compact_type_plan compact_operand))
+	(use wove-file "./types.wove" (only (type CompactType) compact_type_plan compact_operand fixed_type_extent fixed_type_element))
 	(use wove-file "./width.wove" (only flat_widths width_gap format_column visual_container))
 
-	(fn render_compact_type (params (source &[]u8) (nodes &[]SourceNode) (index i32) (plan CompactType) (output (mut []u8)) (gap RenderGap) (written u32)) (returns RenderResult)
+	(let group_open "(")
+	(let group_close ")")
+	(let extent_open "{")
+	(let extent_close "}")
+
+	(fn render_compact_type (params (source &[]u8) (nodes &[]SourceNode) (index i32) (plan CompactType) (group bool) (output (mut []u8)) (gap RenderGap) (written u32)) (returns RenderResult)
 		(@doc "Reserve the complete joined prefix and terminal token before copying any part of the compact spelling.")
 		(body
 			(let terminal nodes[plan/terminal.to-u32])
-			(let end (if (:eq? terminal/kind 40u32)
-				(@doc "A compound terminal excludes its opening delimiter from the compact type suffix span.")
-				(then terminal/start.inc)
-				(else terminal/end)))
+			(let fixed (:not-ltz? (call fixed_type_extent &source &nodes plan/terminal)))
+			(let token (if fixed
+				(@doc "A fixed type emits its array prefix instead of an opening parenthesis.")
+				(then nodes[terminal/first_child.to-u32])
+				(else terminal)))
+			(let end
+				(if (:and? (:eq? terminal/kind 40u32) fixed.not?)
+					(@doc "A compound terminal excludes its opening delimiter from the compact type suffix span.")
+					(then token/start.inc)
+					(else token/end)))
 			(let width
 				(:add
 					plan/prefix_bytes.to-u64
-					(:sub.to-u64 end terminal/start)
+					(:sub.to-u64 end token/start)
+
+					(if group
+						(@doc "A compact compound element keeps explicit grouping before its enclosing extent.")
+						(then 1u64)
+						(else 0u64))
+
 					gap/lines.to-u64
 					gap/padding.to-u64))
 
@@ -35,6 +52,20 @@
 			(let-mut current index)
 			(let-mut cursor written)
 			(let-mut spacing gap)
+
+			(if group
+				(@doc "Group the complete compact element so the following braces size its owner rather than its nearest inner prefix.")
+				(then
+					(let opening
+						(call render_source_token
+							&group_open
+							(&mut output)
+							0u32
+							1u32
+							spacing
+							cursor))
+					(:set cursor opening/written)
+					(:set spacing (struct:alloc RenderGap))))
 
 			(while (:ne? current plan/terminal)
 				(@doc "Copy existing prefix heads and any already compact attached prefix in their original order.")
@@ -68,8 +99,7 @@
 					(:set cursor next/written)
 					(:set spacing (struct:alloc RenderGap))))
 
-			(return
-				(call render_source_token &source (&mut output) terminal/start end spacing cursor))))
+			(return (call render_source_token &source (&mut output) token/start end spacing cursor))))
 
 	(fn render_tree_gap (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32) (start u32) (previous u32) (previous_end u32) (previous_node SourceNode) (depth i32) (options RenderOptions) (containers &[]bool)) (returns RenderGap)
 		(@doc "Retain existing gap precedence and start following siblings at their own depth after a selected call or constructor block.")
@@ -165,6 +195,33 @@
 					(let-mut kind node/kind)
 					(let-mut start node/start)
 					(let-mut end node/end)
+					(let attached
+						(:and? options/compact_types (call fixed_type_element &source &nodes index)))
+					(let parent_extent
+						(if (:and? options/compact_types node/parent.gtz?)
+							(@doc "An extent begins only under its admitted fixed type, independently of expression shape.")
+							(then (call fixed_type_extent &source &nodes node/parent))
+							(else -1i32)))
+
+					(if (:and? closing.not? (:eq? parent_extent index))
+						(@doc "Open braces immediately after the complete element, before formatting the existing extent expression.")
+						(then
+							(let mark
+								(call render_source_token
+									&extent_open
+									(&mut output)
+									0u32
+									1u32
+									(struct:alloc RenderGap)
+									written))
+
+							(if mark/error.gtz?
+								(@doc "A full output view keeps its previous complete token boundary.")
+								(then (return mark)))
+
+							(:set written mark/written)
+							(:set column (:add column 1u64))))
+
 					(let plan
 						(if (:and? options/compact_types closing.not?)
 							(@doc "Type compaction is independent of every layout rule and is attempted only on entry.")
@@ -175,31 +232,39 @@
 						(@doc "A compact chain emits one whole atom or its prefix plus compound opener.")
 						(then
 							(let base_gap
-								(call render_tree_gap
-									&source
-									&nodes
-									node
-									kind
-									start
-									previous
-									previous_end
-									previous_node
-									depth
-									options
-									&containers))
+								(if (:or? attached (:eq? parent_extent index))
+									(@doc "Type elements and brace payloads introduce no authored separator.")
+									(then (struct:alloc RenderGap))
+									(else
+										(call render_tree_gap
+											&source
+											&nodes
+											node
+											kind
+											start
+											previous
+											previous_end
+											previous_node
+											depth
+											options
+											&containers))))
 							(let gap
-								(call width_gap
-									&source
-									&nodes
-									index
-									kind
-									depth
-									options/line_width
-									column
-									base_gap
-									&flat
-									(&mut expanded)
-									options/condition_headers))
+								(if attached
+									(@doc "The element's first token must remain adjacent to its array prefix even on a narrow line.")
+									(then base_gap)
+									(else
+										(call width_gap
+											&source
+											&nodes
+											index
+											kind
+											depth
+											options/line_width
+											column
+											base_gap
+											&flat
+											(&mut expanded)
+											options/condition_headers))))
 
 							(if gap/lines.gtz?
 								(@doc "A newly emitted line establishes the indentation used by subsequent width decisions.")
@@ -211,6 +276,7 @@
 									&nodes
 									index
 									plan
+									attached
 									(&mut output)
 									gap
 									written))
@@ -237,6 +303,18 @@
 									(:set previous_node terminal)
 									(:set depth depth.inc)
 									(:set index terminal/first_child)
+
+									(if
+										(:not-ltz?
+											(call fixed_type_extent &source &nodes plan/terminal))
+										(@doc "The fixed array prefix is already written; visit its element before the original extent.")
+										(then
+											(let head nodes[index.to-u32])
+											(:set previous 1u32)
+											(:set previous_end head/end)
+											(:set previous_node head)
+											(:set index head/next_sibling)))
+
 									(continue)))
 
 							(:set kind 41u32))
@@ -252,31 +330,39 @@
 									(then (:set end start.inc)))))
 
 							(let base_gap
-								(call render_tree_gap
-									&source
-									&nodes
-									node
-									kind
-									start
-									previous
-									previous_end
-									previous_node
-									depth
-									options
-									&containers))
+								(if (:or? attached (:eq? parent_extent index))
+									(@doc "Type elements and brace payloads introduce no authored separator.")
+									(then (struct:alloc RenderGap))
+									(else
+										(call render_tree_gap
+											&source
+											&nodes
+											node
+											kind
+											start
+											previous
+											previous_end
+											previous_node
+											depth
+											options
+											&containers))))
 							(let gap
-								(call width_gap
-									&source
-									&nodes
-									index
-									kind
-									depth
-									options/line_width
-									column
-									base_gap
-									&flat
-									(&mut expanded)
-									options/condition_headers))
+								(if attached
+									(@doc "The element's first token must remain adjacent to its array prefix even on a narrow line.")
+									(then base_gap)
+									(else
+										(call width_gap
+											&source
+											&nodes
+											index
+											kind
+											depth
+											options/line_width
+											column
+											base_gap
+											&flat
+											(&mut expanded)
+											options/condition_headers))))
 
 							(if gap/lines.gtz?
 								(@doc "A newly emitted ordinary line establishes the current visual indentation.")
@@ -285,24 +371,39 @@
 							(let next
 								(if
 									(:and?
-										options/doc_strings
-										(call is_doc_string &source &nodes node))
-									(@doc "Only doc payload strings choose a delimiter; every other token keeps its original spelling.")
+										closing
+										options/compact_types
+										(:not-ltz? (call fixed_type_extent &source &nodes index)))
+									(@doc "A compact fixed type closes its extent instead of restoring the removed outer parentheses.")
 									(then
-										(call render_doc_token
-											&source
-											node
+										(call render_source_token
+											&extent_close
 											(&mut output)
+											0u32
+											1u32
 											gap
 											written))
 									(else
-										(call render_source_token
-											&source
-											(&mut output)
-											start
-											end
-											gap
-											written))))
+										(if
+											(:and?
+												options/doc_strings
+												(call is_doc_string &source &nodes node))
+											(@doc "Only doc payload strings choose a delimiter; every other token keeps its original spelling.")
+											(then
+												(call render_doc_token
+													&source
+													node
+													(&mut output)
+													gap
+													written))
+											(else
+												(call render_source_token
+													&source
+													(&mut output)
+													start
+													end
+													gap
+													written))))))
 
 							(if next/error.gtz?
 								(@doc "Propagate token rendering errors before advancing source traversal.")
@@ -369,6 +470,29 @@
 											(:set previous 41u32)
 											(:set previous_end node/end)
 											(:set previous_node node)))))
+
+							(if
+								(:and?
+									options/compact_types
+									(call fixed_type_element &source &nodes index)
+									(:get (call compact_type_plan &source &nodes index) active))
+								(@doc "Close the explicit group around a compact compound element after all removed unary wrappers have completed.")
+								(then
+									(let mark
+										(call render_source_token
+											&group_close
+											(&mut output)
+											0u32
+											1u32
+											(struct:alloc RenderGap)
+											written))
+
+									(if mark/error.gtz?
+										(@doc "Retain the complete element when no room remains for its grouping delimiter.")
+										(then (return mark)))
+
+									(:set written mark/written)
+									(:set column (:add column 1u64))))
 
 							(let sibling (call header_next &source &nodes node options))
 							(:set closing sibling.ltz?)

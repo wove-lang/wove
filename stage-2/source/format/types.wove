@@ -221,6 +221,55 @@
 
 			(return false)))
 
+	(fn fixed_type_extent (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns i32)
+		(@doc "Select one metadata-free canonical fixed type without changing its extent expression or admitting a value-shaped array form.")
+		(body
+			(let node nodes[index.to-u32])
+
+			(if (:or? (:ne? node/kind 40u32) node/first_child.ltz?)
+				(@doc "A fixed type needs an ordinary form and its array head.")
+				(then (return -1i32)))
+
+			(let head nodes[node/first_child.to-u32])
+
+			(if (:or? (:not? (call head_matches &source head &array_word)) head/next_sibling.ltz?)
+				(@doc "Only the explicit array type tag can introduce a brace extent.")
+				(then (return -1i32)))
+
+			(let element nodes[head/next_sibling.to-u32])
+
+			(if (:or? element/next_sibling.ltz? (call is_metadata_form &source &nodes element))
+				(@doc "The element and extent must remain adjacent ordinary operands.")
+				(then (return -1i32)))
+
+			(let extent nodes[element/next_sibling.to-u32])
+
+			(if (:or? extent/next_sibling.not-ltz? (call is_metadata_form &source &nodes extent))
+				(@doc "Extra operands and metadata keep their existing containing form.")
+				(then (return -1i32)))
+
+			(if (:not? (call compact_type_context &source &nodes index))
+				(@doc "Type-shaped executable forms cannot acquire a compact type spelling.")
+				(then (return -1i32)))
+
+			(return element/next_sibling)))
+
+	(fn fixed_type_element (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
+		(@doc "Identify the element whose complete spelling must stay attached to the preceding fixed-array prefix.")
+		(body
+			(let node nodes[index.to-u32])
+
+			(if node/parent.ltz?
+				(@doc "A synthetic root cannot supply an enclosing fixed-array type.")
+				(then (return false)))
+
+			(if (:ltz? (call fixed_type_extent &source &nodes node/parent))
+				(@doc "Only an admitted fixed type imposes this attachment boundary.")
+				(then (return false)))
+
+			(let parent nodes[node/parent.to-u32])
+			(return (:eq? nodes[parent/first_child.to-u32]/next_sibling index))))
+
 	(fn compact_type_plan (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns CompactType)
 		(@doc "Measure every removable prefix before emitting the final atom or compound opener as one guarded unit.")
 		(body
@@ -229,13 +278,34 @@
 			(if
 				(:and?
 					(:ltz? (call compact_operand &source &nodes opening))
-					(:not? (call bound_type_prefix &source &nodes opening)))
+					(:not? (call bound_type_prefix &source &nodes opening))
+					(:ltz? (call fixed_type_extent &source &nodes index)))
 				(@doc "Ordinary source tokens need no type-role ancestry walk.")
 				(then (return (struct:alloc CompactType))))
 
 			(if (:not? (call compact_type_context &source &nodes index))
 				(@doc "Compact type plans require an admitted semantic type position.")
 				(then (return (struct:alloc CompactType))))
+
+			(if (:and? (:eq? opening/kind 40u32) (call fixed_type_element &source &nodes index))
+				(@doc "A grouped shared element retains its canonical ampersand head; a parenthesized bare borrow is not a type tag.")
+				(then
+					(if (call head_matches &source nodes[opening/first_child.to-u32] &shared_word)
+						(@doc "Compact the referred-to type normally inside the retained shared wrapper.")
+						(then (return (struct:alloc CompactType))))))
+
+			(if opening/next_sibling.not-ltz?
+				(@doc "An already braced raw type retains the grouped element that determines which array receives its extent.")
+				(then
+					(let suffix nodes[opening/next_sibling.to-u32])
+
+					(if
+						(:and?
+							(:eq? suffix/kind 1u32)
+							(:eq? suffix/start opening/end)
+							(:eq? source[suffix/start] 123u8))
+						(@doc "Removing this authored group would move the extent to an inner array prefix.")
+						(then (return (struct:alloc CompactType))))))
 
 			(let-mut current index)
 			(let-mut width 0u32)
@@ -244,6 +314,11 @@
 				(@doc "Each iteration descends one existing raw child or consumes one attached prefix atom.")
 				(body
 					(let node nodes[current.to-u32])
+
+					(if (:not-ltz? (call fixed_type_extent &source &nodes current))
+						(@doc "A fixed terminal keeps its element and extent traversal while enclosing unary prefixes compact normally.")
+						(then (break)))
+
 					(let operand (call compact_operand &source &nodes node))
 
 					(if operand.not-ltz?
@@ -274,7 +349,10 @@
 				(CompactType:new
 					(terminal current)
 					(prefix_bytes width)
-					(active (:ne? current index))))))
+					(active
+						(:or?
+							(:ne? current index)
+							(:not-ltz? (call fixed_type_extent &source &nodes current))))))))
 
 	(fn compact_element_gap (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (kind u32)) (returns bool)
 		(@doc "Join a fixed array head to its first type operand while retaining the extent and enclosing parentheses.")
