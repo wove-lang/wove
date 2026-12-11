@@ -337,6 +337,17 @@ void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_c_storage_init_read_access(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_c_storage_prepared_read_access(const wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+const void *wvrt_c_storage_prepared_read_data(const wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_c_storage_prepared_member(const void *wvrt_pointer,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+// Check presence before loading the exact canonical member, without changing native lifecycle state.
+#define WVRT_C_STORAGE_PREPARED_MEMBER(type, member, storage, file, start, end) \
+	wvrt_c_storage_prepared_member( \
+		((const type *)wvrt_c_storage_prepared_read_data((storage), (file), (start), (end)))->member, \
+		(file), (start), (end))
 void *wvrt_c_storage_data(wvrt_c_storage *wvrt_storage);
 void *wvrt_c_storage_prepare_data(wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);

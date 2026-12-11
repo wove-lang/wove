@@ -67,4 +67,38 @@ static inline int32_t fixture_plain(fixture_item *item) {
 }
 /* An ordinary unprepared active owner retains its existing shared native call. */
 static inline uint32_t fixture_plain_read(const fixture_item *item) { return item->original == item ? item->count : 0; }
+#define FIXTURE_PREPARED 67
+#define FIXTURE_SAME_VALUE 67
+static int32_t FIXTURE_MUTABLE = FIXTURE_PREPARED;
+static const int32_t FIXTURE_READONLY = FIXTURE_PREPARED;
+/* Return the same native value without supplying its constant declaration identity. */
+static inline int32_t fixture_selector(void) { return FIXTURE_MUTABLE; }
+/* Inspect only the caller's original prepared pointer; the complete raw signature remains caller supplied. */
+static inline uint32_t fixture_query(int32_t selector, const fixture_item *item,
+ const unsigned char *source, uint32_t length, uint32_t position) {
+ /* Explicit absent-owner policy is independent of every prepared pointer proof. */
+ if (item == NULL) return 11;
+ /* The bridge author selects the permitted prepared consumer; native C owns its actual semantics. */
+ if (selector == FIXTURE_PREPARED) {
+  /* Check the same address and original bytes with the separately supplied native input bound. */
+  if (position > length || item->endpoint != (position == 0 ? source : source + position)) return 0;
+  return item->endpoint != NULL && (position == 0 || item->endpoint[-1] == source[position - 1]) ? 91 : 0;
+ }
+ return fixture_diagnostic(item);
+}
+/* A completed failed initializer can replace the member, invalidating its old construction fact. */
+static inline int32_t fixture_init_clear(fixture_item *item) {
+ item->endpoint = NULL;
+ item->original = item;
+ item->count = 73;
+ item->active = false;
+ return 7;
+}
+/* A native interior-result promise retains its exact source window, without claiming Cursor.at construction. */
+static inline const unsigned char *fixture_opaque(const unsigned char *source,
+ uint32_t length, uint32_t position) {
+ /* Native semantics keep this pointer within the independently supplied byte extent. */
+ if (position > length) return NULL;
+ return position == 0 ? source : source + position;
+}
 #endif

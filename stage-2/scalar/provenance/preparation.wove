@@ -3,6 +3,8 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain original managed preparation resources and their full lender closures through checked local writes, moves and cleanup without native contents or lifecycle authority.")
 
+	(use wove-file "../../c/prepared_read.wove" (only (type NativeStorageReadProof) (type PreparedReadRequirement)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_value_expression)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../fields/destination.wove" (only (type NativePreparationDestination)))
@@ -11,6 +13,7 @@
 	(use wove-file "../native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../owners.wove" (only native_storage_init_borrow_kind native_storage_mut_borrow_kind))
 	(use wove-file "../preparation/calls.wove" (only preparation_owner_argument_mode preparation_initializer_mode))
+	(use wove-file "../preparation/read_proofs.wove" (only retain_prepared_read_proof))
 	(use wove-file "../preparation/witnesses.wove" (only preparation_call_witness preparation_argument_witness))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_pointer is_record_type is_readable_slice slice_element_type))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
@@ -20,7 +23,7 @@
 	(use wove-file "./evaluation.wove" (only evaluated_provenance))
 	(use wove-file "./flow.wove" (only provenance_binding provenance_storage put_storage_fact))
 	(use wove-file "./native_resources.wove" (only exact_native_resource))
-	(use wove-file "./preparation_rows.wove" (only (type NativePreparation) (type NativePreparationFact) (type NativeMemberPreparation) native_preparation_owner put_native_preparation invalidate_native_preparation_fields))
+	(use wove-file "./preparation_rows.wove" (only (type NativePreparation) (type NativePreparationFact) (type NativeMemberPreparation) native_preparation_owner native_preparation_member put_native_preparation invalidate_native_preparation_fields))
 	(use wove-file "./scope.wove" (only storage_origin_closure storage_origin_member))
 	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member join_origin_sets))
 	(use wove-file "./types.wove" (only origin_free_value_type))
@@ -389,7 +392,144 @@
 
 			(return (call entry_at nodes[site.to-u32] -1i32 24u32))))
 
-	(fn checked_native_preparation_call (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (site i32)) (returns EntryRead)
+	(fn prepared_consumer_requirement_proof (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (argument i32) (requirement PreparedReadRequirement)) (returns NativeStorageReadProof)
+		(@doc "After all actual effects, establish only the extra lifecycle permission from the exact selected native declaration and the still-current original prepared member.")
+		(body
+			(match
+				(@doc "Authored syntax alone carries no native call authority.")
+				requirement
+				(case Authored (let _) (return NativeStorageReadProof:RequireCompletedAttempt))
+				(case Resolved
+					(let expected)
+
+					(if
+						(:not?
+							(call matching_preparation_argument &context &expressions site argument))
+						(@doc "Only the complete selected raw native frontier admits a participating original owner.")
+						(then (return NativeStorageReadProof:RequireCompletedAttempt)))
+
+					(let-mut selector expressions[site.to-u32]/first)
+					(let-mut ordinal 0i32)
+
+					(while (:and? selector.not-ltz? (:lt? ordinal expected/selector))
+						(@doc "Select the authored formal position in the once-evaluated canonical argument chain.")
+						(body
+							(set selector nodes[selector.to-u32]/next_sibling)
+							(set ordinal ordinal.inc)))
+
+					(if selector.ltz?
+						(@doc "An incomplete actual frontier supplies no expected declaration.")
+						(then (return NativeStorageReadProof:RequireCompletedAttempt)))
+
+					(let control expressions[selector.to-u32])
+
+					(if
+						(:or?
+							(:ne? control/kind c_value_expression)
+							(:ne? control/target expected/constant))
+						(@doc "Only the exact defining native constant matches; aliases preserve that identity while locals, mutable values and computations do not.")
+						(then (return NativeStorageReadProof:RequireCompletedAttempt)))
+
+					(let source (call native_preparation_argument_source &expressions argument))
+
+					(if (:ne? expressions[source.to-u32]/type expected/owner)
+						(@doc "An ABI-compatible or neighboring nominal owner cannot supply this member contract.")
+						(then (return NativeStorageReadProof:RequireCompletedAttempt)))
+
+					(let resource
+						(call current_original_preparation_argument &context &expressions argument))
+
+					(if resource.eqz?
+						(@doc "Later moves, replacement or retirement erase permission on the captured original wrapper.")
+						(then (return NativeStorageReadProof:RequireCompletedAttempt)))
+
+					(let prepared
+						(call native_preparation_member
+							&context/flow/preparations/rows
+							resource
+							expected/member))
+
+					(match
+						(@doc "Only the exact definite current member value may supply a constructor and lifetime witness.")
+						prepared/fact
+						(case Member
+							(let member)
+							(let value (call provenance_value &context/values member/value))
+
+							(if
+								(:or?
+									member/definite.not?
+									value/checked_shape.not?
+									(:ne? value/type expected/pointer))
+								(@doc "Unknown, invalidated or nominally different pointer contents retain the completed-attempt gate.")
+								(then (return NativeStorageReadProof:RequireCompletedAttempt)))
+
+							(match
+								(@doc "Nullable window relations and opaque native producers cannot impersonate the checked byte-cursor constructor.")
+								value/cursor
+								(case Unknown
+									(return NativeStorageReadProof:RequireCompletedAttempt))
+								(case ByteCursor))
+
+							(let storage (call provenance_storage &context/flow resource))
+							(let captured
+								(call capture_value_loans
+									(&mut context/values)
+									&context/flow
+									member/value
+									storage/history))
+							(let body context/function_body)
+							(let lifetime
+								(call heap_capture_lifetime
+									(&mut context)
+									&nodes
+									&statements
+									body
+									resource
+									captured))
+
+							(if lifetime/valid.not?
+								(@doc "Every original source must still outlive every retaining owner and live operand at this complete frontier.")
+								(then (return NativeStorageReadProof:RequireCompletedAttempt)))
+
+							(return NativeStorageReadProof:Prepared))
+						(case _ (return NativeStorageReadProof:RequireCompletedAttempt)))))))
+
+	(fn observe_prepared_consumer_argument (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (argument i32)) (returns void)
+		(@doc "Keep call-specific proof separate from the authored mode and meet all reachable visits before IR publication.")
+		(body
+			(let row expressions[argument.to-u32])
+
+			(match
+				(@doc "Only the actual guarded declaration modes request an extra lifecycle proof.")
+				row/argument_mode
+				(case StoragePreparedInitRead
+					(let requirement)
+					(let proof
+						(call prepared_consumer_requirement_proof
+							(&mut context)
+							&nodes
+							&statements
+							&expressions
+							site
+							argument
+							requirement))
+					(call retain_prepared_read_proof (&mut context/prepared_reads) argument proof))
+				(case NullableStoragePreparedInitRead
+					(let requirement)
+					(let proof
+						(call prepared_consumer_requirement_proof
+							(&mut context)
+							&nodes
+							&statements
+							&expressions
+							site
+							argument
+							requirement))
+					(call retain_prepared_read_proof (&mut context/prepared_reads) argument proof))
+				(case _))))
+
+	(fn checked_native_preparation_call (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns EntryRead)
 		(@doc "Check every participating actual against its complete typed frontier before invalidating any member certificate, retaining all lender history.")
 		(body
 			(let row expressions[site.to-u32])
@@ -446,6 +586,13 @@
 										(then (:push initialized resource))))
 								(case _ (return (call entry_at nodes[argument.to-u32] -1i32 24u32))))))
 
+					(call observe_prepared_consumer_argument
+						(&mut context)
+						&nodes
+						&statements
+						&expressions
+						site
+						argument)
 					(set argument nodes[argument.to-u32]/next_sibling)))
 
 			(for (let resource) &initialized

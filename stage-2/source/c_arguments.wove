@@ -6,8 +6,9 @@
 	Resolve directives against the checked formal parameters. Store one
 	native argument contract per formal and retain the original span of a bad contract.`)
 
-	(use wove-file "../c/arguments.wove" (only is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
+	(use wove-file "../c/arguments.wove" (only same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
 	(use wove-file "../diagnostics/array_count_facts.wove" (only (value count_shared_data) (value count_mutable_data)))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
@@ -94,6 +95,8 @@
 	(let raw_string_directive "c-ext-cstr-raw")
 	(let string_view_directive "c-ext-cstr-view")
 	(let init_read_directive "c-ext-init-read")
+	(let prepared_read_directive "c-ext-prepared-read")
+	(let prepared_when "when")
 	(let void_pointer_directive "c-ext-void-ptr")
 	(let record_storage_directive "c-ext-record-storage")
 	(let vector_directive "c-ext-cstrs")
@@ -644,7 +647,7 @@
 				(then
 					(if
 						(:and?
-							(:eq? prior_mode resolved_mode)
+							(call same_c_argument_contract prior_mode resolved_mode)
 							(:eq? prior/size resolved_size)
 							(:eq? prior/count resolved_count)
 							(:eq? prior/literal_count resolved_literal))
@@ -1872,6 +1875,134 @@
 
 			(return (call checked_c_arguments strings extents nulls macro variadic))))
 
+	(fn read_prepared_consumer_directive (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Bind exactly one existing read-only storage formal, explicit direct member and native constant guard after ordinary normalization.")
+		(body
+			(if begin.ltz?
+				(@doc "An extra lifecycle permission requires all three explicit operands.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let owner_name nodes[begin.to-u32])
+			(let member owner_name/next_sibling)
+
+			(if member.ltz?
+				(@doc "The selected direct field cannot be implicit.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let guard nodes[member.to-u32]/next_sibling)
+
+			(if (:or? guard.ltz? (:ne? nodes[member.to-u32]/kind SourceNodeKind:Atom))
+				(@doc "Only one direct member identifier may precede the guard.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let condition nodes[guard.to-u32])
+			(let parts (call form_parts &source &nodes condition))
+
+			(if (:or? condition/next_sibling.not-ltz? parts/head.ltz? parts/operands.ltz?)
+				(@doc "The final operand is exactly one guarded selector form.")
+				(then (return (call c_argument_error_at directive))))
+
+			(if (:not? (call matches_pragma &source nodes[parts/head.to-u32] &prepared_when))
+				(@doc "No unguarded or alternate condition grants prepared access.")
+				(then (return (call c_argument_error_at condition))))
+
+			(let selector_name nodes[parts/operands.to-u32])
+			(let constant selector_name/next_sibling)
+
+			(if constant.ltz?
+				(@doc "The guard requires an explicitly declared native constant.")
+				(then (return (call c_argument_error_at condition))))
+
+			(if
+				(:or?
+					nodes[constant.to-u32]/next_sibling.not-ltz?
+					(:not? (call is_native_name &source nodes[constant.to-u32])))
+				(@doc "Numeric lookalikes and expressions do not name native constant declarations.")
+				(then (return (call c_argument_error_at condition))))
+
+			(let owner (call find_named_c_formal &source &nodes first owner_name))
+			(let selector (call find_named_c_formal &source &nodes first selector_name))
+
+			(if (:or? owner/position.ltz? selector/position.ltz?)
+				(@doc "Both names must select actual formals of this same raw function.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let control contracts[selector/position.to-u32])
+
+			(if (:or? control/integer.not? (:not? (call is_c_value_mode control/mode)))
+				(@doc "The selector is an unadapted by-value integer, not a mutable or computed native slot.")
+				(then (return (call c_argument_error_at selector_name))))
+
+			(let requirement
+				(PreparedReadRequirement:Authored
+					(AuthoredPreparedRead:new
+						(member member)
+						(selector selector/position)
+						(constant constant))))
+			(let-mut slot contracts[owner/position.to-u32])
+
+			(match
+				(@doc "Only an existing diagnostic contract can gain this permission; repeated clauses and other transports remain invalid.")
+				slot/mode
+				(case StorageInitRead
+					(set slot/mode (CArgumentMode:StoragePreparedInitRead requirement)))
+				(case NullableStorageInitRead
+					(set slot/mode (CArgumentMode:NullableStoragePreparedInitRead requirement)))
+				(case _ (return (call c_argument_error_at owner_name))))
+
+			(:set contracts owner/position.to-u32 slot)
+			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
+	(fn read_prepared_consumer_pragmas (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Compose guarded lifecycle permission after all init-read and nullability clauses, independently of authored metadata order.")
+		(body
+			(let-mut entry function/metadata)
+
+			(while entry.not-ltz?
+				(@doc "Only attached pragma containers can select a prepared consumer.")
+				(body
+					(let node nodes[entry.to-u32])
+
+					(if (:eq? (call source_keyword &source nodes[node/first_child.to-u32]) 3u32)
+						(@doc "Unrelated declaration metadata supplies no native permission.")
+						(then
+							(let parts (call form_parts &source &nodes node))
+							(let-mut index parts/operands)
+
+							(while index.not-ltz?
+								(@doc "Inspect only Wove directive syntax, preserving every malformed authored clause at its own span.")
+								(body
+									(let item nodes[index.to-u32])
+									(let form (call form_parts &source &nodes item))
+
+									(if
+										(:and?
+											form/head.not-ltz?
+											(call matches_pragma
+												&source
+												nodes[form/head.to-u32]
+												&prepared_read_directive))
+										(@doc "The explicit form alone requests this extra permission.")
+										(then
+											(let checked
+												(call read_prepared_consumer_directive
+													&source
+													&nodes
+													first
+													item
+													form/operands
+													(&mut contracts)))
+
+											(if checked/error.nez?
+												(@doc "No malformed permission is published as an ordinary diagnostic contract.")
+												(then (return checked)))))
+
+									(set index item/next_sibling)))))
+
+					(set entry (call next_form_metadata &source &nodes function node))))
+
+			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
 	(fn read_c_arguments (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (status u32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc `Read bridge metadata into one contract slot per checked formal.
 
@@ -2106,7 +2237,7 @@
 									(:set mode CArgumentMode:NullableSyncCallback)
 									(:set nullable_adaptations nullable_adaptations.inc)))
 
-							(if (:ne? mode slot/mode)
+							(if (:not? (call same_c_argument_contract mode slot/mode))
 								(@doc "Keep the original formal and conversion operands.")
 								(then
 									(:set
@@ -2246,6 +2377,13 @@
 					(:set handle_out (:or? handle_out (call is_c_handle_init_mode mode)))
 					(:set parameter (call next_c_value_formal &source &nodes node/next_sibling))
 					(:set index index.inc)))
+
+			(let prepared
+				(call read_prepared_consumer_pragmas &source &nodes function first (&mut contracts)))
+
+			(if prepared/error.nez?
+				(@doc "Guarded permission is published only after the entire ordinary raw signature is valid.")
+				(then (return prepared)))
 
 			(return
 				(CArguments:new

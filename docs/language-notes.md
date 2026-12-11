@@ -1901,6 +1901,42 @@ unavailable for participating owners, including null-only preparation. These
 restrictions do not narrow ordinary unprepared owners. Preparation adds no
 pointer-member reads, member addresses, pointee mutation or nested field writes.
 
+A bridge author may additionally permit a particular raw native consumer to read
+prepared storage before any initialization attempt:
+
+```wove
+(@pragma (c-ext-init-read object)
+         (c-ext-prepared-read object endpoint (when selector NATIVE_CONST)))
+```
+
+The named formal retains its exact shared storage-owner type and every written
+native argument. `endpoint` must be its explicitly selected preparation field,
+with an exact scoped byte-cursor type. `selector` names an unadapted by-value
+integer formal, and `NATIVE_CONST` names an authored native integer `const`
+declaration. An imported alias preserves that defining declaration. Readonly or
+mutable native variables, expression macros, local aliases, shadowed locals,
+computed selectors and numerically equal constants do not supply its identity.
+Duplicate or malformed clauses are invalid. Nullability and initialization-read
+metadata compose independently of their order.
+
+The extra permission requires the exact still-current original allocation and a
+definite current member value made by `Cursor:at`, with all ordinary access and
+source-lifetime obligations still satisfied after every argument effect.
+Copies and joins of constructed cursors preserve construction; a reachable null
+or opaque alternative does not. Missing evidence retains the existing
+completed-initialization-attempt guard. Accepted prepared calls still check the
+original storage and nonnull member at runtime before entering C. Explicit
+nullable owner absence remains a separate contract.
+
+A prepared consumer neither activates storage nor records initialization
+completion, resets counts or creates destructor obligations. Completed successful
+and failed initialization reads keep their original behavior. The clause grants
+no ordinary Wove member read or address, pointee access, terminator, read extent
+or source/window pairing. The bridge author remains responsible for the actual
+native consumer's selector, flag and string preconditions. For example, an
+authored Darwin `regerror` bridge can select `REG_ATOI` and `re_endp` through this
+generic contract; that grants no `REG_PEND` source-pair permission.
+
 Checked function signatures and exact formal queries expose shared and mutable
 native storage parameters as `reference` descriptors with a canonical
 `native_owner` element and `storage: true`. Imported aliases retain the defining
