@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from check_units import emit, read_parts, symbols
+from check_units import emit, read_parts, symbols, checked_name_facts, selected_private_symbol
 
 
 RUNTIME = Path(__file__).resolve().parents[2] / "runtime"
@@ -50,30 +50,6 @@ def dynamic_symbols(image, darwin):
 	output = subprocess.check_output(["nm", *options, str(image)], text=True, timeout=30)
 	names = {line.split()[-1] for line in output.splitlines() if line.strip()}
 	return {name.removeprefix("_") for name in names} if darwin else names
-
-
-# Read the existing Wove-only checked-name transport for this exact supplied graph.
-def checked_name_facts(naming, graph):
-	files = [str(value) for row in graph["files"] for value in row]
-	command = [naming, "--mode", graph["mode"], "--target", *graph["target"], str(graph["entry"]), *files]
-	result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=30)
-	assert not result.stderr, result
-	facts = {}
-	# These rows are checked Wove facts, independent of emitted C and native object discovery.
-	for line in result.stdout.splitlines():
-		kind, index, name, key = line.split("\t")
-		identity = kind, int(index), name
-		assert identity not in facts, identity
-		facts[identity] = key
-	return facts
-
-
-# Resolve exactly one source-declaration selector before compiling the numbered objects.
-def selected_private_symbol(facts, selector):
-	keys = {key for (kind, _, name), key in facts.items()
-		if kind == selector["kind"] and name == selector["name"]}
-	assert len(keys) == 1, (selector, keys)
-	return "wg" + selector["role"] + "_" + next(iter(keys))
 
 
 # Link independently compiled PIC objects through the serial library's exact allowlist.

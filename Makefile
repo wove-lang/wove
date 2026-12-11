@@ -1787,9 +1787,9 @@ $(STAGE2)/config/paths: $(CONFIG_FIXTURES)/paths.wove stage-2/config/paths.wove 
 test-stage-2-inventory: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-inventory: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-inventory: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
-test-stage-2-inventory: $(SOURCE_SCAN) $(STAGE1)/runtime.o
+test-stage-2-inventory: $(SOURCE_SCAN) $(STAGE1)/runtime.o $(NAMING_FACTS)
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/test_execution.tsv
-	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/test_dispatch.jsonc
+	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/test_dispatch.jsonc --names "$(NAMING_FACTS)"
 
 # Check runtime array copy directly with a C fixture.
 test-stage-2-array-copy: $(STAGE2)/array-copy-runtime

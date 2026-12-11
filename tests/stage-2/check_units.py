@@ -1,6 +1,7 @@
 # Copyright (c) 2026 wove contributors
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,9 @@ import shlex
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support.source_probe.names import checked_name_facts, selected_private_symbol
 
 
 # Compile the emitted files with identical header lookup and C flags.
@@ -88,8 +92,28 @@ def generated_symbol(name, role):
 	return re.fullmatch(rf"wg{role}_[0-9A-Za-z_]+", name) is not None
 
 
+# Verify authored declaration ownership and references using checked Wove keys and native objects.
+def check_declarations(case, layout, tables, facts):
+	definitions = {selected_private_symbol(facts, selector) for selector in case["definitions"]}
+	# A checked source declaration has one actual native definition, wherever it is placed.
+	for name in definitions:
+		providers = [unit for unit, table in tables.items() if table.get(name) in {"T", "t"}]
+		assert len(providers) == 1, (case["name"], name, providers, tables)
+	# Preserve the fixture's selected cross-object ABI boundaries without fixing either owner.
+	for selector in layout.get("imports", []):
+		name = selected_private_symbol(facts, selector)
+		assert name in definitions, (case["name"], selector)
+		providers = [unit for unit, table in tables.items() if table.get(name) in {"T", "t"}]
+		consumers = [unit for unit, table in tables.items() if table.get(name) == "U"]
+		assert len(providers) == 1 and consumers, (case["name"], selector, providers, consumers, tables)
+	# The public native entry belongs to exactly one emitted object.
+	if case.get("entry_point"):
+		entries = [unit for unit, table in tables.items() if table.get("main") == "T"]
+		assert len(entries) == 1, (case["name"], entries, tables)
+
+
 # Independently compile each part, verify its symbols, then link and run all objects together.
-def check_native(probe, case, layout, parts):
+def check_native(probe, case, layout, parts, facts=None):
 	compiler = [os.environ.get("WOVE_TEST_CLANG", "clang")]
 	flags = shlex.split(os.environ.get("WOVE_TEST_CFLAGS", ""))
 	runtime = os.environ.get("WOVE_TEST_RUNTIME", "runtime/wove_runtime.c")
@@ -103,35 +127,46 @@ def check_native(probe, case, layout, parts):
 		stage_headers(case, root)
 		# Materialize all emitted files before compiling the individual translation units.
 		for name, data in parts.items():
+			assert Path(name).name == name and Path(name).suffix in {".c", ".h"}, name
 			(root / ("main.c" if len(parts) == 1 else name)).write_bytes(data)
 		objects = []
+		tables = {}
 		units = [name for name in parts if name.endswith(".c")]
 		# Every symbol expectation belongs to a framed C source, with headers staged separately.
-		for field in ("symbols", "data", "workers", "imports"):
-			assert set(layout.get(field, {})) <= set(units), (field, layout.get(field), units)
+		if facts is None:
+			# Each legacy expectation still belongs to an actually emitted C part.
+			for field in ("symbols", "data", "workers", "imports"):
+				assert set(layout.get(field, {})) <= set(units), (field, layout.get(field), units)
 		# Compile every C source, including units with no exported generated functions.
 		for unit in units:
-			names = layout["symbols"].get(unit, [])
+			names = layout.get("symbols", {}).get(unit, [])
 			object_file = (root / unit).with_suffix(".o")
 			source = root / ("main.c" if len(parts) == 1 else unit)
 			subprocess.run([*native_command(case, root), "-c",
 				str(source), "-o", str(object_file)], check=True, timeout=30)
-			table = symbols(object_file)
-			if "entry_unit" in layout:
-				assert (table.get("main") == "T") == (unit == layout["entry_unit"]), (unit, table)
-			functions = {name for name, kind in table.items() if kind == "T" and generated_symbol(name, "f")}
-			assert functions == set(names), (unit, table, names)
-			# Shared descriptors and values are external. Their byte backing arrays remain private.
-			data = {name for name, kind in table.items() if kind != "U" and name.startswith(("wgd", "wgs", "wgD", "wgS", "wgb", "wga"))}
-			assert data == set(layout.get("data", {}).get(unit, [])), (unit, data)
-			# Numbered adapters and erased drop callbacks each have one definition owner.
-			if "workers" in layout:
-				workers = {name for name, kind in table.items()
-					if kind == "T" and (generated_symbol(name, "w") or generated_symbol(name, "z"))}
-				assert workers == set(layout["workers"].get(unit, [])), (unit, workers)
-			for dependency in layout.get("imports", {}).get(unit, []):
-				assert table.get(dependency) == "U", (unit, dependency, table)
+			table = symbols(object_file, include_local=facts is not None)
+			tables[unit] = table
+			# Existing explicit unit contracts remain active until their separate ownership audit.
+			if facts is None:
+				# Unmigrated consumers retain their original explicit entry owner.
+				if "entry_unit" in layout:
+					assert (table.get("main") == "T") == (unit == layout["entry_unit"]), (unit, table)
+				functions = {name for name, kind in table.items() if kind == "T" and generated_symbol(name, "f")}
+				assert functions == set(names), (unit, table, names)
+				# Shared descriptors and values are external. Their byte backing arrays remain private.
+				data = {name for name, kind in table.items() if kind != "U" and name.startswith(("wgd", "wgs", "wgD", "wgS", "wgb", "wga"))}
+				assert data == set(layout.get("data", {}).get(unit, [])), (unit, data)
+				# Numbered adapters and erased drop callbacks each have one definition owner.
+				if "workers" in layout:
+					workers = {name for name, kind in table.items()
+						if kind == "T" and (generated_symbol(name, "w") or generated_symbol(name, "z"))}
+					assert workers == set(layout["workers"].get(unit, [])), (unit, workers)
+				for dependency in layout.get("imports", {}).get(unit, []):
+					assert table.get(dependency) == "U", (unit, dependency, table)
 			objects.append(str(object_file))
+		# Checked declaration contracts are verified across all actual objects before linking.
+		if facts is not None:
+			check_declarations(case, layout, tables, facts)
 		program = root / "linked"
 		# Fixture sources supply symbols before the runtime archive. Link options follow it.
 		subprocess.run([*compiler, "-std=c11", *flags, *objects, *case.get("sources", []), runtime,
@@ -144,7 +179,12 @@ def check_native(probe, case, layout, parts):
 
 
 # Verify determinism, one-unit compatibility, real linkage, and atomic output on rejection.
-def check_case(probe, case):
+def check_case(probe, case, naming=None):
+	facts = None
+	# Only migrated source-declaration contracts require the existing checked-name fixture.
+	if "definitions" in case:
+		assert naming is not None and not case.get("assets"), case["name"]
+		facts = checked_name_facts(naming, case)
 	baseline = None
 	widths = {}
 	# Rejected graphs exercise the private gate and canary checks without compiling units.
@@ -161,11 +201,22 @@ def check_case(probe, case):
 		second = emit(probe, case, layout["requested"], capacity)
 		assert (second.returncode, second.stderr) == (0, b""), (case["name"], second)
 		assert first.stdout == second.stdout, (case["name"], layout["requested"])
-		assert list(parts) == layout["files"], (case["name"], list(parts), layout["files"])
+		# Preserve explicit serial/clamp and split boundaries while allowing actual part identities.
+		if facts is not None:
+			units = [name for name in parts if Path(name).suffix == ".c"]
+			assert units, case["name"]
+			# One requested unit and the empty-body clamp retain serial compatibility.
+			if layout["requested"] == 1 or layout.get("serial"):
+				assert len(parts) == 1, (case["name"], parts.keys())
+			# A selected ABI boundary must still be exercised by separate native objects.
+			if layout.get("split"):
+				assert len(units) > 1, (case["name"], units)
+		else:
+			assert list(parts) == layout["files"], (case["name"], list(parts), layout["files"])
 		# One effective unit must retain every byte of the default serial emission.
 		if len(parts) == 1:
 			assert next(iter(parts.values())) == baseline.stdout.split(b"\n", 1)[1], case["name"]
-		check_native(probe, case, layout, parts)
+		check_native(probe, case, layout, parts, facts)
 	for rejected in case.get("rejected", []):
 		# A short-buffer row uses the successful packet for the same requested width.
 		capacity = widths[rejected["requested"]] - 1 if rejected.get("short") else rejected.get("capacity")
@@ -175,12 +226,17 @@ def check_case(probe, case):
 
 # Run the partition and native-link recipes supplied by the manifest.
 def main():
-	probe, manifest = sys.argv[1:]
+	parser = argparse.ArgumentParser()
+	parser.add_argument("probe")
+	parser.add_argument("manifest")
+	parser.add_argument("--names")
+	options = parser.parse_args()
+	probe, manifest = options.probe, options.manifest
 	contents = Path(manifest).read_text(encoding="utf-8").splitlines()
 	settings = json.loads("\n".join(line for line in contents if not line.startswith("//")))
 	# Each graph supplies its own file rows, output partition and native expectations.
 	for case in settings["cases"]:
-		check_case(probe, case)
+		check_case(probe, case, options.names)
 
 
 if __name__ == "__main__":
