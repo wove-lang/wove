@@ -184,6 +184,43 @@ def tree_shape(executable, source, bounds=()):
 	]
 
 
+# Compare the ordinary frontend's linked semantic tree without depending on seed-only syntax.
+def semantic_shape(executable, source, bounds=()):
+	rows, status = probe_rows(executable, "--semantic-tree", source, bounds)
+	assert status == 0 and rows[0][0] == len(rows) - 1, (source, rows)
+	raw = source.read_bytes()
+	base = bounds[0] if bounds else 0
+	nodes = rows[1:]
+	visited = set()
+
+	# Synthetic prefix heads keep their canonical operator while physical row order and spans may differ.
+	def visit(index, parent):
+		assert 0 <= index < len(nodes) and index not in visited, (source, index)
+		visited.add(index)
+		_, kind, start, end, owner, child, sibling, _, _ = nodes[index]
+		assert owner == parent, (source, index, owner, parent)
+		# Forms retain every child in its linked source order, including opaque metadata.
+		if kind in (0, 40):
+			children = []
+			# Link traversal preserves structure without requiring the same allocated row numbers.
+			while child >= 0:
+				children.append(visit(child, index))
+				child = nodes[child][6]
+			return kind, tuple(children)
+		text = raw[base + start:base + end]
+		# Shared and bare prefixes use distinct admission markers but retain the canonical ampersand head.
+		if kind in (128, 129):
+			return 1, b"&"
+		# Array type-operation heads retain the descriptor as their ordinary first operand.
+		if kind == 131:
+			return 1, b"[]" + text
+		return kind, text
+
+	shape = visit(0, -1)
+	assert len(visited) == len(nodes), (source, len(visited), len(nodes))
+	return shape
+
+
 # Compare parsed values and type structure independently of literal spelling and source lines.
 def rendered_shape(node):
 	# Postfix condition spellings retain their receiver and every operation, not just the wrapper tag.
@@ -233,7 +270,11 @@ def check_renderings(executable, directory, manifest, mode="--render", rewrites=
 		if status == 0:
 			rendered.write_bytes(prefix)
 			if rewrites:
-				assert rendered_shape(parse(source.read_bytes()[bounds[0]:bounds[1]].decode())) == rendered_shape(parse(prefix.decode())), label
+				# Compact type output includes syntax deliberately outside the bootstrap parser's compiler-needed subset.
+				if mode == "--render-compact-types":
+					assert semantic_shape(executable, source, bounds) == semantic_shape(executable, rendered), label
+				else:
+					assert rendered_shape(parse(source.read_bytes()[bounds[0]:bounds[1]].decode())) == rendered_shape(parse(prefix.decode())), label
 				tree_shape(executable, rendered)
 			else:
 				assert compare_stream(executable, source, bounds) == compare_stream(executable, rendered), label

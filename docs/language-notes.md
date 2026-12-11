@@ -2085,9 +2085,9 @@ This selection applies only to actual match arms, including matches in module
 initializers; case-shaped fields and metadata examples remain unchanged.
 
 `wovec format --compact-types` joins shared and slice type prefixes, for example
-`(& ([] (& ([] u8))))` becomes `&[]&[]u8`. Fixed array heads join their element
-type while retaining their extent and parentheses: `([] u8 8)` becomes
-`([]u8 8)`. Type metadata retains its owner; mutable permissions, value borrows
+`(& ([] (& ([] u8))))` becomes `&[]&[]u8`. Fixed arrays use braces: `([] u8 8)` and `([]u8 8)` become
+`[]u8{8}`. A compound element keeps grouping, so `([] ([] u8) 4)` becomes
+`[]([]u8){4}`, while `([] ([] u8 4))` becomes `[][]u8{4}`. Type metadata retains its owner; mutable permissions, value borrows
 and opaque metadata payloads keep their existing forms. The profile field is
 `format.compactTypes`; `--no-compact-types` disables the rule.
 
