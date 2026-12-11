@@ -17,6 +17,7 @@ class NativeType:
 	owned: bool = False
 	storage_drop: str | None = None
 	pointer_drop: str | None = None
+	scoped_pointer: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,8 @@ def read_native_function(node: Form) -> tuple[str, dict[str, Node], dict[str, st
 		if not IDENTIFIER.fullmatch(name) or name in parameters:
 			raise SourceError(param.line)
 		parameters[name] = kind
-	result, = form(fields["returns"], arity=1).operands
+	# Stage 2 checks provenance; the seed keeps the value type without adding ownership.
+	result, *_origin = form(fields["returns"]).operands
 	symbol = identifier(node.names[0])
 	# A declaration may introduce a Wove alias for a differently named C function.
 	if "c-name" in fields:

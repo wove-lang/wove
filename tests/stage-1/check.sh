@@ -144,6 +144,10 @@ while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 		nonnull-byte-span-trap)
 			check_span_trap "$expected" "$program" "null C byte pointer"
 			;;
+		# Original terminated views reject absence of NUL before entering native code.
+		cstr-view-span-trap)
+			check_span_trap "$expected" "$program" "missing NUL in C string view"
+			;;
 		# Check the exact diagnostic from a runtime bounds trap.
 		bounds-trap)
 			check_trap "$location" "$expected" "$program" "slice index out of bounds"

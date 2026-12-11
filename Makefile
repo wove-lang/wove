@@ -1917,6 +1917,14 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/shared_syntax/strings.tsv"
 	sh "$(OWNERSHIP_TESTS)/check_includes.sh" "$(STAGE1)/imports.c_headers.c" "$(OWNERSHIP_TESTS)/imports/c_headers/includes.txt"
 
+# Exercise original mutable backing, borrowed native pointer/null results and termination in the seed.
+.PHONY: test-seed-original-cstr
+test-stage-1: test-seed-original-cstr
+test-seed-original-cstr: $(addprefix $(STAGE1)/bridge_types/original_cstr/,main unterminated)
+	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/bridge_types/original_cstr" "$(OWNERSHIP_TESTS)/bridge_types/original_cstr/cases.tsv"
+
+$(addprefix $(STAGE1)/bridge_types/original_cstr/,main.c unterminated.c): $(OWNERSHIP_TESTS)/bridge_types/original_cstr/fixture.h
+
 # Verify the trusted seed's retained-worker ABI and cleanup independently of the final compiler.
 .PHONY: test-seed-workers
 test-seed-workers:
