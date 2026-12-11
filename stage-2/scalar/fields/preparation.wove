@@ -1,0 +1,114 @@
+(module scalar_native_preparation_place
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Resolve an explicitly selected direct managed member as a write-only preparation place without loading uninitialized native fields.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value native_preparation_place_kind)))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../source/c_preparation.wove" (only c_preparation_names_field))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../fields.wove" (only resolve_field_member))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../loans.wove" (only runtime_expression writable_place find_conflicting_loan loan_conflict_at))
+	(use wove-file "../native_owner_types.wove" (only native_owner_declaration))
+	(use wove-file "../places.wove" (only (type PlaceOrigin)))
+	(use wove-file "../provenance/access.wove" (only register_provenance_access (value completed_access)))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_native_storage_owner is_scoped_native_pointer))
+	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
+
+	(fn plan_native_preparation_place (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (bindings (mut BindingView)) (expressions (mut []ScalarExpression)) (context (mut ProvenanceContext)) (index i32) (receiver i32) (member i32) (statement i32) (caller ScalarFunction) (view_start u32)) (returns EntryRead)
+		(@doc "Require one writable local original owner and an explicitly eligible exact scoped pointer field; ordered replay proves its current resource after RHS effects.")
+		(body
+			(let owner expressions[receiver.to-u32])
+
+			(if
+				(:or?
+					(:ne? owner/kind 6u32)
+					owner/target.ltz?
+					(:not? (call is_native_storage_owner &records owner/type)))
+				(@doc "Computed, shared, formal, nested and unrepresented receivers cannot manufacture a preparation-owner association.")
+				(then (return (call entry_at nodes[receiver.to-u32] -1i32 24u32))))
+
+			(if (:not? (call writable_place owner))
+				(@doc "Ordinary assignment still requires the existing mutable local authority.")
+				(then (return (call entry_at nodes[receiver.to-u32] -1i32 37u32))))
+
+			(let field
+				(call resolve_field_member
+					&source
+					&nodes
+					nodes[receiver.to-u32]
+					nodes[member.to-u32]
+					owner/type
+					&records
+					(&mut bindings)))
+
+			(if field/checked/error.nez?
+				(@doc "Keep the existing canonical missing-member and nominal resolution diagnostics.")
+				(then (return field/checked)))
+
+			(let declaration nodes[(:to-u32 (call native_owner_declaration owner/type))])
+
+			(if
+				(:or?
+					field/buffered
+					field/extent/known
+					field/extent_node.not-ltz?
+					(:not? (call is_scoped_native_pointer &records field/type))
+					(:not?
+						(call c_preparation_names_field
+							&source
+							&nodes
+							(call form_parts &source &nodes declaration)
+							nodes[field/target.to-u32])))
+				(@doc "Only the exact explicitly selected pointer field is writable; no array, nested path, default field or pointer spelling grants access.")
+				(then (return (call entry_at nodes[member.to-u32] -1i32 24u32))))
+
+			(let conflict
+				(call find_conflicting_loan
+					&nodes
+					&expressions
+					&statements
+					index
+					statement
+					owner/target
+					true
+					-1i32
+					true
+					&records
+					&parameters
+					(&mut context)))
+
+			(if conflict/present
+				(@doc "A preparation write excludes every overlapping whole-owner loan under the existing conflict rules.")
+				(then (return (call loan_conflict_at nodes[receiver.to-u32] conflict))))
+
+			(let recorded
+				(call register_provenance_access
+					(&mut context/accesses)
+					statement
+					completed_access
+					(PlaceOrigin:new (target owner/target) (local true) (path -1i32))
+					true))
+
+			(if recorded.not?
+				(@doc "The same exclusive owner access must be revalidated after every RHS operand and its retained result.")
+				(then (return (call entry_at nodes[index.to-u32] -1i32 24u32))))
+
+			(set context/requires_flow true)
+			(let-mut place
+				(call runtime_expression
+					native_preparation_place_kind
+					field/type
+					nodes[statement.to-u32]
+					receiver
+					caller
+					view_start))
+			(set place/auxiliary_first place/target)
+			(set place/target field/target)
+			(:set expressions index.to-u32 place)
+			(return (call entry_at nodes[index.to-u32] index 0u32)))))

@@ -912,6 +912,13 @@ static void wvrt_c_storage_require_state(const wvrt_c_storage *wvrt_storage, _Bo
 	}
 }
 
+// Permit one direct preparation write without reading native contents or changing counts or lifecycle bits.
+void *wvrt_c_storage_prepare_data(wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	wvrt_c_storage_require_state(wvrt_storage, 1, wvrt_file, wvrt_start, wvrt_end);
+	return wvrt_storage->wvrt_data;
+}
+
 // Check the count that a read or native loan will use against the original capacity.
 static uint32_t wvrt_c_storage_checked_tail_count(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {

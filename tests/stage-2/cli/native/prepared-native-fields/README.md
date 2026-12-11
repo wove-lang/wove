@@ -1,0 +1,34 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Borrowed native field preparation
+
+The fixture-owned bridge declares an exact scoped byte cursor and a managed
+native struct with one explicitly selected direct pointer field. The native
+initializer compares that field with the original heap-backed source address,
+without a native pointer factory or setter. Its destructor reads source bytes
+and checks the original object address and exactly-once cleanup. Strict C17,
+optimization and ASan/UBSan apply to executable cases.
+
+Execution covers original one-past and null-backed pointers, imported owner and
+cursor aliases, once-only RHS input, failed initialization and retry, whole local
+moves, replacement cleanup, and allocation-site recurrence after real cleanup.
+Unprepared owners retain their ordinary native calls. Separate runtime failures
+prove preparation does not grant diagnostic access or active-state writes, and
+that the RHS completes before the destination guard, including a prior RHS trap.
+The runtime byte-span ABI control independently preserves a failed attempt's
+native tail report, original address and lifecycle evidence.
+
+Focused refusals keep the exact authored primary, public message, error code,
+namespace and LF framing; ownership reasons and exact types remain checked when
+present. They protect accumulated source restrictions after overwrite, null,
+initialization, moves, branches and loops; reverse cleanup and shorter source
+lifetimes; consumed targets after RHS evaluation; and still-live resources at a
+recurrent allocation site. They also keep helper, alias, consuming, mixed-call,
+return/container, pointer read/address and unmarked-field edges closed. The
+return/container declaration controls preserve their existing earlier boundary;
+they do not claim new transport support. Null-only and invalidated preparation
+remain restrictive. Declaration controls cover malformed, repeated, missing,
+unmanaged, array, unmarked and non-pointer field opt-ins.

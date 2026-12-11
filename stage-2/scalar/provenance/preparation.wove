@@ -1,0 +1,577 @@
+(module scalar_native_preparation_transfer
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Retain original managed preparation resources and their full lender closures through checked local writes, moves and cleanup without native contents or lifecycle authority.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value native_alloc_kind) (value native_preparation_place_kind)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../calls/shapes.wove" (only native_preparation_call))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../loans.wove" (only find_captured_loan_in_domain loan_conflict_at))
+	(use wove-file "../native_owner_types.wove" (only is_native_owner))
+	(use wove-file "../owners.wove" (only native_storage_init_borrow_kind native_storage_mut_borrow_kind))
+	(use wove-file "../places.wove" (only (type PlaceOrigin)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_native_storage_owner is_scoped_native_pointer is_record_type is_readable_slice slice_element_type))
+	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
+	(use wove-file "./capture.wove" (only capture_value_loans))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./effects.wove" (only heap_capture_lifetime))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance provenance_temporary))
+	(use wove-file "./flow.wove" (only provenance_binding provenance_storage register_native_resource_fact put_storage_fact (value native_resource_storage_kind)))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "./loans.wove" (only register_provenance_loan))
+	(use wove-file "./preparation_rows.wove" (only (type NativePreparation) native_preparation put_native_preparation invalidate_native_preparation_fields (value native_preparation_allocation_word)))
+	(use wove-file "./scope.wove" (only live_storage_origins storage_origin_closure storage_origin_member))
+	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set origin_set_row origin_set_member join_origin_sets))
+	(use wove-file "./types.wove" (only origin_free_value_type))
+	(use wove-file "./values.wove" (only (type StorageOrigins) (type LoanOrigins) (type ValueComponent) provenance_value intern_provenance_value retain_checked_shape))
+
+	(fn exact_preparation_resource (params (context &ProvenanceContext) (identity u32) (owner u32)) (returns u32)
+		(@doc "Extract one actual current original resource only from a checked exact native owner value; type, history, aliases and empty summaries grant no witness.")
+		(body
+			(let value (call provenance_value &context/values identity))
+
+			(if
+				(:or?
+					value/checked_shape.not?
+					(:ne? value/type owner)
+					(:not?
+						(call known_origin_set
+							&context/values/storage_sets
+							value/direct_storage/identity)))
+				(@doc "Unknown and nominally different current values cannot be made original by field syntax.")
+				(then (return 0u32)))
+
+			(let roots
+				(call origin_set_row &context/values/storage_sets value/direct_storage/identity))
+
+			(if (:ne? roots/count 1u32)
+				(@doc "A preparation write initially requires one exact original allocation, not an ambiguous owner alternative or a source-free bit pattern.")
+				(then (return 0u32)))
+
+			(let resource (call origin_set_member &context/values/storage_sets roots/first))
+			(let storage (call provenance_storage &context/flow resource))
+
+			(if
+				(:or?
+					(:ne? storage/kind native_resource_storage_kind)
+					(:ne? storage/element owner)
+					storage/has_elements
+					storage/value.nez?)
+				(@doc "Opaque native resources retain their existing non-array role and exact canonical owner identity.")
+				(then (return 0u32)))
+
+			(return resource)))
+
+	(fn live_preparation_resources (params (context (mut ProvenanceContext))) (returns StorageOrigins)
+		(@doc "Retained operands join current bindings before a recurrent allocation site can prove its previous original owner retired.")
+		(body
+			(let-mut retained 0u32)
+
+			(for (let index) (range 0u32 context/evaluation/retained)
+				(@doc "A moved original owner can remain alive only as an operand; that holder must not be erased by allocation replay.")
+				(body
+					(let temporary (call provenance_temporary &context/evaluation index))
+					(let value (call provenance_value &context/values temporary/value))
+					(set
+						retained
+						(call join_origin_sets
+							(&mut context/values/storage_sets)
+							retained
+							value/storage/identity))))
+
+			(return
+				(call live_storage_origins
+					(&mut context/values)
+					&context/flow
+					(StorageOrigins:new (identity retained))))))
+
+	(fn completed_native_preparation_allocation (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Only the genuine checked eligible allocation producer establishes a preparation-owner association; replay preserves historical restrictions and proves prior holder retirement.")
+		(body
+			(if
+				(:or?
+					(:ne? row/kind native_alloc_kind)
+					(:ne? row/word native_preparation_allocation_word)
+					(:not? (call is_native_storage_owner &records row/type)))
+				(@doc "An arbitrary owning call, native pointer alias or type-shaped row has no preparation allocation authority.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let resource site.to-u32.inc)
+			(let previous (call provenance_storage &context/flow resource))
+
+			(if previous/identity.nez?
+				(@doc "A source site can recur; a still-live or unproved old holder prevents treating its slot as a newly available preparation owner.")
+				(then
+					(let live (call live_preparation_resources (&mut context)))
+
+					(if
+						(:or?
+							(:not?
+								(call known_origin_set &context/values/storage_sets live/identity))
+							(call storage_origin_member &context/values live resource))
+						(@doc "Unknown aliases and retained operands cannot be assumed disjoint from a new physical allocation at the same abstract site.")
+						(then (return (call unknown_provenance_transfer))))))
+
+			(if (:not? (call register_native_resource_fact (&mut context/flow) resource row/type))
+				(@doc "Registration validates an existing same-domain association without resetting its accumulated native resource history.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let-mut witness
+				(call native_preparation &context/flow/preparations/rows resource -1i32))
+
+			(if (:and? witness/resource.nez? (:ne? witness/owner row/type))
+				(@doc "Replaying an inconsistent original owner cannot recover a poisoned allocation witness.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(set witness/resource resource)
+			(set witness/owner row/type)
+			(set witness/definite true)
+			(let published (call put_native_preparation (&mut context/flow/preparations) witness))
+
+			(if published.not?
+				(@doc "A failed sparse witness publication cannot produce a source-free native owner.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(if
+				(:not?
+					(call invalidate_native_preparation_fields
+						(&mut context/flow/preparations)
+						resource))
+				(@doc "A genuine new allocation has no initialized member certificates, even when a recurrent abstract site retains conservative old history.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let roots (call singleton_origin_set (&mut context/values/storage_sets) resource))
+			(let components ([]ValueComponent:alloc 0u32))
+			(let value
+				(call intern_provenance_value
+					(&mut context/values)
+					row/type
+					(LoanOrigins:new (identity 0u32))
+					(StorageOrigins:new (identity roots))
+					&components))
+			(let checked (call retain_checked_shape (&mut context/values) value true))
+			(return (call known_origin_transfer &context checked))))
+
+	(fn completed_native_preparation_init_loan (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Represent the existing exclusive initializer argument over one genuine original allocation, keeping actual resource and lender roots while granting no initialized native contents or lifecycle state.")
+		(body
+			(if (:or? (:ne? row/kind (call native_storage_init_borrow_kind)) row/first.ltz?)
+				(@doc "Only the canonical inactive-storage initializer loan has this completion producer.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let owner expressions[row/first.to-u32])
+
+			(if (:or? (:ne? owner/kind 6u32) owner/target.ltz?)
+				(@doc "Aliases and helper formals retain their existing unavailable preparation representation.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let original (call evaluated_provenance &context/evaluation row/first))
+			(let resource (call exact_preparation_resource &context original owner/type))
+			(let current (call provenance_binding &context/flow owner/target.to-u32.inc))
+			(let witness (call native_preparation &context/flow/preparations/rows resource -1i32))
+
+			(if
+				(:or?
+					resource.eqz?
+					current/has_value.not?
+					witness/definite.not?
+					(:ne? witness/owner owner/type)
+					(:ne?
+						(call exact_preparation_resource &context current/value owner/type)
+						resource))
+				(@doc "A current exact original association is mandatory; the nominal owner type and old preparation history cannot manufacture one.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let identity site.to-u32.inc)
+
+			(if
+				(:not?
+					(call register_provenance_loan
+						(&mut context/loans)
+						identity
+						site
+						(PlaceOrigin:new (target owner/target) (local true) (path -1i32))
+						true))
+				(@doc "The original whole-owner exclusive lease must be registered before publishing its checked call-scoped value.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(let loans
+				(call capture_value_loans
+					(&mut context/values)
+					&context/flow
+					original
+					(LoanOrigins:new (identity lease))))
+			(let roots (call singleton_origin_set (&mut context/values/storage_sets) resource))
+			(let components ([]ValueComponent:alloc 0u32))
+			(let value
+				(call intern_provenance_value
+					(&mut context/values)
+					row/type
+					loans
+					(StorageOrigins:new (identity roots))
+					&components))
+			(let checked (call retain_checked_shape (&mut context/values) value true))
+			(return (call known_origin_transfer &context checked))))
+
+	(fn checked_native_preparation_store (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (place i32) (incoming u32)) (returns EntryRead)
+		(@doc "After RHS effects, revalidate the exact same available original owner, exclusive permission and complete pointer lifetime before attaching current facts or writing its member.")
+		(body
+			(let node nodes[place.to-u32])
+			(let destination expressions[place.to-u32])
+			(let owner expressions[destination/first.to-u32])
+
+			(if
+				(:or?
+					(:ne? destination/kind native_preparation_place_kind)
+					(:ne? owner/kind 6u32)
+					owner/target.ltz?
+					(:not? (call is_scoped_native_pointer &records destination/type)))
+				(@doc "Only the dedicated write-only direct local destination reaches this transfer; old member contents and unknown aliases are never read.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let original (call evaluated_provenance &context/evaluation destination/first))
+			(let resource (call exact_preparation_resource &context original owner/type))
+			(let current (call provenance_binding &context/flow owner/target.to-u32.inc))
+
+			(if
+				(:or?
+					resource.eqz?
+					current/has_value.not?
+					(:ne? current/type owner/type)
+					(:ne?
+						(call exact_preparation_resource &context current/value owner/type)
+						resource))
+				(@doc "A RHS move, retirement or wrapper replacement cannot associate the captured old resource with a different emitted target binding.")
+				(then (return (call entry_at nodes[destination/first.to-u32] -1i32 24u32))))
+
+			(let witness (call native_preparation &context/flow/preparations/rows resource -1i32))
+
+			(if (:or? witness/definite.not? (:ne? witness/owner owner/type))
+				(@doc "Only a genuine original allocation witness permits preparation; selected owning native results do not acquire one from their type or missing facts.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let value (call provenance_value &context/values incoming))
+
+			(if (:or? value/checked_shape.not? (:ne? value/type destination/type))
+				(@doc "The stored pointer must retain its complete exact nominal value fact, independently of native ABI spelling.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let conflict
+				(call find_captured_loan_in_domain
+					&nodes
+					&expressions
+					&statements
+					&records
+					owner/target
+					true
+					-1i32
+					true
+					false
+					false
+					(&mut context)))
+
+			(if conflict/present
+				(@doc "Self-derived and overlapping owner permissions cannot be made safe by unioning their histories into the destination.")
+				(then (return (call loan_conflict_at nodes[destination/first.to-u32] conflict))))
+
+			(let previous (call provenance_storage &context/flow resource))
+			(let captured
+				(call capture_value_loans
+					(&mut context/values)
+					&context/flow
+					incoming
+					previous/history))
+			(let body context/function_body)
+			(let lifetime
+				(call heap_capture_lifetime
+					(&mut context)
+					&nodes
+					&statements
+					body
+					resource
+					captured))
+
+			(if lifetime/valid.not?
+				(@doc "Every original source must survive every retaining owner and its actual reverse-order destructor/cleanup boundary.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let roots
+				(call storage_origin_closure (&mut context/values) &context/flow value/storage))
+
+			(if
+				(:or?
+					(:not? (call known_origin_set &context/values/storage_sets roots/identity))
+					(call storage_origin_member &context/values roots resource))
+				(@doc "An unproved or self-referential capture graph supplies no independent backing permission for a native member store.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let-mut updated witness)
+			(set updated/participated true)
+			(set
+				updated/retained
+				(StorageOrigins:new
+					(identity
+						(call join_origin_sets
+							(&mut context/values/storage_sets)
+							witness/retained/identity
+							roots/identity))))
+			(let retained (call put_native_preparation (&mut context/flow/preparations) updated))
+			(let stored
+				(call put_native_preparation
+					(&mut context/flow/preparations)
+					(NativePreparation:new
+						(resource resource)
+						(owner owner/type)
+						(field destination/target)
+						(value incoming)
+						(definite true)
+						(participated true)
+						(retained (StorageOrigins:new (identity 0u32))))))
+			(let-mut storage previous)
+			(set storage/history captured)
+			(let history (call put_storage_fact (&mut context/flow) storage))
+
+			(if (:or? retained.not? stored.not? history.not?)
+				(@doc "Incomplete publication fails the statement instead of losing any old or new source restrictions.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(return (call entry_at node place 0u32))))
+
+	(fn any_native_preparation_participation (params (context &ProvenanceContext)) (returns bool)
+		(@doc "Participation survives null stores and unknown current fields until actual resource retirement; an empty lender set grants no transport exemption.")
+		(body
+			(for (let row) &context/flow/preparations/rows
+				(@doc "Only original allocation witness rows describe sticky participation for their whole resource.")
+				(body
+					(if (:and? (:eq? row/field -1i32) row/participated)
+						(@doc "Even invalidated or null-only participation remains restrictive.")
+						(then (return true)))))
+
+			(return false)))
+
+	(fn native_preparation_value_participates (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (identity u32) (type u32)) (returns bool)
+		(@doc "Query actual retained resource roots; an unproved possible carrier cannot be assumed disjoint from participating resources.")
+		(body
+			(if
+				(:or?
+					(call origin_free_value_type &records type)
+					(:and?
+						(call is_readable_slice type)
+						(call origin_free_value_type
+							&records
+							(call slice_element_type &records type))))
+				(@doc "Scalar values and views of origin-free elements cannot transport a native owner; native argument packing need not fabricate their unused storage facts.")
+				(then (return false)))
+
+			(let value (call provenance_value &context/values identity))
+			(let roots
+				(call storage_origin_closure (&mut context/values) &context/flow value/storage))
+
+			(if (:not? (call known_origin_set &context/values/storage_sets roots/identity))
+				(@doc "Unknown owner/record/view aliases fail closed only in the new participating domain; ordinary unrelated scalar operands retain their existing contract.")
+				(then
+					(return
+						(:and?
+							(:or?
+								(call is_native_owner type)
+								(call is_record_type type)
+								(call is_readable_slice type))
+							(call any_native_preparation_participation &context)))))
+
+			(let entries (call origin_set_row &context/values/storage_sets roots/identity))
+
+			(for (let index) (range 0u32 entries/count)
+				(@doc "A prepared owner nested in any actual retained value remains a resource transport, even when its current field certificate is absent.")
+				(body
+					(let resource
+						(call origin_set_member
+							&context/values/storage_sets
+							(:add entries/first index)))
+					(let witness
+						(call native_preparation &context/flow/preparations/rows resource -1i32))
+
+					(if witness/participated
+						(@doc "Field replacement, initialization and null do not erase preparation participation.")
+						(then (return true)))))
+
+			(return false)))
+
+	(fn native_preparation_borrow_kind (params (kind u32)) (returns bool)
+		(@doc "Follow only canonical original native owner argument loans, never an arbitrary wrapper, raw pointer cast or field read.")
+		(body
+			(return
+				(:or?
+					(:eq? kind 58u32)
+					(:eq? kind (call native_storage_init_borrow_kind))
+					(:eq? kind (call native_storage_mut_borrow_kind))))))
+
+	(fn native_preparation_argument_source (params (expressions &[]ScalarExpression) (site i32)) (returns i32)
+		(@doc "A canonical native owner loan retains its actual once-evaluated original owner; ordinary values retain their own direct roots.")
+		(body
+			(let row expressions[site.to-u32])
+
+			(if (:and? (call native_preparation_borrow_kind row/kind) row/first.not-ltz?)
+				(@doc "Only an original checked owner-loan operation exposes this source operand.")
+				(then (return row/first)))
+
+			(return site)))
+
+	(fn current_original_preparation_argument (params (context &ProvenanceContext) (expressions &[]ScalarExpression) (argument i32)) (returns u32)
+		(@doc "Revalidate a still-available exact direct local owner at the complete native call frontier, after all argument effects.")
+		(body
+			(let source (call native_preparation_argument_source &expressions argument))
+			(let row expressions[source.to-u32])
+
+			(if (:or? (:eq? source argument) (:ne? row/kind 6u32) row/target.ltz?)
+				(@doc "Aliases, helper formals, containers and consuming moves do not acquire a native preparation call witness.")
+				(then (return 0u32)))
+
+			(let original (call evaluated_provenance &context/evaluation source))
+			(let resource (call exact_preparation_resource &context original row/type))
+			(let current (call provenance_binding &context/flow row/target.to-u32.inc))
+
+			(if
+				(:or?
+					resource.eqz?
+					current/has_value.not?
+					(:ne? current/type row/type)
+					(:ne?
+						(call exact_preparation_resource &context current/value row/type)
+						resource))
+				(@doc "Later arguments cannot retire or replace the original wrapper while preserving its old preparation effects.")
+				(then (return 0u32)))
+
+			(let witness (call native_preparation &context/flow/preparations/rows resource -1i32))
+
+			(if (:or? witness/definite.not? (:ne? witness/owner row/type))
+				(@doc "Only the genuine original allocation witness survives this local call boundary.")
+				(then (return 0u32)))
+
+			(return resource)))
+
+	(fn checked_native_preparation_borrow (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (site i32)) (returns EntryRead)
+		(@doc "Participating owners may form a native argument loan only for the explicit complete initializer/diagnostic frontier; stored aliases and helper borrows remain closed.")
+		(body
+			(let row expressions[site.to-u32])
+			(let source (call native_preparation_argument_source &expressions site))
+
+			(if (:eq? source site)
+				(@doc "Unrelated value producers retain their existing completion path.")
+				(then (return (call entry_at nodes[site.to-u32] site 0u32))))
+
+			(let identity (call evaluated_provenance &context/evaluation source))
+			(let type expressions[source.to-u32]/type)
+
+			(if
+				(:not?
+					(call native_preparation_value_participates
+						(&mut context)
+						&records
+						identity
+						type))
+				(@doc "Ordinary unprepared native owners and other native addresses keep their existing transport behavior.")
+				(then (return (call entry_at nodes[site.to-u32] site 0u32))))
+
+			(for (let frontier) &context/call_shapes/preparations
+				(@doc "Only this exact planned actual argument may borrow the participating original owner; the frontier supplies no effect until the whole call completes validation.")
+				(body
+					(if (:eq? frontier/argument site)
+						(@doc "A same-spelled native function or another argument cannot supply this role.")
+						(then
+							(let complete
+								(call native_preparation_call
+									&context/call_shapes/preparations
+									frontier/site
+									-1i32))
+							(let call_row expressions[frontier/site.to-u32])
+							(let matching
+								(:or?
+									(:and?
+										(:eq? frontier/role 1u8)
+										(:eq? row/kind (call native_storage_init_borrow_kind)))
+									(:and? (:eq? frontier/role 2u8) (:eq? row/kind 58u32))))
+
+							(if
+								(:and?
+									matching
+									(:eq? complete/role 3u8)
+									(:eq? call_row/kind 3u32)
+									(:eq? complete/producer call_row/target)
+									(:eq? frontier/producer call_row/target)
+									(:nez?
+										(call current_original_preparation_argument
+											&context
+											&expressions
+											site)))
+								(@doc "The selected direct native contract and exact current original resource jointly admit the loan; no native pointer bits grant authority.")
+								(then (return (call entry_at nodes[site.to-u32] site 0u32))))))))
+
+			(return (call entry_at nodes[site.to-u32] -1i32 24u32))))
+
+	(fn checked_native_preparation_call (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (site i32)) (returns EntryRead)
+		(@doc "Validate every participating actual owner against the complete selected call frontier before invalidating any native field certificate; retain every old lender and participation bit.")
+		(body
+			(let row expressions[site.to-u32])
+			(let complete
+				(call native_preparation_call &context/call_shapes/preparations site -1i32))
+			(let-mut initialized ([]u32:alloc 0u32))
+			(let-mut argument row/first)
+
+			(while argument.not-ltz?
+				(@doc "Earlier argument captures remain live while every later actual operand and selected role is checked.")
+				(body
+					(let source (call native_preparation_argument_source &expressions argument))
+					(let identity (call evaluated_provenance &context/evaluation source))
+					(let type expressions[source.to-u32]/type)
+
+					(if
+						(call native_preparation_value_participates
+							(&mut context)
+							&records
+							identity
+							type)
+						(@doc "A helper, callback, consuming argument or unknown carrier cannot gain a preparation contract by losing its current field knowledge.")
+						(then
+							(let frontier
+								(call native_preparation_call
+									&context/call_shapes/preparations
+									site
+									argument))
+							(let resource
+								(call current_original_preparation_argument
+									&context
+									&expressions
+									argument))
+
+							(if
+								(:or?
+									(:ne? row/kind 3u32)
+									(:ne? complete/role 3u8)
+									(:ne? complete/producer row/target)
+									(:ne? frontier/producer row/target)
+									(:or?.not? (:eq? frontier/role 1u8) (:eq? frontier/role 2u8))
+									resource.eqz?)
+								(@doc "No field effects are published until the full actual native frontier and exact original owner are valid.")
+								(then (return (call entry_at nodes[argument.to-u32] -1i32 24u32))))
+
+							(if (:eq? frontier/role 1u8)
+								(@doc "Collect initializer targets without mutating current knowledge while another actual argument remains unchecked.")
+								(then (:push initialized resource)))))
+
+					(set argument nodes[argument.to-u32]/next_sibling)))
+
+			(for (let resource) &initialized
+				(@doc "Only the fully validated initializer frontier invalidates member certificates; retained roots, all source histories and participation survive.")
+				(body
+					(if
+						(:not?
+							(call invalidate_native_preparation_fields
+								(&mut context/flow/preparations)
+								resource))
+						(@doc "A failed sparse effect cannot be ignored as a successful native call preparation.")
+						(then (return (call entry_at nodes[site.to-u32] -1i32 24u32))))))
+
+			(return (call entry_at nodes[site.to-u32] site 0u32)))))
