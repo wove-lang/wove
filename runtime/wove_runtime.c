@@ -961,6 +961,31 @@ void wvrt_c_storage_init_read_access(const wvrt_c_storage *wvrt_storage,
 	}
 }
 
+// A proved prepared consumer still checks that its captured original storage is present.
+void wvrt_c_storage_prepared_read_access(const wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	// This grants no activation, completed-attempt flag, count reset or destructor obligation.
+	if (wvrt_storage == NULL) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing C storage");
+	}
+}
+
+// Return the same original native address only after the presence guard has completed.
+const void *wvrt_c_storage_prepared_read_data(const wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	wvrt_c_storage_prepared_read_access(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
+	return wvrt_storage->wvrt_data;
+}
+
+// A constructed cursor may point at a null-backed empty view; it supplies no readable byte then.
+void wvrt_c_storage_prepared_member(const void *wvrt_pointer,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	// Preserve runtime null refusal independently of static constructor and lifetime facts.
+	if (wvrt_pointer == NULL) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing prepared C pointer member");
+	}
+}
+
 // Load one byte from a successfully initialized, bounded native tail.
 uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *wvrt_storage, uint32_t wvrt_index,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
