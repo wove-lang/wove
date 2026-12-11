@@ -108,3 +108,12 @@ int count_typed_signed(const unsigned char *input, int64_t *count) {
     putchar('E');
     return 42;
 }
+
+// A scoped result forces complete ordered argument provenance while retaining only shared DATA.
+const void *count_typed_result(const unsigned char *input, size_t *count, size_t width, uintptr_t identity) {
+    putchar('E');
+    // Keep every original native operand and initial typed extent observable without lending COUNT to the result.
+    if ((uintptr_t)count != identity || *count != 2 || width != sizeof(*input) || input[0] != 10 || input[1] != 11) { return NULL; }
+    *count = 102;
+    return input;
+}
