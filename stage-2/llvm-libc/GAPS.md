@@ -35,6 +35,16 @@ that capability is not a policy for bundled standard header APIs.
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
 | `wordexp.h` | Fresh `wordexp` with hidden `WRDE_DOOFFS`. Raw flags require correct offsets, callback-free native execution semantics, partial-result ownership and append/reuse transitions. Existing release/type declarations do not imply an available initializer. |
 
+## Retained severity text
+
+GNU `addseverity(severity, text)` retains both caller-supplied arguments.
+Its shared byte-string formal combines `c-ext-static-cstr` with
+`c-ext-nullable`: a direct NUL-free literal registers or replaces retained text,
+and genuine native null removes the selected class without backing storage.
+Borrowed, local and temporary strings remain ineligible. Default classes and
+invalid or nonexistent severity values retain native error behavior. Native
+declaration availability selects supported target and feature contexts.
+
 ## Native loader paths and explicit stream locks
 
 `dlopen(path, flags)` accepts a terminated caller path or native null for the
