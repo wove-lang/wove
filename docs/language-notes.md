@@ -1667,17 +1667,25 @@ The bundled `string.h`, `stdlib.h` and `inttypes.h` providers share the opaque
 the native pointer, including null, borrowed from their searched text. The nine
 standard narrow `strto*` functions accept every native argument and retain their
 native numeric result and errno. Pass `null` to omit the end destination, or
-pass an initialized mutable `CharCursor` slot. Its `(writes maybe)` contract
-retains both the old slot's lenders and the new input's lenders, even after an
-errno or return-value test. Copies retain their captured lenders after the slot
-is overwritten.
+pass an initialized mutable `CharCursor` slot, including `(CharCursor:null)`.
+`strtof`, `strtod` and `strtold` always write a present destination on normal
+return, including no-conversion and range cases. Their trusted interior-output
+relation permits `native:position` against the original input, followed by
+ordinary readonly indexing and parsing. The six integer conversions retain
+their `(writes maybe)` contract and both possible lenders, even after an errno
+or return-value test. Copies retain their captured lenders after the slot is
+overwritten.
 
 These APIs use the original NUL-terminated input view. A caller can make an
 ordinary owning copy, append NUL and lend that real owner. The copy does not
 borrow its original source. Argument views supplied to `main` exclude the host
 NUL, so they require explicit preparation before these calls. Invalid-base
 integer conversions leave the end pointer unspecified; do not read that slot
-after such a call. A user-authored checked offset adapter can instead produce
+after such a call. A possible write with an unspecified pointer is stronger
+than merely retaining an old null: the existing generic contracts cannot
+conditionally establish an interior relation for these APIs without narrowing
+their native base/errno domain. Their declarations therefore retain no
+interior-output promise. A user-authored checked offset adapter can instead produce
 an independent numeric position, under its separate adapter contract.
 
 A fixed native function can publish a scoped alias into an initialized local:

@@ -65,10 +65,18 @@ This does not claim that provider's native behavior has been tested.
 `strtol`, `strtoll`, `strtoul`, `strtoull`, `strtof`, `strtod`, `strtold`,
 `strtoimax` and `strtoumax` retain every native argument and numeric result.
 Their nullable end-pointer argument accepts either `null` or an initialized
-mutable `CharCursor` slot. The native call may leave that slot unchanged, so
-the checker conservatively retains both its prior lenders and the input's
-lenders. Native errno and return values do not refine that lifetime contract.
-An invalid-base call must not read its unspecified end pointer.
+mutable `CharCursor` slot, including explicit `(CharCursor:null)`.
+The three floating conversions always write a present slot on normal return,
+including no-conversion and range cases, and expose their trusted original
+input relation for `native:position` and ordinary readonly parsing.
+
+The six integer conversions retain `(writes maybe)` and both possible lender
+sets. Invalid-base output may remain unchanged or be unspecified; it must not
+be read or projected. A known-null prior does not certify the relation of a
+possibly written unspecified pointer. Existing generic contracts cannot express
+the required conditional output validity over the full native base/errno
+domain, and errno/return tests do not refine it. These declarations remain
+unchanged without an interior-output promise; no native argument is narrowed.
 
 `strchr`, `strrchr`, `strpbrk` and `strstr` return the actual native pointer,
 including native null, as a `CharCursor` borrowed from the original text.
@@ -81,8 +89,10 @@ Entry argument extents retain their existing meaning and exclude the host NUL.
 
 `CharCursor` supports the ordinary `is-null` predicate, including copied and
 relayed cursors and initialized mutable end-pointer slots. Null checks retain
-all lenders on both branches. They grant no pointee access, position, extent
-or checked view; bounded cursor positions and views remain unsupported.
+all lenders on both branches. Null predicates alone grant no pointee access,
+position, extent or checked view. Separately declared trusted original-window
+relations support bounded positions; pointer dereference and recovered views
+remain unsupported.
 
 `memchr`, `memrchr` and `memmem` expose their complete native bounded binary
 search contracts and exact opaque `void *` result as `MemoryCursor`, borrowed
