@@ -177,6 +177,7 @@ NATIVE_HEADER_SHARD_COUNT := 4
 NATIVE_HEADER_TESTS := $(addprefix test-native-,$(NATIVE_HEADER_GROUPS))
 NATIVE_HEADER_TARGETS := $(foreach group,$(NATIVE_HEADER_GROUPS),$(addprefix test-native-header/$(group)/,$(NATIVE_HEADER_SHARDS)))
 NATIVE_HEADER_EXTRA_utime := test-native-utime-oracle
+NATIVE_HEADER_EXTRA_regex := test-native-regex-startend-oracle
 NATIVE_HEADER_EXTRA_spawn := test-native-spawn-deployment
 NATIVE_HEADER_EXTRA_stdlib := test-native-stdlib-termination
 NATIVE_HEADER_EXTRA_dlfcn := test-native-loader-paths
@@ -1759,6 +1760,19 @@ test-native-utime-oracle: $(STAGE2)/utime/oracle
 $(STAGE2)/utime/oracle: $(NATIVE_CLI_FIXTURES)/utime/oracle.c $(NATIVE_CLI_FIXTURES)/utime/oracle.h
 	mkdir -p "$(@D)"
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Wall -Wextra -Wpedantic -Werror "$<" -o "$@"
+
+# Exercise the original nonterminated, maximum-count NOSUB call without ASan's regexec interceptor.
+.PHONY: test-native-regex-startend-oracle
+test-native-regex-startend-oracle: $(STAGE2)/regex/native-startend
+	@status=0; "$<" || status=$$?; case $$status in \
+		42) echo 'regex native STARTEND/NOSUB maximum-count control passed' ;; \
+		77) echo 'regex native REG_STARTEND unavailable; control not executed' ;; \
+		*) echo "regex native STARTEND control failed: $$status" >&2; exit 1 ;; \
+	esac
+
+$(STAGE2)/regex/native-startend: $(NATIVE_CLI_FIXTURES)/regex/native-startend.c
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c17 -O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer "$<" -o "$@"
 
 # Compare stdlib termination and callback traces in installed subprocesses.
 test-native-stdlib-termination:
