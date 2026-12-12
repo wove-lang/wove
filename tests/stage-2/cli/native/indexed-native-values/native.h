@@ -37,7 +37,7 @@ static inline int fixture_record_value(NativeRecord value) { return value.value;
 static inline bool fixture_builtin(uint32_t *target, uint32_t value) { *target = value; return true; }
 // Keep two original operands explicit for overlapping-loan rejection controls.
 static inline bool fixture_pair(NativeNumber *left, const NativeNumber *right) { *left = *right; return true; }
-// A bounds or initialization guard must reject before this observer enters C.
+// An original bounds guard must reject before this observer enters C.
 static inline int fixture_forbidden(NativeRecord *value) { (void)value; fputs("forbidden native entry\n", stderr); return 42; }
 // Return the original native record pointer under the authored retained-alias contract.
 static inline NativeRecord *fixture_alias(NativeRecord *value) { return value; }
