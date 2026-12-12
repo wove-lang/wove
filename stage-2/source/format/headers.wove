@@ -6,12 +6,16 @@
 	(use wove-file "../node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child inside_function_body inside_module_initializer is_metadata_form declaration_context is_wove_name (value fn_head) (value for_head) (value case_head)))
 	(use wove-file "./calls.wove" (only call_target))
+	(use wove-file "./compact/constructors.wove" (only constructor_field))
 	(use wove-file "./model.wove" (only (type RenderOptions)))
 
 	(let if_word "if")
 	(let while_word "while")
 	(let match_word "match")
 	(let call_word "call")
+	(let set_word "set")
+	(let inferred_set_word ":set")
+	(let array_set_word "[]:set")
 
 	(fn case_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns i32)
 		(@doc "Select a case label only after the scrutinee of a real executable match, keeping record fields and metadata examples opaque.")
@@ -47,12 +51,47 @@
 
 			(return (call first_ordinary_child &source &nodes nodes[owner/first_child.to-u32]))))
 
+	(fn update_target (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns i32)
+		(@doc "Keep an executable assignment's complete target beside its tag without treating record fields or metadata examples as updates.")
+		(body
+			(let head nodes[owner/first_child.to-u32])
+
+			(if
+				(:or?.not?
+					(call head_matches &source head &set_word)
+					(call head_matches &source head &inferred_set_word)
+					(call head_matches &source head &array_set_word))
+				(@doc "Only assignment families have an update target to promote.")
+				(then (return -1i32)))
+
+			(if
+				(:or?
+					(call constructor_field &source &nodes owner)
+					(:or?.not?
+						(call inside_function_body
+							&source &nodes nodes[owner/first_child.to-u32]/parent)
+						(call inside_module_initializer
+							&source &nodes nodes[owner/first_child.to-u32]/parent)))
+				(@doc "A set-named initializer field or opaque example does not establish assignment layout.")
+				(then (return -1i32)))
+
+			(return (call first_ordinary_child &source &nodes head))))
+
 	(fn opening_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns i32)
-		(@doc "Find an executable call target or control selector while excluding metadata examples and record fields.")
+		(@doc "Find an executable update target, call target or control selector while excluding metadata examples and record fields.")
 		(body
 			(if (:ne? owner/kind SourceNodeKind:Form)
 				(@doc "Only complete forms have an opening operand to promote.")
 				(then (return -1i32)))
+
+			(if options/metadata_lines
+				(@doc "Metadata layout leaves an assignment's target on its opening line before attached notes.")
+				(then
+					(let target (call update_target &source &nodes owner))
+
+					(if target.not-ltz?
+						(@doc "An executable update target keeps its complete operand before metadata.")
+						(then (return target)))))
 
 			(if options/line_width.gtz?
 				(@doc "Width-formatted calls retain their target beside call before any attached metadata or argument rows.")
@@ -397,8 +436,9 @@
 			(if
 				(:or?
 					(call head_matches &source nodes[owner/first_child.to-u32] &case_head)
-					(call head_matches &source nodes[owner/first_child.to-u32] &call_word))
-				(@doc "Case bodies and call arguments retain their own layout after their opening selector.")
+					(call head_matches &source nodes[owner/first_child.to-u32] &call_word)
+					(:not-ltz? (call update_target &source &nodes owner)))
+				(@doc "Case bodies, call arguments and update values retain their own layout after the opening operand.")
 				(then (return -1i32)))
 
 			(return 1i32)))
@@ -462,10 +502,11 @@
 		(body
 			(if
 				(:and?
+					options/metadata_lines.not?
 					options/condition_headers.not?
 					options/function_headers.not?
 					options/line_width.eqz?)
-				(@doc "Skip header ancestry checks when neither an explicit header preference nor width-formatted calls can promote an operand.")
+				(@doc "Skip header ancestry checks when metadata, header and width preferences cannot promote an operand.")
 				(then (return false)))
 
 			(let-mut current node)

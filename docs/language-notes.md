@@ -2258,7 +2258,10 @@ or another member. Empty containers and metadata payloads remain unchanged.
 `wovec format --metadata-lines` places each metadata entry on its own line,
 including `@callers`, unknown entries and metadata inside functions. Ordinary
 operands following metadata start on the next line; enclosing closing
-parentheses may stay attached. The profile field is `format.metadataLines`.
+parentheses may stay attached. Binding names stay beside `let` or `let-mut`.
+An executable `set`, `:set` or `[]:set` keeps its complete target beside the tag,
+before attached metadata; remaining operands keep their order. Record fields
+and metadata examples keep their own roles. The profile field is `format.metadataLines`.
 
 `wovec format --group-uses` puts consecutive `use` declarations on separate
 lines, with one blank line before and after each group and no extra blank lines
