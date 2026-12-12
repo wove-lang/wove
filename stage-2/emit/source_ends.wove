@@ -3,17 +3,25 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select original byte-window validation from captured native flags without changing arguments or initializer state.")
 
-	(use wove-file "../c/source_end.wove" (only (type SourceEndRequirement)))
+	(use wove-file "../c/source_end.wove" (only (type SourceEndRequirement) source_end_guard_requirement))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-	(use wove-file "./c_constant_text.wove" (only write_c_value_name))
+	(use wove-file "../text/search.wove" (only find_bytes))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
+	(use wove-file "./c_constant_text.wove" (only write_c_value_name write_c_value_identifier))
+	(use wove-file "./c_views.wove" (only write_c_string_view_check))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./owners.wove" (only native_owner_contract write_native_type))
 	(use wove-file "./runtime.wove" (only close_runtime_call))
 	(use wove-file "./text.wove" (only c_byte c_literal_text c_span write_temporary_name))
 
+	(let guard_template (embed "../../runtime/templates/emit/source_end_guard.tmpl.c"))
+	(let begin_marker "@begin@")
+	(let guard_marker "@guard@")
+	(let present_marker "@present@")
+	(let absent_marker "@absent@")
+	(let end_marker "@end@")
 	(let exact_open "WVRT_C_CSTR_END(")
 	(let unproved_open "WVRT_C_CSTR_END_UNPROVED(")
 
@@ -29,10 +37,10 @@
 
 			(return argument)))
 
-	(fn write_source_end_check (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (first i32) (argument i32) (caller ScalarFunction) (requirement SourceEndRequirement) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_required_source_end_check (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (first i32) (argument i32) (caller ScalarFunction) (requirement SourceEndRequirement) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Emit only canonical operand data into fixed runtime scaffolding; an unproved flag-on path has no owner or member operand to load.")
 		(body
-			(match requirement/member
+			(match (call source_end_guard_requirement requirement/guard)
 				(@doc "Only complete resolved declarations can reach accepted native emission.")
 				(case Authored (let _) (return offset))
 				(case Resolved
@@ -121,4 +129,116 @@
 							(:sub node/start caller/source_base)
 							(:sub node/end caller/source_base)
 							writing))
-					(return (call c_byte (&mut output) cursor 59u8 writing)))))))
+					(return (call c_byte (&mut output) cursor 59u8 writing))))))
+
+	(fn write_source_end_check (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (first i32) (argument i32) (caller ScalarFunction) (requirement SourceEndRequirement) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Select the explicitly authored guard after argument capture; absent macros retain only the original ordinary string-view check.")
+		(body
+			(match requirement/guard
+				(@doc "Required expressions remain enum-capable and never receive an inferred presence fallback.")
+				(case RequiredBit
+					(let _)
+					(return
+						(call write_required_source_end_check
+							&source
+							&nodes
+							&expressions
+							first
+							argument
+							caller
+							requirement
+							(&mut output)
+							offset
+							&name_plan
+							writing)))
+				(case DefinedMacroBit
+					(let member)
+
+					(match member
+						(@doc "Only resolved canonical declarations can supply a preprocessor identifier.")
+						(case Authored (let _) (return offset))
+						(case Resolved
+							(let expected)
+							(let begin (call find_bytes &guard_template &begin_marker 0u32))
+							(let guard (call find_bytes &guard_template &guard_marker 0u32))
+							(let present (call find_bytes &guard_template &present_marker 0u32))
+							(let absent (call find_bytes &guard_template &absent_marker 0u32))
+							(let end (call find_bytes &guard_template &end_marker 0u32))
+
+							(if
+								(:or?
+									begin/known.not?
+									guard/known.not?
+									present/known.not?
+									absent/known.not?
+									end/known.not?)
+								(@doc "Fixed scaffolding must retain every insertion point before either writer pass publishes output.")
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
+
+							(let-mut cursor
+								(call c_span
+									&guard_template
+									(:add begin/value begin_marker.len)
+									guard/value
+									(&mut output)
+									offset
+									writing))
+							(set
+								cursor
+								(call write_c_value_identifier
+									&source
+									nodes[expected/constant.to-u32]
+									(&mut output)
+									cursor
+									writing))
+							(set
+								cursor
+								(call c_span
+									&guard_template
+									(:add guard/value guard_marker.len)
+									present/value
+									(&mut output)
+									cursor
+									writing))
+							(set
+								cursor
+								(call write_required_source_end_check
+									&source
+									&nodes
+									&expressions
+									first
+									argument
+									caller
+									requirement
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(set
+								cursor
+								(call c_span
+									&guard_template
+									(:add present/value present_marker.len)
+									absent/value
+									(&mut output)
+									cursor
+									writing))
+							(set
+								cursor
+								(call write_c_string_view_check
+									&nodes
+									argument
+									false
+									caller
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(return
+								(call c_span
+									&guard_template
+									(:add absent/value absent_marker.len)
+									end/value
+									(&mut output)
+									cursor
+									writing)))))))))

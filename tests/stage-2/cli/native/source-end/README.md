@@ -22,3 +22,10 @@ Narrowed views retain their unsupported exact-identity boundary, even when they
 use the same owner and the same bytes. A later source mutation remains an
 ordinary ownership error. Rejection cases check their exact authored primary
 spans through the stock runner.
+
+Explicit `when-defined-bit` controls cover an imported canonical macro, a missing
+macro, an enum-only name, unchanged dynamic proof failure, and the original NUL
+fallback without preparation. Missing direct constant references and defined
+noninteger macros remain native compiler failures; malformed Wove field metadata
+is rejected even under the absent-macro context. Required enum predicates retain
+the existing native behavior.
