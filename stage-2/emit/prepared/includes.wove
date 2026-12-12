@@ -3,164 +3,221 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Index declared native includes and checked native type provenance once, without inspecting C source or validating trusted bridge declarations.")
 
+	(use wove-file "../../hashing/base62.wove" (only (value digest_base62_width)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_native_owner_layout))
+	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../../source/graph.wove" (only (type GraphBinding)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
-	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_native_owner_layout))
-
 	(use wove-file "../headers.wove" (only (type CInclude)))
-
 	(use wove-file "../native/identity.wove" (only native_header_identities))
-
-	(use wove-file "../../hashing/base62.wove" (only (value digest_base62_width)))
 
 	(struct NativeIncludes
 		(@doc "Retain file/type membership, authored prerequisite closure and stable guard tokens over the same normalized native include table.")
-		(fields (files []u8) (types []u8) (dependencies []u8) (identities []u8) (count u32) (complete bool)))
+		(fields
+			(files []u8)
+			(types []u8)
+			(dependencies []u8)
+			(identities []u8)
+			(count u32)
+			(complete bool)))
 
-	(fn empty_native_includes
+	(fn empty_native_includes (params) (returns NativeIncludes)
 		(@doc "Represent absent or failed native include preparation without publishing partial dependency facts.")
-		(params) (returns NativeIncludes)
-		(body (return (NativeIncludes:new (files ([]u8:alloc 0)) (types ([]u8:alloc 0))
-			(dependencies ([]u8:alloc 0)) (identities ([]u8:alloc 0)) (count 0u32) (complete false)))))
+		(body
+			(return
+				(NativeIncludes:new
+					(files ([]u8:alloc 0u32)) (types ([]u8:alloc 0u32))
+					(dependencies ([]u8:alloc 0u32)) (identities ([]u8:alloc 0u32)) (count 0u32)
+					(complete false)))))
 
-	(fn mark_file_include
+	(fn mark_file_include (params (files (mut []u8)) (count u32) (file i32) (header u32)) (returns void)
 		(@doc "Attach a declared include to a known source file; absent provider files have no generated interface.")
-		(params (files (mut []u8)) (count u32) (file i32) (header u32)) (returns void)
 		(body
-			(if
+			(if file.not-ltz?
 				(@doc "The caller has checked the matrix dimensions; negative files explicitly mean absent.")
-				file.not-ltz
-				(then (files.set ((file.to-u32.mul count).add header) 1u8)))))
+				(then (:set files (:add (:mul file.to-u32 count) header) 1u8)))))
 
-	(fn mark_bridge_types
+	(fn mark_bridge_types (params (nodes &[]SourceNode) (trees &[]ScalarTree) (heads &[]i32) (next &[]i32) (file i32) (local i32) (header u32) (count u32) (visited (mut []u8)) (types (mut []u8))) (returns void)
 		(@doc "Walk an authored Wove bridge once per selected header and attach its native layouts, including inherited defaults and concrete owner specializations.")
-		(params (nodes &[]SourceNode) (trees &[]ScalarTree) (heads &[]i32) (next &[]i32)
-			(file i32) (local i32) (header u32) (count u32) (visited (mut []u8)) (types (mut []u8))) (returns void)
 		(body
-			(if (bool:or file.ltz local.ltz) (then (return)))
-			(let root (trees[file.to-u32]/base.add local))
-			(let key ((root.to-u32.mul count).add header))
-			(if visited[key].not-eqz (then (return)))
-			(visited.set key 1u8)
+			(if (:or? file.ltz? local.ltz?)
+				(@doc "A bridge walk requires its original defining file and local source root.")
+				(then (return)))
+
+			(let root (:add trees[file.to-u32]/base local))
+			(let key (:add (:mul root.to-u32 count) header))
+
+			(if visited[key].nez?
+				(@doc "Visit each original bridge once for the selected header.")
+				(then (return)))
+
+			(:set visited key 1u8)
 			(let-mut node root)
-			(while
+
+			(while node.not-ltz?
 				(@doc "Tree links enumerate only this bridge's Wove declarations, never native header text.")
-				node.not-ltz
 				(body
 					(let-mut row heads[node.to-u32])
-					(while
+
+					(while row.not-ltz?
 						(@doc "Several checked specializations can retain the same canonical native declaration.")
-						row.not-ltz
 						(body
-							(types.set ((row.to-u32.mul count).add header) 1u8)
+							(:set types (:add (:mul row.to-u32 count) header) 1u8)
 							(set row next[row.to-u32])))
+
 					(let child nodes[node.to-u32]/first_child)
-					(if child.not-ltz (then (set node child) (continue)))
-					(while
+
+					(if child.not-ltz?
+						(@doc "Descend into the actual first child before following sibling links.")
+						(then
+							(set node child)
+							(continue)))
+
+					(while (:and? (:ne? node root) nodes[node.to-u32]/next_sibling.ltz?)
 						(@doc "Ascend only to this bridge root when a declaration has no remaining sibling.")
-						(bool:and (node.not-eq root) nodes[node.to-u32]/next_sibling.ltz)
-						(body (set node nodes[node.to-u32]/parent)))
-					(if (node.eq root) (then (break)))
+						(body
+							(set node nodes[node.to-u32]/parent)))
+
+					(if (:eq? node root)
+						(@doc "Reaching the original bridge root completes the bounded walk.")
+						(then (break)))
+
 					(set node nodes[node.to-u32]/next_sibling)))))
 
-	(fn prepare_native_includes
+	(fn prepare_native_includes (params (bindings &[]GraphBinding) (indices &[]i32) (trees &[]ScalarTree) (nodes &[]SourceNode) (records &[]ScalarRecord) (count u32) (bytes &[]u8) (headers &[]CInclude)) (returns NativeIncludes)
 		(@doc "Resolve file, prerequisite and native-layout membership from existing binding and Wove AST identities once for all module artifacts.")
-		(params (bindings &[]GraphBinding) (indices &[]i32) (trees &[]ScalarTree)
-			(nodes &[]SourceNode) (records &[]ScalarRecord) (count u32) (bytes &[]u8) (headers &[]CInclude)) (returns NativeIncludes)
 		(body
-			(let file_size (trees.len.to-u64.mul count.to-u64))
-			(let type_size (records.len.to-u64.mul count.to-u64))
-			(let visit_size (nodes.len.to-u64.mul count.to-u64))
-			(let dependency_size (count.to-u64.mul count.to-u64))
-			(let identity_size (count.to-u64.mul digest_base62_width.to-u64))
+			(let file_size (:mul trees.len.to-u64 count.to-u64))
+			(let type_size (:mul records.len.to-u64 count.to-u64))
+			(let visit_size (:mul nodes.len.to-u64 count.to-u64))
+			(let dependency_size (:mul count.to-u64 count.to-u64))
+			(let identity_size (:mul count.to-u64 digest_base62_width.to-u64))
+
 			(if
+				(:gt?
+					(:add file_size type_size visit_size dependency_size identity_size)
+					1073741824u64)
 				(@doc "Bound all include matrices by the emitter's existing one-GiB resource budget before converting dimensions.")
-				((file_size.add (type_size.add (visit_size.add (dependency_size.add identity_size)))).gt 1073741824u64)
 				(then (return (call empty_native_includes))))
+
 			(let-mut files ([]u8:alloc file_size.to-u32))
 			(let-mut types ([]u8:alloc type_size.to-u32))
 			(let-mut dependencies ([]u8:alloc dependency_size.to-u32))
 			(let-mut visited ([]u8:alloc visit_size.to-u32))
 			(let-mut heads ([]i32:alloc nodes.len))
 			(let-mut next ([]i32:alloc records.len))
-			(for
+
+			(for (let index) (range 0u32 heads.len)
 				(@doc "Negative one terminates declaration chains; an allocated zero row is a real layout index.")
-				(let index) (range 0u32 heads.len)
-				(body (heads.set index -1i32)))
-			(for
+				(body
+					(:set heads index -1i32)))
+
+			(for (let row layout) &records
 				(@doc "Checked layout rows already retain their defining file and file-relative declaration node.")
-				(let row layout) &records
 				(body
 					(if
+						(:or?
+							(:and?
+								layout/native.not-gtz?
+								(:not? (call is_native_owner_layout layout)))
+							layout/file.ltz?
+							layout/declaration.ltz?)
 						(@doc "Only native representations require their declaring bridge; ordinary and structural Wove rows keep no native context.")
-						(bool:or (bool:and layout/native.not-gtz (bool:not (call is_native_owner_layout layout)))
-							(bool:or layout/file.ltz layout/declaration.ltz))
 						(then (continue)))
-					(let node (trees[layout/file.to-u32]/base.add layout/declaration))
-					(if (bool:or node.ltz (node.to-u32.not-lt nodes.len)) (then (continue)))
-					(next.set row heads[node.to-u32]) (heads.set node.to-u32 row.to-i32)))
-			(for
+
+					(let node (:add trees[layout/file.to-u32]/base layout/declaration))
+
+					(if (:or? node.ltz? (:not-lt? node.to-u32 nodes.len))
+						(@doc "An unavailable prerequisite node cannot select a native header.")
+						(then (continue)))
+
+					(:set next row heads[node.to-u32])
+					(:set heads node.to-u32 row.to-i32)))
+
+			(for (let index header) &indices
 				(@doc "Binding order retains authored prerequisite ordering, normalized once by the shared header decoder.")
-				(let index header) &indices
 				(body
-					(if header.ltz (then (continue)))
-					(let binding bindings[index]) (let h header.to-u32)
+					(if header.ltz?
+						(@doc "Only a resolved selected header contributes native include membership.")
+						(then (continue)))
+
+					(let binding bindings[index])
+					(let h header.to-u32)
 					(call mark_file_include (&mut files) count binding/owner h)
 					(call mark_file_include (&mut files) count binding/header_file h)
 					(call mark_file_include (&mut files) count binding/file h)
-					(for
+
+					(for (let prerequisite)
+						(range
+							binding/prerequisite_start
+							binding/prerequisite_end)
 						(@doc "A selected bridge carries its already resolved private header prerequisites into every exposing interface.")
-						(let prerequisite) (range binding/prerequisite_start binding/prerequisite_end)
 						(body
 							(let dependency indices[prerequisite.to-u32])
-							(if dependency.not-ltz (then (dependencies.set ((h.mul count).add dependency.to-u32) 1u8)))))
-					(call mark_bridge_types &nodes &trees &heads &next binding/header_file binding/bridge_node h count (&mut visited) (&mut types))
-					(call mark_bridge_types &nodes &trees &heads &next binding/default_file binding/default_node h count (&mut visited) (&mut types))))
-			(for
+
+							(if dependency.not-ltz?
+								(@doc "Retain the original declared header dependency edge when one exists.")
+								(then
+									(:set dependencies (:add (:mul h count) dependency.to-u32) 1u8)))))
+
+					(call mark_bridge_types
+						&nodes &trees &heads &next binding/header_file binding/bridge_node h count
+						(&mut visited) (&mut types))
+					(call mark_bridge_types
+						&nodes &trees &heads &next binding/default_file binding/default_node h count
+						(&mut visited) (&mut types))))
+
+			(for (let via) (range 0u32 count)
 				(@doc "Resolve transitive native prerequisites once rather than repeating closure walks while writing each header.")
-				(let via) (range 0u32 count)
 				(body
-					(for
+					(for (let owner) (range 0u32 count)
 						(@doc "Only declared dependency edges introduce further required native headers.")
-						(let owner) (range 0u32 count)
 						(body
-							(if dependencies[((owner.mul count).add via)].eqz (then (continue)))
-							(for
+							(if dependencies[(:add (:mul owner count) via)].eqz?
+								(@doc "Only an existing owner-to-intermediate edge can extend the prerequisite closure.")
+								(then (continue)))
+
+							(for (let dependency) (range 0u32 count)
 								(@doc "The header table is small and preserves the original selected include order.")
-								(let dependency) (range 0u32 count)
 								(body
-									(if
+									(if dependencies[(:add (:mul via count) dependency)].nez?
 										(@doc "An existing prerequisite edge extends the owning header's closure.")
-										dependencies[((via.mul count).add dependency)].not-eqz
-										(then (dependencies.set ((owner.mul count).add dependency) 1u8)))))))))
+										(then
+											(:set
+												dependencies
+												(:add (:mul owner count) dependency)
+												1u8)))))))))
+
 			(call expand_include_rows (&mut files) &dependencies count)
 			(call expand_include_rows (&mut types) &dependencies count)
 			(let identities (call native_header_identities &bytes &headers count))
-			(return (NativeIncludes:new (files (move files)) (types (move types)) (dependencies (move dependencies))
-				(identities (move identities)) (count count) (complete true)))))
+			(return
+				(NativeIncludes:new
+					(files (move files)) (types (move types)) (dependencies (move dependencies))
+					(identities (move identities)) (count count) (complete true)))))
 
-	(fn expand_include_rows
+	(fn expand_include_rows (params (rows (mut []u8)) (dependencies &[]u8) (count u32)) (returns void)
 		(@doc "Attach the completed native prerequisite closure to each selected file or layout row in place.")
-		(params (rows (mut []u8)) (dependencies &[]u8) (count u32)) (returns void)
 		(body
-			(if count.eqz (then (return)))
-			(for
+			(if count.eqz?
+				(@doc "An empty selected-header table needs no closure expansion.")
+				(then (return)))
+
+			(for (let row) (range 0u32 (:div rows.len count))
 				(@doc "Every row is a set over the same immutable normalized header table.")
-				(let row) (range 0u32 (rows.len.div count))
 				(body
-					(let base (row.mul count))
-					(for
+					(let base (:mul row count))
+
+					(for (let header) (range 0u32 count)
 						(@doc "The prerequisite matrix is already transitive, so newly marked bits need no second pass.")
-						(let header) (range 0u32 count)
 						(body
-							(if rows[(base.add header)].eqz (then (continue)))
-							(for
+							(if rows[(:add base header)].eqz?
+								(@doc "Only an already selected header can contribute its declared prerequisites.")
+								(then (continue)))
+
+							(for (let dependency) (range 0u32 count)
 								(@doc "Only actual checked bridge dependencies extend the native context.")
-								(let dependency) (range 0u32 count)
 								(body
-									(if
+									(if dependencies[(:add (:mul header count) dependency)].nez?
 										(@doc "Only declared native prerequisites propagate to the selected row.")
-										dependencies[((header.mul count).add dependency)].not-eqz
-										(then (rows.set (base.add dependency) 1u8)))))))))))
-)
+										(then (:set rows (:add base dependency) 1u8))))))))))))

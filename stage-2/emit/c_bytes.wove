@@ -2,15 +2,14 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Copy an explicitly terminated native byte result before any argument loan or scratch ends.")
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 
 	(use wove-file "../source/c_bytes.wove" (only read_byte_snapshot))
 	(use wove-file "../source/c_dimensions.wove" (only snapshot_contract_extent))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "./text.wove" (only c_literal_text c_span c_byte))
-	(use wove-file "./runtime.wove" (only close_runtime_call write_c_count))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "./c_byte_macros.wove" (only open_byte_macro byte_macro_copy close_byte_macro))
+	(use wove-file "./runtime.wove" (only close_runtime_call write_c_count))
+	(use wove-file "./text.wove" (only c_literal_text c_span c_byte))
 
 	(let bytes_open "wvrt_snapshot_bytes_at_span(")
 	(let terms_open ",(const uint8_t[]){")
@@ -18,52 +17,69 @@
 	(let unbounded ",false")
 	(let bounded ",true")
 
-	(fn open_byte_snapshot
+	(fn open_byte_snapshot (params (macro bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Wrap the native invocation so its result is copied before cleanup of captured arguments.")
-		(params (macro bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if macro (then (return (call open_byte_macro (&mut output) offset writing))))
+			(if macro
+				(@doc "A native macro requires the existing whole-expansion snapshot wrapper.")
+				(then (return (call open_byte_macro (&mut output) offset writing))))
+
 			(return (call c_literal_text &bytes_open (&mut output) offset writing))))
 
-	(fn close_byte_snapshot
+	(fn close_byte_snapshot (params (source &[]u8) (nodes &[]SourceNode) (clauses i32) (macro bool) (file i32) (start u32) (end u32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Pass the native target's sentinel values, optional read limit and original call span.")
-		(params (source &[]u8) (nodes &[]SourceNode) (clauses i32) (macro bool)
-			(file i32) (start u32) (end u32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let contract (call read_byte_snapshot &source &nodes nodes[clauses.to-u32] clauses))
 			(let-mut cursor offset)
-			(if
+
+			(if macro
 				(@doc "The original macro expansion is captured and checked before its storage is copied.")
-				macro
-				(then (cursor.set (call byte_macro_copy file start end (&mut output) cursor writing))))
-			(cursor.set (call c_literal_text &terms_open (&mut output) cursor writing))
+				(then
+					(:set cursor (call byte_macro_copy file start end (&mut output) cursor writing))))
+
+			(:set cursor (call c_literal_text &terms_open (&mut output) cursor writing))
 			(let-mut count 0u32)
 			(let-mut row contract/terminators)
-			(while
-				(@doc "Each validated literal or CHAR_MAX is evaluated in the same native context as the call.")
-				row.not-ltz
-				(body
-					(if count.gtz (then (cursor.set (call c_byte (&mut output) cursor 44u8 writing))))
-					(let number (call snapshot_contract_extent &source nodes[row.to-u32]))
-					(if
-						(@doc "Normalize decimal literals before writing C, where leading zeroes would otherwise mean octal.")
-						number/known
-						(then (cursor.set (call write_c_count (&mut output) cursor number/value writing)))
-						(else (cursor.set (call c_span &source nodes[row.to-u32]/start nodes[row.to-u32]/end
-							(&mut output) cursor writing))))
-					(count.set count.inc)
-					(row.set nodes[row.to-u32]/next_sibling)))
-			(cursor.set (call c_literal_text &terms_close (&mut output) cursor writing))
-			(cursor.set (call write_c_count (&mut output) cursor count writing))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-			(cursor.set (call write_c_count (&mut output) cursor contract/bound/value writing))
-			(if
-				(@doc "Keep bound zero distinct from the explicitly unbounded scanning guarantee.")
-				contract/bound/known.not
-				(then (cursor.set (call c_literal_text &unbounded (&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &bounded (&mut output) cursor writing))))
-			(let closed (call close_runtime_call (&mut output) cursor file start end writing))
-			(if macro (then (return (call close_byte_macro (&mut output) closed writing))))
-			(return closed)))
 
-)
+			(while row.not-ltz?
+				(@doc "Each validated literal or CHAR_MAX is evaluated in the same native context as the call.")
+				(body
+					(if count.gtz?
+						(@doc "Separate appended snapshot arguments from any original call operands.")
+						(then (:set cursor (call c_byte (&mut output) cursor 44u8 writing))))
+
+					(let number (call snapshot_contract_extent &source nodes[row.to-u32]))
+
+					(if number/known
+						(@doc "Normalize decimal literals before writing C, where leading zeroes would otherwise mean octal.")
+						(then
+							(:set
+								cursor
+								(call write_c_count (&mut output) cursor number/value writing)))
+						(else
+							(:set
+								cursor
+								(call c_span
+									&source nodes[row.to-u32]/start nodes[row.to-u32]/end
+									(&mut output) cursor writing))))
+
+					(:set count count.inc)
+					(:set row nodes[row.to-u32]/next_sibling)))
+
+			(:set cursor (call c_literal_text &terms_close (&mut output) cursor writing))
+			(:set cursor (call write_c_count (&mut output) cursor count writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set cursor (call write_c_count (&mut output) cursor contract/bound/value writing))
+
+			(if contract/bound/known.not?
+				(@doc "Keep bound zero distinct from the explicitly unbounded scanning guarantee.")
+				(then (:set cursor (call c_literal_text &unbounded (&mut output) cursor writing)))
+				(else (:set cursor (call c_literal_text &bounded (&mut output) cursor writing))))
+
+			(let closed (call close_runtime_call (&mut output) cursor file start end writing))
+
+			(if macro
+				(@doc "Close the whole-expansion wrapper only for a native macro.")
+				(then (return (call close_byte_macro (&mut output) closed writing))))
+
+			(return closed))))

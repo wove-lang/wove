@@ -2,16 +2,16 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Validate selected native status atoms and use the saved result to activate the existing storage owner.")
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../source/c_init.wove" (only init_status_literal))
-	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../c/arguments.wove" (only is_c_storage_init_mode))
-	(use wove-file "./text.wove" (only c_byte c_span c_literal_text write_temporary_name))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../source/c_init.wove" (only init_status_literal))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./runtime.wove" (only write_c_number))
+	(use wove-file "./text.wove" (only c_byte c_span c_literal_text write_temporary_name))
+
 	(let check_open "enum {")
 	(let capture_prefix "wvrt_init_status_")
 	(let check_close "};\n")
@@ -19,125 +19,150 @@
 	(let same_status "==(")
 	(let next_status "||")
 
-	(fn write_init_status
+	(fn write_init_status (params (source &[]u8) (node SourceNode) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Emit a native identifier unchanged or normalize a signed decimal without accidentally producing C octal.")
-		(params (source &[]u8) (node SourceNode) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if
+			(if (:not? (call init_status_literal &source node))
 				(@doc "Native identifiers retain the selected header's definition and exact type.")
-				((call init_status_literal &source node).not)
-				(then (return (call c_span &source node/start node/end (&mut output) offset writing))))
+				(then
+					(return (call c_span &source node/start node/end (&mut output) offset writing))))
+
 			(let-mut first node/start)
 			(let-mut cursor offset)
-			(if
+
+			(if (:eq? source[first] 45u8)
 				(@doc "Keep the sign outside the canonical decimal magnitude.")
-				(source[first].eq 45u8)
-				(then (cursor.set (call c_byte (&mut output) cursor 45u8 writing)) (first.set first.inc)))
-			(while
+				(then
+					(:set cursor (call c_byte (&mut output) cursor 45u8 writing))
+					(:set first first.inc)))
+
+			(while (:lt? first node/end.dec)
 				(@doc "Leave one zero for a zero magnitude and remove only redundant leading zero digits.")
-				(first.lt (node/end.dec))
 				(body
-					(if (source[first].not-eq 48u8) (then (break)))
-					(first.set first.inc)))
+					(if (:ne? source[first] 48u8)
+						(@doc "Stop trimming zeroes at the first significant decimal digit.")
+						(then (break)))
+
+					(:set first first.inc)))
+
 			(return (call c_span &source first node/end (&mut output) cursor writing))))
 
-	(fn write_init_status_name
+	(fn write_init_status_name (params (row i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Give one authored status atom a stable private identifier in the packed compilation unit.")
-		(params (row i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let prefix (call c_literal_text &capture_prefix (&mut output) offset writing))
 			(return (call write_c_number (&mut output) prefix row writing))))
 
-	(fn write_init_status_constant
+	(fn write_init_status_constant (params (source &[]u8) (nodes &[]SourceNode) (row i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Capture one declared native status constant without auditing the bridge against its header.")
-		(params (source &[]u8) (nodes &[]SourceNode) (row i32)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let open (call c_literal_text &check_open (&mut output) offset writing))
 			(let name (call write_init_status_name row (&mut output) open writing))
 			(let comma (call c_byte (&mut output) name 61u8 writing))
-			(let atom (call write_init_status &source nodes[row.to-u32] (&mut output) comma writing))
+			(let atom
+				(call write_init_status &source nodes[row.to-u32] (&mut output) comma writing))
 			(return (call c_literal_text &check_close (&mut output) atom writing))))
 
-	(fn is_first_init_statuses
+	(fn is_first_init_statuses (params (parameters &[]ScalarParameter) (function ScalarFunction) (index i32)) (returns bool)
 		(@doc "Emit and claim a shared status list once even when the initializer applies it to several output owners.")
-		(params (parameters &[]ScalarParameter) (function ScalarFunction) (index i32)) (returns bool)
 		(body
 			(let parameter parameters[index.to-u32])
+
 			(if
+				(:or?
+					(:not? (call is_c_storage_init_mode parameter/c_mode))
+					parameter/c_init_statuses.ltz?)
 				(@doc "Only checked storage-initializer fields carry an authored status list.")
-				(((call is_c_storage_init_mode parameter/c_mode).not).or parameter/c_init_statuses.ltz)
 				(then (return false)))
-			(for
+
+			(for (let prior) (range function/params index)
 				(@doc "A repeated source-row identity denotes the same list, independent of formal ordering or equal C values.")
-				(let prior) (range function/params index)
 				(body
 					(let earlier parameters[prior.to-u32])
+
 					(if
+						(:and?
+							(call is_c_storage_init_mode earlier/c_mode)
+							(:eq? earlier/c_init_statuses parameter/c_init_statuses))
 						(@doc "Other argument modes cannot supply a status-list identity.")
-						((call is_c_storage_init_mode earlier/c_mode).and
-							(earlier/c_init_statuses.eq parameter/c_init_statuses))
 						(then (return false)))))
+
 			(return true)))
 
-	(fn init_status_count
+	(fn init_status_count (params (nodes &[]SourceNode) (parameters &[]ScalarParameter) (function ScalarFunction)) (returns i32)
 		(@doc "Count status claims only on checked selected storage-initializer parameters.")
-		(params (nodes &[]SourceNode) (parameters &[]ScalarParameter) (function ScalarFunction)) (returns i32)
 		(body
 			(let-mut count 0i32)
-			(for
+
+			(for (let index) (range function/params (:add function/params function/arity))
 				(@doc "The explicit status field is meaningful only for the existing fresh-storage initialization mode.")
-				(let index) (range function/params (function/params.add function/arity))
 				(body
 					(let parameter parameters[index.to-u32])
-					(if ((call is_first_init_statuses &parameters function index).not) (then (continue)))
+
+					(if (:not? (call is_first_init_statuses &parameters function index))
+						(@doc "Count status claims only at the first selected status-bearing parameter.")
+						(then (continue)))
+
 					(let-mut row parameter/c_init_statuses)
-					(while
+
+					(while row.not-ltz?
 						(@doc "Every authored status has its own source claim in the shared validation observation.")
-						row.not-ltz
-						(body (count.set count.inc) (row.set nodes[row.to-u32]/next_sibling)))))
+						(body
+							(:set count count.inc)
+							(:set row nodes[row.to-u32]/next_sibling)))))
+
 			(return count)))
 
-	(fn write_init_status_constants
+	(fn write_init_status_constants (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (function ScalarFunction) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Emit selected status assertions once per checked native initializer declaration.")
-		(params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter)
-			(function ScalarFunction) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(for
+
+			(for (let index) (range function/params (:add function/params function/arity))
 				(@doc "Other argument modes cannot reinterpret the named activation-status field.")
-				(let index) (range function/params (function/params.add function/arity))
 				(body
 					(let parameter parameters[index.to-u32])
-					(if ((call is_first_init_statuses &parameters function index).not) (then (continue)))
+
+					(if (:not? (call is_first_init_statuses &parameters function index))
+						(@doc "Emit status assertions only at the first selected status-bearing parameter.")
+						(then (continue)))
+
 					(let-mut row parameter/c_init_statuses)
-					(while
+
+					(while row.not-ltz?
 						(@doc "Use native atoms directly, without fetching individual values or evaluating them in Wove.")
-						row.not-ltz
 						(body
-							(cursor.set (call write_init_status_constant &source &nodes row (&mut output) cursor writing))
-							(row.set nodes[row.to-u32]/next_sibling)))))
+							(:set
+								cursor
+								(call write_init_status_constant
+									&source &nodes row (&mut output) cursor writing))
+							(:set row nodes[row.to-u32]/next_sibling)))))
+
 			(return cursor)))
 
-	(fn write_init_inactive
+	(fn write_init_inactive (params (nodes &[]SourceNode) (first i32) (result i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Pass zero to existing activation when any declared status matches, retaining the original saved result and errno.")
-		(params (nodes &[]SourceNode) (first i32) (result i32)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor (call c_literal_text &inactive_open (&mut output) offset writing))
 			(let-mut row first)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Each comparison reads the original result temporary and a validated constant; native arguments are not reevaluated.")
-				row.not-ltz
 				(body
-					(if
+					(if (:ne? row first)
 						(@doc "The finite disjunction has no implicit success status beyond the authored set.")
-						(row.not-eq first)
-						(then (cursor.set (call c_literal_text &next_status (&mut output) cursor writing))))
-					(cursor.set (call write_temporary_name &nodes result (&mut output) cursor &name_plan writing))
-					(cursor.set (call c_literal_text &same_status (&mut output) cursor writing))
-					(cursor.set (call write_init_status_name row (&mut output) cursor writing))
-					(cursor.set (call c_byte (&mut output) cursor 41u8 writing))
-					(row.set nodes[row.to-u32]/next_sibling)))
-			(return (call c_byte (&mut output) cursor 41u8 writing))))
-)
+						(then
+							(:set
+								cursor
+								(call c_literal_text &next_status (&mut output) cursor writing))))
+
+					(:set
+						cursor
+						(call write_temporary_name
+							&nodes result (&mut output) cursor &name_plan writing))
+					(:set cursor (call c_literal_text &same_status (&mut output) cursor writing))
+					(:set cursor (call write_init_status_name row (&mut output) cursor writing))
+					(:set cursor (call c_byte (&mut output) cursor 41u8 writing))
+					(:set row nodes[row.to-u32]/next_sibling)))
+
+			(return (call c_byte (&mut output) cursor 41u8 writing)))))

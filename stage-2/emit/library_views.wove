@@ -3,14 +3,13 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Write the checked pointer and count ABI for synchronous C export view parameters.")
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
-	(use wove-file "../source/types.wove" (only is_builtin_integer is_128bit_integer void_type (value f32_type) (value f64_type)))
-	(use wove-file "../scalar/records.wove" (only is_readable_slice is_writable_slice slice_element_code))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "./text.wove" (only c_byte c_literal_text c_type_text))
-	(use wove-file "./runtime.wove" (only write_c_number write_c_count))
+	(use wove-file "../scalar/records.wove" (only is_readable_slice is_writable_slice slice_element_code))
+	(use wove-file "../source/types.wove" (only is_builtin_integer is_128bit_integer void_type (value f32_type) (value f64_type)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./runtime.wove" (only write_c_number write_c_count))
+	(use wove-file "./text.wove" (only c_byte c_literal_text c_type_text))
 
 	(let export_view_runtime `#define WVRT_C_EXPORT_VIEWS
 #include "wove_runtime.h"
@@ -28,13 +27,17 @@ typedef int32_t WvrtCStatus;
 	(let export_status_type "WvrtCStatus")
 	(let export_status_prefix "WVRT_C_EXPORT_")
 
-	(fn reserved_export_view_name
+	(fn reserved_export_view_name (params (source &[]u8) (start u32) (end u32)) (returns bool)
 		(@doc "Reserve the public status type and macros owned by the checked-view header.")
-		(params (source &[]u8) (start u32) (end u32)) (returns bool)
-		(body (return ((call same_bytes &source start end
-						&export_status_type 0u32 export_status_type.len).or
-					(((end.sub start).not-lt export_status_prefix.len).and
-						(call same_bytes &source start (start.add export_status_prefix.len)
+		(body
+			(return
+				(:or?
+					(call same_bytes
+						&source start end &export_status_type 0u32 export_status_type.len)
+					(:and?
+						(:not-lt? (:sub end start) export_status_prefix.len)
+						(call same_bytes
+							&source start (:add start export_status_prefix.len)
 							&export_status_prefix 0u32 export_status_prefix.len))))))
 
 	(let public_bool "bool")
@@ -67,187 +70,229 @@ typedef int32_t WvrtCStatus;
 	(let result_size "wvex_result, sizeof(*wvex_result), _Alignof(")
 	(let validate_close ");\nif (wvex_status != WVRT_C_EXPORT_OK) return wvex_status;\nmax_align_t wvex_empty = {0};\n")
 
-	(fn export_scalar
+	(fn export_scalar (params (type u32)) (returns bool)
 		(@doc "Allow the archive's portable exact-width scalar ABI.")
-		(params (type u32)) (returns bool)
 		(body
-			(return (((type.eq f32_type).or (type.eq f64_type)).or
-				((type.eq 12u32).or
-					((call is_builtin_integer type).and ((call is_128bit_integer type).not)))))))
+			(return
+				(:or?
+					(:eq? type f32_type)
+					(:eq? type f64_type)
+					(:eq? type 12u32)
+					(:and? (call is_builtin_integer type) (:not? (call is_128bit_integer type)))))))
 
-	(fn export_view_element
+	(fn export_view_element (params (type u32)) (returns u32)
 		(@doc "Recover the supported builtin scalar element, leaving ordinary values and unsupported views at zero.")
-		(params (type u32)) (returns u32)
 		(body
-			(if
+			(if (call is_readable_slice type)
 				(@doc "Only array borrow descriptors carry the element needed by this ABI.")
-				(call is_readable_slice type)
 				(then
 					(let element (call slice_element_code type))
-					(if (call export_scalar element) (then (return element)))))
+
+					(if (call export_scalar element)
+						(@doc "Admit only a supported canonical scalar view element.")
+						(then (return element)))))
+
 			(return 0u32)))
 
-	(fn has_export_views
+	(fn has_export_views (params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(@doc "Select the checked status ABI for a function with at least one admitted view.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
 		(body
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index function/arity)
 				(@doc "Examine only the exact signature's parameter rows.")
-				(index.lt function/arity)
 				(body
-					(let row parameters[(function/params.add index).to-u32])
-					(if ((call export_view_element row/type).gtz) (then (return true)))
-					(index.set index.inc)))
+					(let row parameters[(:add.to-u32 function/params index)])
+
+					(if (:gtz? (call export_view_element row/type))
+						(@doc "One admitted view parameter selects the checked status ABI.")
+						(then (return true)))
+
+					(:set index index.inc)))
+
 			(return false)))
 
-	(fn write_export_type
+	(fn write_export_type (params (type u32) (public bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Use the portable bool spelling in public C and C++ prototypes.")
-		(params (type u32) (public bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
-			(if
+			(if (:and? public (:eq? type 12u32))
 				(@doc "C's stdbool.h and C++ agree on bool.")
-				(public.and (type.eq 12u32))
 				(then (return (call c_literal_text &public_bool (&mut output) offset writing))))
+
 			(return (call c_type_text (&mut output) offset type writing))))
 
-	(fn write_indexed_name
+	(fn write_indexed_name (params (prefix &[]u8) (index i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Use the Wove formal position to keep generated pointer and count names stable.")
-		(params (prefix &[]u8) (index i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let start (call c_literal_text &prefix (&mut output) offset writing))
 			(return (call write_c_number (&mut output) start index writing))))
 
-	(fn write_view_formals
+	(fn write_view_formals (params (element u32) (writable bool) (index i32) (public bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Expand a view in a prototype to its qualified data pointer followed by an element count.")
-		(params (element u32) (writable bool) (index i32) (public bool)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(if
+
+			(if writable.not?
 				(@doc "Shared view parameters expose a const-qualified pointee.")
-				writable.not
-				(then (cursor.set (call c_literal_text &const_prefix (&mut output) cursor writing))))
-			(let type (call write_export_type element public (&mut output) cursor writing))
-			(cursor.set (call c_byte (&mut output) type 42u8 writing))
-			(if
-				(@doc "Only the internal overlay needs names for its arguments.")
-				public.not
 				(then
-					(cursor.set (call c_byte (&mut output) cursor 32u8 writing))
-					(cursor.set (call write_indexed_name &export_argument_name index (&mut output) cursor writing))))
-			(cursor.set (call c_literal_text &count_type (&mut output) cursor writing))
-			(if
+					(:set cursor (call c_literal_text &const_prefix (&mut output) cursor writing))))
+
+			(let type (call write_export_type element public (&mut output) cursor writing))
+			(:set cursor (call c_byte (&mut output) type 42u8 writing))
+
+			(if public.not?
+				(@doc "Only the internal overlay needs names for its arguments.")
+				(then
+					(:set cursor (call c_byte (&mut output) cursor 32u8 writing))
+					(:set
+						cursor
+						(call write_indexed_name
+							&export_argument_name index (&mut output) cursor writing))))
+
+			(:set cursor (call c_literal_text &count_type (&mut output) cursor writing))
+
+			(if public
 				(@doc "Header counts remain anonymous alongside their pointer.")
-				public
 				(then (return cursor)))
-			(cursor.set (call c_byte (&mut output) cursor 32u8 writing))
+
+			(:set cursor (call c_byte (&mut output) cursor 32u8 writing))
 			(return (call write_indexed_name &count_name index (&mut output) cursor writing))))
 
-	(fn write_view_value
+	(fn write_view_value (params (writable bool) (index i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Form a private Wove descriptor only after the C arguments have passed validation.")
-		(params (writable bool) (index i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(if
+
+			(if writable
 				(@doc "Choose the descriptor constructor for the declared permission.")
-				writable
-				(then (cursor.set (call c_literal_text &mutable_descriptor (&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &shared_descriptor (&mut output) cursor writing))))
-			(cursor.set (call write_indexed_name &count_name index (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &empty_base (&mut output) cursor writing))
-			(if
+				(then
+					(:set
+						cursor
+						(call c_literal_text &mutable_descriptor (&mut output) cursor writing)))
+				(else
+					(:set
+						cursor
+						(call c_literal_text &shared_descriptor (&mut output) cursor writing))))
+
+			(:set cursor (call write_indexed_name &count_name index (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &empty_base (&mut output) cursor writing))
+
+			(if writable
 				(@doc "Both arms of the conditional use the descriptor's void pointer type.")
-				writable
-				(then (cursor.set (call c_literal_text &mutable_pointer (&mut output) cursor writing)))
-				(else (cursor.set (call c_literal_text &shared_pointer (&mut output) cursor writing))))
-			(cursor.set (call c_byte (&mut output) cursor 41u8 writing))
-			(cursor.set (call write_indexed_name &export_argument_name index (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &count_cast (&mut output) cursor writing))
-			(cursor.set (call write_indexed_name &count_name index (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &stride_prefix (&mut output) cursor writing))
-			(cursor.set (call write_indexed_name &export_argument_name index (&mut output) cursor writing))
+				(then
+					(:set
+						cursor
+						(call c_literal_text &mutable_pointer (&mut output) cursor writing)))
+				(else
+					(:set cursor (call c_literal_text &shared_pointer (&mut output) cursor writing))))
+
+			(:set cursor (call c_byte (&mut output) cursor 41u8 writing))
+			(:set
+				cursor
+				(call write_indexed_name &export_argument_name index (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &count_cast (&mut output) cursor writing))
+			(:set cursor (call write_indexed_name &count_name index (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &stride_prefix (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_indexed_name &export_argument_name index (&mut output) cursor writing))
 			(return (call c_literal_text &stride_close (&mut output) cursor writing))))
 
-	(fn write_view_check_row
+	(fn write_view_check_row (params (row ScalarParameter) (element u32) (index i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Describe one exact view for checked byte extents and overlap.")
-		(params (row ScalarParameter) (element u32) (index i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor (call c_byte (&mut output) offset 123u8 writing))
-			(cursor.set (call write_indexed_name &export_argument_name index (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &separator (&mut output) cursor writing))
-			(cursor.set (call write_indexed_name &count_name index (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &stride_prefix (&mut output) cursor writing))
-			(cursor.set (call write_indexed_name &export_argument_name index (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &align_open (&mut output) cursor writing))
-			(cursor.set (call write_export_type element false (&mut output) cursor writing))
-			(cursor.set (call c_literal_text &slot_close (&mut output) cursor writing))
-			(if
+			(:set
+				cursor
+				(call write_indexed_name &export_argument_name index (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &separator (&mut output) cursor writing))
+			(:set cursor (call write_indexed_name &count_name index (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &stride_prefix (&mut output) cursor writing))
+			(:set
+				cursor
+				(call write_indexed_name &export_argument_name index (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &align_open (&mut output) cursor writing))
+			(:set cursor (call write_export_type element false (&mut output) cursor writing))
+			(:set cursor (call c_literal_text &slot_close (&mut output) cursor writing))
+
+			(if row/extent/known.not?
 				(@doc "The runtime's exact-count flag keeps an unconstrained view separate from every payload count.")
-				row/extent/known.not
-				(then (cursor.set (call c_literal_text &absent_exact_count (&mut output) cursor writing)))
+				(then
+					(:set
+						cursor
+						(call c_literal_text &absent_exact_count (&mut output) cursor writing)))
 				(else
-					(cursor.set (call write_c_count (&mut output) cursor row/extent/value writing))
-					(cursor.set (call c_literal_text &present_exact_count (&mut output) cursor writing))))
-			(if
+					(:set cursor (call write_c_count (&mut output) cursor row/extent/value writing))
+					(:set
+						cursor
+						(call c_literal_text &present_exact_count (&mut output) cursor writing))))
+
+			(if (call is_writable_slice row/type)
 				(@doc "The runtime compares a mutable view with every other view's bytes.")
-				(call is_writable_slice row/type)
 				(then (return (call c_literal_text &mutable_check (&mut output) cursor writing))))
+
 			(return (call c_literal_text &shared_check (&mut output) cursor writing))))
 
-	(fn write_result_formal
+	(fn write_result_formal (params (type u32) (public bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Append an anonymous or private scalar output pointer after every ordinary formal.")
-		(params (type u32) (public bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let start (call c_literal_text &separator (&mut output) offset writing))
 			(let pointee (call write_export_type type public (&mut output) start writing))
 			(let pointer (call c_byte (&mut output) pointee 42u8 writing))
-			(if public (then (return pointer)))
+
+			(if public
+				(@doc "A public result pointer remains anonymous in the declaration.")
+				(then (return pointer)))
+
 			(return (call c_literal_text &result_name (&mut output) pointer writing))))
 
-	(fn write_view_checks
+	(fn write_view_checks (params (function ScalarFunction) (parameters &[]ScalarParameter) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Validate every required address and view before calling Wove. Capture a result separately from its destination.")
-		(params (function ScalarFunction) (parameters &[]ScalarParameter)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor (call c_literal_text &views_open (&mut output) offset writing))
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index function/arity)
 				(@doc "The runtime only receives rows for borrowed arguments, in source order.")
-				(index.lt function/arity)
 				(body
-					(let row parameters[(function/params.add index).to-u32])
+					(let row parameters[(:add.to-u32 function/params index)])
 					(let element (call export_view_element row/type))
-					(if
+
+					(if element.gtz?
 						(@doc "Scalars are passed through the ordinary exact C ABI.")
-						element.gtz
-						(then (cursor.set (call write_view_check_row row element index (&mut output) cursor writing))))
-					(index.set index.inc)))
-			(cursor.set (call c_literal_text &validate_call (&mut output) cursor writing))
+						(then
+							(:set
+								cursor
+								(call write_view_check_row
+									row element index (&mut output) cursor writing))))
+
+					(:set index index.inc)))
+
+			(:set cursor (call c_literal_text &validate_call (&mut output) cursor writing))
 			(let result function/result)
-			(if
+
+			(if (:eq? result (call void_type))
 				(@doc "Void wrappers have no result address to validate or write.")
-				(result.eq (call void_type))
 				(then
-					(cursor.set (call c_literal_text &no_result (&mut output) cursor writing))
+					(:set cursor (call c_literal_text &no_result (&mut output) cursor writing))
 					(return (call c_literal_text &validate_close (&mut output) cursor writing))))
-			(cursor.set (call c_literal_text &result_size (&mut output) cursor writing))
-			(cursor.set (call write_export_type result false (&mut output) cursor writing))
-			(cursor.set (call c_byte (&mut output) cursor 41u8 writing))
-			(cursor.set (call c_literal_text &validate_close (&mut output) cursor writing))
-			(cursor.set (call write_export_type result false (&mut output) cursor writing))
+
+			(:set cursor (call c_literal_text &result_size (&mut output) cursor writing))
+			(:set cursor (call write_export_type result false (&mut output) cursor writing))
+			(:set cursor (call c_byte (&mut output) cursor 41u8 writing))
+			(:set cursor (call c_literal_text &validate_close (&mut output) cursor writing))
+			(:set cursor (call write_export_type result false (&mut output) cursor writing))
 			(return (call c_literal_text &result_value (&mut output) cursor writing))))
 
-	(fn write_view_return
+	(fn write_view_return (params (result u32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "End the loan before writing a successful scalar result, including an alias of a view.")
-		(params (result u32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let close (call c_byte (&mut output) offset 41u8 writing))
 			(let semi (call c_byte (&mut output) close 59u8 writing))
 			(let-mut cursor (call c_byte (&mut output) semi 10u8 writing))
-			(if
+
+			(if (:ne? result (call void_type))
 				(@doc "Keep the output pointer store after the Wove call statement.")
-				(result.not-eq (call void_type))
-				(then (cursor.set (call c_literal_text &save_result (&mut output) cursor writing))))
-			(return (call c_literal_text &finish_view_call (&mut output) cursor writing))))
-)
+				(then (:set cursor (call c_literal_text &save_result (&mut output) cursor writing))))
+
+			(return (call c_literal_text &finish_view_call (&mut output) cursor writing)))))

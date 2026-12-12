@@ -6,12 +6,11 @@
 	Pass already evaluated operands to checked runtime operations along with
 	the original file identity and half-open byte span.`)
 
-	(use wove-file "../text/write_result.wove" (only advance_write (type WriteResult)))
-
 	(use wove-file "../source/numeric_ops.wove" (only integer_byte_width))
 	(use wove-file "../source/types.wove" (only is_128bit_integer is_256bit_integer is_signed_builtin_integer))
-	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32 write_decimal_u32))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32 write_decimal_u32))
+	(use wove-file "../text/write_result.wove" (only advance_write (type WriteResult)))
 	(use wove-file "./text.wove" (only c_byte c_include_prefix c_literal_text c_type_text c_cast))
 
 	(let shift_count_call "wvrt_shift_count_at_span(")
@@ -28,572 +27,557 @@
 	(let wide_rotate_suffix "_rotate_at_span(")
 	(let runtime_name_prefix "wvrt_")
 
-	(fn reserved_runtime_c_name
+	(fn reserved_runtime_c_name (params (source &[]u8) (start u32) (end u32)) (returns bool)
 		(@doc "Keep the runtime ABI namespace with the code that emits its references.")
-		(params (source &[]u8) (start u32) (end u32)) (returns bool)
-		(body (return (((end.sub start).not-lt runtime_name_prefix.len).and
-					(call same_bytes &source start (start.add runtime_name_prefix.len)
-						&runtime_name_prefix 0u32 runtime_name_prefix.len)))))
-
-	(fn open_word_shift_count
-		(@doc `Open the runtime count check for the operand's declared word width.`)
-		(params (output (mut []u8)) (offset WriteResult) (type u32) (writing bool))
-		(returns WriteResult)
 		(body
-			(if
+			(return
+				(:and?
+					(:not-lt? (:sub end start) runtime_name_prefix.len)
+					(call same_bytes
+						&source start (:add start runtime_name_prefix.len) &runtime_name_prefix 0u32
+						runtime_name_prefix.len)))))
+
+	(fn open_word_shift_count (params (output (mut []u8)) (offset WriteResult) (type u32) (writing bool)) (returns WriteResult)
+		(@doc "Open the runtime count check for the operand's declared word width.")
+		(body
+			(if (:eq? type 54u32)
 				(@doc "A wide word accepts counts up to 63.")
-				(type.eq 54u32)
-				(then (return (call c_literal_text &u64_shift_count_call
-					(&mut output) offset writing))))
-			(if
-				(@doc "A u32 count uses its direct runtime entry.")
-				(type.eq 11u32)
-				(then (return (call c_literal_text &u32_shift_count_call
-					(&mut output) offset writing))))
-			(return (call c_literal_text &shift_count_call
-				(&mut output) offset writing))))
+				(then
+					(return
+						(call c_literal_text &u64_shift_count_call (&mut output) offset writing))))
 
-	(fn write_word_width
+			(if (:eq? type 11u32)
+				(@doc "A u32 count uses its direct runtime entry.")
+				(then
+					(return
+						(call c_literal_text &u32_shift_count_call (&mut output) offset writing))))
+
+			(return (call c_literal_text &shift_count_call (&mut output) offset writing))))
+
+	(fn write_word_width (params (output (mut []u8)) (offset WriteResult) (type u32) (writing bool)) (returns WriteResult)
 		(@doc "Append the logical operand width to a generic word operation.")
-		(params (output (mut []u8)) (offset WriteResult) (type u32) (writing bool))
-		(returns WriteResult)
 		(body
-			(let bytes (call integer_byte_width type).to-u32)
-			(let width (bytes.shl 3i32).to-i32)
+			(let bytes (:to-u32 (call integer_byte_width type)))
+			(let width (:shl.to-i32 bytes 3i32))
 			(let comma (call c_byte (&mut output) offset 44u8 writing))
 			(return (call write_c_number (&mut output) comma width writing))))
 
-	(fn open_word_rotate
+	(fn open_word_rotate (params (output (mut []u8)) (offset WriteResult) (type u32) (direct bool) (writing bool)) (returns WriteResult)
 		(@doc "Open an exact-type rotation using the runtime's signed or unsigned representation.")
-		(params (output (mut []u8)) (offset WriteResult) (type u32) (direct bool) (writing bool))
-		(returns WriteResult)
 		(body
-			(if
+			(if direct
 				(@doc "The existing u64 right rotation already returns the exact type.")
-				direct
-				(then (return (call c_literal_text &direct_rotate_call
-					(&mut output) offset writing))))
-			(if
+				(then
+					(return (call c_literal_text &direct_rotate_call (&mut output) offset writing))))
+
+			(if (:or? (call is_128bit_integer type) (call is_256bit_integer type))
 				(@doc "Wide helpers are named for their exact C word type and return it.")
-				((call is_128bit_integer type).or (call is_256bit_integer type))
 				(then
 					(let name (call c_type_text (&mut output) offset type writing))
-					(return (call c_literal_text &wide_rotate_suffix
-						(&mut output) name writing))))
-			(let cast (call c_cast (&mut output) offset type writing))
-			(if
-				(@doc "The signed helper reinterprets the rotated bits at their original width.")
-				(call is_signed_builtin_integer type)
-				(then (return (call c_literal_text &signed_rotate_call
-					(&mut output) cast writing))))
-			(return (call c_literal_text &unsigned_rotate_call
-				(&mut output) cast writing))))
+					(return (call c_literal_text &wide_rotate_suffix (&mut output) name writing))))
 
-	(fn open_checked_word_binary
+			(let cast (call c_cast (&mut output) offset type writing))
+
+			(if (call is_signed_builtin_integer type)
+				(@doc "The signed helper reinterprets the rotated bits at their original width.")
+				(then (return (call c_literal_text &signed_rotate_call (&mut output) cast writing))))
+
+			(return (call c_literal_text &unsigned_rotate_call (&mut output) cast writing))))
+
+	(fn open_checked_word_binary (params (output (mut []u8)) (offset WriteResult) (division bool) (type u32) (writing bool)) (returns WriteResult)
 		(@doc "Open the checked division or shift call. Generic division includes the exact C result type.")
-		(params (output (mut []u8)) (offset WriteResult) (division bool) (type u32) (writing bool))
-		(returns WriteResult)
 		(body
 			(if
+				(:and?
+					division.not?
+					(:or? (call is_128bit_integer type) (call is_256bit_integer type)))
 				(@doc "Wide shifts use the exact C word type to choose width and sign extension.")
-				(division.not.and
-					((call is_128bit_integer type).or (call is_256bit_integer type)))
 				(then
 					(let name (call c_type_text (&mut output) offset type writing))
-					(return (call c_literal_text &wide_shift_suffix
-						(&mut output) name writing))))
-			(if
+					(return (call c_literal_text &wide_shift_suffix (&mut output) name writing))))
+
+			(if division.not?
 				(@doc "An exact width other than i32 is supplied to the shared signed shift helper.")
-				division.not
 				(then
-					(if
+					(if (:eq? type 5u32)
 						(@doc "The i32 entry already has the width and result type in its signature.")
-						(type.eq 5u32)
-						(then (return (call c_literal_text &i32_shift_call
-							(&mut output) offset writing))))
+						(then
+							(return
+								(call c_literal_text &i32_shift_call (&mut output) offset writing))))
+
 					(let cast (call c_cast (&mut output) offset type writing))
-					(return (call c_literal_text &signed_shift_call
-						(&mut output) cast writing))))
-			(if
+					(return (call c_literal_text &signed_shift_call (&mut output) cast writing))))
+
+			(if (:eq? type 5u32)
 				(@doc "The existing i32 division helper keeps its C call shape.")
-				(type.eq 5u32)
-				(then (return (call c_literal_text &i32_division_call
-					(&mut output) offset writing))))
-			(let open (call c_literal_text &integer_division_call
-				(&mut output) offset writing))
+				(then
+					(return (call c_literal_text &i32_division_call (&mut output) offset writing))))
+
+			(let open (call c_literal_text &integer_division_call (&mut output) offset writing))
 			(let type_end (call c_type_text (&mut output) open type writing))
 			(return (call c_byte (&mut output) type_end 44u8 writing))))
 
-	(fn write_runtime_header
-		(@doc `Include the shared runtime for translation units that use its types or checks.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_runtime_header (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Include the shared runtime for translation units that use its types or checks.")
 		(body
 			(let-mut cursor (call c_include_prefix (&mut output) offset writing))
-			(cursor.set (call c_byte (&mut output) cursor 34u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 117u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 110u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 109u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 46u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 104u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 34u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 10u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 34u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 117u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 110u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 109u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 46u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 104u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 34u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 10u8 writing))
 			(return cursor)))
 
-	(fn open_host_entry
-		(@doc `Open the runtime's borrowed argv entry wrapper invocation.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn open_host_entry (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Open the runtime's borrowed argv entry wrapper invocation.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 87u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 86u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 82u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 72u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 79u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 83u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 69u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 78u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 84u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 82u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 89u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 40u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 87u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 86u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 82u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 84u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 72u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 79u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 83u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 84u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 69u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 78u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 84u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 82u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 89u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 40u8 writing))
 			(return cursor)))
 
-	(fn open_native_suffix
-		(@doc `Finish the name of a native integer runtime operation and open its arguments.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn open_native_suffix (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Finish the name of a native integer runtime operation and open its arguments.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 110u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 110u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
 			(return (call c_byte (&mut output) cursor 40u8 writing))))
 
-	(fn open_conversion
-		(@doc `Open the runtime call for the target type already checked by the scalar plan.`)
-		(params (output (mut []u8)) (offset WriteResult) (target u32) (native bool) (writing bool))
-		(returns WriteResult)
+	(fn open_conversion (params (output (mut []u8)) (offset WriteResult) (target u32) (native bool) (writing bool)) (returns WriteResult)
+		(@doc "Open the runtime call for the target type already checked by the scalar plan.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 110u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(if
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 110u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+
+			(if native
 				(@doc "The full-width conversion path takes the exact C target type explicitly.")
-				native
 				(then (return (call open_native_suffix (&mut output) cursor writing))))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
+
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
 			(let-mut letter 117u8)
-			(if
+
+			(if (:eq? target 5u32)
 				(@doc "The signed runtime target begins with i.")
-				(target.eq 5u32)
-				(then (letter.set 105u8)))
-			(cursor.set (call c_byte (&mut output) cursor letter writing))
-			(if
+				(then (:set letter 105u8)))
+
+			(:set cursor (call c_byte (&mut output) cursor letter writing))
+
+			(if (:eq? target 10u32)
 				(@doc "The byte target uses 8. The other targets use 32.")
-				(target.eq 10u32)
-				(then
-					(cursor.set (call c_byte (&mut output) cursor 56u8 writing)))
+				(then (:set cursor (call c_byte (&mut output) cursor 56u8 writing)))
 				(else
-					(cursor.set (call c_byte (&mut output) cursor 51u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 50u8 writing))))
+					(:set cursor (call c_byte (&mut output) cursor 51u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 50u8 writing))))
+
 			(return (call c_byte (&mut output) cursor 40u8 writing))))
 
-	(fn write_slice_prefix
-		(@doc `Write the common runtime prefix for checked slice operations.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_slice_prefix (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Write the common runtime prefix for checked slice operations.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 108u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 99u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 108u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 99u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
 			(return cursor)))
 
-	(fn open_span_suffix
-		(@doc `Finish a span-aware runtime operation name and open its argument list.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn open_span_suffix (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Finish a span-aware runtime operation name and open its argument list.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 112u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 110u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 40u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 112u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 110u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 40u8 writing))
 			(return cursor)))
 
 	(let typed_shared_range "wvrt_slice_range_at_span(")
 	(let typed_mut_range "wvrt_mut_slice_range_at_span(")
 	(let byte_mut_range "wvrt_mut_slice_range_u8_at_span(")
 
-	(fn open_slice_range
+	(fn open_slice_range (params (output (mut []u8)) (offset WriteResult) (typed bool) (writable bool) (writing bool)) (returns WriteResult)
 		(@doc "Select the checked range operation for the descriptor's stride and access mode.")
-		(params (output (mut []u8)) (offset WriteResult) (typed bool) (writable bool) (writing bool))
-		(returns WriteResult)
 		(body
-			(if
+			(if typed
 				(@doc "A typed view uses the element size from its original descriptor.")
-				typed
 				(then
-					(if
+					(if writable
 						(@doc "Return a mutable descriptor for an exclusive subrange.")
-						writable
-						(then (return (call c_literal_text &typed_mut_range
-							(&mut output) offset writing))))
-					(return (call c_literal_text &typed_shared_range
-						(&mut output) offset writing))))
-			(if
+						(then
+							(return
+								(call c_literal_text &typed_mut_range (&mut output) offset writing))))
+
+					(return (call c_literal_text &typed_shared_range (&mut output) offset writing))))
+
+			(if writable
 				(@doc "Preserve the mutable byte runtime call and descriptor shape.")
-				writable
-				(then (return (call c_literal_text &byte_mut_range
-					(&mut output) offset writing))))
+				(then (return (call c_literal_text &byte_mut_range (&mut output) offset writing))))
+
 			(return (call open_slice_access (&mut output) offset 44u32 writing))))
 
-	(fn open_slice_access
-		(@doc `Open the runtime call for a checked byte load, store, or range projection.`)
-		(params (output (mut []u8)) (offset WriteResult) (kind u32) (writing bool))
-		(returns WriteResult)
+	(fn open_slice_access (params (output (mut []u8)) (offset WriteResult) (kind u32) (writing bool)) (returns WriteResult)
+		(@doc "Open the runtime call for a checked byte load, store, or range projection.")
 		(body
 			(let-mut cursor (call write_slice_prefix (&mut output) offset writing))
-			(if
+
+			(if (:eq? kind 44u32)
 				(@doc "A range produces a shared descriptor.")
-				(kind.eq 44u32)
 				(then
-					(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 110u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 103u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 101u8 writing)))
+					(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 110u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 103u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 101u8 writing)))
 				(else
-					(if
+					(if (:eq? kind 40u32)
 						(@doc "The remaining checked names select a writable store or a read-only load.")
-						(kind.eq 40u32)
 						(then
-							(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-							(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-							(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-							(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-							(cursor.set (call c_byte (&mut output) cursor 101u8 writing)))
+							(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 101u8 writing)))
 						(else
-							(cursor.set (call c_byte (&mut output) cursor 108u8 writing))
-							(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-							(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-							(cursor.set (call c_byte (&mut output) cursor 100u8 writing))))))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 117u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 56u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 108u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+							(:set cursor (call c_byte (&mut output) cursor 100u8 writing))))))
+
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 117u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 56u8 writing))
 			(return (call open_span_suffix (&mut output) cursor writing))))
 
-	(fn open_slice_offset
-		(@doc `Open a bounds-checked element index for a typed native load.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn open_slice_offset (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Open a bounds-checked element index for a typed native load.")
 		(body
 			(let-mut cursor (call write_slice_prefix (&mut output) offset writing))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 102u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 102u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 102u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 102u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
 			(return (call open_span_suffix (&mut output) cursor writing))))
 
-	(fn write_slice_items
-		(@doc `Read the backing pointer field of an already evaluated slice.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_slice_items (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Read the backing pointer field of an already evaluated slice.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 46u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 109u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 46u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 109u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
 			(return cursor)))
 
-	(fn open_shared_projection
-		(@doc `Open the read-only projection of a mutable slice descriptor.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn open_shared_projection (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Open the read-only projection of a mutable slice descriptor.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 104u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 109u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 117u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 108u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 99u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 40u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 104u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 109u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 117u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 108u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 99u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 40u8 writing))
 			(return cursor)))
 
-	(fn write_slice_length
-		(@doc `Append the signed element count field of a slice descriptor.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_slice_length (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Append the signed element count field of a slice descriptor.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 46u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 108u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 110u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 103u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 104u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 46u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 108u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 110u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 103u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 104u8 writing))
 			(return cursor)))
 
-	(fn write_array_prefix
-		(@doc `Write the common runtime prefix for array operations.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_array_prefix (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Write the common runtime prefix for array operations.")
 		(body
 			(let-mut cursor offset)
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 118u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 116u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 121u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 118u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 116u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 121u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
 			(return cursor)))
 
-	(fn open_array_allocation
-		(@doc `Open a checked array allocation with either the byte shortcut or a native layout.`)
-		(params (output (mut []u8)) (offset WriteResult) (byte bool) (writing bool))
-		(returns WriteResult)
+	(fn open_array_allocation (params (output (mut []u8)) (offset WriteResult) (byte bool) (writing bool)) (returns WriteResult)
+		(@doc "Open a checked array allocation with either the byte shortcut or a native layout.")
 		(body
 			(let-mut cursor (call write_array_prefix (&mut output) offset writing))
-			(cursor.set (call c_byte (&mut output) cursor 110u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(if
+			(:set cursor (call c_byte (&mut output) cursor 110u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+
+			(if byte
 				(@doc "The byte helper supplies its own size and alignment.")
-				byte
 				(then
-					(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 117u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 56u8 writing))))
+					(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 117u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 56u8 writing))))
+
 			(return (call open_span_suffix (&mut output) cursor writing))))
 
-	(fn open_array_layout_query
-		(@doc `Open a native element size or alignment argument after the evaluated count.`)
-		(params (output (mut []u8)) (offset WriteResult) (alignment bool) (writing bool))
-		(returns WriteResult)
+	(fn open_array_layout_query (params (output (mut []u8)) (offset WriteResult) (alignment bool) (writing bool)) (returns WriteResult)
+		(@doc "Open a native element size or alignment argument after the evaluated count.")
 		(body
 			(let-mut cursor (call c_byte (&mut output) offset 44u8 writing))
-			(if
+
+			(if alignment
 				(@doc "The layout argument selects either _Alignof or sizeof.")
-				alignment
 				(then
-					(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 65u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 108u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 103u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 110u8 writing)))
+					(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 65u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 108u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 103u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 110u8 writing)))
 				(else
-					(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 105u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 122u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 101u8 writing))))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 102u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 40u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 105u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 122u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 101u8 writing))))
+
+			(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 102u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 40u8 writing))
 			(return cursor)))
 
-	(fn open_array_drop
-		(@doc `Open a release of an owning array.`)
-		(params (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn open_array_drop (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Open a release of an owning array.")
 		(body
 			(let-mut cursor (call write_array_prefix (&mut output) offset writing))
-			(cursor.set (call c_byte (&mut output) cursor 100u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 112u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 40u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 100u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 112u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 40u8 writing))
 			(return cursor)))
 
-	(fn open_array_borrow
-		(@doc `Open the shared or exclusive projection of an owning byte array.`)
-		(params (output (mut []u8)) (offset WriteResult) (exclusive bool) (writing bool))
-		(returns WriteResult)
+	(fn open_array_borrow (params (output (mut []u8)) (offset WriteResult) (exclusive bool) (writing bool)) (returns WriteResult)
+		(@doc "Open the shared or exclusive projection of an owning byte array.")
 		(body
 			(let-mut cursor (call write_array_prefix (&mut output) offset writing))
-			(cursor.set (call c_byte (&mut output) cursor 98u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 111u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 119u8 writing))
-			(cursor.set (call c_byte (&mut output) cursor 95u8 writing))
-			(if
+			(:set cursor (call c_byte (&mut output) cursor 98u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 111u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 119u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 95u8 writing))
+
+			(if exclusive
 				(@doc "The projection returns a descriptor in the requested access mode.")
-				exclusive
 				(then
-					(cursor.set (call c_byte (&mut output) cursor 109u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 117u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 116u8 writing)))
+					(:set cursor (call c_byte (&mut output) cursor 109u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 117u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 116u8 writing)))
 				(else
-					(cursor.set (call c_byte (&mut output) cursor 115u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 104u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 97u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 114u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 101u8 writing))
-					(cursor.set (call c_byte (&mut output) cursor 100u8 writing))))
+					(:set cursor (call c_byte (&mut output) cursor 115u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 104u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 97u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 114u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 101u8 writing))
+					(:set cursor (call c_byte (&mut output) cursor 100u8 writing))))
+
 			(return (call c_byte (&mut output) cursor 40u8 writing))))
 
-	(fn c_count_width
+	(fn c_count_width (params (value u32)) (returns u32)
 		(@doc "Measure all digits of an unsigned array count without narrowing its high bit.")
-		(params (value u32)) (returns u32)
 		(body
 			(let-mut remaining value)
 			(let-mut width 1u32)
-			(while
+
+			(while (:not-lt? remaining 10u32)
 				(@doc "Each division removes one digit and the full u32 domain needs at most ten.")
-				(remaining.not-lt 10u32)
-				(body (remaining.set (remaining.div 10u32)) (width.set width.inc)))
+				(body
+					(:set remaining (:div remaining 10u32))
+					(:set width width.inc)))
+
 			(return width)))
 
-	(fn write_c_count
+	(fn write_c_count (params (output (mut []u8)) (offset WriteResult) (value u32) (writing bool)) (returns WriteResult)
 		(@doc "Measure or emit an unsigned count without narrowing its output position.")
-		(params (output (mut []u8)) (offset WriteResult) (value u32) (writing bool)) (returns WriteResult)
 		(body
-			(if writing (then (return (call write_decimal_u32 (&mut output) offset value))))
+			(if writing
+				(@doc "The writing pass emits digits; the measurement pass only reserves their width.")
+				(then (return (call write_decimal_u32 (&mut output) offset value))))
+
 			(return (call advance_write offset (call c_count_width value)))))
 
-	(fn c_decimal_width
+	(fn c_decimal_width (params (value i32)) (returns u32)
 		(@doc "Measure a signed C decimal spelling without formatting digits or touching the output view.")
-		(params (value i32))
-		(returns u32)
 		(body
 			(let-mut magnitude 0u32)
 			(let-mut sign 0u32)
-			(if
-				(@doc "Take the final unit in u32 to make the signed minimum representable.")
-				value.ltz
-				(then
-					(magnitude.set ((-1i32.sub value).to-u32.inc))
-					(sign.set 1u32))
-				(else (magnitude.set value.to-u32)))
-			(if (magnitude.lt 10u32) (then (return sign.inc)))
-			(if (magnitude.lt 100u32) (then (return (sign.add 2u32))))
-			(if (magnitude.lt 1000u32) (then (return (sign.add 3u32))))
-			(if (magnitude.lt 10000u32) (then (return (sign.add 4u32))))
-			(if (magnitude.lt 100000u32) (then (return (sign.add 5u32))))
-			(if (magnitude.lt 1000000u32) (then (return (sign.add 6u32))))
-			(if (magnitude.lt 10000000u32) (then (return (sign.add 7u32))))
-			(if (magnitude.lt 100000000u32) (then (return (sign.add 8u32))))
-			(if (magnitude.lt 1000000000u32) (then (return (sign.add 9u32))))
-			(return (sign.add 10u32))))
 
-	(fn write_c_number
+			(if value.ltz?
+				(@doc "Take the final unit in u32 to make the signed minimum representable.")
+				(then
+					(:set magnitude (:sub.to-u32.inc -1i32 value))
+					(:set sign 1u32))
+				(else (:set magnitude value.to-u32)))
+
+			(if (:lt? magnitude 10u32)
+				(@doc "A single-digit magnitude adds one cell after any sign.")
+				(then (return sign.inc)))
+
+			(if (:lt? magnitude 100u32)
+				(@doc "A two-digit magnitude adds two cells after any sign.")
+				(then (return (:add sign 2u32))))
+
+			(if (:lt? magnitude 1000u32)
+				(@doc "A three-digit magnitude adds three cells after any sign.")
+				(then (return (:add sign 3u32))))
+
+			(if (:lt? magnitude 10000u32)
+				(@doc "A four-digit magnitude adds four cells after any sign.")
+				(then (return (:add sign 4u32))))
+
+			(if (:lt? magnitude 100000u32)
+				(@doc "A five-digit magnitude adds five cells after any sign.")
+				(then (return (:add sign 5u32))))
+
+			(if (:lt? magnitude 1000000u32)
+				(@doc "A six-digit magnitude adds six cells after any sign.")
+				(then (return (:add sign 6u32))))
+
+			(if (:lt? magnitude 10000000u32)
+				(@doc "A seven-digit magnitude adds seven cells after any sign.")
+				(then (return (:add sign 7u32))))
+
+			(if (:lt? magnitude 100000000u32)
+				(@doc "An eight-digit magnitude adds eight cells after any sign.")
+				(then (return (:add sign 8u32))))
+
+			(if (:lt? magnitude 1000000000u32)
+				(@doc "A nine-digit magnitude adds nine cells after any sign.")
+				(then (return (:add sign 9u32))))
+
+			(return (:add sign 10u32))))
+
+	(fn write_c_number (params (output (mut []u8)) (offset WriteResult) (value i32) (writing bool)) (returns WriteResult)
 		(@doc "Measure or emit a signed C operand while keeping the output cursor unsigned and fallible.")
-		(params (output (mut []u8)) (offset WriteResult) (value i32) (writing bool)) (returns WriteResult)
 		(body
-			(if writing (then (return (call write_decimal_i32 (&mut output) offset value))))
+			(if writing
+				(@doc "The writing pass emits the signed operand; measurement only reserves its width.")
+				(then (return (call write_decimal_i32 (&mut output) offset value))))
+
 			(return (call advance_write offset (call c_decimal_width value)))))
 
-	(fn write_site_number
-		(@doc `Append one comma-separated source site number.`)
-		(params (output (mut []u8)) (offset WriteResult) (value i32) (writing bool))
-		(returns WriteResult)
+	(fn write_site_number (params (output (mut []u8)) (offset WriteResult) (value i32) (writing bool)) (returns WriteResult)
+		(@doc "Append one comma-separated source site number.")
 		(body
 			(let next (call c_byte (&mut output) offset 44u8 writing))
 			(return (call write_c_number (&mut output) next value writing))))
 
-	(fn write_site_count
+	(fn write_site_count (params (output (mut []u8)) (offset WriteResult) (value u32) (writing bool)) (returns WriteResult)
 		(@doc "Append a comma and full unsigned byte coordinate without narrowing it to a file identity.")
-		(params (output (mut []u8)) (offset WriteResult) (value u32) (writing bool)) (returns WriteResult)
 		(body
 			(let next (call c_byte (&mut output) offset 44u8 writing))
 			(return (call write_c_count (&mut output) next value writing))))
 
-	(fn write_runtime_site
-		(@doc `Append the original file identity and half-open byte span to a generated runtime operand list.`)
-		(params (output (mut []u8)) (offset WriteResult) (file i32) (start u32) (end u32) (writing bool))
-		(returns WriteResult)
+	(fn write_runtime_site (params (output (mut []u8)) (offset WriteResult) (file i32) (start u32) (end u32) (writing bool)) (returns WriteResult)
+		(@doc "Append the original file identity and half-open byte span to a generated runtime operand list.")
 		(body
-			(let file_end (call write_site_number (&mut output) offset
-				file writing))
-			(let start_end (call write_site_count (&mut output) file_end
-				start writing))
-			(return (call write_site_count (&mut output) start_end
-				end writing))))
+			(let file_end (call write_site_number (&mut output) offset file writing))
+			(let start_end (call write_site_count (&mut output) file_end start writing))
+			(return (call write_site_count (&mut output) start_end end writing))))
 
-	(fn close_runtime_call
-		(@doc `Attach the original operation site and close the runtime call.`)
-		(params (output (mut []u8)) (offset WriteResult) (file i32) (start u32) (end u32) (writing bool))
-		(returns WriteResult)
+	(fn close_runtime_call (params (output (mut []u8)) (offset WriteResult) (file i32) (start u32) (end u32) (writing bool)) (returns WriteResult)
+		(@doc "Attach the original operation site and close the runtime call.")
 		(body
-			(let end_end (call write_runtime_site (&mut output) offset
-				file start end writing))
+			(let end_end (call write_runtime_site (&mut output) offset file start end writing))
 			(return (call c_byte (&mut output) end_end 41u8 writing)))))

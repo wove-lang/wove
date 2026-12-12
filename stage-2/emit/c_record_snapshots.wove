@@ -3,22 +3,18 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Capture one nullable native record result and materialize its checked owned Wove projection.")
 
-	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
-
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../source/c_record_snapshots.wove" (only read_snapshot_schema read_snapshot_field
-		(value snapshot_scalar) (value snapshot_string) (value snapshot_vector) (value snapshot_optional_string)))
-	(use wove-file "../scalar/records.wove" (only record_index (type ScalarRecord)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
-	(use wove-file "./owners.wove" (only write_native_type))
-	(use wove-file "./records.wove" (only write_value_type))
+	(use wove-file "../scalar/records.wove" (only record_index (type ScalarRecord)))
+	(use wove-file "../source/c_record_snapshots.wove" (only read_snapshot_schema read_snapshot_field (value snapshot_scalar) (value snapshot_string) (value snapshot_vector) (value snapshot_optional_string)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "./members.wove" (only named_member variant_at_ordinal write_member (type CMember)))
-	(use wove-file "./text.wove" (only c_byte c_literal_text c_span))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./owners.wove" (only write_native_type))
+	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
+	(use wove-file "./records.wove" (only write_value_type))
 	(use wove-file "./runtime.wove" (only write_c_number close_runtime_call))
+	(use wove-file "./text.wove" (only c_byte c_literal_text c_span))
 
 	(let record_snapshot_open "__extension__ ({__auto_type wvrt_snapshot=")
 	(let result_name " wvrt_snapshot_out={.wvrt_tag=")
@@ -33,135 +29,158 @@
 	(let finish_call ");")
 	(let snapshot_close "}wvrt_snapshot_out;});")
 
-	(fn open_record_snapshot
+	(fn open_record_snapshot (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Start a single evaluation of the checked native call.")
-		(params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
-		(body (return (call c_literal_text &record_snapshot_open (&mut output) offset writing))))
+		(body
+			(return (call c_literal_text &record_snapshot_open (&mut output) offset writing))))
 
-	(fn write_record_snapshot_native_type
+	(fn write_record_snapshot_native_type (params (source &[]u8) (nodes &[]SourceNode) (schema i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Use the exact native pointer representation from the private mapping.")
-		(params (source &[]u8) (nodes &[]SourceNode) (schema i32)
-			(output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(body
 			(let map (call read_snapshot_schema &source &nodes schema))
-			(let type (call write_native_type &source nodes[map/native.to-u32]
-				(&mut output) offset writing))
+			(let type
+				(call write_native_type
+					&source nodes[map/native.to-u32] (&mut output) offset writing))
 			(return (call c_byte (&mut output) type 42u8 writing))))
 
-	(fn write_snapshot_destination
+	(fn write_snapshot_destination (params (source &[]u8) (variant CMember) (member CMember) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Select the result enum's active payload and the field of its checked record layout.")
-		(params (source &[]u8) (variant CMember) (member CMember)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let open (call c_literal_text &result_member (&mut output) offset writing))
 			(let payload (call write_member &source variant (&mut output) open &name_plan writing))
 			(let dot (call c_byte (&mut output) payload 46u8 writing))
 			(return (call write_member &source member (&mut output) dot &name_plan writing))))
 
-	(fn open_snapshot_subfield
+	(fn open_snapshot_subfield (params (source &[]u8) (subfield CMember) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Assign either the presence bit or the owned bytes of a nullable string field.")
-		(params (source &[]u8) (subfield CMember)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let dot (call c_byte (&mut output) offset 46u8 writing))
 			(let target (call write_member &source subfield (&mut output) dot &name_plan writing))
 			(return (call c_byte (&mut output) target 61u8 writing))))
 
-	(fn write_snapshot_source
+	(fn write_snapshot_source (params (source &[]u8) (field SourceNode) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Read a checked field from the one captured native record.")
-		(params (source &[]u8) (field SourceNode) (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
 		(body
 			(let open (call c_literal_text &member_source (&mut output) offset writing))
-			(return (call c_span &source field/start field/end
-				(&mut output) open writing))))
+			(return (call c_span &source field/start field/end (&mut output) open writing))))
 
-	(fn close_record_snapshot
+	(fn close_record_snapshot (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (callee ScalarFunction) (caller ScalarFunction) (site SourceNode) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Copy all fields on the calling thread while the checked native result is still valid.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(callee ScalarFunction) (caller ScalarFunction) (site SourceNode)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let present callee/c_snapshot_field)
-			(let outcome records[(call record_index callee/result).to-u32])
+			(let outcome records[(:to-u32 (call record_index callee/result))])
 			(let variant (call variant_at_ordinal &nodes outcome present))
 			(let payload (call named_member outcome nodes[variant/first_child.to-u32]))
 			(let type (call prepared_member_type &members outcome variant))
-			(let layout records[(call record_index type).to-u32])
+			(let layout records[(:to-u32 (call record_index type))])
 			(let base caller/source_base)
-			(let schema (call read_snapshot_schema &source &nodes
-				callee/c_snapshot_record))
+			(let schema (call read_snapshot_schema &source &nodes callee/c_snapshot_record))
 			(let-mut cursor (call c_literal_text &finish_call (&mut output) offset writing))
-			(cursor.set (call write_value_type &source &nodes
-				&records callee/result (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_literal_text &result_name (&mut output) cursor writing))
-			(cursor.set (call write_c_number (&mut output) cursor (1i32.sub present) writing))
-			(cursor.set (call c_literal_text &present_open (&mut output) cursor writing))
-			(cursor.set (call write_c_number (&mut output) cursor present writing))
-			(cursor.set (call c_byte (&mut output) cursor 59u8 writing))
+			(:set
+				cursor
+				(call write_value_type
+					&source &nodes &records callee/result (&mut output) cursor &name_plan writing))
+			(:set cursor (call c_literal_text &result_name (&mut output) cursor writing))
+			(:set cursor (call write_c_number (&mut output) cursor (:sub 1i32 present) writing))
+			(:set cursor (call c_literal_text &present_open (&mut output) cursor writing))
+			(:set cursor (call write_c_number (&mut output) cursor present writing))
+			(:set cursor (call c_byte (&mut output) cursor 59u8 writing))
 			(let-mut row schema/first)
 			(let-mut destination layout/first)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Fill the single present payload in its checked field order.")
-				row.not-ltz
 				(body
 					(let entry nodes[row.to-u32])
 					(let field (call read_snapshot_field &source &nodes entry))
 					(let native nodes[field/native.to-u32])
 					(let mode field/mode)
-					(let optional (mode.eq snapshot_optional_string))
+					(let optional (:eq? mode snapshot_optional_string))
 					(let target nodes[destination.to-u32])
-					(let member (call named_member layout
-						nodes[target/first_child.to-u32]))
-					(cursor.set (call write_snapshot_destination &source payload member
-						(&mut output) cursor &name_plan writing))
-					(if
+					(let member (call named_member layout nodes[target/first_child.to-u32]))
+					(:set
+						cursor
+						(call write_snapshot_destination
+							&source payload member (&mut output) cursor &name_plan writing))
+
+					(if optional
 						(@doc "Assign presence first, then write the bytes through the same record path.")
-						optional
 						(then
 							(let nested_type (call prepared_member_type &members layout target))
-							(let nested records[(call record_index nested_type).to-u32])
+							(let nested records[(:to-u32 (call record_index nested_type))])
 							(let flag nodes[nested/first.to-u32])
-							(let flag_name (call named_member nested
-								nodes[flag/first_child.to-u32]))
-							(cursor.set (call open_snapshot_subfield &source flag_name
-								(&mut output) cursor &name_plan writing))
-							(cursor.set (call write_snapshot_source &source native (&mut output) cursor writing))
-							(cursor.set (call c_literal_text &present_test (&mut output) cursor writing))
+							(let flag_name
+								(call named_member nested nodes[flag/first_child.to-u32]))
+							(:set
+								cursor
+								(call open_snapshot_subfield
+									&source flag_name (&mut output) cursor &name_plan writing))
+							(:set
+								cursor
+								(call write_snapshot_source
+									&source native (&mut output) cursor writing))
+							(:set
+								cursor
+								(call c_literal_text &present_test (&mut output) cursor writing))
 							(let bytes nodes[flag/next_sibling.to-u32])
-							(let bytes_name (call named_member nested
-								nodes[bytes/first_child.to-u32]))
-							(cursor.set (call write_snapshot_destination &source payload member
-								(&mut output) cursor &name_plan writing))
-							(cursor.set (call open_snapshot_subfield &source bytes_name
-								(&mut output) cursor &name_plan writing)))
-						(else (cursor.set (call c_byte (&mut output) cursor 61u8 writing))))
-					(if
+							(let bytes_name
+								(call named_member nested nodes[bytes/first_child.to-u32]))
+							(:set
+								cursor
+								(call write_snapshot_destination
+									&source payload member (&mut output) cursor &name_plan writing))
+							(:set
+								cursor
+								(call open_snapshot_subfield
+									&source bytes_name (&mut output) cursor &name_plan writing)))
+						(else (:set cursor (call c_byte (&mut output) cursor 61u8 writing))))
+
+					(if (:or? optional (:eq? mode snapshot_string))
 						(@doc "Use the normal snapshot runtime for required C strings and terminated member vectors.")
-						(optional.or (mode.eq snapshot_string))
-						(then (cursor.set (call c_literal_text &copy_string (&mut output) cursor writing)))
-						(else
-							(if
-								(@doc "Integer fields are copied by value and need no runtime allocation.")
-								(mode.eq snapshot_vector)
-								(then (cursor.set (call c_literal_text &copy_vector (&mut output) cursor writing))))))
-					(cursor.set (call write_snapshot_source &source native (&mut output) cursor writing))
-					(if
-						(@doc "Select the declared null policy for this string projection.")
-						(optional.or (mode.eq snapshot_string))
 						(then
-							(if
+							(:set
+								cursor
+								(call c_literal_text &copy_string (&mut output) cursor writing)))
+						(else
+							(if (:eq? mode snapshot_vector)
+								(@doc "Integer fields are copied by value and need no runtime allocation.")
+								(then
+									(:set
+										cursor
+										(call c_literal_text
+											&copy_vector (&mut output) cursor writing))))))
+
+					(:set
+						cursor
+						(call write_snapshot_source &source native (&mut output) cursor writing))
+
+					(if (:or? optional (:eq? mode snapshot_string))
+						(@doc "Select the declared null policy for this string projection.")
+						(then
+							(if optional
 								(@doc "An optional string represents a null field with empty bytes and an absent bit.")
-								optional
-								(then (cursor.set (call c_literal_text &string_optional (&mut output) cursor writing)))
-								(else (cursor.set (call c_literal_text &string_required (&mut output) cursor writing))))))
-					(if
+								(then
+									(:set
+										cursor
+										(call c_literal_text
+											&string_optional (&mut output) cursor writing)))
+								(else
+									(:set
+										cursor
+										(call c_literal_text
+											&string_required (&mut output) cursor writing))))))
+
+					(if (:ne? mode snapshot_scalar)
 						(@doc "All allocations report failure at the original native invocation.")
-						(mode.not-eq snapshot_scalar)
-						(then (cursor.set (call close_runtime_call (&mut output) cursor
-							caller/file (site/start.sub base)
-							(site/end.sub base) writing))))
-					(cursor.set (call c_byte (&mut output) cursor 59u8 writing))
-					(row.set entry/next_sibling)
-					(destination.set target/next_sibling)))
+						(then
+							(:set
+								cursor
+								(call close_runtime_call
+									(&mut output) cursor caller/file (:sub site/start base)
+									(:sub site/end base) writing))))
+
+					(:set cursor (call c_byte (&mut output) cursor 59u8 writing))
+					(:set row entry/next_sibling)
+					(:set destination target/next_sibling)))
+
 			(return (call c_literal_text &snapshot_close (&mut output) cursor writing)))))
