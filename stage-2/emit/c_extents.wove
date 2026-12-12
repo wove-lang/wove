@@ -6,7 +6,7 @@
 	Extent checks read the borrowed descriptors. The native call itself
 	uses their original backing pointers.`)
 
-	(use wove-file "../c/arguments.wove" (only is_c_array_mode is_c_extent_mode is_c_nonpositive_bytes_mode (value c_constant_array_count) is_c_string_view_mode is_c_bounded_string_view_mode))
+	(use wove-file "../c/arguments.wove" (only c_array_count_formal is_c_array_mode is_c_extent_mode is_c_nonpositive_bytes_mode (value c_constant_array_count) is_c_string_view_mode is_c_bounded_string_view_mode))
 	(use wove-file "../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
@@ -28,6 +28,7 @@
 	(let nonnull_byte_check "wvrt_check_c_nonnull_byte_pointer(")
 	(let string_view_check "wvrt_check_c_cstr_view(")
 	(let literal_array_check "wvrt_check_c_array(")
+	(let capped_array_check "wvrt_check_c_array_negative_cap_native(")
 	(let named_array_check "wvrt_check_c_array_native(")
 	(let spare_array_check "wvrt_check_c_array_spare_native(")
 	(let const_pointer "const ")
@@ -196,34 +197,56 @@
 		(@doc "Check a literal, formal or canonical native constant against the captured native array view.")
 		(body
 			(let type parameter/type)
-			(let count parameter/c_count)
+			(let count (call c_array_count_formal parameter/c_mode parameter/c_count))
 			(let-mut cursor offset)
 
-			(if (:or? (:lt? -1i32 count) (:eq? count c_constant_array_count))
-				(@doc "Named counts retain their original integer width and signedness.")
-				(then
-					(if parameter/c_spare.nez?
-						(@doc "A declared margin shares the original prefix validation and captured COUNT without count-plus-spare arithmetic.")
+			(match parameter/c_mode
+				(@doc "The capped alternatives select one shared runtime bound; ordinary array policies retain their existing full-width checks.")
+				(case NegativeCappedArray
+					(let _)
+					(set
+						cursor
+						(call c_literal_text &capped_array_check (&mut output) cursor writing)))
+				(case NullableNegativeCappedArray
+					(let _)
+					(set
+						cursor
+						(call c_literal_text &capped_array_check (&mut output) cursor writing)))
+				(case NullableZeroNegativeCappedArray
+					(let _)
+					(set
+						cursor
+						(call c_literal_text &capped_array_check (&mut output) cursor writing)))
+				(case _
+					(if (:or? (:lt? -1i32 count) (:eq? count c_constant_array_count))
+						(@doc "Named counts retain their original integer width and signedness.")
 						(then
-							(:set
-								cursor
-								(call c_literal_text
-									&spare_array_check
-									(&mut output)
-									cursor
-									writing)))
+							(if parameter/c_spare.nez?
+								(@doc "A declared margin shares the original prefix validation and captured COUNT without count-plus-spare arithmetic.")
+								(then
+									(:set
+										cursor
+										(call c_literal_text
+											&spare_array_check
+											(&mut output)
+											cursor
+											writing)))
+								(else
+									(:set
+										cursor
+										(call c_literal_text
+											&named_array_check
+											(&mut output)
+											cursor
+											writing)))))
 						(else
 							(:set
 								cursor
 								(call c_literal_text
-									&named_array_check
+									&literal_array_check
 									(&mut output)
 									cursor
-									writing)))))
-				(else
-					(:set
-						cursor
-						(call c_literal_text &literal_array_check (&mut output) cursor writing))))
+									writing))))))
 
 			(:set
 				cursor
@@ -284,6 +307,22 @@
 							&name_plan
 							writing))))
 
+			(match parameter/c_mode
+				(@doc "Only the capped alternative owns a maximum, written as bridge-authored descriptor data after the unchanged captured count.")
+				(case NegativeCappedArray
+					(let bound)
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor (call write_c_count (&mut output) cursor bound/maximum writing)))
+				(case NullableNegativeCappedArray
+					(let bound)
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor (call write_c_count (&mut output) cursor bound/maximum writing)))
+				(case NullableZeroNegativeCappedArray
+					(let bound)
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor (call write_c_count (&mut output) cursor bound/maximum writing)))
+				(case _))
+
 			(if parameter/c_spare.nez?
 				(@doc "Only a validated named writable relation carries a literal margin; the native COUNT operand remains unchanged.")
 				(then
@@ -308,7 +347,8 @@
 	(fn write_c_null_array_check (params (nodes &[]SourceNode) (actuals &[]CActual) (argument i32) (parameter ScalarParameter) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Compare the original typed captured count to zero before an absent array can enter native code.")
 		(body
-			(let actual actuals[parameter/c_count.to-u32])
+			(let actual
+				actuals[(:to-u32 (call c_array_count_formal parameter/c_mode parameter/c_count))])
 			(let open (call c_literal_text &null_array_check (&mut output) offset writing))
 			(let value
 				(call write_temporary_name &nodes actual/node (&mut output) open &name_plan writing))
@@ -343,10 +383,14 @@
 							(:or? (call is_c_array_mode mode) (call is_c_string_view_mode mode))
 							(:eq? expressions[argument.to-u32]/kind c_null_argument_kind)))
 
-					(if (:and? absent (match mode
-						(@doc "Only the actual NullableZeroArray contract selects this native argument policy.")
-						(case NullableZeroArray true)
-						(case _ false)))
+					(if
+						(:and?
+							absent
+							(match mode
+								(@doc "Only the actual NullableZeroArray contract selects this native argument policy.")
+								(case NullableZeroArray true)
+								(case NullableZeroNegativeCappedArray (let _) true)
+								(case _ false)))
 						(@doc "An absent conditional array checks its original count without inventing a descriptor or changing its argument.")
 						(then
 							(:set

@@ -6,7 +6,8 @@
 	Resolve directives against the checked formal parameters. Store one
 	native argument contract per formal and retain the original span of a bad contract.`)
 
-	(use wove-file "../c/arguments.wove" (only same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
+	(use wove-file "../c/arguments.wove" (only c_array_count_formal same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
+	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
 	(use wove-file "../c/source_end.wove" (only (type SourceEndRequirement)))
@@ -88,6 +89,8 @@
 			(access u32)
 			(element i32)))
 
+	(let array_cap "cap")
+	(let array_negative "negative")
 	(let array_directive "c-ext-array")
 	(let spare_directive "c-ext-array-spare")
 	(let bytes_directive "c-ext-bytes")
@@ -847,15 +850,109 @@
 
 			(return (call reserve_c_argument (&mut contracts) view mode size count/position 0u32))))
 
+	(fn read_c_capped_array (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (data SourceNode) (count SourceNode) (cap_node i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "An authored cap and explicit negative-cap policy bound possible access while retaining the original by-value native count and view contract.")
+		(body
+			(let cap nodes[cap_node.to-u32])
+			(let cap_parts (call form_parts &source &nodes cap))
+			(let negative_node cap/next_sibling)
+
+			(if (:or? cap_parts/head.ltz? cap_parts/operands.ltz? negative_node.ltz?)
+				(@doc "Both policy forms are required, with no inferred negative behavior.")
+				(then (return (call c_argument_error_at cap))))
+
+			(if (:not? (call matches_pragma &source nodes[cap_parts/head.to-u32] &array_cap))
+				(@doc "Only the explicit cap form can select capped array access.")
+				(then (return (call c_argument_error_at cap))))
+
+			(let amount nodes[cap_parts/operands.to-u32])
+			(let negative nodes[negative_node.to-u32])
+			(let negative_parts (call form_parts &source &nodes negative))
+
+			(if
+				(:or?
+					amount/next_sibling.not-ltz?
+					negative/next_sibling.not-ltz?
+					negative_parts/head.ltz?
+					negative_parts/operands.ltz?)
+				(@doc "Only the closed cap and explicit negative policy are admitted in this first slice.")
+				(then (return (call c_argument_error_at directive))))
+
+			(if
+				(:not?
+					(call matches_pragma &source nodes[negative_parts/head.to-u32] &array_negative))
+				(@doc "The negative policy is explicit and never inferred from the native signature.")
+				(then (return (call c_argument_error_at negative))))
+
+			(let policy nodes[negative_parts/operands.to-u32])
+
+			(if
+				(:or?
+					policy/next_sibling.not-ltz?
+					(:not? (call matches_pragma &source policy &array_cap)))
+				(@doc "Negative counts require the full maximum; no zero-access policy is implied.")
+				(then (return (call c_argument_error_at policy))))
+
+			(let maximum
+				(call read_decimal_digits &source amount/start amount/end 429496729u32 5u32))
+
+			(if (:or? (:ne? amount/kind SourceNodeKind:Atom) maximum/valid.not?)
+				(@doc "The maximum is a complete unsigned descriptor-sized literal, never a native expression or computed bound.")
+				(then (return (call c_argument_error_at amount))))
+
+			(let view (call find_c_formal &source &nodes first data CArgumentMode:Array &contracts))
+
+			(if view/position.ltz?
+				(@doc "Preserve the ordinary exact typed-array formal boundary.")
+				(then (return (call c_formal_reference_error view))))
+
+			(let formal (call find_named_c_formal &source &nodes first count))
+
+			(if formal/position.ltz?
+				(@doc "Only the canonical original count formal supplies the capped relation.")
+				(then (return (call c_formal_reference_error formal))))
+
+			(if (:not? (call accepts_c_integer_count contracts[formal/position.to-u32] false))
+				(@doc "This slice requires an original by-value integer, excluding references and adapters.")
+				(then (return (call c_argument_error_at nodes[formal/type_node.to-u32]))))
+
+			(return
+				(call reserve_c_argument
+					(&mut contracts)
+					view
+					(CArgumentMode:NegativeCappedArray
+						(CappedArrayRequirement:new
+							(count formal/position)
+							(maximum maximum/magnitude)))
+					-1i32
+					-1i32
+					0u32))))
+
 	(fn read_c_array_extent (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Bind a view to a literal, a native constant, a by-value integer formal, or a writable integer loan.")
 		(body
 			(let data nodes[begin.to-u32])
 			(let count_node data/next_sibling)
 
-			(if (:or? count_node.ltz? (:lt? -1i32 nodes[count_node.to-u32]/next_sibling))
+			(if count_node.ltz?
 				(@doc "An array contract requires exactly one count.")
 				(then (return (call c_argument_error_at directive))))
+
+			(let cap_node nodes[count_node.to-u32]/next_sibling)
+
+			(if cap_node.not-ltz?
+				(@doc "Additional operands must spell the complete authored capped-access policy.")
+				(then
+					(return
+						(call read_c_capped_array
+							&source
+							&nodes
+							first
+							directive
+							data
+							nodes[count_node.to-u32]
+							cap_node
+							(&mut contracts)))))
 
 			(let view (call find_c_formal &source &nodes first data CArgumentMode:Array &contracts))
 
@@ -2195,7 +2292,23 @@
 					(let type nodes[parts/operands.to-u32])
 					(let slot contracts[index.to-u32])
 					(let-mut mode slot/mode)
-					(let count slot/count)
+					(let count (call c_array_count_formal mode slot/count))
+
+					(match mode
+						(@doc "Capped access remains a fixed synchronous contract and cannot replace an exact initialized-prefix or callback count relation.")
+						(case NegativeCappedArray
+							(let bound)
+
+							(if
+								(:or?
+									arguments/macro
+									arguments/variadic.nez?
+									slot/spare_from.nez?
+									(:not?
+										(call is_c_value_mode contracts[bound/count.to-u32]/mode)))
+								(@doc "Original by-value count capture and unmodified native forwarding are required before adapting nullable transport.")
+								(then (return (call c_argument_error_at type)))))
+						(case _))
 
 					(if slot/spare_from.nez?
 						(@doc "Only the exact existing named prefix of a present writable typed array supplies spare capacity. Other native adaptations and call shapes retain their existing separate contracts.")
@@ -2349,9 +2462,24 @@
 								(then
 									(:set
 										mode
-										(if slot/nullable_count.not-ltz?
-											(then CArgumentMode:NullableZeroArray)
-											(else CArgumentMode:NullableArray)))
+										(match mode
+											(@doc "Absence policy composes without erasing the capped count identity or its explicit negative policy.")
+											(case NegativeCappedArray
+												(let bound)
+
+												(if slot/nullable_count.not-ltz?
+													(@doc "Only the original zero count admits conditional absence.")
+													(then
+														(CArgumentMode:NullableZeroNegativeCappedArray
+															bound))
+													(else
+														(CArgumentMode:NullableNegativeCappedArray
+															bound))))
+											(case _
+												(if slot/nullable_count.not-ltz?
+													(@doc "Ordinary native arrays retain their existing absence policies.")
+													(then CArgumentMode:NullableZeroArray)
+													(else CArgumentMode:NullableArray)))))
 									(:set nullable_adaptations nullable_adaptations.inc)))
 
 							(if
