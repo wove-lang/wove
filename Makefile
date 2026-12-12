@@ -749,6 +749,12 @@ test-stage-2-c-ext-vocabulary: $(C_EXT_VOCABULARY_PROGRAM)
 
 # Exercise full-width byte cursors and native fault coordinates without large allocations.
 .PHONY: test-stage-2-byte-spans
+# Close raw and cross-domain namespace storage while preserving actual identifiers as numeric data.
+.PHONY: test-native-declaration-namespace-types
+test-stage-2-byte-spans: test-native-declaration-namespace-types
+test-native-declaration-namespace-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "tests/stage-2/source_namespaces/cases.jsonc" --value source_root "$(CURDIR)"
+
 test-stage-2-byte-spans: $(BYTE_SPAN_PROGRAMS) $(BYTE_SPAN_RUNTIME) $(BYTE_SPAN_MACROS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/byte_spans" "$(BYTE_SPAN_FIXTURES)/cases.tsv"
 	$(PYTHON) tests/stage-2/cli/native/check.py --host "$(BYTE_SPAN_RUNTIME)" "$(BYTE_SPAN_FIXTURES)/runtime.tsv"

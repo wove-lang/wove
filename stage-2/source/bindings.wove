@@ -9,169 +9,214 @@
 	The optional canonical-function directory exists only during a body pass
 	that holds the exact signature table immutably, and is cleared on exit.`)
 
-	(use wove-file "./graph.wove" (only (type GraphBinding) binding_with_selector_use
-		(value unreferenced_selector) (value deferred_selector) (value referenced_selector)))
-
-	(use wove-file "./type_uses.wove" (only (type TypeUses) new_type_uses))
-
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./binding_hash.wove" (only binding_key_mix))
+	(use wove-file "./graph.wove" (only (type GraphBinding) binding_with_selector_use (value unreferenced_selector) (value deferred_selector) (value referenced_selector)))
+	(use wove-file "./namespace.wove" (only (type DeclarationNamespace)))
+	(use wove-file "./type_uses.wove" (only (type TypeUses) new_type_uses))
 
 	(struct FunctionIdentity
 		(@doc "A canonical file/local declaration key and the next function ordinal plus one in its collision chain.")
-		(fields (file i32) (declaration i32) (next u32)))
+		(fields
+			(file i32)
+			(declaration i32)
+			(next u32)))
 
 	(struct BindingView
 		(@doc "The exact published rows and their directory move together; zero links denote no row, otherwise links encode ordinal plus one.")
-		(fields (rows []GraphBinding) (heads []u32) (next []u32) (complete bool)
-			(function_heads []u32) (function_identities []FunctionIdentity) (type_uses TypeUses)))
+		(fields
+			(rows []GraphBinding)
+			(heads []u32)
+			(next []u32)
+			(complete bool)
+			(function_heads []u32)
+			(function_identities []FunctionIdentity)
+			(type_uses TypeUses)))
 
-	(fn binding_view_capacity
+	(fn binding_view_capacity (params (count u32)) (returns u32)
 		(@doc "Round twice the published count to a power of two without unsigned overflow; zero rows need no directory and zero for a nonempty input reports capacity failure.")
-		(params (count u32)) (returns u32)
 		(body
-			(if
+			(if (:or? count.eqz? (:gt? count 1073741824u32))
 				(@doc "The largest representable power-of-two directory is 2^31, and semantic ordinals must fit i32.")
-				(count.eqz.or (count.gt 1073741824u32))
 				(then (return 0u32)))
-			(let required (count.mul 2u32))
+
+			(let required (:mul count 2u32))
 			(let-mut capacity 2u32)
-			(while
+
+			(while (:lt? capacity required)
 				(@doc "The checked target is at most 2^31, so each doubling remains representable.")
-				(capacity.lt required)
-				(body (capacity.set (capacity.mul 2u32))))
+				(body
+					(:set capacity (:mul capacity 2u32))))
+
 			(return capacity)))
 
-	(fn binding_view_hash
-		(@doc "Mix every owner and namespace bit; explicitly reconstruct the signed owner's high bit before unsigned arithmetic modulo 2^32.")
-		(params (owner i32) (namespace u32)) (returns u32)
+	(fn binding_view_hash (params (owner i32) (namespace DeclarationNamespace)) (returns u32)
+		(@doc "Mix each exact owner and named namespace; explicitly reconstruct the signed owner's high bit before unsigned arithmetic modulo 2^32.")
 		(body
-			(let-mut bits (owner.and 2147483647i32).to-u32)
-			(if
+			(let-mut bits (:and.to-u32 owner 2147483647i32))
+
+			(if owner.ltz?
 				(@doc "Masking before conversion avoids a negative signed-to-unsigned conversion.")
-				owner.ltz
-				(then (bits.set (bits.or 2147483648u32))))
-			(let-mut hash ((bits.mul 0x9e3779b1u32).xor (namespace.mul 0x85ebca77u32)))
-			(hash.set ((hash.xor (hash.shr 16i32)).mul 0x7feb352du32))
-			(hash.set ((hash.xor (hash.shr 15i32)).mul 0x846ca68bu32))
-			(return (hash.xor (hash.shr 16i32)))))
+				(then (:set bits (:or bits 2147483648u32))))
 
-	(fn binding_view_len
+			(let-mut hash (call binding_key_mix bits namespace))
+			(:set hash (:mul (:xor hash (:shr hash 16i32)) 0x7feb352du32))
+			(:set hash (:mul (:xor hash (:shr hash 15i32)) 0x846ca68bu32))
+			(return (:xor hash (:shr hash 16i32)))))
+
+	(fn binding_view_len (params (view &BindingView)) (returns u32)
 		(@doc "Read the exact published count without retaining a row loan in a mutable caller.")
-		(params (view &BindingView)) (returns u32)
-		(body (let rows &view/rows) (return rows.len)))
+		(body
+			(let rows &view/rows)
+			(return rows.len)))
 
-	(fn binding_view_row
+	(fn binding_view_row (params (view &BindingView) (ordinal u32)) (returns GraphBinding)
 		(@doc "Copy one current ordinary fact row without retaining a row loan; identity and derived facts stay in the owner.")
-		(params (view &BindingView) (ordinal u32)) (returns GraphBinding)
-		(body (let rows &view/rows) (return rows[ordinal])))
+		(body
+			(let rows &view/rows)
+			(return rows[ordinal])))
 
-	(fn prepare_binding_view
+	(fn prepare_binding_view (params (rows []GraphBinding) (published u32)) (returns BindingView)
 		(@doc "Consume an owned allocation, truncate its unused capacity tail to the explicit published prefix, and prepare one directory without copying binding rows. Incomplete construction follows the caller's existing workspace capacity error policy.")
-		(params (rows []GraphBinding) (published u32)) (returns BindingView)
 		(body
 			(let-mut owned (move rows))
 			(let capacity (call binding_view_capacity published))
-			(if
+
+			(if (:or? (:gt? published owned.len) (:and? published.gtz? capacity.eqz?))
 				(@doc "Reject invalid prefixes and unrepresentable directories before truncation or allocation.")
-				((published.gt owned.len).or (published.gtz.and capacity.eqz))
-				(then (return (BindingView:new (rows (move owned)) (heads ([]u32:alloc 0))
-					(next ([]u32:alloc 0)) (type_uses (call new_type_uses 0u32)) (complete false) (function_heads ([]u32:alloc 0u32))
-					(function_identities ([]FunctionIdentity:alloc 0u32))))))
-			([]:truncate owned published)
+				(then
+					(return
+						(BindingView:new
+							(rows (move owned))
+							(heads ([]u32:alloc 0u32))
+							(next ([]u32:alloc 0u32))
+							(type_uses (call new_type_uses 0u32))
+							(complete false)
+							(function_heads ([]u32:alloc 0u32))
+							(function_identities ([]FunctionIdentity:alloc 0u32))))))
+
+			(:truncate owned published)
 			(let-mut heads ([]u32:alloc capacity))
 			(let-mut next ([]u32:alloc published))
 			(let-mut ordinal published)
-			(while
-				(@doc "Insert in reverse order so every bucket, including collisions, traverses original ordinals in ascending order.")
-				ordinal.gtz
-				(body
-					(ordinal.set ordinal.dec)
-					(let row owned[ordinal])
-					(let bucket ((call binding_view_hash row/owner row/namespace).and capacity.dec))
-					(let previous heads[bucket])
-					(next.set ordinal previous)
-					(heads.set bucket ordinal.inc)))
-			(return (BindingView:new (rows (move owned)) (heads (move heads))
-				(next (move next)) (type_uses (call new_type_uses 0u32)) (complete true)
-				(function_heads ([]u32:alloc 0u32)) (function_identities ([]FunctionIdentity:alloc 0u32))))))
 
-	(fn copy_binding_view
+			(while ordinal.gtz?
+				(@doc "Insert in reverse order so every bucket, including collisions, traverses original ordinals in ascending order.")
+				(body
+					(:set ordinal ordinal.dec)
+					(let row owned[ordinal])
+					(let bucket
+						(:and (call binding_view_hash row/owner row/namespace) capacity.dec))
+					(let previous heads[bucket])
+					(:set next ordinal previous)
+					(:set heads bucket ordinal.inc)))
+
+			(return
+				(BindingView:new
+					(rows (move owned))
+					(heads (move heads))
+					(next (move next))
+					(type_uses (call new_type_uses 0u32))
+					(complete true)
+					(function_heads ([]u32:alloc 0u32))
+					(function_identities ([]FunctionIdentity:alloc 0u32))))))
+
+	(fn copy_binding_view (params (source &[]GraphBinding) (published u32)) (returns BindingView)
 		(@doc "Copy exactly the caller's published prefix into an independent semantic owner, then build its index once. Retry and inspection workspaces never borrow the resolver's movable table.")
-		(params (source &[]GraphBinding) (published u32)) (returns BindingView)
 		(body
 			(if
+				(:or?
+					(:gt? published source.len)
+					(:and? published.gtz? (:eqz? (call binding_view_capacity published))))
 				(@doc "Reject a count outside the source before reading or allocating a destination.")
-				((published.gt source.len).or (published.gtz.and (call binding_view_capacity published).eqz))
-				(then (return (call prepare_binding_view ([]GraphBinding:alloc 0) published))))
+				(then (return (call prepare_binding_view ([]GraphBinding:alloc 0u32) published))))
+
 			(let-mut rows ([]GraphBinding:alloc published))
-			(for
+
+			(for (let index) (range 0u32 published)
 				(@doc "Only initialized, published rows enter this independent view.")
-				(let index) (range 0u32 published)
-				(body (rows.set index source[index])))
+				(body
+					(:set rows index source[index])))
+
 			(return (call prepare_binding_view (move rows) published))))
 
-	(fn find_view_binding_from
+	(fn find_view_binding_from (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (view &BindingView) (count i32) (owner i32) (locals_only bool) (base u32) (namespace DeclarationNamespace) (begin i32)) (returns i32)
 		(@doc "Return the first original ordinal in the proven interval 0 <= begin <= count <= rows.len. The full prepared directory also serves shorter prefixes without rebasing. Call only on a complete view.")
-		(params (names &[]u8) (spelling &[]u8) (start u32) (end u32)
-			(view &BindingView) (count i32) (owner i32) (locals_only bool) (base u32) (namespace u32) (begin i32))
-		(returns i32)
 		(body
-			(if
-				(@doc "Empty intervals, including a completely empty view, never access a directory slot.")
-				(begin.eq count)
+			(if (:eq? namespace DeclarationNamespace:None)
+				(@doc "No-namespace rows have no lexical lookup authority.")
 				(then (return -1i32)))
+
+			(if (:eq? begin count)
+				(@doc "Empty intervals, including a completely empty view, never access a directory slot.")
+				(then (return -1i32)))
+
 			(let heads &view/heads)
 			(let next &view/next)
 			(let rows &view/rows)
-			(let bucket ((call binding_view_hash owner namespace).and heads.len.dec))
+			(let bucket (:and (call binding_view_hash owner namespace) heads.len.dec))
 			(let-mut link heads[bucket])
-			(while
+
+			(while link.gtz?
 				(@doc "Links ascend across all colliding pairs, so the first eligible match preserves publication order.")
-				link.gtz
 				(body
 					(let ordinal link.dec)
-					(if
+
+					(if (:not-lt? ordinal count.to-u32)
 						(@doc "No later chain member can belong to this visible prefix.")
-						(ordinal.not-lt count.to-u32)
 						(then (return -1i32)))
-					(if
+
+					(if (:not-lt? ordinal begin.to-u32)
 						(@doc "Skip earlier rows before reading candidate keys or name spans.")
-						(ordinal.not-lt begin.to-u32)
 						(then
 							(let row rows[ordinal])
+
 							(if
-								(@doc "Compare exact full keys before locality and separate-buffer byte spans; private namespaces and aliases remain ordinary rows.")
-								((row/owner.eq owner).and ((row/namespace.eq namespace).and
-									((locals_only.not.or ((row/provider.eq 3u32).and (row/file.eq owner))).and
-										(call same_bytes &names (base.add row/start) (base.add row/end) &spelling start end))))
+								(:and?
+									(:eq? row/owner owner)
+									(:eq? row/namespace namespace)
+									(:or?
+										locals_only.not?
+										(:and? (:eq? row/provider 3u32) (:eq? row/file owner)))
+									(call same_bytes
+										&names (:add base row/start) (:add base row/end) &spelling
+										start end))
+								(@doc "Compare exact full keys before locality and separate-buffer byte spans; aliases retain their ordinary row and spelling filters.")
 								(then (return ordinal.to-i32)))))
-					(link.set next[ordinal])))
+
+					(:set link next[ordinal])))
+
 			(return -1i32)))
 
-	(fn find_view_binding
+	(fn find_view_binding (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (view &BindingView) (count i32) (owner i32) (locals_only bool) (base u32) (namespace DeclarationNamespace)) (returns i32)
 		(@doc "Search an unchanged publication prefix from ordinal zero.")
-		(params (names &[]u8) (spelling &[]u8) (start u32) (end u32)
-			(view &BindingView) (count i32) (owner i32) (locals_only bool) (base u32) (namespace u32))
-		(returns i32)
-		(body (return (call find_view_binding_from &names &spelling start end
-			&view count owner locals_only base namespace 0i32))))
-
-	(fn find_view_binding_use
-		(@doc "Resolve a semantic use, end the lookup borrow, then update only the selected spelling's mutable use fact.")
-		(params (names &[]u8) (spelling &[]u8) (start u32) (end u32)
-			(view (mut BindingView)) (owner i32) (base u32) (namespace u32)) (returns i32)
 		(body
-			(let count (call binding_view_len &view).to-i32)
-			(let index (call find_view_binding &names &spelling start end
-				&view count owner false base namespace))
-			(if
+			(return
+				(call find_view_binding_from
+					&names &spelling start end &view count owner locals_only base namespace 0i32))))
+
+	(fn find_view_binding_use (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (view (mut BindingView)) (owner i32) (base u32) (namespace DeclarationNamespace)) (returns i32)
+		(@doc "Resolve a semantic use, end the lookup borrow, then update only the selected spelling's mutable use fact.")
+		(body
+			(let count (:to-i32 (call binding_view_len &view)))
+			(let index
+				(call find_view_binding
+					&names &spelling start end &view count owner false base namespace))
+
+			(if index.not-ltz?
 				(@doc "Aliases retain independent selector-use state and ordinary builds keep tracking disabled.")
-				index.not-ltz
 				(then
 					(let row (call binding_view_row &view index.to-u32))
+
 					(if
+						(:or?
+							(:eq? row/selector_use unreferenced_selector)
+							(:eq? row/selector_use deferred_selector))
 						(@doc "Only enabled or deferred selectors become referenced.")
-						((row/selector_use.eq unreferenced_selector).or (row/selector_use.eq deferred_selector))
-						(then (view/rows.set index.to-u32 (call binding_with_selector_use row referenced_selector))))))
-			(return index)))
-)
+						(then
+							(:set
+								view/rows
+								index.to-u32
+								(call binding_with_selector_use row referenced_selector))))))
+
+			(return index))))
