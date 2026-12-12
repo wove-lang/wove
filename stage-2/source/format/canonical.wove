@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Serialize semantic source structure with checked operation identities before applying any optional formatting rule.")
 
+	(use wove-file "../../ir/expression/kinds.wove" (only (value boolean_not_kind) (value optional_view_absent) (value buffered_record_absent)))
 	(use wove-file "../../json/text.wove" (only (as json_keyword write_fragment)))
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression) receiver_fact_type))
 	(use wove-file "../../scalar/receivers.wove" (only read_receiver_conversion))
@@ -16,13 +17,16 @@
 	(use wove-file "../numeric_ops.wove" (only (type NamedConversion)))
 	(use wove-file "../receiver_edits.wove" (only write_receiver_namespace))
 	(use wove-file "../receiver_words.wove" (only is_value_receiver_head checked_receiver_separator))
-	(use wove-file "../scan.wove" (only (type SourceNode) is_metadata_form))
+	(use wove-file "../scan.wove" (only (type SourceNode) is_metadata_form first_ordinary_child))
 	(use wove-file "./arrays.wove" (only canonical_allocation_element))
 	(use wove-file "./compact/model.wove" (only (type CompactOptions) compact_enabled))
 	(use wove-file "./literals.wove" (only canonical_literal_atom canonical_literal_fact write_canonical_literal))
 	(use wove-file "./parsed.wove" (only (type ParsedHead) no_parsed_head parsed_format_head write_parsed_suffix))
 
 	(let assignment "set")
+	(let absent_predicate "optional:none?")
+	(let present_predicate "optional:some?")
+	(let presence_negation "bool:not")
 
 	(use wove-file "../boolean_words.wove" (only is_boolean_operation write_boolean_head))
 
@@ -66,10 +70,7 @@
 
 			(let conversion
 				(call read_receiver_conversion
-					&source
-					separator/value.inc
-					head/end
-					(call receiver_fact_type fact)))
+					&source separator/value.inc head/end (call receiver_fact_type fact)))
 
 			(if (:ne? conversion/kind.to-i32 fact/target)
 				(@doc "Reuse the conversion only when its opcode agrees with the checked target.")
@@ -90,9 +91,7 @@
 					(let-mut scratch ([]u8:alloc 32u32))
 					(let namespace
 						(call write_receiver_namespace
-							fact/start
-							(call receiver_fact_type fact)
-							(&mut scratch)
+							fact/start (call receiver_fact_type fact) (&mut scratch)
 							(call written_offset 0u32)))
 
 					(match namespace
@@ -115,6 +114,14 @@
 	(fn write_canonical_head (params (source &[]u8) (head SourceNode) (fact ScalarExpression) (owner ScalarExpression) (records &[]ScalarRecord) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Map synthetic source heads to explicit operations using the compiler's checked type and family, never their anchor bytes as a token.")
 		(body
+			(if (:eq? head/kind SourceNodeKind:OptionalAbsence)
+				(@doc "The source-only inner head has a fixed optional absence meaning, including unchecked templates and native buffered records.")
+				(then (return (call write_fragment (&mut output) start &absent_predicate))))
+
+			(if (:eq? head/kind SourceNodeKind:OptionalPresenceNegation)
+				(@doc "The source-only outer head is ordinary Boolean negation independently of the optional payload representation.")
+				(then (return (call write_fragment (&mut output) start &presence_negation))))
+
 			(if (:eq? head/kind SourceNodeKind:FieldPathGet)
 				(@doc "Expand a synthetic field path to its explicit record projection head.")
 				(then (return (call write_fragment (&mut output) start &field_get))))
@@ -179,9 +186,7 @@
 					(let-mut scratch ([]u8:alloc 32u32))
 					(let namespace
 						(call write_receiver_namespace
-							fact/start
-							(call receiver_fact_type fact)
-							(&mut scratch)
+							fact/start (call receiver_fact_type fact) (&mut scratch)
 							(call written_offset 0u32)))
 
 					(match namespace
@@ -190,25 +195,18 @@
 							(let namespace_end)
 							(let prefix
 								(call write_fragment
-									(&mut output)
-									start
-									&scratch[0u32..namespace_end]))
+									(&mut output) start &scratch[0u32..namespace_end]))
 							(let colon (call write_byte (&mut output) prefix 58u8))
 							(return
 								(call write_fragment
-									(&mut output)
-									colon
-									&source[separator/value.inc..head/end])))
+									(&mut output) colon &source[separator/value.inc..head/end])))
 						(case _
 							(let conversion (call canonical_native_conversion &source head fact))
 							(let prefix
 								(call write_fragment (&mut output) start &native_conversion))
 							(return
 								(call write_receiver_namespace
-									0u32
-									conversion/type
-									(&mut output)
-									prefix))))))
+									0u32 conversion/type (&mut output) prefix))))))
 
 			(return (call write_fragment (&mut output) start &source[head/start..head/end]))))
 
@@ -231,21 +229,59 @@
 			(let gap (call write_byte (&mut output) prefix 32u8))
 			(let type
 				(call write_fragment
-					(&mut output)
-					gap
-					&source[parts/qualifier/start..parts/qualifier/end]))
+					(&mut output) gap &source[parts/qualifier/start..parts/qualifier/end]))
 			(let next (call write_byte (&mut output) type 32u8))
 			(let variant
 				(call write_fragment
-					(&mut output)
-					next
-					&source[parts/variant/start..parts/variant/end]))
+					(&mut output) next &source[parts/variant/start..parts/variant/end]))
 
 			(if bare
 				(@doc "Close only the wrapper introduced for a bare enum variant.")
 				(then (return (call write_byte (&mut output) variant 41u8))))
 
 			(return variant)))
+
+	(fn preferred_present_operand (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (index i32)) (returns i32)
+		(@doc "Prefer some? for an existing not/absence pair only when no inner metadata or extra operand would lose its owner.")
+		(body
+			(if index.ltz?
+				(@doc "A rootless source leaf has no predicate owner.")
+				(then (return -1i32)))
+
+			(let node nodes[index.to-u32])
+
+			(if
+				(:or?
+					(:ne? node/kind SourceNodeKind:Form)
+					(:ne? expressions[index.to-u32]/kind boolean_not_kind))
+				(@doc "Only the checked Boolean complement of an ordinary complete value can select this spelling.")
+				(then (return -1i32)))
+
+			(let parts (call form_parts &source &nodes node))
+
+			(if parts/operands.ltz?
+				(@doc "An absent operand has no presence query to fold.")
+				(then (return -1i32)))
+
+			(let operand nodes[parts/operands.to-u32])
+
+			(if
+				(:or?
+					(:ne? operand/kind SourceNodeKind:Form)
+					operand/next_sibling.not-ltz?
+					(:and?
+						(:ne? expressions[parts/operands.to-u32]/kind optional_view_absent)
+						(:ne? expressions[parts/operands.to-u32]/kind buffered_record_absent)))
+				(@doc "The existing optional absence opcode proves the meaning; other Boolean values and malformed arities retain their complete forms.")
+				(then (return -1i32)))
+
+			(let inner (call form_parts &source &nodes operand))
+
+			(if inner/metadata.not-ltz?
+				(@doc "A note on the absence operation cannot silently move to its Boolean complement.")
+				(then (return -1i32)))
+
+			(return parts/operands)))
 
 	(fn write_canonical_leaf (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (index i32) (opaque bool) (boolean_operators bool) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Select one leaf's complete canonical spelling, preserving metadata payloads and using only committed receiver facts.")
@@ -264,13 +300,29 @@
 				(:and?
 					(:eq? parent/first_child index)
 					(call receiver_assignment
-						&source
-						&nodes
-						(call form_parts &source &nodes parent))))
+						&source &nodes (call form_parts &source &nodes parent))))
 
 			(if assigning
 				(@doc "An assignment leaf uses the canonical assignment head rather than literal spelling.")
 				(then (return (call write_fragment (&mut output) start &assignment))))
+
+			(if
+				(:and?
+					(:eq? parent/first_child index)
+					(:or?
+						(:eq? owner/kind optional_view_absent)
+						(:eq? owner/kind buffered_record_absent)))
+				(@doc "The canonical absence operation always uses the supported none? spelling, independently of optional shorthand preferences.")
+				(then (return (call write_fragment (&mut output) start &absent_predicate))))
+
+			(if
+				(:and?
+					boolean_operators
+					(:eq? parent/first_child index)
+					(:not-ltz?
+						(call preferred_present_operand &source &nodes &expressions node/parent)))
+				(@doc "The checked complement uses some? while its existing internal absence wrapper is flattened by the same semantic proof.")
+				(then (return (call write_fragment (&mut output) start &present_predicate))))
 
 			(if (:not? (call canonical_head_available &source node fact owner))
 				(@doc "Missing semantic head facts must fail expansion instead of inventing a namespace.")
@@ -315,16 +367,7 @@
 			(let replacement ([]u8:alloc 0u32))
 			(return
 				(call write_canonical_tree_with_edits
-					&source
-					&nodes
-					&expressions
-					&records
-					root
-					-1i32
-					0u32
-					&edits
-					0i32
-					&replacement
+					&source &nodes &expressions &records root -1i32 0u32 &edits 0i32 &replacement
 					(&mut output)))))
 
 	(fn write_canonical_tree_with_edits (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (root i32) (file i32) (base u32) (edits &[]SourceEdit) (count i32) (replacement &[]u8) (output (mut []u8))) (returns CanonicalResult)
@@ -332,18 +375,8 @@
 		(body
 			(return
 				(call write_format_tree_with_edits
-					&source
-					&nodes
-					&expressions
-					&records
-					root
-					file
-					base
-					&edits
-					count
-					&replacement
-					(struct:alloc CompactOptions)
-					(&mut output)))))
+					&source &nodes &expressions &records root file base &edits count &replacement
+					(struct:alloc CompactOptions) (&mut output)))))
 
 	(fn unresolved_format_head (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (index i32) (options CompactOptions)) (returns ParsedHead)
 		(@doc "A committed head always follows canonical expansion; selected parsed roles apply only where that exact decision is absent.")
@@ -396,11 +429,7 @@
 							(@doc "Consult parsed fallback only outside opaque metadata payloads.")
 							(then
 								(call unresolved_format_head
-									&source
-									&nodes
-									&expressions
-									current
-									options))
+									&source &nodes &expressions current options))
 							(else (call no_parsed_head))))
 					(let allocation_element
 						(if opaque.ltz?
@@ -416,6 +445,15 @@
 									(WriteResult:Failed (WriteFailure:SourceDiagnostic 24u32))
 									node))))
 
+					(let flattened_presence
+						(:and?
+							opaque.ltz?
+							options/boolean_operators
+							node/parent.not-ltz?
+							(:eq?
+								(call preferred_present_operand
+									&source &nodes &expressions node/parent)
+								current)))
 					(let-mut replaced false)
 
 					(if closing.not?
@@ -443,8 +481,7 @@
 											(:set
 												written
 												(call write_fragment
-													(&mut output)
-													written
+													(&mut output) written
 													&replacement[edit/replacement_start..edit/replacement_end]))
 											(:set replaced true)))))))
 
@@ -455,7 +492,12 @@
 					(if closing
 						(@doc "Close exactly the form previously entered, including synthetic wrappers whose original spans contain no parentheses.")
 						(then
-							(if (:and? replaced.not? allocation_element.ltz? parsed/bare.not?)
+							(if
+								(:and?
+									replaced.not?
+									allocation_element.ltz?
+									parsed/bare.not?
+									flattened_presence.not?)
 								(@doc "Omit closers for replaced subtrees, flattened allocation descriptors and bare parsed heads.")
 								(then (:set written (call write_byte (&mut output) written 41u8))))
 
@@ -472,6 +514,16 @@
 							(if (:eq? node/kind SourceNodeKind:Form)
 								(@doc "Forms emit structure; only their leaf tokens need spelling decisions.")
 								(then
+									(if flattened_presence
+										(@doc "The supported some? head already names this exact existing absence-and-negation pair; keep its single operand without introducing another delimiter.")
+										(then
+											(:set
+												current
+												(call first_ordinary_child
+													&source &nodes nodes[node/first_child.to-u32]))
+											(:set opening true)
+											(continue)))
+
 									(if allocation_element.gtz?
 										(@doc "The allocation's synthetic outer descriptor wrapper contributes neither parentheses nor its array head.")
 										(then
@@ -512,11 +564,7 @@
 									(@doc "A leaf inside metadata cannot request a parsed semantic parent fallback.")
 									(then
 										(call unresolved_format_head
-											&source
-											&nodes
-											&expressions
-											node/parent
-											options))
+											&source &nodes &expressions node/parent options))
 									(else (call no_parsed_head))))
 
 							(if
@@ -529,16 +577,12 @@
 									(:set
 										written
 										(call write_fragment
-											(&mut output)
-											written
+											(&mut output) written
 											&source[qualifier/start..qualifier/end]))
 									(:set
 										written
 										(call write_parsed_suffix
-											&source
-											parent
-											(&mut output)
-											written)))
+											&source parent (&mut output) written)))
 								(else
 									(if
 										(:and?
@@ -549,23 +593,14 @@
 											(:set
 												written
 												(call write_parsed_suffix
-													&source
-													parent
-													(&mut output)
-													written)))
+													&source parent (&mut output) written)))
 										(else
 											(:set
 												written
 												(call write_canonical_leaf
-													&source
-													&nodes
-													&expressions
-													&records
-													current
-													opaque.not-ltz?
-													options/boolean_operators
-													(&mut output)
-													written))))))
+													&source &nodes &expressions &records current
+													opaque.not-ltz? options/boolean_operators
+													(&mut output) written))))))
 
 							(:set opening false)))
 
@@ -587,8 +622,7 @@
 											(:set
 												written
 												(call write_fragment
-													(&mut output)
-													written
+													(&mut output) written
 													&replacement[edit/replacement_start..edit/replacement_end]))))))))
 
 					(match written
@@ -601,11 +635,7 @@
 							(@doc "Resolve the parsed parent only when the current leaf is outside metadata.")
 							(then
 								(call unresolved_format_head
-									&source
-									&nodes
-									&expressions
-									node/parent
-									options))
+									&source &nodes &expressions node/parent options))
 							(else (call no_parsed_head))))
 					(let-mut sibling node/next_sibling)
 

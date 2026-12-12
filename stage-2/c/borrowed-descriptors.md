@@ -87,7 +87,7 @@ every valid native input, and does not enable a libc provider yet.
 
 ## Presence and provenance
 
-The optional result uses the existing `.is-none` and `.unwrap` source operations.
+The optional result uses the existing `.none?` and `.unwrap` source operations.
 An unwrap keeps the original owner's shared loan, and uses the existing checked
 unwrap failure behavior if absent. Only immutable local bindings are initially
 supported. Even an absent factory result conservatively holds its receiver's
@@ -103,12 +103,12 @@ create a Descriptor.
 An explicitly absent branch may satisfy a result's provenance contract without
 borrowing an owner; every present branch must prove the declared origin.
 Only an explicit absence constructor establishes owner-free absence. Testing
-another value's `.is-none` does not erase that value's existing owner provenance,
+another value's `.none?` does not erase that value's existing owner provenance,
 release its loan, or make its copies independent of their original owner.
 
 ```wove
 (let maybe (call fixture_descriptor (& owner) (bool true)))
-(if maybe.is-none (then (return 1i32)))
+(if maybe.none? (then (return 1i32)))
 (let descriptor maybe.unwrap)
 (let copied descriptor)
 (let forwarded (call forward copied))

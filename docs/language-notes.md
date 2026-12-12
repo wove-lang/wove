@@ -46,7 +46,7 @@ references do not capture local state.
 A concrete callable signature also fits in an explicit-presence option:
 `(optional Unary)` or `(optional (fn-type (params i32) (returns i32)))`.
 Construct it with `(optional:some (fn-ref increment))` or `(optional:none Unary)`;
-check `option.is-none`, then extract with `option.unwrap` and call the resulting
+check `option.none?`, then extract with `option.unwrap` and call the resulting
 function value. Callable options are copyable and retain exact signature identity
 through direct helper parameters and results, fields, fixed arrays and growable
 arrays. Replacing an option leaves earlier copies unchanged. An absent unwrap
@@ -448,7 +448,7 @@ The ordinary lender arguments still evaluate once when the destination is None.
 The native representation is NULL or a descriptor pointer; it has no separate
 presence wrapper or allocation.
 
-Inside the helper, `out.is-none` (or `(optional:is-none out)`) inspects only
+Inside the helper, `out.none?` (or `(optional:none? out)`) inspects only
 presence. A checked store `(set out.unwrap &input)` (or
 `(set (optional:unwrap out) &input)`) traps on absence before evaluating the
 right-hand side. Every reachable present normal path must complete its promised
@@ -955,6 +955,20 @@ disagreeing selected siblings, or a reassigned mutable alias remains unsupported
 
 
 ## Record options
+
+`optional:none?` and `optional:some?` inspect presence and return `bool` without
+consuming the optional or its payload. Their inferred forms are `(:none? value)`
+and `(:some? value)`; atomic receivers use `value.none?` and `value.some?`.
+`some?` complements `none?`, evaluates its operand once, and preserves the same
+storage, borrowing and lifetime checks. A following Boolean receiver observes the
+predicate's Boolean result, for example `record/value.none?.not?`.
+
+Canonical formatting uses `optional:none?` and Boolean negation. The Boolean
+operator preference also renders an unannotated negation of absence as
+`optional:some?`; metadata on an inner absence query keeps that query separate.
+The unary receiver preference applies the same atomic and compound head rules as
+other unary operations. These predicates do not replace the `optional:none` and
+`optional:some` value constructors.
 
 `(optional T)` stores explicit presence beside its exact by-value payload. The
 payload can be a builtin scalar, a checked native scalar alias, an enum, an

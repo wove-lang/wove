@@ -94,6 +94,7 @@ BRACED_TYPE_ATOM = re.compile(
 
 # Admit only inferred operations backed by the seed's existing typed lowering.
 INFERRED_OPERATIONS = frozenset((
+	"none?", "some?",
 	"add", "sub", "mul", "div", "rem", "inc", "dec", "and", "or", "xor", "not",
 	"eq", "not-eq", "lt", "le", "gt", "ge", "not-lt", "not-gt",
 	"eqz", "not-eqz", "ltz", "not-ltz", "gtz", "not-gtz", "lez", "shl", "shr", "rotr",

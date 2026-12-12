@@ -1192,7 +1192,7 @@ class FunctionEmitter:
 			_, value = self.project(receiver, named=True)
 			kind = value.kind
 		# Optional binding receivers reuse their declared type without reading or consuming the owner.
-		elif operation in ("is-null", "is-none", "unwrap"):
+		elif operation in ("is-null", "none?", "some?", "unwrap"):
 			# An immediate native pointer result is observed without creating an owner.
 			if operation == "is-null" and isinstance(receiver, Form):
 				kind = self.receiver_probe().expression(receiver).kind
@@ -2150,8 +2150,13 @@ class FunctionEmitter:
 				raise SourceError(operand.line)
 			return Value(OptionalOwner(value.kind), value.c)
 
+		# A present query complements one ordinary nonconsuming absence test without evaluating its operand again.
+		if expr.tag == "optional:some?":
+			value = self.expression(replace(expr, tag="optional:none?"))
+			return self.temporary(BOOL, f"!{value.c}")
+
 		# A presence query borrows only the optional slot and leaves the view unconsumed.
-		if expr.tag == "optional:is-none":
+		if expr.tag == "optional:none?":
 			operand, = form(expr, arity=1).operands
 			_, value = self.project(operand)
 			# Copyable option fields and ordinary returned values share the same nonconsuming observation.

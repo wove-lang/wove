@@ -196,7 +196,7 @@ checks presence before copying the payload.
 
 The seed also accepts `(optional (mut []T))` function parameters for supported
 array elements. Construct absence with `(optional:none (mut []T))` or presence
-with `(optional:some (&mut owner))`. A named `capture.is-none` observes presence;
+with `(optional:some (&mut owner))`. A named `capture.none?` observes presence;
 `capture.unwrap` checks presence and consumes that optional into one local
 mutable view. An empty present view remains distinct from absence. These views
 borrow the caller's original backing and never allocate, copy or release it.
