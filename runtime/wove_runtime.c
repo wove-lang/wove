@@ -2995,17 +2995,33 @@ static bool wvrt_view_storage_valid(const void *items, uint32_t length, size_t w
 	return bytes <= UINTPTR_MAX - (uintptr_t)items;
 }
 
-// Construct only an in-window byte boundary, preserving present-empty versus null-backed empty storage.
-const void *wvrt_native_byte_cursor(wvrt_slice source, uint32_t index,
+// Check the complete original byte window before either qualified cursor factory calculates a pointer.
+static void wvrt_native_byte_boundary(const void *items, uint32_t length, size_t width, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end) {
 	// Bounds and the complete original byte extent precede every pointer calculation.
-	if (index > source.wvrt_length || source.wvrt_element_size != 1 ||
-		!wvrt_view_storage_valid(source.wvrt_items, source.wvrt_length, 1)) {
+	if (index > length || width != 1 || !wvrt_view_storage_valid(items, length, 1)) {
 		wvrt_trap_at_span(file, start, end, "native byte cursor index out of bounds");
 	}
+}
+
+// Construct only an in-window readonly byte boundary, preserving null-backed empty storage.
+const void *wvrt_native_byte_cursor(wvrt_slice source, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end) {
+	wvrt_native_byte_boundary(source.wvrt_items, source.wvrt_length, source.wvrt_element_size, index,
+		file, start, end);
 	// Null-backed empty windows yield null at zero without even adding zero to a null pointer.
 	if (source.wvrt_items == NULL) { return NULL; }
 	return (const unsigned char *)source.wvrt_items + index;
+}
+
+// Preserve original mutable storage without casting away a readonly pointer qualification.
+void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end) {
+	wvrt_native_byte_boundary(source.wvrt_items, source.wvrt_length, source.wvrt_element_size, index,
+		file, start, end);
+	// An empty null-backed mutable window supplies no pointer arithmetic or pointee access.
+	if (source.wvrt_items == NULL) { return NULL; }
+	return (unsigned char *)source.wvrt_items + index;
 }
 
 // Narrow a shared view only after proving the offset and extent fit.
