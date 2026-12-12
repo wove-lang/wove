@@ -3,19 +3,19 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Locate checked uses of a native numeric type in emitted expressions, signatures, and layouts. Numeric classifications read the immutable checked record table.")
 
-	(use wove-file "../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../diagnostics/context.wove" (only (type FunctionSection)))
 	(use wove-file "../ir/expression/kinds.wove" (only (value integer_fits)))
-	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../source/module.wove" (only form_parts))
+	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/functions.wove" (only function_field_tag))
+	(use wove-file "../source/module.wove" (only form_parts))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_128bit_integer is_256bit_integer (value i128_type) (value i256_type) (value u128_type) (value u256_type) (value f16_type) (value f80_type) (value f128_type)))
+	(use wove-file "./array/types.wove" (only is_array_owner is_optional_owner optional_owner_payload))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "./flow.wove" (only (type ScalarStatement)))
 	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "./records.wove" (only callable_leaf_type callable_leaf_next))
-	(use wove-file "./array/types.wove" (only is_array_owner is_optional_owner optional_owner_payload))
-	(use wove-file "./records.wove" (only is_owned_row_layout fixed_array_element is_callable_type callable_index callable_layout_shape is_callable_alias array_owner_element is_fixed_array is_enum_layout is_payload_enum is_native_record is_place_reference is_record_type is_typed_slice member_value_type native_field_type place_reference_target record_index slice_element_type (type ScalarRecord)))
 	(use wove-file "./optional/types.wove" (only optional_record_payload))
+	(use wove-file "./records.wove" (only callable_leaf_type callable_leaf_next is_owned_row_layout fixed_array_element is_callable_type callable_index callable_layout_shape is_callable_alias array_owner_element is_fixed_array is_enum_layout is_payload_enum is_native_record is_place_reference is_record_type is_typed_slice member_value_type native_field_type place_reference_target record_index slice_element_type (type ScalarRecord)))
 
 	(fn target_numeric_type (params (records &[]ScalarRecord) (type u32) (wanted u32)) (returns bool)
 		(@doc "Recognize a required numeric capability through checked presence, storage and callable types.")
@@ -320,16 +320,15 @@
 							(if
 								(:and?
 									requests[slot]/site.ltz?
-									(:and?
-										(call is_callable_alias record)
-										(:or?
-											(:gtz? (:and alias_mask requests[slot]/capability))
-											(:and?
-												requests[slot]/capability.eqz?
-												(call callable_uses_numeric_type
-													&records
-													record/alias_of.to-u32
-													requests[slot]/type)))))
+									(call is_callable_alias record)
+									(:or?
+										(:and.gtz? alias_mask requests[slot]/capability)
+										(:and?
+											requests[slot]/capability.eqz?
+											(call callable_uses_numeric_type
+												&records
+												record/alias_of.to-u32
+												requests[slot]/type))))
 								(@doc "An earlier signature or alias already owns a resolved capability's diagnostic.")
 								(then
 									(:set
@@ -354,10 +353,11 @@
 						(:and? (call is_enum_layout record) (:not? (call is_payload_enum record))))
 
 					(if
-						(:not?
-							(:or?
-								(call is_owned_row_layout record)
-								(:or? template (:or? simple_enum (call is_fixed_array record)))))
+						(:or?.not?
+							(call is_owned_row_layout record)
+							template
+							simple_enum
+							(call is_fixed_array record))
 						(@doc "Only concrete named layouts have source member rows; structural owner rows carry types instead of source indices.")
 						(then
 							(let-mut field record/first)
@@ -366,7 +366,8 @@
 							(while
 								(:and?
 									remaining.gtz?
-									(:and? (:lt? ordinal record/count) (:lt? -1i32 field)))
+									(:lt? ordinal record/count)
+									(:lt? -1i32 field))
 								(@doc "Use the same checked member types as the C record emitter.")
 								(body
 									(let node nodes[field.to-u32])
@@ -404,8 +405,7 @@
 												(:and?
 													requests[slot]/site.ltz?
 													(:or?
-														(:gtz?
-															(:and mask requests[slot]/capability))
+														(:and.gtz? mask requests[slot]/capability)
 														(:and?
 															requests[slot]/capability.eqz?
 															(call target_numeric_type
@@ -451,9 +451,16 @@
 				(body
 					(let field nodes[index.to-u32])
 
-					(if (:eq? (call function_field_tag &source &nodes field) 2u32)
-						(@doc "Use the original type operand as the location of the target requirement.")
-						(then (return (:get (call form_parts &source &nodes field) operands))))
+					(match (call function_field_tag &source &nodes field)
+						(@doc "Only an ordinary section payload can identify the written result requirement.")
+						(case Section
+							(let section)
+
+							(if (:eq? section FunctionSection:Returns)
+								(@doc "Use the original type operand as the location of the target requirement.")
+								(then
+									(return (:get (call form_parts &source &nodes field) operands)))))
+						(case _))
 
 					(:set index field/next_sibling)))
 
@@ -484,15 +491,15 @@
 							(call target_numeric_type &records expr/type wanted)
 							(:and?
 								(:or? (:eq? wanted i128_type) bit_integer)
-								(:and?
-									(:eq? expr/kind integer_fits)
-									(call target_numeric_type &records expr/target.to-u32 wanted))))
+								(:eq? expr/kind integer_fits)
+								(call target_numeric_type &records expr/target.to-u32 wanted)))
 						(@doc "A fits expression can require a type even when its argument and Boolean result have other types.")
 						(then
 							(if
 								(:or?
 									bit_integer.not?
-									(:or? (:eq? expr/kind 1u32) (:eq? expr/kind integer_fits)))
+									(:eq? expr/kind 1u32)
+									(:eq? expr/kind integer_fits))
 								(@doc "Prefer an explicit 256-bit literal or range predicate over a call or read that inherits the type.")
 								(then (return (NumericSite:new (site index) (fallback -1i32)))))
 
@@ -620,7 +627,7 @@
 							(then expression_mask)
 							(else (call numeric_type_mask &records storage_type))))
 
-					(if (:gtz? (:and (:or mask storage) remaining))
+					(if (:and.gtz? (:or mask storage) remaining)
 						(@doc "Only pending capability bits can match this row's completed masks; retain the full request scan whenever any update is possible.")
 						(then
 							(for (let slot) (range 0u32 requests.len)
@@ -631,15 +638,14 @@
 									(if (:and? request/capability.gtz? request/site.ltz?)
 										(@doc "A resolved capability never changes its diagnostic owner.")
 										(then
-											(if (:gtz? (:and mask request/capability))
+											(if (:and.gtz? mask request/capability)
 												(@doc "Explicit 256-bit literals and fits predicates outrank inherited uses.")
 												(then
 													(if
 														(:or?
 															(:ne? request/capability 16u32)
-															(:or?
-																(:eq? expr/kind 1u32)
-																(:eq? expr/kind integer_fits)))
+															(:eq? expr/kind 1u32)
+															(:eq? expr/kind integer_fits))
 														(@doc "Other capabilities accept their first checked expression immediately.")
 														(then
 															(:set request/site index)
@@ -656,7 +662,7 @@
 											(if
 												(:and?
 													request/fallback.ltz?
-													(:gtz? (:and storage request/capability)))
+													(:and.gtz? storage request/capability))
 												(@doc "Storage is retained for use only after all higher-priority expression sites.")
 												(then (:set request/fallback index)))
 
@@ -672,9 +678,9 @@
 					(if
 						(:and?
 							request/site.ltz?
-							(:and?
-								request/fallback.not-ltz?
-								(:and? request/capability.gtz? (:ne? request/capability 16u32))))
+							request/fallback.not-ltz?
+							request/capability.gtz?
+							(:ne? request/capability 16u32))
 						(@doc "Only an unresolved canonical non-256-bit request can select its first storage row.")
 						(then
 							(:set request/site request/fallback)
@@ -694,7 +700,7 @@
 						(body
 							(let-mut request requests[slot])
 
-							(if (:and? request/site.ltz? (:gtz? (:and mask request/capability)))
+							(if (:and? request/site.ltz? (:and.gtz? mask request/capability))
 								(@doc "A signature never replaces an expression or ordinary storage site.")
 								(then
 									(:set request/site nodes[param/name.to-u32]/next_sibling)
@@ -723,7 +729,7 @@
 						(body
 							(let-mut request requests[slot])
 
-							(if (:and? request/site.ltz? (:gtz? (:and mask request/capability)))
+							(if (:and? request/site.ltz? (:and.gtz? mask request/capability))
 								(@doc "Only unresolved matching result types acquire a site.")
 								(then
 									(:set request/site function/declaration)
@@ -782,7 +788,7 @@
 	(fn target_numeric_site_with_absence (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (wanted u32) (absent NumericAbsence)) (returns i32)
 		(@doc "Reuse only a completed canonical negative from checking; unknown requests and prior positive sites use the existing search after value and asset preparation.")
 		(body
-			(if (:gtz? (:and absent/mask (call numeric_capability wanted)))
+			(if (:and.gtz? absent/mask (call numeric_capability wanted))
 				(@doc "Value selection removes numeric expressions or copies existing references, and asset binding changes byte ranges; neither can introduce a capability proven absent from the checked rows and fixed layouts.")
 				(then (return -1i32)))
 

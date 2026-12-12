@@ -5,6 +5,7 @@
 
 (use wove-file "../../../stage-2/diagnostics/reason.wove" (only reason_is_function_duplicate_section reason_is_function_missing_section reason_is_none))
 
+ (use wove-file "../../../stage-2/diagnostics/context.wove" (only (type FunctionSectionFacts) (type FunctionSection) (type MissingFunctionSections)))
  (use wove-file "../../../stage-2/source/scan.wove" (only (type SourceNode) check_source_form semantic_tree_rows build_semantic_tree))
  (use wove-file "../../../stage-2/source/module.wove" (only (type SelectedDeclaration) read_module_for_target form_parts))
  (use wove-file "../../../stage-2/source/target.wove" (only default_selection))
@@ -22,61 +23,77 @@
  (use wove-file "../../../stage-2/source/bindings.wove" (only prepare_binding_view))
  (let flags "")
 
- (fn check (params (source &[]u8) (missing u32) (code u32) (foreign bool) (duplicate u32) (prior_start u32) (prior_end u32)) (returns bool)
+ (fn same_facts (params (actual FunctionSectionFacts) (expected FunctionSectionFacts)) (returns bool)
+  (body
+   (match actual
+    (case NoFacts (match expected (case NoFacts (return true)) (case _ (return false))))
+    (case Missing (let value) (match expected (case Missing (let wanted) (return (:eq? value wanted))) (case _ (return false))))
+    (case Duplicate (let value) (match expected (case Duplicate (let wanted) (return (:eq? value wanted))) (case _ (return false)))))))
+
+ (fn check (params (source &[]u8) (expected FunctionSectionFacts) (code u32) (foreign bool) (prior_start u32) (prior_end u32)) (returns bool)
   (body
    (let scanned (call check_source_form &source))
-   (if scanned/error.gtz (then (return (bool false))))
+   (if scanned/error.gtz (then (return false)))
    (let used (call semantic_tree_rows scanned))
    (let-mut nodes ([]:alloc SourceNode used))
    (let built (call build_semantic_tree &source scanned (&mut nodes)))
-   (if built/error.gtz (then (return (bool false))))
+   (if built/error.gtz (then (return false)))
    (let-mut selected ([]:alloc SelectedDeclaration used))
    (let module (call read_module_for_target &source &nodes built (call default_selection 0u32) (&mut selected) &flags))
-   (if (module/error.gtz.or (module/count.not-eq 1i32)) (then (return (bool false))))
+   (if (module/error.gtz.or (module/count.not-eq 1i32)) (then (return false)))
    (let row selected[0u32]/node)
-   (if row.ltz (then (return (bool false))))
+   (if row.ltz (then (return false)))
    (let node nodes[row.to-u32])
    (let parts (call form_parts &source &nodes node))
    (let fields (call collect_function_fields &source &nodes parts/operands foreign))
-   (if foreign (then (return ((fields/error.eq code).and (fields/site.not-ltz.and
-    (fields/section_failure/facts/missing.eqz.and (fields/section_failure/facts/duplicate.eqz.and fields/section_failure/previous.ltz)))))))
-   (let head (call read_signature_head &source &nodes node parts/operands (bool false) (bool true)))
-   (if ((head/error.not-eq code).or ((head/function_sections/missing.not-eq missing).or (head/function_sections/duplicate.not-eq duplicate))) (then (return (bool false))))
-   (if duplicate.eqz
-    (then (if head/previous_section.not-ltz (then (return (bool false)))))
-    (else
-     (if head/previous_section.ltz (then (return (bool false))))
+   (if foreign
+    (then
+     (if (:or? (:ne? fields/error code) fields/site.ltz fields/section_failure/previous.not-ltz) (then (return false)))
+     (match fields/section_failure/facts (case NoFacts (return true)) (case _ (return false)))))
+   (let head (call read_signature_head &source &nodes node parts/operands false true))
+   (if (:or? (:ne? head/error code) (:not? (call same_facts head/function_sections expected))) (then (return false)))
+   (match expected
+    (case NoFacts (if head/previous_section.not-ltz (then (return false))))
+    (case Missing (let missing)
+     (if (:or? head/previous_section.not-ltz fields/error.gtz (:ne? head/start node/start) (:ne? head/end node/end)) (then (return false)))
+     (match missing
+      (case Params (if (:or? fields/params.not-ltz fields/result.ltz) (then (return false))))
+      (case Returns (if (:or? fields/params.ltz fields/result.not-ltz) (then (return false))))
+      (case ParamsAndReturns (if (:or? fields/params.not-ltz fields/result.not-ltz) (then (return false))))
+      (case Body (return false))))
+    (case Duplicate (let _)
+     (if head/previous_section.ltz (then (return false)))
      (let prior nodes[head/previous_section.to-u32])
-     (if ((prior/start.not-eq prior_start).or (prior/end.not-eq prior_end)) (then (return (bool false))))))
-   (if (missing.gtz) (then
-    (if (fields/error.gtz.or ((head/start.not-eq node/start).or (head/end.not-eq node/end))) (then (return (bool false))))
-    (if ((((missing.eq 1u32).or (missing.eq 3u32)).and fields/params.not-ltz).or ((missing.eq 2u32).and fields/params.ltz)) (then (return (bool false))))
-    (if ((((missing.eq 2u32).or (missing.eq 3u32)).and fields/result.not-ltz).or ((missing.eq 1u32).and fields/result.ltz)) (then (return (bool false))))))
-   (if code.eqz (then
-    (if (fields/params.ltz.or (fields/result.ltz.or (head/type_node.ltz.or head/params.not-ltz))) (then (return (bool false))))))
-   (if (missing.gtz.or duplicate.gtz) (then
-    (let-mut bindings (call prepare_binding_view ([]:alloc GraphBinding 0u32) 0u32))
-    (let-mut functions ([]:alloc ScalarFunction used))
-    (let-mut parameters ([]:alloc ScalarParameter used))
-    (let-mut records ([]:alloc ScalarRecord (call optional_record_capacity used)))
-    (let-mut statements ([]:alloc ScalarStatement used))
-    (let-mut expressions ([]:alloc ScalarExpression used))
-    (let-mut failure (call no_function_section_failure))
-    (let registered (call read_module_declarations_with_sections &source (&mut nodes) module &selected
-     (&mut functions) (&mut parameters) (&mut records) (&mut bindings) 0i32 (bool false)
-     (&mut statements) (&mut expressions) (&mut failure)))
-    (if ((registered/error.not-eq code).or ((registered/start.not-eq head/start).or (registered/end.not-eq head/end))) (then (return (bool false))))
-    (if ((failure/facts/missing.not-eq missing).or ((failure/facts/duplicate.not-eq duplicate).or (failure/previous.not-eq head/previous_section))) (then (return (bool false))))))
+     (if (:or? (:ne? prior/start prior_start) (:ne? prior/end prior_end)) (then (return false)))))
+   (if code.eqz
+    (then (if (fields/params.ltz.or (fields/result.ltz.or (head/type_node.ltz.or head/params.not-ltz))) (then (return false)))))
+   (match expected
+    (case NoFacts)
+    (case _
+     (let-mut bindings (call prepare_binding_view ([]:alloc GraphBinding 0u32) 0u32))
+     (let-mut functions ([]:alloc ScalarFunction used))
+     (let-mut parameters ([]:alloc ScalarParameter used))
+     (let-mut records ([]:alloc ScalarRecord (call optional_record_capacity used)))
+     (let-mut statements ([]:alloc ScalarStatement used))
+     (let-mut expressions ([]:alloc ScalarExpression used))
+     (let-mut failure (call no_function_section_failure))
+     (let registered (call read_module_declarations_with_sections &source (&mut nodes) module &selected
+      (&mut functions) (&mut parameters) (&mut records) (&mut bindings) 0i32 false
+      (&mut statements) (&mut expressions) (&mut failure)))
+     (if (:or? (:ne? registered/error code) (:ne? registered/start head/start) (:ne? registered/end head/end)) (then (return false)))
+     (if (:or? (:not? (call same_facts failure/facts expected)) (:ne? failure/previous head/previous_section)) (then (return false)))))
    (let retained (FunctionSectionFailure:new (facts head/function_sections) (previous head/previous_section)))
    (let context (call function_section_context retained 7i32 0u32 &nodes))
-   (if duplicate.gtz (then (return ((call reason_is_function_duplicate_section context/reason).and
-    ((context/function_sections/duplicate.eq duplicate).and
-     ((context/related/file.eq 7i32).and ((context/related/start.eq prior_start).and (context/related/end.eq prior_end))))))))
-   (if missing.eqz (then (return (call reason_is_none context/reason))))
-   (return ((call reason_is_function_missing_section context/reason).and
-    ((context/function_sections/missing.eq missing).and
-     (context/binding/file.ltz.and (context/related/file.ltz.and
-      (context/arguments/expected.eqz.and (context/argument_types/actual.eqz.and context/argument_types/expected.eqz)))))))))
+   (match expected
+    (case NoFacts (return (call reason_is_none context/reason)))
+    (case Duplicate (let _)
+     (return (:and? (call reason_is_function_duplicate_section context/reason)
+      (call same_facts context/function_sections expected) (:eq? context/related/file 7i32)
+      (:eq? context/related/start prior_start) (:eq? context/related/end prior_end))))
+    (case Missing (let _)
+     (return (:and? (call reason_is_function_missing_section context/reason)
+      (call same_facts context/function_sections expected) context/binding/file.ltz context/related/file.ltz
+      context/arguments/expected.eqz context/argument_types/actual.eqz context/argument_types/expected.eqz))))))
 
  (let source_1 "(module reader_input (@copyright \"Copyright (c) 2026 wove contributors\") (@license \"SPDX-License-Identifier: MIT OR Apache-2.0\") (fn probe (returns void) (body)))")
  (let source_2 "(module reader_input (@copyright \"Copyright (c) 2026 wove contributors\") (@license \"SPDX-License-Identifier: MIT OR Apache-2.0\") (fn probe (params) (body)))")
@@ -98,17 +115,27 @@
 
  (fn main (params (args &[]&[]u8)) (returns i32)
   (body
-   (if ((call check &source_1 1u32 23u32 (bool false) 0u32 0u32 0u32).not) (then (return 1i32)))
-   (if ((call check &source_2 2u32 23u32 (bool false) 0u32 0u32 0u32).not) (then (return 2i32)))
-   (if ((call check &source_3 3u32 23u32 (bool false) 0u32 0u32 0u32).not) (then (return 3i32)))
-   (if ((call check &source_4 0u32 0u32 (bool false) 0u32 0u32 0u32).not) (then (return 4i32)))
-   (if ((call check &source_5 0u32 0u32 (bool false) 0u32 0u32 0u32).not) (then (return 5i32)))
-   (if ((call check &source_6 0u32 23u32 (bool false) 0u32 0u32 0u32).not) (then (return 6i32)))
-   (if ((call check &source_7 0u32 23u32 (bool false) 2u32 139u32 153u32).not) (then (return 7i32)))
-   (if ((call check &source_8 0u32 23u32 (bool false) 0u32 0u32 0u32).not) (then (return 8i32)))
-   (if ((call check &source_9 0u32 23u32 (bool true) 0u32 0u32 0u32).not) (then (return 9i32)))
-   (if ((call check &source_10 0u32 23u32 (bool false) 1u32 139u32 147u32).not) (then (return 10i32)))
-   (if ((call check &source_11 0u32 23u32 (bool false) 2u32 148u32 162u32).not) (then (return 11i32)))
-   (if ((call check &source_12 0u32 23u32 (bool false) 1u32 139u32 159u32).not) (then (return 12i32)))
-   (if ((call check &source_13 0u32 24u32 (bool false) 3u32 163u32 169u32).not) (then (return 13i32)))
+   (if (:not? (call check &source_1 (FunctionSectionFacts:Missing MissingFunctionSections:Params) 23u32 false 0u32 0u32)) (then (return 1i32)))
+   (if (:not? (call check &source_2 (FunctionSectionFacts:Missing MissingFunctionSections:Returns) 23u32 false 0u32 0u32)) (then (return 2i32)))
+   (if (:not? (call check &source_3 (FunctionSectionFacts:Missing MissingFunctionSections:ParamsAndReturns) 23u32 false 0u32 0u32)) (then (return 3i32)))
+   (if (:not? (call check &source_4 FunctionSectionFacts:NoFacts 0u32 false 0u32 0u32)) (then (return 4i32)))
+   (if (:not? (call check &source_5 FunctionSectionFacts:NoFacts 0u32 false 0u32 0u32)) (then (return 5i32)))
+   (if (:not? (call check &source_6 FunctionSectionFacts:NoFacts 23u32 false 0u32 0u32)) (then (return 6i32)))
+   (if (:not? (call check &source_7 (FunctionSectionFacts:Duplicate FunctionSection:Returns) 23u32 false 139u32 153u32)) (then (return 7i32)))
+   (if (:not? (call check &source_8 FunctionSectionFacts:NoFacts 23u32 false 0u32 0u32)) (then (return 8i32)))
+   (if (:not? (call check &source_9 FunctionSectionFacts:NoFacts 23u32 true 0u32 0u32)) (then (return 9i32)))
+   (if (:not? (call check &source_10 (FunctionSectionFacts:Duplicate FunctionSection:Params) 23u32 false 139u32 147u32)) (then (return 10i32)))
+   (if (:not? (call check &source_11 (FunctionSectionFacts:Duplicate FunctionSection:Returns) 23u32 false 148u32 162u32)) (then (return 11i32)))
+   (if (:not? (call check &source_12 (FunctionSectionFacts:Duplicate FunctionSection:Params) 23u32 false 139u32 159u32)) (then (return 12i32)))
+   (if (:not? (call check &source_13 (FunctionSectionFacts:Duplicate FunctionSection:Body) 24u32 false 163u32 169u32)) (then (return 13i32)))
+   (let empty_nodes ([]:alloc SourceNode 0u32))
+   (let no_facts (call function_section_context
+    (FunctionSectionFailure:new (facts FunctionSectionFacts:NoFacts) (previous 0i32)) 0i32 0u32 &empty_nodes))
+   (if (:not? (call reason_is_none no_facts/reason)) (then (return 14i32)))
+   (let invalid_previous (call function_section_context
+    (FunctionSectionFailure:new (facts (FunctionSectionFacts:Missing MissingFunctionSections:Params)) (previous 0i32)) 0i32 0u32 &empty_nodes))
+   (if (:not? (call reason_is_none invalid_previous/reason)) (then (return 15i32)))
+   (let absent_previous (call function_section_context
+    (FunctionSectionFailure:new (facts (FunctionSectionFacts:Duplicate FunctionSection:Params)) (previous -1i32)) 0i32 0u32 &empty_nodes))
+   (if (:or? (:not? (call reason_is_function_duplicate_section absent_previous/reason)) absent_previous/related/file.not-ltz) (then (return 16i32)))
    (return 0i32))))

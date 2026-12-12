@@ -3,12 +3,20 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Collect direct function fields by tag while retaining their original source rows.")
 
+	(use wove-file "../diagnostics/context.wove" (only (type FunctionSection) (type FunctionSectionFacts)))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./function_sections.wove" (only (type FunctionSectionFailure) no_function_section_failure))
 	(use wove-file "./module.wove" (only form_parts validate_form_metadata))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./scan.wove" (only is_metadata_form is_wove_name (type SourceNode)))
+
+	(enum FunctionField
+		(@doc "Classify direct syntax as an ordinary named section, a native symbol field, or an unrecognized form without a numeric tag.")
+		(variants
+			(Unknown)
+			(Section FunctionSection)
+			(NativeName)))
 
 	(struct FunctionFields
 		(@doc "Locate a function's result, parameters, body, and foreign target in the original tree.")
@@ -102,12 +110,12 @@
 
 			(return (call return_origin_at spelling name 0u32))))
 
-	(fn function_field_tag (params (source &[]u8) (nodes &[]SourceNode) (field SourceNode)) (returns u32)
+	(fn function_field_tag (params (source &[]u8) (nodes &[]SourceNode) (field SourceNode)) (returns FunctionField)
 		(@doc "Identify the exact tag of an ordinary function field.")
 		(body
 			(if (:ne? field/kind SourceNodeKind:Form)
 				(@doc "Only a tagged form can occupy an ordinary field slot.")
-				(then (return 0u32)))
+				(then (return FunctionField:Unknown)))
 
 			(let head nodes[field/first_child.to-u32])
 			(let start head/start)
@@ -115,21 +123,21 @@
 
 			(if (call same_bytes &source start end &params_tag 0u32 params_tag.len)
 				(@doc "Recognize the declared parameter list.")
-				(then (return 1u32)))
+				(then (return (FunctionField:Section FunctionSection:Params))))
 
 			(if (call same_bytes &source start end &returns_tag 0u32 returns_tag.len)
 				(@doc "Recognize the declared result type.")
-				(then (return 2u32)))
+				(then (return (FunctionField:Section FunctionSection:Returns))))
 
 			(if (call same_bytes &source start end &body_tag 0u32 body_tag.len)
 				(@doc "Recognize the Wove definition body.")
-				(then (return 3u32)))
+				(then (return (FunctionField:Section FunctionSection:Body))))
 
 			(if (call same_bytes &source start end &target_tag 0u32 target_tag.len)
 				(@doc "Recognize an explicit C symbol name.")
-				(then (return 4u32)))
+				(then (return FunctionField:NativeName)))
 
-			(return 0u32)))
+			(return FunctionField:Unknown)))
 
 	(fn collect_function_fields (params (source &[]u8) (nodes &[]SourceNode) (first i32) (foreign bool)) (returns FunctionFields)
 		(@doc "Record the available slots and the first unexpected or repeated field.")
@@ -152,52 +160,54 @@
 							(let-mut previous index)
 							(let-mut error 23u32)
 
-							(if
-								(:and?
-									foreign.not?
-									(:or?
-										(:eq? tag 3u32)
-										(:and? tag.eqz? (:lt? -1i32 params) (:lt? -1i32 result))))
-								(@doc "Keep the body diagnostic for a repeated body or an extra field after a Wove signature.")
-								(then (:set error 24u32)))
+							(match tag
+								(@doc "Use the actual field alternative for the original error policy and slot updates, preserving authored sibling order.")
+								(case Section
+									(let section)
 
-							(if (:eq? tag 1u32)
-								(@doc "The parameter slot is common to Wove definitions and C declarations.")
-								(then
-									(:set previous params)
-									(:set params index)))
+									(if (:and? foreign.not? (:eq? section FunctionSection:Body))
+										(@doc "An ordinary body retains the body namespace before occupied-slot checking.")
+										(then (:set error 24u32)))
 
-							(if (:eq? tag 2u32)
-								(@doc "The result slot can appear before or after the parameters.")
-								(then
-									(:set previous result)
-									(:set result index)))
-
-							(if (:and? (:eq? tag 3u32) foreign.not?)
-								(@doc "Only Wove definitions have a body.")
-								(then
-									(:set previous body)
-									(:set body index)))
-
-							(if (:and? (:eq? tag 4u32) foreign)
-								(@doc "Only C declarations can name a separate native symbol.")
-								(then
-									(:set previous target)
-									(:set target index)))
+									(match section
+										(@doc "Each named ordinary section keeps its original previous row and current slot.")
+										(case Params (:set previous params) (:set params index))
+										(case Returns (:set previous result) (:set result index))
+										(case Body
+											(if foreign.not?
+												(@doc "A foreign declaration cannot occupy a Wove body slot.")
+												(then
+													(:set previous body)
+													(:set body index))))))
+								(case NativeName
+									(if foreign
+										(@doc "Only a foreign declaration can occupy the separately named native symbol slot.")
+										(then
+											(:set previous target)
+											(:set target index))))
+								(case Unknown
+									(if (:and? foreign.not? (:lt? -1i32 params) (:lt? -1i32 result))
+										(@doc "An unknown field after a complete Wove signature retains the original body diagnostic.")
+										(then (:set error 24u32)))))
 
 							(if (:lt? -1i32 previous)
 								(@doc "An occupied slot or unknown field reports the current sibling's span.")
 								(then
 									(let-mut failure (call no_function_section_failure))
 
-									(if
-										(:and?
-											foreign.not?
-											(:or? (:eq? tag 1u32) (:eq? tag 2u32) (:eq? tag 3u32)))
-										(@doc "The occupied ordinary params, returns or body slot owns its repeated tag and actual previous row before the slots are discarded.")
-										(then
-											(:set failure/facts/duplicate tag)
-											(:set failure/previous previous)))
+									(match tag
+										(@doc "Only an occupied ordinary Wove section publishes its shared section identity and actual previous row.")
+										(case Section
+											(let section)
+
+											(if foreign.not?
+												(@doc "Native declarations keep their original generic duplicate-field failure.")
+												(then
+													(:set
+														failure/facts
+														(FunctionSectionFacts:Duplicate section))
+													(:set failure/previous previous))))
+										(case _))
 
 									(return
 										(FunctionFields:new
