@@ -37,6 +37,10 @@ static inline uint32_t source_flags(uint32_t flags) {
 /* Consume the native API's original half-open input or ordinary terminated input, as selected by flags. */
 static inline int32_t source_init(struct source_owner *owner, const char *input, uint32_t flags) {
 	++source_entries;
+	/* Ordinary inputs retain the caller's independent extra bit through both validation branches. */
+	if ((flags & (SOURCE_EMPTY | SOURCE_BINARY | SOURCE_FAIL)) == 0 && (flags & SOURCE_EXTRA) == 0) {
+		return 100;
+	}
 	/* The bounded branch requires the original pointer pair, including valid empty and binary intervals. */
 	if ((flags & SOURCE_BOUND) != 0) {
 		size_t length = (flags & SOURCE_EMPTY) != 0 ? 0 : (flags & SOURCE_BINARY) != 0 ? 3 : 2;
