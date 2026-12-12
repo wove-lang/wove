@@ -2715,3 +2715,18 @@ actual upstream reader detail as separate data; authored rows, spans and
 requirements stay unchanged. Named fixture expectations preserve generic
 fallbacks, mismatched facts, exact JSON/human output and capacities. Raw and
 foreign cause values are rejected at the two real stored-field boundaries.
+
+## Shared JSON syntax-detail authority (#2672)
+
+`JsonSyntaxCause` is shared directly by `JsonParseResult.cause` and
+`ConfigFailureFacts.syntax`. `ExpectedColon` is retained only by the actual
+object-key delimiter guard and forwarded unchanged into config facts; `None`
+means no retained detail, including other parse failures. The general JSON
+parse-error code remains separate and determines parse failure independently.
+No syntax-number adapter, config copy or code-based cause inference remains.
+
+Expected-colon token/EOF spans, other malformed JSON behavior and exact owned
+JSON/human packets remain covered. A missing-authority refusal replaces the
+artificial detail-two value; cross-reason and raw/foreign stored-field controls
+retain the actual rejection boundaries. Clang's empty result has no syntax
+authority and preserves its original general error identity.
