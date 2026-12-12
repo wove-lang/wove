@@ -8,7 +8,7 @@ static const wchar_t *original;
 static size_t original_length;
 static size_t original_start;
 static wchar_t expected[8];
-static wchar_t *expected_pointer;
+static const wchar_t *expected_pointer;
 static int expected_errno;
 
 // Compute the independent native operation before acquiring the exclusive destination loan.
