@@ -5,6 +5,15 @@ The stock native header matrix checks equivalent bundled and project providers
 under the original C dialect and feature profiles, using four numbered shards.
 Strict O3 builds run with AddressSanitizer and UndefinedBehaviorSanitizer.
 
+Runtime execution requires the selected native `IOV_MAX` and the fixture's
+actual `fileno`/`pread` observation declarations. Positioned execution also
+requires native `pwritev` and `lseek`. The existing Clang declaration probe
+compiles the fixture availability headers under the original dialect/profile;
+it never enables an extra feature macro or supplies a bound. Ineligible contexts
+skip these runtime fixtures, without claiming that the raw native API is absent.
+The provider signatures, original operands and all eligible runtime checks remain
+unchanged. Linux ISO profiles do not expose these complete prerequisites.
+
 The real writev call consumes two native Iovec descriptors sharing original
 byte backing. File bytes prove native stride, field values and duplicate shared
 lenders. Native C calls compare the complete result and errno for negative,
