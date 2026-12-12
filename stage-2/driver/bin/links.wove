@@ -1,72 +1,82 @@
 (module native_link_inputs
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Protect the exact explicit link files selected by command resolution.`)
+	(@doc "Protect the exact explicit link files selected by command resolution.")
 
-	(use wove-file "../../text/write_result.wove" (only written_offset))
-	(use wove-file "../arguments.wove" (only write_effective_options))
-	(use wove-file "../protection.wove" (only protected_input report_input_collision (type BuildProtection)))
-	(use wove-file "../prepared/inputs.wove" (only record_input))
-	(use wove-file "../diagnostics.wove" (only report_argv))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
 	(use wove-file "../../cli/command/resolve.wove" (only command_setting (type CommandInvocation)))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+	(use wove-file "../../text/write_result.wove" (only written_offset))
+	(use wove-file "../arguments.wove" (only write_effective_options))
+	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../prepared/inputs.wove" (only record_input))
+	(use wove-file "../protection.wove" (only protected_input report_input_collision (type BuildProtection)))
 
 	(let invalid_links "could not resolve native link inputs")
 
-	(fn check_link_inputs
-		(@doc `Pack the resolved link list as Clang sees it and check each filesystem operand before emission.`)
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(protection BuildProtection) (human bool)) (returns i32)
+	(fn check_link_inputs (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (protection BuildProtection) (human bool)) (returns i32)
+		(@doc "Pack the resolved link list as Clang sees it and check each filesystem operand before emission.")
 		(body
-			(let setting (call command_setting invocation &arguments
-				&nodes &settings 3u32 17i32))
+			(let setting (call command_setting invocation &arguments &nodes &settings 3u32 17i32))
 			(let count setting/count)
-			(if
-				(@doc `A profile list has its count in the JSON children. Other lists report their item count directly.`)
-				(count.eqz.and (setting/origin.not-eq 1u32))
-				(then (return 0i32)))
-			(let bytes_width (bytes.len.to-u64.add config.len.to-u64))
-			(let width (bytes_width.shl 2i32))
-			(if
-				(@doc `Each link adds at most the relative prefix and one terminator to its original source bytes.`)
-				(u64:MAX-U32.lt width)
-				(then (return (call report_argv 70u32 0i32 &invalid_links human))))
-			(let-mut paths ([]u8:alloc width.to-u32))
-			(let length (call write_effective_options &bytes &config
-				invocation &arguments &nodes &settings
-				17i32 (&mut paths) (call written_offset 0u32)))
-			(if
-				(@doc `Reject an unrepresentable link spelling before writing any build artifact.`)
-				length/complete.not
-				(then (return (call report_argv 70u32 0i32 &invalid_links human))))
-			(return (call check_link_paths &paths[0..length/next] protection human))))
 
-	(fn check_link_paths
-		(@doc `Check each initialized path in the same packed order Clang receives it.`)
-		(params (paths &[]u8) (protection BuildProtection) (human bool)) (returns i32)
+			(if (:and? count.eqz? (:ne? setting/origin 1u32))
+				(@doc "A profile list has its count in the JSON children. Other lists report their item count directly.")
+				(then (return 0i32)))
+
+			(let bytes_width (:add bytes.len.to-u64 config.len.to-u64))
+			(let width (:shl bytes_width 2i32))
+
+			(if (:lt? u64:MAX-U32 width)
+				(@doc "Each link adds at most the relative prefix and one terminator to its original source bytes.")
+				(then (return (call report_argv 70u32 0i32 &invalid_links human))))
+
+			(let-mut paths ([]u8:alloc width.to-u32))
+			(let length
+				(call write_effective_options
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					17i32
+					(&mut paths)
+					(call written_offset 0u32)))
+
+			(match length
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_length)
+					(return
+						(call check_link_paths &paths[0u32..write_position_length] protection human)))
+				(case Failed (let _) (return (call report_argv 70u32 0i32 &invalid_links human))))))
+
+	(fn check_link_paths (params (paths &[]u8) (protection BuildProtection) (human bool)) (returns i32)
+		(@doc "Check each initialized path in the same packed order Clang receives it.")
 		(body
 			(let-mut start 0u32)
 			(let-mut cursor 0u32)
-			(while
-				(@doc `The packer guarantees exactly one terminator at the end of every path.`)
-				(cursor.lt paths.len)
+
+			(while (:lt? cursor paths.len)
+				(@doc "The packer guarantees exactly one terminator at the end of every path.")
 				(body
-					(if
-						(@doc `Preserve the exact path prefix used to disambiguate flags or response files.`)
-						paths[cursor].eqz
+					(if paths[cursor].eqz?
+						(@doc "Preserve the exact path prefix used to disambiguate flags or response files.")
 						(then
-							(if
-								(@doc `Stop before compilation or publication if an explicit link input aliases a destination.`)
-								(call protected_input &paths[start..cursor]
-									protection)
-								(then (return (call report_input_collision
-									&paths[start..cursor] human))))
-							(let recorded (call record_input protection/inputs
-								&paths[start..cursor] human))
-							(if recorded.gtz (then (return recorded)))
-							(start.set cursor.inc)))
-					(cursor.set cursor.inc)))
+							(if (call protected_input &paths[start..cursor] protection)
+								(@doc "Stop before compilation or publication if an explicit link input aliases a destination.")
+								(then
+									(return
+										(call report_input_collision &paths[start..cursor] human))))
+
+							(let recorded
+								(call record_input protection/inputs &paths[start..cursor] human))
+							(if recorded.gtz?
+								(then (return recorded)))
+							(:set start cursor.inc)))
+
+					(:set cursor cursor.inc)))
+
 			(return 0i32))))

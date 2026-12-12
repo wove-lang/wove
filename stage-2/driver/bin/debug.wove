@@ -1,104 +1,112 @@
 (module native_debug_source
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Give the private C unit its future source location before Clang compiles it.`)
+	(@doc "Give the private C unit its future source location before Clang compiles it.")
 
+	(use wove-file "../../emit/text.wove" (only c_hex_byte))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../../text/write_result.wove" (only written_offset))
 	(use wove-file "../files.wove" (only file_stamp read_source_file))
 	(use wove-file "../paths.wove" (only directory_width join_file_path))
 	(use wove-file "../publication.wove" (only stage_file))
-	(use wove-file "../../emit/text.wove" (only c_hex_byte))
-	(use wove-file "../../text/copy.wove" (only append_bytes))
 
 	(let sources_suffix "/sources")
-
 	(let line_prefix "#line 2 \"")
 	(let prologue_line_prefix "#line 3 \"")
 	(let empty_prologue "")
 	(let line_suffix "\"\n")
 
-	(fn debug_directory
-		(@doc `Place this build's sources and symbols together under the retained bin directory.`)
-		(params (target &[]u8) (retained &[]u8) (stage &[]u8) (mode u32))
-		(returns []u8)
+	(fn debug_directory (params (target &[]u8) (retained &[]u8) (stage &[]u8) (mode u32)) (returns []u8)
+		(@doc "Place this build's sources and symbols together under the retained bin directory.")
 		(body
 			(let target_parent (call directory_width &target))
 			(let-mut cache 2u32)
-			(if
-				(@doc `A bare target uses a retained path starting with ./.`)
-				target_parent.gtz
-				(then (cache.set target_parent)))
-			(if
-				(@doc `Only a debug build with a valid retained path needs a per-build destination.`)
-				((mode.not-eq 1u32).or
-					(cache.not-lt retained.len))
+
+			(if target_parent.gtz?
+				(@doc "A bare target uses a retained path starting with ./.")
+				(then (:set cache target_parent)))
+
+			(if (:or? (:ne? mode 1u32) (:not-lt? cache retained.len))
+				(@doc "Only a debug build with a valid retained path needs a per-build destination.")
 				(then
-					(let empty ([]u8:alloc 0))
+					(let empty ([]u8:alloc 0u32))
 					(return (move empty))))
-			(let absolute (call join_file_path &stage
-				&retained[cache..retained.len]))
+
+			(let absolute (call join_file_path &stage &retained[cache..retained.len]))
 			(let suffix (call directory_width &stage))
 			(let owner (call join_file_path &absolute &stage[suffix..stage.len]))
-			(let-mut sources ([]u8:alloc (owner.len.add sources_suffix.len)))
+			(let-mut sources ([]u8:alloc (:add owner.len sources_suffix.len)))
 			(let start (call append_bytes &owner (&mut sources) 0u32))
 			(let end (call append_bytes &sources_suffix (&mut sources) start))
 			(return (move sources))))
 
-	(fn stage_debug_source_with_prologue
+	(fn stage_debug_source_with_prologue (params (path &[]u8) (retained &[]u8) (source &[]u8) (prologue &[]u8)) (returns bool)
 		(@doc "Keep an optional one-line generated ownership prologue first, then name the remaining bytes at their unchanged physical source lines.")
-		(@expect (tests "stage-2/cli/native/debug/cases.tsv") (issues "gh:wove-lang/wove:324"))
-		(params (path &[]u8) (retained &[]u8) (source &[]u8) (prologue &[]u8)) (returns bool)
+		(@expect
+			(tests "stage-2/cli/native/debug/cases.tsv")
+			(issues "gh:wove-lang/wove:324"))
 		(body
 			(let path_width retained.len)
-			(let fixed (line_prefix.len.add line_suffix.len))
-			(let directive (fixed.to-u64.add
-				(path_width.to-u64.shl 2i32)))
-			(let width ((directive.add source.len.to-u64).add prologue.len.to-u64))
-			(if
-				(@doc `The file writer needs a nonempty filename and a representable extent.`)
-				(path_width.eqz.or (u64:MAX-U32.lt width))
+			(let fixed (:add line_prefix.len line_suffix.len))
+			(let directive (:add fixed.to-u64 (:shl path_width.to-u64 2i32)))
+			(let width (:add directive source.len.to-u64 prologue.len.to-u64))
+
+			(if (:or? path_width.eqz? (:lt? u64:MAX-U32 width))
+				(@doc "The file writer needs a nonempty filename and a representable extent.")
 				(then (return false)))
+
 			(let-mut bytes ([]u8:alloc width.to-u32))
 			(let start (call append_bytes &prologue (&mut bytes) 0u32))
 			(let-mut at start)
-			(if
+
+			(if prologue.len.gtz?
 				(@doc "The only optional prologue is one complete generated line; the next physical line is three instead of two.")
-				prologue.len.gtz
-				(then (at.set (call append_bytes &prologue_line_prefix (&mut bytes) start)))
-				(else (at.set (call append_bytes &line_prefix (&mut bytes) start))))
+				(then (:set at (call append_bytes &prologue_line_prefix (&mut bytes) start)))
+				(else (:set at (call append_bytes &line_prefix (&mut bytes) start))))
+
 			(let-mut index 0u32)
-			(while
-				(@doc `Escape each filename byte independently, including quotes and newlines.`)
-				(index.lt path_width)
+
+			(while (:lt? index path_width)
+				(@doc "Escape each filename byte independently, including quotes and newlines.")
 				(body
-					(bytes.set at 92u8)
-					(bytes.set at.inc 120u8)
-					(let written (call c_hex_byte retained[index]
-						(&mut bytes) (call written_offset (at.add 2u32)) true))
-					(if written/complete.not (then (return false)))
-					(at.set written/next)
-					(index.set index.inc)))
+					(:set bytes at 92u8)
+					(:set bytes at.inc 120u8)
+					(let written
+						(call c_hex_byte
+							retained[index]
+							(&mut bytes)
+							(call written_offset (:add at 2u32))
+							true))
+
+					(match written
+						(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+						(case Written
+							(let write_position_written)
+							(:set at write_position_written)
+							(:set index index.inc))
+						(case Failed (let _) (return false)))))
+
 			(let content (call append_bytes &line_suffix (&mut bytes) at))
 			(let end (call append_bytes &source (&mut bytes) content))
 			(return (call stage_file &path &bytes))))
 
-	(fn stage_debug_source
+	(fn stage_debug_source (params (path &[]u8) (retained &[]u8) (source &[]u8)) (returns bool)
 		(@doc "Record a retained filename for ordinary C/header bytes without an ownership prologue.")
-		(params (path &[]u8) (retained &[]u8) (source &[]u8)) (returns bool)
-		(body (return (call stage_debug_source_with_prologue &path &retained &source &empty_prologue))))
+		(body
+			(return (call stage_debug_source_with_prologue &path &retained &source &empty_prologue))))
 
-	(fn name_debug_unit
-		(@doc `Add a source location to the generated translation unit before Clang reads it.`)
-		(params (unit &[]u8) (retained &[]u8)) (returns bool)
+	(fn name_debug_unit (params (unit &[]u8) (retained &[]u8)) (returns bool)
+		(@doc "Add a source location to the generated translation unit before Clang reads it.")
 		(body
 			(let stamp (call file_stamp &unit))
 			(let size stamp/length)
-			(if
-				(@doc `A missing private unit cannot be named for debugging.`)
-				(stamp/state.not-eq 1u8)
+
+			(if (:ne? stamp/state 1u8)
+				(@doc "A missing private unit cannot be named for debugging.")
 				(then (return false)))
+
 			(let-mut emitted ([]u8:alloc size))
-			(return ((call read_source_file &unit stamp (&mut emitted)).and
-				(call stage_debug_source &unit &retained
-					&emitted)))))
-)
+			(return
+				(:and?
+					(call read_source_file &unit stamp (&mut emitted))
+					(call stage_debug_source &unit &retained &emitted))))))

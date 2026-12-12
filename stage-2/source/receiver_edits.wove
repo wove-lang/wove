@@ -11,7 +11,7 @@
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../text/bytes.wove" (only write_byte))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_u32))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
 	(use wove-file "./edits.wove" (only record_source_edit publish_source_edits (type SourceEdit)))
 	(use wove-file "./generics.wove" (only function_generic_list))
 	(use wove-file "./graph.wove" (only (type GraphBinding)))
@@ -35,20 +35,18 @@
 		(@doc "Return complete replacement prefixes or one diagnostic against the untouched input.")
 		(fields
 			(count i32)
-			(written u32)
-			(error u32)
+			(result WriteResult)
 			(file i32)
 			(start u32)
 			(end u32)))
 
-	(fn receiver_edit_error (params (error u32) (file i32) (base u32) (head SourceNode)) (returns ReceiverEdits)
+	(fn receiver_edit_error (params (result WriteResult) (file i32) (base u32) (head SourceNode)) (returns ReceiverEdits)
 		(@doc "Preserve the original span without exposing a partial result.")
 		(body
 			(return
 				(ReceiverEdits:new
 					(count 0i32)
-					(written 0u32)
-					(error error)
+					(result result)
 					(file file)
 					(start (:sub head/start base))
 					(end (:sub head/end base))))))
@@ -103,7 +101,7 @@
 
 			(let width (call float_width type))
 			(if width.eqz?
-				(then (return (call write_failed))))
+				(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 			(let checked (call write_byte (&mut output) start 102u8))
 			(return (call write_decimal_u32 (&mut output) checked width))))
 
@@ -121,105 +119,187 @@
 			(let receiver nodes[parts/operands.to-u32])
 			(let type (call receiver_fact_type fact))
 			(let bare (:eq? form/start head/start))
-			(let first state/written)
-			(let spelling
-				(if bare
-					(then (call write_byte (&mut output) (call written_offset first) 40u8))
-					(else (call written_offset first))))
-			(let prefix (call write_receiver_namespace fact/start type (&mut output) spelling))
-			(let colon (call write_byte (&mut output) prefix 58u8))
-			(let keyword_end
-				(call write_fragment (&mut output) colon &arena[receiver/end.inc..head/end]))
-			(if keyword_end/complete.not?
-				(then (return (call receiver_edit_error 16u32 file base head))))
-			(:set
-				probe
-				0u32
-				(call new_source_node SourceNodeKind:Atom spelling/next keyword_end/next -1i32))
 
-			(if (:ne? (call entry_keyword &output &probe 0i32) fact/target.to-u32)
-				(@doc "Require the spelled explicit keyword to select the same operation as the checked receiver.")
-				(then (return (call receiver_edit_error 24u32 file base head))))
+			(match state/result
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let first)
+					(let spelling
+						(if bare
+							(then (call write_byte (&mut output) (call written_offset first) 40u8))
+							(else (call written_offset first))))
+					(let prefix
+						(call write_receiver_namespace fact/start type (&mut output) spelling))
+					(let colon (call write_byte (&mut output) prefix 58u8))
+					(let keyword_end
+						(call write_fragment (&mut output) colon &arena[receiver/end.inc..head/end]))
 
-			(let-mut count state/count)
-			(let-mut end keyword_end)
+					(match keyword_end
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let keyword_position)
 
-			(if parts/metadata.not-ltz?
-				(@doc "A metadata prefix stays before the inserted first operand, with its exact original bytes.")
-				(then
-					(let-mut tail parts/metadata)
+							(match spelling
+								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+								(case Written
+									(let spelling_position)
+									(:set
+										probe
+										0u32
+										(call new_source_node
+											SourceNodeKind:Atom
+											spelling_position
+											keyword_position
+											-1i32))
 
-					(while (:ne? nodes[tail.to-u32]/next_sibling parts/operands)
-						(@doc "The checked tree links the last attached metadata form to the implicit receiver.")
-						(body
-							(:set tail nodes[tail.to-u32]/next_sibling)))
+									(if
+										(:ne?
+											(call entry_keyword &output &probe 0i32)
+											fact/target.to-u32)
+										(@doc "Require the spelled explicit keyword to select the same operation as the checked receiver.")
+										(then
+											(return
+												(call receiver_edit_error
+													(WriteResult:Failed
+														(WriteFailure:SourceDiagnostic 24u32))
+													file
+													base
+													head))))
 
-					(let insertion nodes[tail.to-u32]/end)
-					(:set
-						end
-						(call write_receiver_operand &arena receiver (&mut output) keyword_end))
-					(let next receiver/next_sibling)
+									(let-mut count state/count)
+									(let-mut end keyword_end)
 
-					(if (:and? next.not-ltz? (:eq? nodes[next.to-u32]/start insertion))
-						(@doc "An operand touching the metadata needs a separator after the inserted binding.")
-						(then (:set end (call write_byte (&mut output) end 32u8))))
+									(if parts/metadata.not-ltz?
+										(@doc "A metadata prefix stays before the inserted first operand, with its exact original bytes.")
+										(then
+											(let-mut tail parts/metadata)
 
-					(:set
-						count
-						(call record_source_edit
-							file
-							base
-							head/start
-							head/end
-							first
-							keyword_end/next
-							(&mut edits)
-							count))
-					(if count.ltz?
-						(then (return (call receiver_edit_error 16u32 file base head))))
-					(if end/complete.not?
-						(then (return (call receiver_edit_error 16u32 file base head))))
-					(:set
-						count
-						(call record_source_edit
-							file
-							base
-							insertion
-							insertion
-							keyword_end/next
-							end/next
-							(&mut edits)
-							count)))
-				(else
-					(:set
-						end
-						(call write_receiver_operand &arena receiver (&mut output) keyword_end))
-					(if bare
-						(then (:set end (call write_byte (&mut output) end 41u8))))
-					(if end/complete.not?
-						(then (return (call receiver_edit_error 16u32 file base head))))
-					(:set
-						count
-						(call record_source_edit
-							file
-							base
-							head/start
-							head/end
-							first
-							end/next
-							(&mut edits)
-							count))))
+											(while
+												(:ne?
+													nodes[tail.to-u32]/next_sibling
+													parts/operands)
+												(@doc "The checked tree links the last attached metadata form to the implicit receiver.")
+												(body
+													(:set tail nodes[tail.to-u32]/next_sibling)))
 
-			(if count.ltz?
-				(then (return (call receiver_edit_error 16u32 file base head))))
-			(return
-				(ReceiverEdits:new
-					(count count)
-					(written end/next)
-					(error 0u32)
-					(file file)
-					(start 0u32)
-					(end 0u32)))))
+											(let insertion nodes[tail.to-u32]/end)
+											(:set
+												end
+												(call write_receiver_operand
+													&arena
+													receiver
+													(&mut output)
+													keyword_end))
+											(let next receiver/next_sibling)
+
+											(if
+												(:and?
+													next.not-ltz?
+													(:eq? nodes[next.to-u32]/start insertion))
+												(@doc "An operand touching the metadata needs a separator after the inserted binding.")
+												(then
+													(:set
+														end
+														(call write_byte (&mut output) end 32u8))))
+
+											(:set
+												count
+												(call record_source_edit
+													file
+													base
+													head/start
+													head/end
+													first
+													keyword_position
+													(&mut edits)
+													count))
+											(if count.ltz?
+												(then
+													(return
+														(call receiver_edit_error
+															(WriteResult:Failed
+																WriteFailure:OutputCapacity)
+															file
+															base
+															head))))
+
+											(match end
+												(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+												(case Written
+													(let end_position)
+													(:set
+														count
+														(call record_source_edit
+															file
+															base
+															insertion
+															insertion
+															keyword_position
+															end_position
+															(&mut edits)
+															count)))
+												(case _
+													(return
+														(call receiver_edit_error
+															end
+															file
+															base
+															head)))))
+										(else
+											(:set
+												end
+												(call write_receiver_operand
+													&arena
+													receiver
+													(&mut output)
+													keyword_end))
+											(if bare
+												(then
+													(:set
+														end
+														(call write_byte (&mut output) end 41u8))))
+
+											(match end
+												(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+												(case Written
+													(let end_position)
+													(:set
+														count
+														(call record_source_edit
+															file
+															base
+															head/start
+															head/end
+															first
+															end_position
+															(&mut edits)
+															count)))
+												(case _
+													(return
+														(call receiver_edit_error
+															end
+															file
+															base
+															head))))))
+
+									(if count.ltz?
+										(then
+											(return
+												(call receiver_edit_error
+													(WriteResult:Failed WriteFailure:OutputCapacity)
+													file
+													base
+													head))))
+									(return
+										(ReceiverEdits:new
+											(count count)
+											(result end)
+											(file file)
+											(start 0u32)
+											(end 0u32))))
+								(case _ (return (call receiver_edit_error spelling file base head)))))
+						(case _ (return (call receiver_edit_error keyword_end file base head)))))
+				(case _ (return state)))))
 
 	(fn has_checked_receiver (params (head SourceNode) (fact ScalarExpression)) (returns bool)
 		(@doc "Match the facts recorded on a plain receiver's compiler-only head row.")
@@ -285,7 +365,8 @@
 										(then
 											(return
 												(call receiver_edit_error
-													24u32
+													(WriteResult:Failed
+														(WriteFailure:SourceDiagnostic 24u32))
 													file
 													input/source_start
 													head))))))
@@ -298,8 +379,12 @@
 		(@doc "Stage every checked single-receiver edit before copying a complete result to the caller.")
 		(body
 			(let-mut state (call unproved_template_receiver &arena &files &trees &nodes &bindings))
-			(if state/error.gtz?
-				(then (return state)))
+
+			(match state/result
+				(@doc "Continue only with a successful write and retain its original failure otherwise.")
+				(case Written (let _))
+				(case _ (return state)))
+
 			(let-mut pending ([]SourceEdit:alloc edits.len))
 			(let-mut bytes ([]u8:alloc output.len))
 			(let-mut probe ([]SourceNode:alloc 1u32))
@@ -335,15 +420,23 @@
 											(&mut probe)
 											(&mut pending)
 											(&mut bytes)))
-									(if state/error.gtz?
-										(then (return state)))))
+
+									(match state/result
+										(@doc "Continue only with a successful write and retain its original failure otherwise.")
+										(case Written (let _))
+										(case _ (return state)))))
 
 							(:set row row.inc)))))
 
-			(call publish_source_edits
-				&pending
-				state/count
-				&bytes[0u32..state/written]
-				(&mut edits)
-				(&mut output))
-			(return state))))
+			(match state/result
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let publication_end)
+					(call publish_source_edits
+						&pending
+						state/count
+						&bytes[0u32..publication_end]
+						(&mut edits)
+						(&mut output))
+					(return state))
+				(case _ (return state))))))

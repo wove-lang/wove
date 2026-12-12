@@ -23,7 +23,7 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_builtin_integer is_builtin_scalar void_type))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
-	(use wove-file "../text/write_result.wove" (only written_offset write_failed (type WriteResult)))
+	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult) (type WriteFailure)))
 	(use wove-file "./bindings.wove" (only write_module_bindings (value declared_module_bindings) (value linked_module_bindings)))
 	(use wove-file "./c.wove" (only has_c_argument_adapters has_c_other_arguments write_program_preamble write_program_bodies))
 	(use wove-file "./c_values.wove" (only is_c_integer_constant is_c_vector_snapshot is_writable_c_integer))
@@ -43,11 +43,11 @@
 		(fields
 			(value i32)))
 
-	(struct UnitBoundary
-		(@doc "Publish a complete byte end independently of an unused output slot or a signed unit identity.")
-		(fields
-			(end u32)
-			(written bool)))
+	(enum UnitBoundary
+		(@doc "An untouched output slot has no boundary; a visited slot owns its actual write result, including an unchanged failure payload.")
+		(variants
+			(Unwritten)
+			(Result WriteResult)))
 
 	(let max_unit_name_length 21u32)
 	(let unit_prefix "unit-")
@@ -59,21 +59,31 @@
 		(@doc "Write a numbered C filename using a case-safe seven-digit Base62 ordinal.")
 		(body
 			(if ordinal.ltz?
-				(then (return (call write_failed))))
+				(@doc "A negative unit has no admitted filename and must fail before touching the destination.")
+				(then (return (WriteResult:Failed WriteFailure:Unavailable))))
+
 			(let-mut digits ([]u8:alloc 14u32))
 			(let written (call write_base62_filename ordinal.to-u32 (&mut digits) 0u32 7u32))
-			(if written/complete.not?
-				(then (return (call write_failed))))
-			(let count written/next)
 
-			(if (:lt? output.len (:add unit_prefix.len count unit_extension.len))
-				(@doc "Reserve the full spelling before writing the first output byte.")
-				(then (return (call write_failed))))
+			(match written
+				(@doc "Only a successful Base62 write provides a spelling range; retain any child failure unchanged.")
+				(case Written
+					(let write_position_written)
+					(let count write_position_written)
 
-			(let start
-				(call c_literal_text &unit_prefix (&mut output) (call written_offset 0u32) true))
-			(let end (call c_literal_text &digits[0u32..count] (&mut output) start true))
-			(return (call c_literal_text &unit_extension (&mut output) end true))))
+					(if (:lt? output.len (:add unit_prefix.len count unit_extension.len))
+						(@doc "Reserve the full spelling before writing the first output byte; a short destination is a capacity failure.")
+						(then (return (WriteResult:Failed WriteFailure:OutputCapacity))))
+
+					(let start
+						(call c_literal_text
+							&unit_prefix
+							(&mut output)
+							(call written_offset 0u32)
+							true))
+					(let end (call c_literal_text &digits[0u32..count] (&mut output) start true))
+					(return (call c_literal_text &unit_extension (&mut output) end true)))
+				(case Failed (let _) (return written)))))
 
 	(fn balance_groups (params (units i32) (groups (mut []UnitIndex))) (returns void)
 		(@doc "Distribute the items over a positive unit count, giving the first groups any extra items.")
@@ -266,9 +276,10 @@
 			(let type parameter/type)
 			(return
 				(:and?
-					(match
+					(match parameter/c_mode
 						(@doc "Only the actual CheckedString contract selects this native argument policy.")
-						parameter/c_mode (case CheckedString true) (case _ false))
+						(case CheckedString true)
+						(case _ false))
 
 					(call is_byte_view_type type)
 					(:not? (call is_writable_slice type))))))
@@ -326,9 +337,10 @@
 			(let type parameter/type)
 			(return
 				(:and?
-					(match
+					(match parameter/c_mode
 						(@doc "Only the actual CheckedString contract selects this native argument policy.")
-						parameter/c_mode (case CheckedString true) (case _ false))
+						(case CheckedString true)
+						(case _ false))
 
 					(call is_byte_view_type type)
 					(call is_writable_slice type)))))
@@ -412,9 +424,10 @@
 			(let owner parameters[function/params.to-u32])
 			(return
 				(:and?
-					(match
+					(match owner/c_mode
 						(@doc "Only the actual HandleMut contract selects this native argument policy.")
-						owner/c_mode (case HandleMut true) (case _ false))
+						(case HandleMut true)
+						(case _ false))
 
 					(call is_numbered_pointer_owner &source &nodes owner/type)))))
 
@@ -512,9 +525,10 @@
 		(body
 			(return
 				(:and?
-					(match
+					(match parameter/c_mode
 						(@doc "Only the actual NullableStorageShared contract selects this native argument policy.")
-						parameter/c_mode (case NullableStorageShared true) (case _ false))
+						(case NullableStorageShared true)
+						(case _ false))
 
 					(call is_numbered_storage_owner &source &nodes parameter/type)))))
 
@@ -538,9 +552,10 @@
 
 			(if
 				(:and?.not?
-					(match
+					(match formal/c_mode
 						(@doc "Only the actual Consume contract selects this native argument policy.")
-						formal/c_mode (case Consume true) (case _ false))
+						(case Consume true)
+						(case _ false))
 
 					(call is_numbered_pointer_owner &source &nodes type))
 				(@doc "The private catalog models the checked move of an ordinary native pointer owner.")
@@ -586,9 +601,10 @@
 					(let type parameter/type)
 					(let mode parameter/c_mode)
 
-					(if (match
+					(if (match mode
 						(@doc "Only the actual NullableNativeReference contract selects this native argument policy.")
-						mode (case NullableNativeReference true) (case _ false))
+						(case NullableNativeReference true)
+						(case _ false))
 						(@doc "The one nullable argument uses the same native pointer for either call form.")
 						(then
 							(if (:or? nullable (:not? (call is_mutable_place_reference type)))
@@ -943,9 +959,10 @@
 						(:and?
 							(call is_c_storage_mode mode)
 
-							(match
+							(match mode
 								(@doc "Only the actual StorageInitAlways contract selects this native argument policy.")
-								mode (case StorageInitAlways false) (case _ true))
+								(case StorageInitAlways false)
+								(case _ true))
 
 							(call is_numbered_storage_owner &source &nodes type)))
 					(let bytes (:and? (call is_c_bytes_mode mode) (call is_byte_view_type type)))
@@ -1133,8 +1150,7 @@
 							writing))))
 
 			(if writing
-				(then
-					(:set ends 0u32 (UnitBoundary:new (end cursor/next) (written cursor/complete)))))
+				(then (:set ends 0u32 (UnitBoundary:Result cursor))))
 			(let-mut unit 0i32)
 
 			(while (:lt? unit count)
@@ -1240,11 +1256,7 @@
 									writing))))
 
 					(if writing
-						(then
-							(:set
-								ends
-								unit.to-u32
-								(UnitBoundary:new (end cursor/next) (written cursor/complete)))))))
+						(then (:set ends unit.to-u32 (UnitBoundary:Result cursor))))))
 
 			(if foreign
 				(@doc "Append the one foreign unit with its ordered native includes at translation-unit depth.")
@@ -1275,10 +1287,6 @@
 							&name_plan
 							writing))
 					(if writing
-						(then
-							(:set
-								ends
-								count.inc.to-u32
-								(UnitBoundary:new (end cursor/next) (written cursor/complete)))))))
+						(then (:set ends count.inc.to-u32 (UnitBoundary:Result cursor))))))
 
 			(return cursor))))

@@ -19,10 +19,26 @@
 	(use wove-file "./records.wove" (only write_parameter_name))
 	(use wove-file "./text.wove" (only c_byte c_literal_text))
 
+	(enum ForeignReason
+		(@doc "Keep the exact reason a private fixed-scalar probe must retain its original native context.")
+		(variants
+			(VariadicCall)
+			(MacroCall)
+			(ScalarAbi)
+			(NativeBinding)
+			(NativeAddress)))
+
+	(enum ForeignSelection
+		(@doc "A routed fixed-scalar set, an unsupported empty set, and an actual original-context dependency are different outcomes.")
+		(variants
+			(Ready)
+			(Unsupported)
+			(Required ForeignReason)))
+
 	(struct ForeignContext
 		(@doc "Keep the first retained original-context reason and its defining file and byte span.")
 		(fields
-			(reason i32)
+			(selection ForeignSelection)
 			(file i32)
 			(start u32)
 			(end u32)))
@@ -30,27 +46,27 @@
 	(let foreign_return "return ")
 	(let foreign_close ");}\n")
 
-	(fn foreign_call_context (params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns i32)
+	(fn foreign_call_context (params (function ScalarFunction) (parameters &[]ScalarParameter)) (returns ForeignSelection)
 		(@doc "Retain Wove call shapes that require more than the private direct fixed-scalar wrapper.")
 		(body
 			(if function/c_variadic.nez?
-				(then (return -3i32)))
+				(then (return (ForeignSelection:Required ForeignReason:VariadicCall))))
 			(if function/c_macro
-				(then (return -4i32)))
+				(then (return (ForeignSelection:Required ForeignReason:MacroCall))))
 
 			(if (:not? (call fixed_scalar_signature function &parameters false))
 				(@doc "This unit has no body-side native layout headers and cannot lower an adapted call.")
-				(then (return -5i32)))
+				(then (return (ForeignSelection:Required ForeignReason:ScalarAbi))))
 
-			(return 0i32)))
+			(return ForeignSelection:Ready)))
 
-	(fn function_context (params (nodes &[]SourceNode) (function ScalarFunction) (reason i32)) (returns ForeignContext)
+	(fn function_context (params (nodes &[]SourceNode) (function ScalarFunction) (selection ForeignSelection)) (returns ForeignContext)
 		(@doc "Locate a foreign dependency at its checked defining declaration instead of its local alias.")
 		(body
 			(let declaration nodes[function/declaration.to-u32])
 			(return
 				(ForeignContext:new
-					(reason reason)
+					(selection selection)
 					(file function/file)
 					(start (:sub declaration/start function/source_base))
 					(end (:sub declaration/end function/source_base))))))
@@ -69,11 +85,16 @@
 					(if function/body.ltz?
 						(@doc "Non-scalar calls cannot be distributed across contexts in this slice.")
 						(then
-							(let reason (call foreign_call_context function &parameters))
+							(let selection (call foreign_call_context function &parameters))
 
-							(if reason.ltz?
-								(@doc "Return the original declaration before staging any partial output.")
-								(then (return (call function_context &nodes function reason))))
+							(match selection
+								(@doc "Only an explicitly ready checked signature can be routed; all other selections preserve their original declaration context.")
+								(case Ready)
+								(case Unsupported
+									(return (call function_context &nodes function selection)))
+								(case Required
+									(let _)
+									(return (call function_context &nodes function selection))))
 
 							(let ordinal (:sub -1i32 index))
 							(:set
@@ -97,7 +118,9 @@
 						(then
 							(return
 								(ForeignContext:new
-									(reason -6i32)
+									(selection
+										(ForeignSelection:Required
+											ForeignReason:NativeBinding))
 									(file binding/owner)
 									(start binding/start)
 									(end binding/end)))))))
@@ -115,13 +138,27 @@
 
 							(if (call is_foreign_entry function)
 								(@doc "Report an address identity only for a routed native declaration.")
-								(then (return (call function_context &nodes function -7i32))))))))
+								(then
+									(return
+										(call function_context
+											&nodes
+											function
+											(ForeignSelection:Required ForeignReason:NativeAddress)))))))))
 
 			(if selected.not?
 				(then
 					(return
-						(ForeignContext:new (reason -2i32) (file -1i32) (start 0u32) (end 0u32)))))
-			(return (ForeignContext:new (reason 0i32) (file -1i32) (start 0u32) (end 0u32)))))
+						(ForeignContext:new
+							(selection ForeignSelection:Unsupported)
+							(file -1i32)
+							(start 0u32)
+							(end 0u32)))))
+			(return
+				(ForeignContext:new
+					(selection ForeignSelection:Ready)
+					(file -1i32)
+					(start 0u32)
+					(end 0u32)))))
 
 	(fn write_foreign_definition (params (source &[]u8) (nodes &[]SourceNode) (function ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Forward already evaluated scalar formals to the trusted ordinary native function. Parenthesize its designator so a function-like header macro cannot change serial versus foreign-unit behavior; explicit macros retain their original-context boundary.")

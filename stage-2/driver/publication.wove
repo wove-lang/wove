@@ -3,115 +3,126 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Stage a complete retained file beside its destination and publish it with one rename.")
 
-	(use c-header "<sys/stat.h>" (only mkdir stat S_ISDIR (type Stat) (type (as Mode DirectoryMode))))
-	(use c-header "<fcntl.h>" (only open O_CREAT O_EXCL O_WRONLY O_CLOEXEC (type Mode)))
-	(use c-header "<unistd.h>" (only getpid close unlink))
-	(use c-header "<stdio.h>" (only rename))
 	(use c-header "<errno.h>" (only errno EEXIST))
-	(use wove-file "../io/write.wove" (only write_all))
-	(use wove-file "./files.wove" (only path_identity same_path_identity))
+	(use c-header "<fcntl.h>" (only open O_CREAT O_EXCL O_WRONLY O_CLOEXEC (type Mode)))
+	(use c-header "<stdio.h>" (only rename))
+	(use c-header "<sys/stat.h>" (only mkdir stat S_ISDIR (type Stat) (type (as Mode DirectoryMode))))
+	(use c-header "<unistd.h>" (only getpid close unlink))
 	(use wove-file "../hashing/base62.wove" (only write_base62_filename))
+	(use wove-file "../io/write.wove" (only write_all))
 	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "./files.wove" (only path_identity same_path_identity))
 
-	(fn ensure_directory
+	(fn ensure_directory (params (path &[]u8)) (returns bool)
 		(@doc "Create one directory or accept an existing directory, including a symbolic alias.")
-		(params (path &[]u8)) (returns bool)
 		(body
 			(let status (call mkdir &path (int:convert DirectoryMode 511i32)))
-			(if status.eqz (then (return true)))
-			(if
-				(@doc "Only an existing name can be reused after mkdir fails.")
-				(errno.not-eq EEXIST)
-				(then (return false)))
-			(let-mut info Stat:new)
-			(return (((call stat &path (&mut info)).eqz).and
-				(call S_ISDIR info/st_mode)))))
+			(if status.eqz?
+				(then (return true)))
 
-	(fn ensure_parents
+			(if (:ne? errno EEXIST)
+				(@doc "Only an existing name can be reused after mkdir fails.")
+				(then (return false)))
+
+			(let-mut info (Stat:new))
+			(return (:and? (:eqz? (call stat &path (&mut info))) (call S_ISDIR info/st_mode)))))
+
+	(fn ensure_parents (params (path &[]u8)) (returns bool)
 		(@doc "Create every directory prefix while leaving the final path component for publication.")
-		(params (path &[]u8)) (returns bool)
 		(body
 			(let-mut index 1u32)
-			(while
+
+			(while (:lt? index path.len)
 				(@doc "A leading slash and repeated separators do not name new directory components.")
-				(index.lt path.len)
 				(body
-					(if
+					(if (:and? (:eq? path[index] 47u8) (:ne? path[index.dec] 47u8))
 						(@doc "Create the prefix ending immediately before this separator.")
-						((path[index].eq 47u8).and
-							(path[index.dec].not-eq 47u8))
 						(then
-							(if
+							(if (:not? (call ensure_directory &path[0u32..index]))
 								(@doc "A blocked parent prevents any attempt to stage the file.")
-								((call ensure_directory &path[0..index]).not)
 								(then (return false)))))
-					(index.set index.inc)))
+
+					(:set index index.inc)))
+
 			(return true)))
 
-	(fn publish_staged
+	(fn publish_staged (params (descriptor i32) (stage &[]u8) (path &[]u8) (bytes &[]u8)) (returns bool)
 		(@doc "Close the stage exactly once and rename only a fully written file. Unlink it on failure.")
-		(params (descriptor i32) (stage &[]u8) (path &[]u8) (bytes &[]u8)) (returns bool)
 		(body
 			(let written (call write_all descriptor &bytes))
-			(let closed ((call close descriptor).eqz))
-			(if
+			(let closed (:eqz? (call close descriptor)))
+
+			(if (:and? written closed (:eqz? (call rename &stage &path)))
 				(@doc "Only a complete stage can replace the retained destination.")
-				((written.and closed).and
-					((call rename &stage &path).eqz))
 				(then (return true)))
+
 			(let removed (call unlink &stage))
 			(return false)))
 
-	(fn stage_file
+	(fn stage_file (params (path &[]u8) (bytes &[]u8)) (returns bool)
 		(@doc "Open a private sibling with exclusive creation, retrying only occupied names.")
-		(params (path &[]u8) (bytes &[]u8)) (returns bool)
 		(body
 			(let width path.len)
-			(if
+
+			(if (:gt? width 2147483634u32)
 				(@doc "The suffix reserves a dot and six possibly escaped digits within the bounded signed path writer.")
-				(width.gt 2147483634u32)
 				(then (return false)))
-			(let-mut stage ([]u8:alloc (width.add 13u32)))
+
+			(let-mut stage ([]u8:alloc (:add width 13u32)))
 			(let copied (call append_bytes &path (&mut stage) 0u32))
-			(stage.set width 46u8)
+			(:set stage width 46u8)
 			(let start width.inc)
-			(let seed (((call getpid).to-u32).shl 12i32))
-			(let flags ((O_CREAT.to-u32.or O_EXCL.to-u32).or
-				(O_WRONLY.to-u32.or O_CLOEXEC.to-u32)).to-i32)
+			(let seed (:shl (:to-u32 (call getpid)) 12i32))
+			(let flags (:or.to-i32 O_CREAT.to-u32 O_EXCL.to-u32 O_WRONLY.to-u32 O_CLOEXEC.to-u32))
 			(let-mut attempt 0u32)
-			(while
+
+			(while (:lt? attempt 4096u32)
 				(@doc "Separate concurrent processes by PID and never truncate an already occupied staging name.")
-				(attempt.lt 4096u32)
 				(body
-					(let identity ((seed.add attempt).and 1073741823u32))
+					(let identity (:and (:add seed attempt) 1073741823u32))
 					(let written (call write_base62_filename identity (&mut stage) start 6u32))
-					(if written/complete.not (then (return false)))
-					(let end written/next)
-					(let descriptor (call open &stage[0..end] flags (int:convert Mode 384i32)))
-					(if
-						(@doc "Only a descriptor created by this attempt becomes a publication candidate.")
-						(-1i32.lt descriptor)
-						(then (return (call publish_staged descriptor &stage[0..end]
-							&path &bytes))))
-					(if
-						(@doc "Permanent open errors should not trigger repeated staging attempts.")
-						(errno.not-eq EEXIST)
-						(then (return false)))
-					(attempt.set attempt.inc)))
+
+					(match written
+						(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+						(case Written
+							(let write_position_written)
+							(let end write_position_written)
+							(let descriptor
+								(call open &stage[0u32..end] flags (int:convert Mode 384i32)))
+
+							(if (:lt? -1i32 descriptor)
+								(@doc "Only a descriptor created by this attempt becomes a publication candidate.")
+								(then
+									(return
+										(call publish_staged
+											descriptor
+											&stage[0u32..end]
+											&path
+											&bytes))))
+
+							(if (:ne? errno EEXIST)
+								(@doc "Permanent open errors should not trigger repeated staging attempts.")
+								(then (return false)))
+
+							(:set attempt attempt.inc))
+						(case Failed (let _) (return false)))))
+
 			(return false)))
 
-	(fn publish_file
+	(fn publish_file (params (path &[]u8) (source &[]u8) (project &[]u8) (bytes &[]u8)) (returns bool)
 		(@doc "Create retained parents, protect the original source and config identities, and stage the bytes.")
-		(params (path &[]u8) (source &[]u8) (project &[]u8) (bytes &[]u8)) (returns bool)
 		(body
-			(if
+			(if (:not? (call ensure_parents &path))
 				(@doc "Skip all publication work if the destination cannot be prepared.")
-				((call ensure_parents &path).not)
 				(then (return false)))
+
 			(let destination (call path_identity &path))
+
 			(if
-				(@doc "A retained alias must not replace the source or project input.")
-				((call same_path_identity destination (call path_identity &source)).or
+				(:or?
+					(call same_path_identity destination (call path_identity &source))
 					(call same_path_identity destination (call path_identity &project)))
+				(@doc "A retained alias must not replace the source or project input.")
 				(then (return false)))
+
 			(return (call stage_file &path &bytes)))))

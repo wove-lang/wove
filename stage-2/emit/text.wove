@@ -12,7 +12,7 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only void_type (value f16_type) (value f32_type) (value f64_type) (value f80_type) (value f128_type) (value i16_type) (value u16_type) (value i64_type) (value i128_type) (value u128_type) (value i256_type) (value u256_type)))
 	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
-	(use wove-file "../text/write_result.wove" (only advance_write write_failed (type WriteResult)))
+	(use wove-file "../text/write_result.wove" (only advance_write (type WriteResult) (type WriteFailure)))
 	(use wove-file "./names.wove" (only (value function_role) (value record_role) (value member_role) (value parameter_role) (value local_role) (value temporary_role) (value loop_label_role) (value callback_adapter_role) (value fixed_array_role) (value callable_role) (value readonly_type_role)))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan) (type NameRange)))
 
@@ -26,18 +26,28 @@
 	(fn c_byte (params (output (mut []u8)) (offset WriteResult) (byte u8) (writing bool)) (returns WriteResult)
 		(@doc "Count one byte with an explicit overflow state, storing it only in the writing pass.")
 		(body
-			(let next (call advance_write offset 1u32))
-			(if next/complete.not?
-				(then (return next)))
+			(match offset
+				(@doc "Only a successful cursor can identify a writable byte; preserve every earlier failure before any access.")
+				(case Written
+					(let position)
+					(let next (call advance_write offset 1u32))
 
-			(if writing
-				(@doc "A writing pass must retain the measured capacity before touching this byte.")
-				(then
-					(if (:not-lt? offset/next output.len)
-						(then (return (call write_failed))))
-					(:set output offset/next byte)))
+					(match next
+						(@doc "Unsigned cursor overflow takes precedence over a writing-pass destination access.")
+						(case Written (let _))
+						(case _ (return next)))
 
-			(return next)))
+					(if writing
+						(@doc "A writing pass must retain the measured capacity before touching this byte.")
+						(then
+							(if (:not-lt? position output.len)
+								(@doc "Reject an output index outside the caller's measured view.")
+								(then (return (WriteResult:Failed WriteFailure:OutputCapacity))))
+
+							(:set output position byte)))
+
+					(return next))
+				(case _ (return offset)))))
 
 	(fn c_hex_byte (params (byte u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Write exactly two lowercase hexadecimal digits for one byte.")
@@ -76,7 +86,12 @@
 			(let-mut index start)
 			(let-mut next offset)
 
-			(while (:and? (:lt? index end) next/complete)
+			(while (:and? (:lt? index end)
+
+				(match next
+					(@doc "Stop source copying after the first failed byte.")
+					(case Written (let _) true)
+					(case _ false)))
 				(@doc "Retain byte order and first-failure bounds checks for writes and unproven measurement extents.")
 				(body
 					(:set next (call c_byte (&mut output) next source[index] writing))
@@ -465,15 +480,16 @@
 	(fn measure_static_bytes (params (offset WriteResult) (length u32)) (returns WriteResult)
 		(@doc "Measure the existing hexadecimal byte initializer and its framing without visiting payload bytes.")
 		(body
-			(if offset/complete.not?
+			(match offset
 				(@doc "A prior failed result survives even when the complete initializer width cannot fit.")
-				(then (return offset)))
+				(case Written (let _))
+				(case _ (return offset)))
 
 			(let width (:add (:mul length.to-u64 5u64) 6u64))
 
 			(if (:gt? width 4294967295u64)
 				(@doc "Reject an unrepresentable encoded width before narrowing it to the output cursor domain.")
-				(then (return (call write_failed))))
+				(then (return (WriteResult:Failed WriteFailure:OutputCapacity))))
 
 			(return (call advance_write offset width.to-u32))))
 
@@ -575,17 +591,17 @@
 				(then
 					(if name_plan/error.nez?
 						(@doc "A failed plan cannot supply a cached global identity.")
-						(then (return (call write_failed))))
+						(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 
 					(if (:eq? role/scope 4u8)
 						(@doc "The public-header proof is owned by the entry module and copies that same cached module token.")
 						(then
 							(let files &name_plan/modules/files)
 							(if (:not-lt? ordinal files.len)
-								(then (return (call write_failed))))
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 							(let slot files[ordinal])
 							(if (:or? slot.ltz? (:not-lt? slot.to-u32 name_plan/modules/count))
-								(then (return (call write_failed))))
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 							(let rows &name_plan/modules/rows)
 							(let key rows[slot.to-u32])
 							(return
@@ -604,7 +620,7 @@
 						(then
 							(let rows &name_plan/functions)
 							(if (:not-lt? ordinal rows.len)
-								(then (return (call write_failed))))
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 							(:set key rows[ordinal])))
 
 					(if (:eq? role/scope 2u8)
@@ -612,7 +628,7 @@
 						(then
 							(let rows &name_plan/records)
 							(if (:not-lt? ordinal rows.len)
-								(then (return (call write_failed))))
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 							(:set key rows[ordinal])))
 
 					(if (:eq? role/scope 3u8)
@@ -620,11 +636,11 @@
 						(then
 							(let rows &name_plan/nodes)
 							(if (:not-lt? ordinal rows.len)
-								(then (return (call write_failed))))
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 							(:set key rows[ordinal])))
 
 					(if (:not-lt? key/start key/end)
-						(then (return (call write_failed))))
+						(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 					(return
 						(call c_span
 							&name_plan/spellings/bytes
@@ -636,16 +652,25 @@
 
 			(let end (call advance_write next (call base62_width ordinal)))
 
-			(if end/complete.not?
-				(@doc "An overflowing ordinal width has no unsigned output endpoint.")
-				(then (return end)))
+			(match end
+				(@doc "Only a successfully measured ordinal has an output endpoint; preserve every failed width or prior fragment before touching digits.")
+				(case Written
+					(let finish)
 
-			(if writing
-				(@doc "The measured C unit reserves the full digit span before writing.")
-				(then
-					(if (:gt? end/next output.len)
-						(then (return (call write_failed))))
-					(call write_base62_digits ordinal (&mut output) next/next end/next)))
+					(if writing
+						(@doc "The measured C unit reserves the full digit span before writing.")
+						(then
+							(if (:gt? finish output.len)
+								(@doc "A short destination is output exhaustion, independent of naming-plan availability.")
+								(then (return (WriteResult:Failed WriteFailure:OutputCapacity))))
+
+							(match next
+								(@doc "The digit span begins only at its own successful prefix cursor.")
+								(case Written
+									(let start)
+									(call write_base62_digits ordinal (&mut output) start finish))
+								(case _ (return next))))))
+				(case _ (return end)))
 
 			(let trailing name/trailing)
 			(:set next end)

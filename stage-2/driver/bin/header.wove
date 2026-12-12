@@ -3,36 +3,32 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Validate the complete staged public interface before publishing a shared library or its header.")
 
-	(use wove-file "../../emit/aggregation/preamble.wove" (only aggregation_preamble_length write_aggregation_context))
-
-	(use wove-file "../../emit/naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../../text/write_result.wove" (only written_offset))
-	(use wove-file "../../clang/run.wove" (only observe_clang_path_in))
-	(use wove-file "../../clang/ast.wove" (only parse_clang_ast))
-	(use wove-file "../../json/frame.wove" (only json_frame))
-	(use wove-file "../../clang/public_header.wove" (only observe_public_header_names public_header_root))
-	(use wove-file "../../clang/observation.wove" (only (type ClangObservation)))
+	(use c-header "<unistd.h>" (only unlink))
 	(use wove-file "../../c/probe.wove" (only probe_options_complete))
-	(use wove-file "../../emit/library.wove" (only is_library_export export_error write_export_assertions write_export_proof export_proof_name_offset
-			(type ExportCheck) (value header_validation_include)))
+	(use wove-file "../../clang/ast.wove" (only parse_clang_ast))
+	(use wove-file "../../clang/observation.wove" (only (type ClangObservation)))
+	(use wove-file "../../clang/public_header.wove" (only observe_public_header_names public_header_root))
+	(use wove-file "../../clang/run.wove" (only observe_clang_path_in))
+	(use wove-file "../../emit/aggregation/preamble.wove" (only aggregation_preamble_length write_aggregation_context))
+	(use wove-file "../../emit/library.wove" (only is_library_export export_error write_export_assertions write_export_proof export_proof_name_offset (type ExportCheck) (value header_validation_include)))
+	(use wove-file "../../emit/naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "../../io/write.wove" (only write_new_file))
+	(use wove-file "../../json/frame.wove" (only json_frame))
 	(use wove-file "../../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../io/write.wove" (only write_new_file))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
-	(use wove-file "../files.wove" (only file_stamp))
-	(use wove-file "../clang.wove" (only clang_program))
-	(use wove-file "../paths.wove" (only join_file_path))
-	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../../text/write_result.wove" (only written_offset))
 	(use wove-file "../arguments.wove" (only write_library_compile_options (value pic) (value hidden_visibility)))
+	(use wove-file "../clang.wove" (only clang_program))
+	(use wove-file "../diagnostics.wove" (only report_argv))
+	(use wove-file "../files.wove" (only file_stamp))
 	(use wove-file "../output.wove" (only (value runtime_include)))
-	(use wove-file "./debug.wove" (only stage_debug_source))
+	(use wove-file "../paths.wove" (only join_file_path))
 	(use wove-file "./consumer.wove" (only observe_cpp_header))
+	(use wove-file "./debug.wove" (only stage_debug_source))
 	(use wove-file "./proof.wove" (only public_header_proof_name))
-	(use c-header "<unistd.h>" (only unlink))
 
 	(let inherited_directory "")
-
 	(let public_header "library.h")
 	(let c_flags "-Wno-everything\0-fno-color-diagnostics\0-Xclang\0-ast-dump=json\0-fsyntax-only\0-x\0c\0-Xclang\0-ast-dump-filter\0-Xclang\0")
 	(let c_input "--\0")
@@ -41,242 +37,412 @@
 	(let exceeded_workspace "Clang public header validation exceeded workspace")
 	(let setup_failed "could not prepare Clang public header validation")
 
-	(fn header_failure
+	(fn header_failure (params (error u32)) (returns ExportCheck)
 		(@doc "Keep capture and setup failures separate from any particular exported declaration.")
-		(params (error u32)) (returns ExportCheck)
-		(body (return (ExportCheck:new (file -1i32) (start 0u32) (end 0u32) (error error)))))
+		(body
+			(return (ExportCheck:new (file -1i32) (start 0u32) (end 0u32) (error error)))))
 
-	(fn library_header_options
+	(fn library_header_options (params (options &[]u8)) (returns []u8)
 		(@doc "Apply the library's final compilation settings after the caller's frontend flags, as the native build does.")
-		(params (options &[]u8)) (returns []u8)
 		(body
-			(if
+			(if (:not? (call probe_options_complete &options))
 				(@doc "An incomplete caller option must not join the first appended library flag.")
-				((call probe_options_complete &options).not)
-				(then (return ([]u8:alloc 0))))
-			(let extra (pic.len.add (hidden_visibility.len.add 2u32)))
-			(if
-				(@doc "Both added flags need their terminating packed-argument separators.")
-				((u32:MAX.sub extra).lt options.len)
-				(then (return ([]u8:alloc 0))))
-			(let-mut extended ([]u8:alloc (options.len.add extra)))
-			(let start (call append_bytes &options (&mut extended) 0u32))
-			(let end (call write_library_compile_options (&mut extended) (call written_offset start)))
-			(if (end/complete.not.or (end/next.not-eq extended.len)) (then (return ([]u8:alloc 0))))
-			(return (move extended))))
+				(then (return ([]u8:alloc 0u32))))
 
-	(fn report_library_header_failure
+			(let extra (:add pic.len hidden_visibility.len 2u32))
+
+			(if (:lt? (:sub u32:MAX extra) options.len)
+				(@doc "Both added flags need their terminating packed-argument separators.")
+				(then (return ([]u8:alloc 0u32))))
+
+			(let-mut extended ([]u8:alloc (:add options.len extra)))
+			(let start (call append_bytes &options (&mut extended) 0u32))
+			(let end
+				(call write_library_compile_options (&mut extended) (call written_offset start)))
+
+			(match end
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let extended_end)
+
+					(if (:ne? extended_end extended.len)
+						(@doc "Successful sizing and writing must retain their exact existing capacity and boundary agreement.")
+						(then (return ([]u8:alloc 0u32))))
+
+					(return (move extended)))
+				(case _ (return ([]u8:alloc 0u32))))))
+
+	(fn report_library_header_failure (params (error u32) (target_index i32) (human bool)) (returns i32)
 		(@doc "Report a batch frontend failure after its original Clang diagnostics have been forwarded.")
-		(params (error u32) (target_index i32) (human bool)) (returns i32)
 		(body
-			(if (error.eq 72u32) (then (return (call report_argv error target_index &validation_failed human))))
-			(if (error.eq 73u32) (then (return (call report_argv error target_index &invalid_capture human))))
-			(if (error.eq 74u32) (then (return (call report_argv error target_index &exceeded_workspace human))))
+			(if (:eq? error 72u32)
+				(then (return (call report_argv error target_index &validation_failed human))))
+			(if (:eq? error 73u32)
+				(then (return (call report_argv error target_index &invalid_capture human))))
+			(if (:eq? error 74u32)
+				(then (return (call report_argv error target_index &exceeded_workspace human))))
 			(return (call report_argv error target_index &setup_failed human))))
 
-	(fn capture_library_header
+	(fn capture_library_header (params (program &[]u8) (options &[]u8) (path &[]u8) (proof_name &[]u8)) (returns ClangObservation)
 		(@doc "Keep the producer C context intact and normalize only the standalone C++ consumer job.")
-		(params (program &[]u8) (options &[]u8) (path &[]u8) (proof_name &[]u8))
-		(returns ClangObservation)
 		(body
-			(if
+			(if proof_name.len.eqz?
 				(@doc "The standalone consumer has no producer proof function.")
-				proof_name.len.eqz (then (return (call observe_cpp_header &program
-							&options &path))))
-			(let capacity (u64:add c_flags.len.to-u64
-				(proof_name.len.to-u64.add (c_input.len.to-u64.add 1u64))))
-			(if
+				(then (return (call observe_cpp_header &program &options &path))))
+
+			(let capacity (:add c_flags.len.to-u64 proof_name.len.to-u64 c_input.len.to-u64 1u64))
+
+			(if (:gt? capacity u64:MAX-U32)
 				(@doc "The complete filter and separator must fit before allocating native argv bytes.")
-				(capacity.gt u64:MAX-U32)
-				(then (return (ClangObservation:new (output ([]u8:alloc 0))
-					(trace ([]u8:alloc 0)) (error 3u32)))))
+				(then
+					(return
+						(ClangObservation:new
+							(output ([]u8:alloc 0u32))
+							(trace ([]u8:alloc 0u32))
+							(error 3u32)))))
+
 			(let-mut flags ([]u8:alloc capacity.to-u32))
 			(let start (call append_bytes &c_flags (&mut flags) 0u32))
 			(let name_end (call append_bytes &proof_name (&mut flags) start))
-			(flags.set name_end 0u8)
+			(:set flags name_end 0u8)
 			(let end (call append_bytes &c_input (&mut flags) name_end.inc))
-			(if
-				(@doc "Only a complete packed filter argument can select the intended proof.")
-				(end.not-eq flags.len) (then (return (ClangObservation:new (output ([]u8:alloc 0))
-							(trace ([]u8:alloc 0)) (error 3u32)))))
-			(return (call observe_clang_path_in &program &options
-					&flags &path 67108864i32 1048575i32 &inherited_directory))))
 
-	(fn observe_library_header
+			(if (:ne? end flags.len)
+				(@doc "Only a complete packed filter argument can select the intended proof.")
+				(then
+					(return
+						(ClangObservation:new
+							(output ([]u8:alloc 0u32))
+							(trace ([]u8:alloc 0u32))
+							(error 3u32)))))
+
+			(return
+				(call observe_clang_path_in
+					&program
+					&options
+					&flags
+					&path
+					67108864i32
+					1048575i32
+					&inherited_directory))))
+
+	(fn observe_library_header (params (options &[]u8) (path &[]u8) (header &[]u8) (source &[]u8) (names &[]SourceNode) (functions &[]ScalarFunction) (proof_name &[]u8) (proof_start u32) (proof_end u32)) (returns ExportCheck)
 		(@doc "Use one bounded AST capture for every export in one selected consumer mode.")
-		(params (options &[]u8) (path &[]u8) (header &[]u8)
-			(source &[]u8) (names &[]SourceNode) (functions &[]ScalarFunction)
-			(proof_name &[]u8) (proof_start u32) (proof_end u32)) (returns ExportCheck)
 		(body
 			(let program (call clang_program))
-			(let captured (call capture_library_header &program &options
-					&path &proof_name))
-			(if
+			(let captured (call capture_library_header &program &options &path &proof_name))
+
+			(if captured/error.gtz?
 				(@doc "A failed invocation cannot certify any of the public declarations.")
-				captured/error.gtz
 				(then
 					(let-mut error 75u32)
-					(if (captured/error.eq 4u32) (then (error.set 72u32)))
-					(if (captured/error.eq 5u32) (then (error.set 74u32)))
-					(if (captured/error.eq 6u32) (then (error.set 73u32)))
+					(if (:eq? captured/error 4u32)
+						(then (:set error 72u32)))
+					(if (:eq? captured/error 5u32)
+						(then (:set error 74u32)))
+					(if (:eq? captured/error 6u32)
+						(then (:set error 73u32)))
 					(return (call header_failure error))))
-			(let ast &(struct:get captured output))
+
+			(let ast &captured/output)
 			(let-mut seen ([]u8:alloc names.len))
 			(let-mut cursor 0u32)
 			(let-mut matched false)
-			(while
+
+			(while (:lt? cursor ast.len)
 				(@doc "Filtered dumps may contain several JSON documents; only the exact proof definition can supply evidence.")
-				(cursor.lt ast.len)
 				(body
 					(let frame (call json_frame &ast cursor))
-					(if frame/error.gtz (then (return (call header_failure 73u32))))
-					(if (frame/start.eq frame/end) (then (break)))
+					(if frame/error.gtz?
+						(then (return (call header_failure 73u32))))
+					(if (:eq? frame/start frame/end)
+						(then (break)))
 					(let document &ast[frame/start..frame/end])
 					(let parsed (call parse_clang_ast &document 4194304i32))
 					(let tree parsed/parsed)
-					(if
+
+					(if tree/error.gtz?
 						(@doc "Malformed output and exhausted row storage cannot authorize publication.")
-						tree/error.gtz
-						(then (return (call header_failure (if (tree/error.eq 11u32) (then 74u32) (else 73u32))))))
-					(if
-						(@doc "A second matching definition or standalone translation unit is ambiguous.")
-						(call public_header_root &document &(struct:get parsed nodes)
-							tree/rows &proof_name &path (call export_proof_name_offset proof_start)
-							proof_start.inc (proof_end.sub 2u32))
 						(then
-							(if matched (then (return (call header_failure 73u32))))
-							(matched.set true)
-							(let observed (call observe_public_header_names &document
-									&(struct:get parsed nodes) tree/rows &header
-									&source &names (&mut seen)))
-							(if observed.gtz (then (return (call header_failure observed))))))
-					(cursor.set frame/end)))
-			(if matched.not (then (return (call header_failure 73u32))))
+							(return
+								(call header_failure
+									(if (:eq? tree/error 11u32)
+										(then 74u32)
+										(else 73u32))))))
+
+					(if
+						(call public_header_root
+							&document
+							&parsed/nodes
+							tree/rows
+							&proof_name
+							&path
+							(call export_proof_name_offset proof_start)
+							proof_start.inc
+							(:sub proof_end 2u32))
+						(@doc "A second matching definition or standalone translation unit is ambiguous.")
+						(then
+							(if matched
+								(then (return (call header_failure 73u32))))
+							(:set matched true)
+							(let observed
+								(call observe_public_header_names
+									&document
+									&parsed/nodes
+									tree/rows
+									&header
+									&source
+									&names
+									(&mut seen)))
+							(if observed.gtz?
+								(then (return (call header_failure observed))))))
+
+					(:set cursor frame/end)))
+
+			(if matched.not?
+				(then (return (call header_failure 73u32))))
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index names.len.to-i32)
 				(@doc "A rewritten or erased identifier belongs to its own original Wove export span.")
-				(index.lt names.len.to-i32)
 				(body
 					(let name names[index.to-u32])
-					(if
-						(@doc "Native declarations with the same name cannot substitute for the public header's declaration.")
-						((name/start.lt name/end).and seen[index.to-u32].eqz)
-						(then (return (call export_error functions[index.to-u32] name 33u32))))
-					(index.set index.inc)))
-			(return ExportCheck:alloc)))
 
-	(fn check_library_header_source
+					(if (:and? (:lt? name/start name/end) seen[index.to-u32].eqz?)
+						(@doc "Native declarations with the same name cannot substitute for the public header's declaration.")
+						(then (return (call export_error functions[index.to-u32] name 33u32))))
+
+					(:set index index.inc)))
+
+			(return (struct:alloc ExportCheck))))
+
+	(fn check_library_header_source (params (options &[]u8) (path &[]u8) (header &[]u8) (debug_source &[]u8) (unit &[]u8) (source &[]u8) (names &[]SourceNode) (functions &[]ScalarFunction) (proof_name &[]u8) (proof_start u32) (proof_end u32)) (returns ExportCheck)
 		(@doc "Own the real private C pathname until its complete frontend observation and cleanup finish.")
-		(params (options &[]u8) (path &[]u8) (header &[]u8)
-			(debug_source &[]u8) (unit &[]u8) (source &[]u8)
-			(names &[]SourceNode) (functions &[]ScalarFunction) (proof_name &[]u8) (proof_start u32) (proof_end u32))
-		(returns ExportCheck)
 		(body
-			(let saved (if
+			(let saved
+				(if debug_source.len.gtz?
 					(@doc "A debug build keeps the same logical filename and native macro context as its eventual C input.")
-					debug_source.len.gtz
 					(then (call stage_debug_source &path &debug_source &unit))
 					(else (call write_new_file &path &unit))))
-			(if saved.not (then (return (call header_failure 75u32))))
-			(let stamp (call file_stamp &path))
-			(if
-				(@doc "The physical debug prefix must have a complete measured extent before translating emitter-recorded proof offsets.")
-				((stamp/state.not-eq 1u8).or (stamp/length.lt unit.len))
-				(then (let removed (call unlink &path)) (return (call header_failure 75u32))))
-			(let prefix (stamp/length.sub unit.len))
-			(if
-				(@doc "Adding the physical prefix must not wrap a proof coordinate.")
-				(proof_end.gt (u32:MAX.sub prefix))
-				(then (let removed (call unlink &path)) (return (call header_failure 74u32))))
-			(let result (call observe_library_header &options &path
-					&header &source &names &functions &proof_name (proof_start.add prefix) (proof_end.add prefix)))
-			(let removed (call unlink &path))
-			(if
-				(@doc "Later emission can use this pathname only after the verification input has been removed.")
-				(result/error.eqz.and removed.not-eqz)
+			(if saved.not?
 				(then (return (call header_failure 75u32))))
+			(let stamp (call file_stamp &path))
+
+			(if (:or? (:ne? stamp/state 1u8) (:lt? stamp/length unit.len))
+				(@doc "The physical debug prefix must have a complete measured extent before translating emitter-recorded proof offsets.")
+				(then
+					(let removed (call unlink &path))
+					(return (call header_failure 75u32))))
+
+			(let prefix (:sub stamp/length unit.len))
+
+			(if (:gt? proof_end (:sub u32:MAX prefix))
+				(@doc "Adding the physical prefix must not wrap a proof coordinate.")
+				(then
+					(let removed (call unlink &path))
+					(return (call header_failure 74u32))))
+
+			(let result
+				(call observe_library_header
+					&options
+					&path
+					&header
+					&source
+					&names
+					&functions
+					&proof_name
+					(:add proof_start prefix)
+					(:add proof_end prefix)))
+			(let removed (call unlink &path))
+
+			(if (:and? result/error.eqz? removed.nez?)
+				(@doc "Later emission can use this pathname only after the verification input has been removed.")
+				(then (return (call header_failure 75u32))))
+
 			(return result)))
 
-	(fn check_library_header_context
+	(fn check_library_header_context (params (options &[]u8) (path &[]u8) (debug_source &[]u8) (unit &[]u8) (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (name_plan &NamePlan) (runtime bool)) (returns ExportCheck)
 		(@doc "Check C against the real emitted translation unit, then check the self-contained C++20 consumer header.")
-		(@expect (tests "stage-2/cli/native/library/cases.jsonc") (issues "gh:wove-lang/wove:1022"))
-		(params (options &[]u8) (path &[]u8) (debug_source &[]u8)
-			(unit &[]u8) (source &[]u8) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (name_plan &NamePlan) (runtime bool)) (returns ExportCheck)
+		(@expect
+			(tests "stage-2/cli/native/library/cases.jsonc")
+			(issues "gh:wove-lang/wove:1022"))
 		(body
 			(let frontend (call library_header_options &options))
-			(if frontend.len.eqz (then (return (call header_failure 75u32))))
+			(if frontend.len.eqz?
+				(then (return (call header_failure 75u32))))
 			(let count (call checked_function_count &functions))
 			(let-mut names ([]SourceNode:alloc count.to-u32))
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index count)
 				(@doc "Preserve defining function indices so a failed name keeps its exact original source location.")
-				(index.lt count)
 				(body
 					(let function functions[index.to-u32])
-					(if
+
+					(if (call is_library_export &source &nodes function)
 						(@doc "Non-export functions retain an empty expected-name span.")
-						(call is_library_export &source &nodes function)
-						(then (names.set index.to-u32 nodes[function/name.to-u32])))
-					(index.set index.inc)))
+						(then (:set names index.to-u32 nodes[function/name.to-u32])))
+
+					(:set index index.inc)))
+
 			(let header (call join_file_path &path &public_header))
-			(let-mut empty ([]u8:alloc 0))
-			(if
+			(let-mut empty ([]u8:alloc 0u32))
+
+			(if (:gt? (:add unit.len.to-u64 runtime_include.len.to-u64) u64:MAX-U32)
 				(@doc "The verification input includes the same runtime suffix as the native compiler's staged C.")
-				((unit.len.to-u64.add runtime_include.len.to-u64).gt u64:MAX-U32)
 				(then (return (call header_failure 74u32))))
-			(let runtime_width (if runtime (then runtime_include.len) (else 0u32)))
-			(let native_width (unit.len.add runtime_width))
+
+			(let runtime_width (if runtime
+				(then runtime_include.len)
+				(else 0u32)))
+			(let native_width (:add unit.len runtime_width))
 			(let proof_name (call public_header_proof_name &path &name_plan))
-			(if proof_name.len.eqz (then (return (call header_failure 75u32))))
-			(let proof_end (call write_export_proof &source &nodes &functions
-					&proof_name (&mut empty) (call written_offset native_width) &name_plan false))
-			(let width (call write_export_assertions &source &nodes
-					&functions &proof_name (&mut empty) (call written_offset native_width) &name_plan false))
-			(if
-				(@doc "Only complete unsigned sizing can authorize the verification suffix.")
-				(width/complete.not.or proof_end/complete.not)
-				(then (return (call header_failure 74u32))))
-			(let-mut proof ([]u8:alloc width/next))
-			(let emitted (call append_bytes &unit (&mut proof) 0u32))
-			(let prefix (call append_bytes &runtime_include[0..runtime_width] (&mut proof) emitted))
-			(let written (call write_export_assertions &source &nodes
-					&functions &proof_name (&mut proof) (call written_offset prefix) &name_plan true))
-			(if
-				(@doc "Only a complete copy of the native C and all assertions may reach Clang.")
-				((emitted.not-eq unit.len).or
-					((prefix.not-eq native_width).or (written/complete.not.or (written/next.not-eq width/next))))
+			(if proof_name.len.eqz?
 				(then (return (call header_failure 75u32))))
-			(let checked (call check_library_header_source &frontend &path
-					&header &debug_source &proof
-					&source &names &functions &proof_name native_width proof_end/next))
-			(if checked/error.gtz (then (return checked)))
-			(return (call check_library_header_source &frontend &path
-					&header &debug_source &header_validation_include
-					&source &names &functions &empty 0u32 0u32))))
+			(let proof_end
+				(call write_export_proof
+					&source
+					&nodes
+					&functions
+					&proof_name
+					(&mut empty)
+					(call written_offset native_width)
+					&name_plan
+					false))
+			(let width
+				(call write_export_assertions
+					&source
+					&nodes
+					&functions
+					&proof_name
+					(&mut empty)
+					(call written_offset native_width)
+					&name_plan
+					false))
 
-	(fn check_library_header
+			(match width
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let width_end)
+
+					(match proof_end
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let proof_width)
+							(let-mut proof ([]u8:alloc width_end))
+							(let emitted (call append_bytes &unit (&mut proof) 0u32))
+							(let prefix
+								(call append_bytes
+									&runtime_include[0u32..runtime_width]
+									(&mut proof)
+									emitted))
+							(let written
+								(call write_export_assertions
+									&source
+									&nodes
+									&functions
+									&proof_name
+									(&mut proof)
+									(call written_offset prefix)
+									&name_plan
+									true))
+
+							(match written
+								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+								(case Written
+									(let written_end)
+
+									(if
+										(:or?
+											(:ne? emitted unit.len)
+											(:ne? prefix native_width)
+											(:ne? written_end width_end))
+										(@doc "Only a complete copy of the native C and all assertions may reach Clang.")
+										(then (return (call header_failure 75u32))))
+
+									(let checked
+										(call check_library_header_source
+											&frontend
+											&path
+											&header
+											&debug_source
+											&proof
+											&source
+											&names
+											&functions
+											&proof_name
+											native_width
+											proof_width))
+									(if checked/error.gtz?
+										(then (return checked)))
+									(return
+										(call check_library_header_source
+											&frontend
+											&path
+											&header
+											&debug_source
+											&header_validation_include
+											&source
+											&names
+											&functions
+											&empty
+											0u32
+											0u32)))
+								(case _ (return (call header_failure 75u32)))))
+						(case _ (return (call header_failure 74u32)))))
+				(case _ (return (call header_failure 74u32))))))
+
+	(fn check_library_header (params (options &[]u8) (path &[]u8) (debug_source &[]u8) (unit &[]u8) (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (names &NamePlan)) (returns ExportCheck)
 		(@doc "Preserve combined internal emission validation with its actual appended runtime context.")
-		(params (options &[]u8) (path &[]u8) (debug_source &[]u8) (unit &[]u8)
-			(source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (names &NamePlan)) (returns ExportCheck)
-		(body (return (call check_library_header_context &options &path &debug_source &unit &source &nodes &functions &names true))))
+		(body
+			(return
+				(call check_library_header_context
+					&options
+					&path
+					&debug_source
+					&unit
+					&source
+					&nodes
+					&functions
+					&names
+					true))))
 
-	(fn check_module_library_header
+	(fn check_module_library_header (params (options &[]u8) (path &[]u8) (debug_source &[]u8) (unit &[]u8) (native &[]u8) (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (names &NamePlan)) (returns ExportCheck)
 		(@doc "Give the standalone C validation probe its aggregation context before the unchanged library support fragment; the external C++ header probe remains self-contained.")
-		(params (options &[]u8) (path &[]u8) (debug_source &[]u8) (unit &[]u8) (native &[]u8)
-			(source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (names &NamePlan)) (returns ExportCheck)
 		(body
 			(let prefix_width (call aggregation_preamble_length false true))
-			(let width (unit.len.to-u64.add (prefix_width.to-u64.add native.len.to-u64)))
-			(if
-				(@doc "The validation translation unit must have a complete representable prefix and original fragment before Clang sees it.")
-				(width.gt u64:MAX-U32)
-				(then (return (call header_failure 74u32))))
-			(let-mut input ([]u8:alloc width.to-u32))
-			(let prefix (call write_aggregation_context false true &native (&mut input) (call written_offset 0u32) true))
-			(if prefix/complete.not (then (return (call header_failure 75u32))))
-			(let end (call append_bytes &unit (&mut input) prefix/next))
-			(if (end.not-eq input.len) (then (return (call header_failure 75u32))))
-			(return (call check_library_header_context &options &path &debug_source &input &source &nodes &functions &names false))))
+			(let width (:add unit.len.to-u64 prefix_width.to-u64 native.len.to-u64))
 
-)
+			(if (:gt? width u64:MAX-U32)
+				(@doc "The validation translation unit must have a complete representable prefix and original fragment before Clang sees it.")
+				(then (return (call header_failure 74u32))))
+
+			(let-mut input ([]u8:alloc width.to-u32))
+			(let prefix
+				(call write_aggregation_context
+					false
+					true
+					&native
+					(&mut input)
+					(call written_offset 0u32)
+					true))
+
+			(match prefix
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_prefix)
+					(let end (call append_bytes &unit (&mut input) write_position_prefix))
+					(if (:ne? end input.len)
+						(then (return (call header_failure 75u32))))
+					(return
+						(call check_library_header_context
+							&options
+							&path
+							&debug_source
+							&input
+							&source
+							&nodes
+							&functions
+							&names
+							false)))
+				(case Failed (let _) (return (call header_failure 75u32)))))))

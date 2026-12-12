@@ -45,11 +45,11 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/target.wove" (only (value library_mode)))
 	(use wove-file "../text/position.wove" (only no_byte_position (type BytePosition)))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) write_failed))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
 	(use wove-file "../values/bytes.wove" (only compile_values))
 	(use wove-file "./c.wove" (only write_translation_unit_recorded))
 	(use wove-file "./embeds.wove" (only bind_graph_embeds bind_module_embeds))
-	(use wove-file "./foreign.wove" (only select_foreign_entries))
+	(use wove-file "./foreign.wove" (only select_foreign_entries (type ForeignReason)))
 	(use wove-file "./headers.wove" (only include_capacity prepare_includes prepare_includes_indexed write_includes (type CInclude) (type IncludeCapacity) (type Includes)))
 	(use wove-file "./inputs.wove" (only write_compile_inputs))
 	(use wove-file "./library.wove" (only check_library_exports write_library_abi))
@@ -63,15 +63,40 @@
 	(use wove-file "./tests.wove" (only write_test_entry))
 	(use wove-file "./units.wove" (only plan_unit_assignments numbered_program_preamble write_numbered_pass (type UnitIndex) (type UnitBoundary)))
 
+	(struct GraphInspection
+		(@doc "A successful inspection owns the actual defining declaration and populated caller count.")
+		(fields
+			(declaration i32)
+			(callers u32)))
+
+	(struct GraphRewrite
+		(@doc "A successful rewrite owns its complete replacement endpoint and original-coordinate edit count.")
+		(fields
+			(next u32)
+			(edits i32)))
+
+	(enum GraphOutcome
+		(@doc "Graph operations retain their actual success products or unsupported/partial state, while write failures keep their original shared payload.")
+		(variants
+			(Checked)
+			(Emitted u32)
+			(CompileInputs u32)
+			(StagedModules u32)
+			(Inspected GraphInspection)
+			(Rewritten GraphRewrite)
+			(Partial)
+			(Unsupported)
+			(OriginalContext ForeignReason)
+			(StagingFailed)
+			(Failed WriteFailure)))
+
 	(struct GraphOutput
 		(@doc "Return the populated emission or inspection count with any diagnostic in the original graph.")
 		(fields
-			(count u32)
-			(declaration i32)
+			(result GraphOutcome)
 			(file i32)
 			(start u32)
 			(end u32)
-			(error u32)
 			(context DiagnosticContext)))
 
 	(struct GraphPlan
@@ -90,35 +115,33 @@
 
 	(let no_graph_text "")
 
-	(fn graph_output (params (count u32) (declaration i32) (file i32) (start u32) (end u32) (error u32)) (returns GraphOutput)
+	(fn graph_output (params (result GraphOutcome) (file i32) (start u32) (end u32)) (returns GraphOutput)
 		(@doc "Package an output count, inspected declaration, or original source diagnostic.")
 		(body
 			(return
 				(GraphOutput:new
-					(count count)
-					(declaration declaration)
+					(result result)
 					(file file)
 					(start start)
 					(end end)
-					(error error)
 					(context (call no_diagnostic_context))))))
 
 	(fn graph_name_failure (params (names &NamePlan) (files &[]SuppliedFile) (root i32) (tree ScalarTree)) (returns GraphOutput)
 		(@doc "Carry only a real naming-preparation failure through the existing owned source packet, converting arena spans to their defining file once.")
 		(body
-			(let-mut code 16u32)
+			(let-mut failure WriteFailure:Unavailable)
 			(let-mut reason DiagnosticReason:None)
 
 			(if (:eq? names/error module_token_collision)
 				(@doc "A token collision is distinguished by its retained typed failure, never inferred from an arbitrary numeric code.")
 				(then
-					(:set code generated_name_error)
+					(:set failure (WriteFailure:SourceDiagnostic generated_name_error))
 					(:set reason DiagnosticReason:ModuleIdentityCollision)))
 
 			(if (:eq? names/error declaration_name_collision)
 				(@doc "Distinct declaration keys sharing one generated spelling use the separate reserved reason.")
 				(then
-					(:set code generated_name_error)
+					(:set failure (WriteFailure:SourceDiagnostic generated_name_error))
 					(:set reason DiagnosticReason:GeneratedNameCollision)))
 
 			(let-mut file root)
@@ -141,7 +164,7 @@
 							(:set start (:sub names/start input/source_start))
 							(:set end (:sub names/end input/source_start))))))
 
-			(let-mut output (call graph_output 0u32 -1i32 file start end code))
+			(let-mut output (call graph_output (GraphOutcome:Failed failure) file start end))
 			(:set output/context/reason reason)
 			(return output)))
 
@@ -419,16 +442,14 @@
 				(then
 					(return
 						(call graph_output
-							0u32
-							-1i32
+							(GraphOutcome:Failed (WriteFailure:SourceDiagnostic headers/error))
 							headers/file
 							headers/start
-							headers/end
-							headers/error))))
+							headers/end))))
 
 			(if check_only
 				(@doc "Selected headers are the final source checks before C sizing.")
-				(then (return (call graph_output 0u32 -1i32 root tree/start tree/end 0u32))))
+				(then (return (call graph_output GraphOutcome:Checked root tree/start tree/end))))
 
 			(if
 				(:and?
@@ -439,13 +460,14 @@
 				(@doc "Requested metadata needs one boundary per original checked row plus a terminal boundary before any output is written.")
 				(then
 					(return
-						(call short_graph_output
+						(call graph_write_failure
 							&nodes
 							root
 							plan/entry
 							source_base
 							tree/start
-							tree/end))))
+							tree/end
+							WriteFailure:OutputCapacity))))
 
 			(let name_plan &prepared/names)
 			(let helpers &prepared/helpers)
@@ -484,41 +506,57 @@
 							(&mut output)
 							false))
 
-					(if (:or? measured/complete.not? (:lt? limit measured/next))
-						(@doc "A short destination keeps its bytes and reports the original entry span.")
-						(then
+					(match measured
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let measured_end)
+
+							(if (:lt? limit measured_end)
+								(@doc "A short destination keeps its bytes and reports the original entry span.")
+								(then
+									(return
+										(call graph_write_failure
+											&nodes
+											root
+											plan/entry
+											source_base
+											tree/start
+											tree/end
+											WriteFailure:OutputCapacity))))
+
+							(if measuring
+								(@doc "The driver uses the measured width to allocate the destination.")
+								(then
+									(return
+										(call graph_output
+											(GraphOutcome:Emitted measured_end)
+											root
+											tree/start
+											tree/end)))))
+						(case Failed
+							(let failure)
 							(return
-								(call short_graph_output
+								(call graph_write_failure
 									&nodes
 									root
 									plan/entry
 									source_base
 									tree/start
-									tree/end))))
-
-					(if measuring
-						(@doc "The driver uses the measured width to allocate the destination.")
-						(then
-							(return
-								(call graph_output
-									measured/next
-									-1i32
-									root
-									tree/start
 									tree/end
-									0u32))))))
+									failure))))))
 
 			(if (:and? size/known (:lt? limit size/value))
 				(@doc "A caller supplying a measured width must provide a buffer covering it.")
 				(then
 					(return
-						(call short_graph_output
+						(call graph_write_failure
 							&nodes
 							root
 							plan/entry
 							source_base
 							tree/start
-							tree/end))))
+							tree/end
+							WriteFailure:OutputCapacity))))
 
 			(let written
 				(call write_c_pass_recorded
@@ -544,34 +582,40 @@
 					true
 					(&mut definition_offsets)))
 
-			(if written/complete.not?
-				(@doc "A failed writing pass cannot publish a byte count or definition boundaries.")
-				(then
+			(match written
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_written)
 					(return
-						(call short_graph_output
+						(call graph_output
+							(GraphOutcome:Emitted write_position_written)
+							root
+							tree/start
+							tree/end)))
+				(case Failed
+					(let failure)
+					(return
+						(call graph_write_failure
 							&nodes
 							root
 							plan/entry
 							source_base
 							tree/start
-							tree/end))))
+							tree/end
+							failure))))))
 
-			(return (call graph_output written/next -1i32 root tree/start tree/end 0u32))))
-
-	(fn short_graph_output (params (nodes &[]SourceNode) (root i32) (entry i32) (base u32) (start u32) (end u32)) (returns GraphOutput)
+	(fn graph_write_failure (params (nodes &[]SourceNode) (root i32) (entry i32) (base u32) (start u32) (end u32) (failure WriteFailure)) (returns GraphOutput)
 		(@doc "Report capacity at the source entry or the module span for a synthetic test entry.")
 		(body
 			(if entry.ltz?
-				(then (return (call graph_output 0u32 -1i32 root start end 16u32))))
+				(then (return (call graph_output (GraphOutcome:Failed failure) root start end))))
 			(let node nodes[entry.to-u32])
 			(return
 				(call graph_output
-					0u32
-					-1i32
+					(GraphOutcome:Failed failure)
 					root
 					(:sub node/start base)
-					(:sub node/end base)
-					16u32))))
+					(:sub node/end base)))))
 
 	(fn write_c_pass (params (arena &[]u8) (files &[]SuppliedFile) (bindings (mut BindingView)) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (tests &[]DiscoveredTest) (test_count i32) (private_helpers bool) (library_os u8) (paths &[]u8) (includes &[]CInclude) (headers Includes) (helpers &PreparedHelpers) (name_plan &NamePlan) (output (mut []u8)) (writing bool)) (returns WriteResult)
 		(@doc "Use the same ordering of includes, declarations, and test dispatch for measurement and writing.")
@@ -606,7 +650,7 @@
 		(body
 			(if helpers/forwards/complete.not?
 				(@doc "Failed declaration preparation preserves the entire output, including the include prefix, even when the caller supplied a measured size.")
-				(then (return (call write_failed))))
+				(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 
 			(let first (call write_includes &paths &includes headers/count (&mut output) writing))
 			(let width
@@ -681,14 +725,21 @@
 							&trees
 							&statements)))
 				(@doc "Nonordinary native bridges still need the serial preamble.")
-				(then (return (call graph_output 0u32 -2i32 root tree/start tree/end 0u32))))
+				(then
+					(return (call graph_output GraphOutcome:Unsupported root tree/start tree/end))))
 
 			(let binding_count (call binding_view_len &bindings))
 			(let capacity (call include_capacity &bindings/rows 0i32 binding_count.to-i32))
 
 			(if capacity/valid.not?
 				(@doc "An oversized include plan is a capacity error before publishing output.")
-				(then (return (call graph_output 0u32 -1i32 root tree/start tree/end 16u32))))
+				(then
+					(return
+						(call graph_output
+							(GraphOutcome:Failed WriteFailure:OutputCapacity)
+							root
+							tree/start
+							tree/end))))
 
 			(let-mut paths ([]u8:alloc capacity/bytes))
 			(let-mut includes ([]CInclude:alloc capacity/rows.to-u32))
@@ -707,16 +758,15 @@
 				(then
 					(return
 						(call graph_output
-							0u32
-							-1i32
+							(GraphOutcome:Failed (WriteFailure:SourceDiagnostic headers/error))
 							headers/file
 							headers/start
-							headers/end
-							headers/error))))
+							headers/end))))
 
 			(if (:and? foreign.not? headers/count.gtz?)
 				(@doc "Only header-free Wove graphs use this private partition fixture; installed native builds prepare module artifacts and aggregation units.")
-				(then (return (call graph_output 0u32 -2i32 root tree/start tree/end 0u32))))
+				(then
+					(return (call graph_output GraphOutcome:Unsupported root tree/start tree/end))))
 
 			(let helpers
 				(call prepare_helpers
@@ -780,62 +830,92 @@
 					(&mut unit_ends)
 					false))
 
-			(if (:or? measured/complete.not? (:and? sizing.not? (:lt? output.len measured/next)))
-				(@doc "Reject failed measurement or a short destination before publishing unit boundaries.")
-				(then
+			(match measured
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let measured_end)
+
+					(if (:and? sizing.not? (:lt? output.len measured_end))
+						(@doc "Reject failed measurement or a short destination before publishing unit boundaries.")
+						(then
+							(return
+								(call graph_write_failure
+									&nodes
+									root
+									plan/entry
+									files[root.to-u32]/source_start
+									tree/start
+									tree/end
+									WriteFailure:OutputCapacity))))
+
+					(if sizing
+						(@doc "The disk build allocates the exact combined header and body size before staging files.")
+						(then
+							(return
+								(call graph_output
+									(GraphOutcome:Emitted measured_end)
+									root
+									tree/start
+									tree/end))))
+
+					(let written
+						(call write_numbered_pass
+							&arena
+							&files
+							&nodes
+							&helpers/members
+							&functions
+							&parameters
+							&statements
+							&records
+							&expressions
+							&assignments
+							count
+							&helpers
+							&name_plan
+							&paths
+							&includes
+							headers
+							&tests
+							plan/test_count
+							plan/library_os.nez?
+							foreign
+							(&mut output)
+							(&mut unit_ends)
+							true))
+
+					(match written
+						(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+						(case Written
+							(let write_position_written)
+							(return
+								(call graph_output
+									(GraphOutcome:Emitted write_position_written)
+									root
+									tree/start
+									tree/end)))
+						(case Failed
+							(let failure)
+							(return
+								(call graph_write_failure
+									&nodes
+									root
+									plan/entry
+									files[root.to-u32]/source_start
+									tree/start
+									tree/end
+									failure)))))
+				(case Failed
+					(let failure)
 					(return
-						(call short_graph_output
+						(call graph_write_failure
 							&nodes
 							root
 							plan/entry
 							files[root.to-u32]/source_start
 							tree/start
-							tree/end))))
-
-			(if sizing
-				(@doc "The disk build allocates the exact combined header and body size before staging files.")
-				(then
-					(return (call graph_output measured/next -1i32 root tree/start tree/end 0u32))))
-
-			(let written
-				(call write_numbered_pass
-					&arena
-					&files
-					&nodes
-					&helpers/members
-					&functions
-					&parameters
-					&statements
-					&records
-					&expressions
-					&assignments
-					count
-					&helpers
-					&name_plan
-					&paths
-					&includes
-					headers
-					&tests
-					plan/test_count
-					plan/library_os.nez?
-					foreign
-					(&mut output)
-					(&mut unit_ends)
-					true))
-
-			(if written/complete.not?
-				(@doc "A failed writing pass cannot publish a partial byte count.")
-				(then
-					(return
-						(call short_graph_output
-							&nodes
-							root
-							plan/entry
-							files[root.to-u32]/source_start
-							tree/start
-							tree/end))))
-
-			(return (call graph_output written/next -1i32 root tree/start tree/end 0u32))))
+							tree/end
+							failure))))))
 
 	(let caller_rewrite 1u32)
 	(let receiver_rewrite 2u32)
@@ -988,16 +1068,15 @@
 						(then
 							(return
 								(call graph_output
-									0u32
-									-1i32
+									(GraphOutcome:Failed
+										(WriteFailure:SourceDiagnostic resolved/error))
 									resolved/file
 									resolved/start
-									resolved/end
-									resolved/error))))
+									resolved/end))))
 
 					(if complete.not?
 						(@doc "An explicitly partial graph has no authoritative caller list.")
-						(then (return (call graph_output 0u32 -1i32 root 0u32 0u32 0u32))))))
+						(then (return (call graph_output GraphOutcome:Partial root 0u32 0u32))))))
 
 			(let-mut trees ([]ScalarTree:alloc files.len))
 			(let layout (call layout_trees &arena &files &modules &bindings (&mut trees)))
@@ -1007,12 +1086,10 @@
 				(then
 					(return
 						(call graph_output
-							0u32
-							-1i32
+							(GraphOutcome:Failed (WriteFailure:SourceDiagnostic layout/error))
 							layout/file
 							layout/start
-							layout/end
-							layout/error))))
+							layout/end))))
 
 			(let workspace
 				(call graph_function_workspace
@@ -1024,7 +1101,13 @@
 
 			(if workspace/error.gtz?
 				(@doc "Bound concrete function storage before allocating the checked graph arrays.")
-				(then (return (call graph_output 0u32 -1i32 root 0u32 0u32 workspace/error))))
+				(then
+					(return
+						(call graph_output
+							(GraphOutcome:Failed (WriteFailure:SourceDiagnostic workspace/error))
+							root
+							0u32
+							0u32))))
 
 			(let-mut rows workspace/rows)
 			(let-mut capacity workspace/functions)
@@ -1055,7 +1138,18 @@
 							(&mut edits)
 							&environment))
 
-					(if (:ne? result/error function_workspace_full)
+					(if (match result/result
+						(@doc "Only the original checker workspace diagnostic authorizes another semantic workspace attempt.")
+						(case Failed
+							(let failure)
+
+							(match failure
+								(@doc "Writer capacity and unavailable facts never masquerade as checker clone shortages.")
+								(case SourceDiagnostic
+									(let diagnostic)
+									(:ne? diagnostic function_workspace_full))
+								(case _ true)))
+						(case _ true))
 						(@doc "Only the private pre-emission clone shortage can be retried.")
 						(then (return result)))
 
@@ -1064,17 +1158,16 @@
 						(then
 							(return
 								(call graph_output
-									0u32
-									-1i32
+									(GraphOutcome:Failed WriteFailure:OutputCapacity)
 									result/file
 									result/start
-									result/end
-									16u32))))
+									result/end))))
 
 					(:set rows (:add rows rows))
 					(:set capacity (:add capacity capacity))))
 
-			(return (call graph_output 0u32 -1i32 root 0u32 0u32 16u32))))
+			(return
+				(call graph_output (GraphOutcome:Failed WriteFailure:OutputCapacity) root 0u32 0u32))))
 
 	(fn run_scalar_graph_workspace (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (resolved_bindings &[]GraphBinding) (resolved GraphResult) (root i32) (query_path i32) (name &[]u8) (assets &[]SuppliedFile) (private_helpers bool) (trees (mut []ScalarTree)) (rows i32) (signatures_capacity i32) (output (mut []u8)) (callers (mut []CallSite)) (unit_ends (mut []UnitBoundary)) (rewrite u32) (project &[]u8) (edits (mut []SourceEdit)) (environment &[]u8)) (returns GraphOutput)
 		(@doc "Check, inspect, or emit a supplied graph using one private allocation attempt.")
@@ -1083,7 +1176,13 @@
 
 			(if bindings/complete.not?
 				(@doc "An unrepresentable semantic directory follows the existing workspace capacity failure path.")
-				(then (return (call graph_output 0u32 -1i32 root 0u32 0u32 16u32))))
+				(then
+					(return
+						(call graph_output
+							(GraphOutcome:Failed WriteFailure:OutputCapacity)
+							root
+							0u32
+							0u32))))
 
 			(let-mut nodes ([]SourceNode:alloc rows.to-u32))
 			(let test_executable
@@ -1129,12 +1228,10 @@
 				(then
 					(return
 						(GraphOutput:new
-							(count 0u32)
-							(declaration -1i32)
+							(result (GraphOutcome:Failed (WriteFailure:SourceDiagnostic plan/error)))
 							(file plan/file)
 							(start plan/start)
 							(end plan/end)
-							(error plan/error)
 							(context plan/context)))))
 
 			(if query_path.not-ltz?
@@ -1153,14 +1250,27 @@
 							query_path
 							&name
 							(&mut callers)))
+
+					(if result/error.gtz?
+						(@doc "Inspection failures retain their original source diagnostic before publishing any declaration or caller count.")
+						(then
+							(return
+								(call graph_output
+									(GraphOutcome:Failed
+										(WriteFailure:SourceDiagnostic result/error))
+									result/file
+									result/start
+									result/end))))
+
 					(return
 						(call graph_output
-							result/count.to-u32
-							result/declaration
+							(GraphOutcome:Inspected
+								(GraphInspection:new
+									(declaration result/declaration)
+									(callers result/count.to-u32)))
 							result/file
 							result/start
-							result/end
-							result/error))))
+							result/end))))
 
 			(let values
 				(call compile_values
@@ -1179,12 +1289,10 @@
 				(then
 					(return
 						(call graph_output
-							0u32
-							-1i32
+							(GraphOutcome:Failed (WriteFailure:SourceDiagnostic value_check/error))
 							value_check/file
 							value_check/start
-							value_check/end
-							value_check/error))))
+							value_check/end))))
 
 			(if (:eq? rewrite compile_input_probe)
 				(@doc "A host loader requests checked input paths before supplying their bytes, without interpreting Wove values.")
@@ -1198,14 +1306,25 @@
 							&statements
 							&expressions
 							(&mut output)))
-					(return
-						(call graph_output
-							inputs/count
-							-1i32
-							inputs/file
-							inputs/start
-							inputs/end
-							inputs/error))))
+
+					(match inputs/result
+						(@doc "Keep the packed compile-input endpoint distinct from C emission and forward its exact failure payload.")
+						(case Written
+							(let next)
+							(return
+								(call graph_output
+									(GraphOutcome:CompileInputs next)
+									inputs/file
+									inputs/start
+									inputs/end)))
+						(case Failed
+							(let failure)
+							(return
+								(call graph_output
+									(GraphOutcome:Failed failure)
+									inputs/file
+									inputs/start
+									inputs/end))))))
 
 			(let embedded
 				(call bind_graph_embeds &value_arena &files &modules &assets (&mut expressions)))
@@ -1215,12 +1334,10 @@
 				(then
 					(return
 						(call graph_output
-							0u32
-							-1i32
+							(GraphOutcome:Failed (WriteFailure:SourceDiagnostic embedded/error))
 							embedded/file
 							embedded/start
-							embedded/end
-							embedded/error))))
+							embedded/end))))
 
 			(if (:eq? rewrite caller_rewrite)
 				(@doc "Consume all defining identities and call facts from this one checked plan.")
@@ -1239,8 +1356,22 @@
 							plan/error
 							(&mut edits)
 							(&mut output)))
-					(return
-						(call graph_output result/written result/count root 0u32 0u32 result/error))))
+
+					(match result/result
+						(@doc "Publish an actual complete rewrite product or preserve its shared failure; no edit count occupies an inspection or failure discriminator.")
+						(case Written
+							(let next)
+							(return
+								(call graph_output
+									(GraphOutcome:Rewritten
+										(GraphRewrite:new (next next) (edits result/count)))
+									root
+									0u32
+									0u32)))
+						(case Failed
+							(let failure)
+							(return
+								(call graph_output (GraphOutcome:Failed failure) root 0u32 0u32))))))
 
 			(if (:eq? rewrite receiver_rewrite)
 				(@doc "Reuse the exact receiver operations established by this one checked plan.")
@@ -1255,14 +1386,26 @@
 							&expressions
 							(&mut edits)
 							(&mut output)))
-					(return
-						(call graph_output
-							result/written
-							result/count
-							result/file
-							result/start
-							result/end
-							result/error))))
+
+					(match result/result
+						(@doc "Publish an actual complete rewrite product or preserve its shared failure; no edit count occupies an inspection or failure discriminator.")
+						(case Written
+							(let next)
+							(return
+								(call graph_output
+									(GraphOutcome:Rewritten
+										(GraphRewrite:new (next next) (edits result/count)))
+									result/file
+									result/start
+									result/end)))
+						(case Failed
+							(let failure)
+							(return
+								(call graph_output
+									(GraphOutcome:Failed failure)
+									result/file
+									result/start
+									result/end))))))
 
 			(let foreign (:eq? rewrite foreign_probe))
 
@@ -1271,7 +1414,7 @@
 				(then
 					(if (:or? resolved/mode.nez? (:lt? unit_ends.len.to-i32 3i32))
 						(@doc "The first foreign shape covers ordinary executable graphs only.")
-						(then (return (call graph_output 0u32 -2i32 root 0u32 0u32 0u32))))
+						(then (return (call graph_output GraphOutcome:Unsupported root 0u32 0u32))))
 
 					(let selection
 						(call select_foreign_entries
@@ -1281,17 +1424,24 @@
 							&expressions
 							(&mut functions)))
 
-					(if selection/reason.ltz?
-						(@doc "No output part is written when a dependency must stay in the original context.")
-						(then
+					(match selection/selection
+						(@doc "Only a ready foreign selection can continue; unsupported subsets and actual original-context reasons remain distinct outcomes.")
+						(case Ready)
+						(case Unsupported
 							(return
 								(call graph_output
-									0u32
-									selection/reason
+									GraphOutcome:Unsupported
 									selection/file
 									selection/start
-									selection/end
-									0u32))))))
+									selection/end)))
+						(case Required
+							(let reason)
+							(return
+								(call graph_output
+									(GraphOutcome:OriginalContext reason)
+									selection/file
+									selection/start
+									selection/end))))))
 
 			(if (:lt? 2i32 unit_ends.len.to-i32)
 				(@doc "The private probe can group the checked definitions before rendering any C.")
@@ -1370,9 +1520,15 @@
 					(call no_byte_position)
 					(&mut output)))
 
-			(if (:and? unit_ends.len.gtz? emitted/error.eqz?)
-				(@doc "Expose the serial translation unit as one numbered part on a successful probe request.")
-				(then (:set unit_ends 0u32 (UnitBoundary:new (end emitted/count) (written true)))))
+			(if unit_ends.len.gtz?
+				(@doc "A serial graph publishes one boundary only from its actual emitted C product.")
+				(then
+					(match emitted/result
+						(@doc "Non-emission and failed outcomes leave the caller's boundary slots untouched.")
+						(case Emitted
+							(let next)
+							(:set unit_ends 0u32 (UnitBoundary:Result (WriteResult:Written next))))
+						(case _))))
 
 			(return emitted)))
 

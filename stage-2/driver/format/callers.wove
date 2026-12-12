@@ -3,132 +3,211 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Prepare a complete caller refresh independently from ordinary raw formatting.")
 
-	(use wove-file "../../source/prepared.wove" (only clear_source_facts))
-
-	(use wove-file "../project/snapshot.wove" (only load_project_snapshot_with_syntax empty_project_snapshot
-		writable_project_snapshot current_project_snapshot (type ProjectSnapshot)))
-	(use wove-file "../project/callers.wove" (only check_project_callers skipped_project_callers (type ProjectCallerEdits)))
-	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_probe_libraries))
-	(use wove-file "../target.wove" (only checked_selection))
-	(use wove-file "../files.wove" (only canonical_path file_stamp file_is_absent read_source_file))
-	(use wove-file "../sources/select.wove" (only select_source_paths))
-	(use wove-file "../../text/bytes.wove" (only same_bytes))
-	(use wove-file "../environment.wove" (only capture_environment))
-	(use wove-file "../timing.wove" (only (type CommandTiming)))
-	(use wove-file "../../source/target.wove" (only default_selection))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+	(use wove-file "../../source/prepared.wove" (only clear_source_facts))
+	(use wove-file "../../source/target.wove" (only default_selection))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options write_probe_libraries))
+	(use wove-file "../environment.wove" (only capture_environment))
+	(use wove-file "../files.wove" (only canonical_path file_stamp file_is_absent read_source_file))
+	(use wove-file "../project/callers.wove" (only check_project_callers skipped_project_callers (type ProjectCallerEdits)))
+	(use wove-file "../project/snapshot.wove" (only load_project_snapshot_with_syntax empty_project_snapshot writable_project_snapshot current_project_snapshot (type ProjectSnapshot)))
+	(use wove-file "../sources/select.wove" (only select_source_paths))
+	(use wove-file "../target.wove" (only checked_selection))
+	(use wove-file "../timing.wove" (only (type CommandTiming)))
 
 	(struct FormatCallers
 		(@doc "Keep canonical source snapshots alive alongside completed replacement bytes until formatting finishes.")
-		(fields (snapshot ProjectSnapshot) (callers ProjectCallerEdits)))
+		(fields
+			(snapshot ProjectSnapshot)
+			(callers ProjectCallerEdits)))
 
 	(let project_directory ".")
 	(let project_config "wovec.jsonc")
 
-	(fn skip_format_callers
+	(fn skip_format_callers (params) (returns FormatCallers)
 		(@doc "A partial selection or unavailable native selection leaves raw formatting fully available.")
-		(params) (returns FormatCallers)
-		(body (return (FormatCallers:new
-			(snapshot (call empty_project_snapshot (call default_selection 0u32) 0u32))
-			(callers (call skipped_project_callers 0u32))))))
-
-	(fn prepare_format_callers
-		(@doc "Check the complete discovered inventory under the same effective profile as check.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(paths &[][]u8) (order &[]i32) (count i32) (numeric_mode u32)
-			(timer (mut []CommandTiming))) (returns FormatCallers)
 		(body
-			(if (invocation/operands.gtz.or count.eqz) (then (return (call skip_format_callers))))
-			(let empty ([]u8:alloc 0))
+			(return
+				(FormatCallers:new
+					(snapshot (call empty_project_snapshot (call default_selection 0u32) 0u32))
+					(callers (call skipped_project_callers (WriteResult:Written 0u32)))))))
+
+	(fn prepare_format_callers (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (paths &[][]u8) (order &[]i32) (count i32) (numeric_mode u32) (timer (mut []CommandTiming))) (returns FormatCallers)
+		(@doc "Check the complete discovered inventory under the same effective profile as check.")
+		(body
+			(if (:or? invocation/operands.gtz? count.eqz?)
+				(then (return (call skip_format_callers))))
+			(let empty ([]u8:alloc 0u32))
 			(let capacity (call frontend_capacity bytes.len config.len invocation/rows.to-u32 0u64))
 			(let-mut options ([]u8:alloc capacity))
-			(let frontend (call write_probe_options &bytes &config invocation
-				&arguments &nodes &settings &empty false (&mut options)))
-			(if frontend/valid.not (then (return (call skip_format_callers))))
-			(let context (call checked_selection &options[0..frontend/probe_end]))
-			(if (context/os.eqz.or context/arch.eqz) (then (return (call skip_format_callers))))
+			(let frontend
+				(call write_probe_options
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					&empty
+					false
+					(&mut options)))
+			(if frontend/valid.not?
+				(then (return (call skip_format_callers))))
+			(let context (call checked_selection &options[0u32..frontend/probe_end]))
+			(if (:or? context/os.eqz? context/arch.eqz?)
+				(then (return (call skip_format_callers))))
 			(let-mut libraries ([]u8:alloc capacity))
-			(let library_end (call write_probe_libraries &bytes &config invocation
-				&arguments &nodes &settings (&mut libraries) 0u32))
+			(let library_end
+				(call write_probe_libraries
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					(&mut libraries)
+					0u32))
 			(let flags &options[frontend/defines_start..frontend/defines_end])
-			(let-mut snapshot (call load_project_snapshot_with_syntax &paths &order count context &flags true))
-
-			(let callers (call check_format_snapshot (&mut snapshot) &flags
-				&options[0..frontend/probe_end] &libraries[0..library_end] numeric_mode (&mut timer)))
+			(let-mut snapshot
+				(call load_project_snapshot_with_syntax &paths &order count context &flags true))
+			(let callers
+				(call check_format_snapshot
+					(&mut snapshot)
+					&flags
+					&options[0u32..frontend/probe_end]
+					&libraries[0u32..library_end]
+					numeric_mode
+					(&mut timer)))
 			(call clear_source_facts (&mut snapshot/syntax))
 			(let staged callers/result)
+
 			(if
+				(:and?
+					staged/skipped.not?
+					(:not?
+						(call format_inventory_current
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							&paths
+							&order
+							count)))
 				(@doc "New roots or changed effective configuration invalidate the staged project before publication.")
-				(staged/skipped.not.and ((call format_inventory_current &bytes &config
-					invocation &arguments &nodes &settings &paths &order count).not))
-				(then (return (FormatCallers:new (snapshot (move snapshot)) (callers (call skipped_project_callers 27u32))))))
+				(then
+					(return
+						(FormatCallers:new
+							(snapshot (move snapshot))
+							(callers
+								(call skipped_project_callers
+									(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))))
+
 			(return (FormatCallers:new (snapshot (move snapshot)) (callers (move callers))))))
 
-	(fn format_config_current
+	(fn format_config_current (params (config &[]u8)) (returns bool)
 		(@doc "Keep the resolved profile and exclusion source unchanged, including an originally absent project file.")
-		(params (config &[]u8)) (returns bool)
 		(body
 			(let stamp (call file_stamp &project_config))
-			(if config.len.eqz (then (return (call file_is_absent stamp))))
-			(if (stamp/length.not-eq config.len) (then (return false)))
+			(if config.len.eqz?
+				(then (return (call file_is_absent stamp))))
+			(if (:ne? stamp/length config.len)
+				(then (return false)))
 			(let-mut current ([]u8:alloc config.len))
-			(return ((call read_source_file &project_config stamp (&mut current)).and
-				(call same_bytes &config 0u32 config.len &current 0u32 current.len)))))
+			(return
+				(:and?
+					(call read_source_file &project_config stamp (&mut current))
+					(call same_bytes &config 0u32 config.len &current 0u32 current.len)))))
 
-	(fn format_inventory_current
+	(fn format_inventory_current (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (paths &[][]u8) (order &[]i32) (count i32)) (returns bool)
 		(@doc "Rediscover the same effective writable boundary after checking so a changed root set cannot publish partial callers.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(paths &[][]u8) (order &[]i32) (count i32)) (returns bool)
 		(body
-			(if ((call format_config_current &config).not) (then (return false)))
-			(let current (call select_source_paths &bytes &config invocation
-				&arguments &nodes &settings false))
-			(if (current/status.gtz.or (current/count.not-eq count)) (then (return false)))
+			(if (:not? (call format_config_current &config))
+				(then (return false)))
+			(let current
+				(call select_source_paths
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					false))
+			(if (:or? current/status.gtz? (:ne? current/count count))
+				(then (return false)))
 			(let selected &current/paths)
 			(let indices &current/order)
-			(for
+
+			(for (let index) (range 0i32 count)
 				(@doc "Count equality alone cannot detect a removed root replaced by another path.")
-				(let index) (range 0i32 count)
 				(body
 					(let before &paths[order[index.to-u32].to-u32])
 					(let after &selected[indices[index.to-u32].to-u32])
-					(if
+
+					(if (:not? (call same_bytes &before 0u32 before.len &after 0u32 after.len))
 						(@doc "The same selector sorts path spellings deterministically under the original exclusions.")
-						((call same_bytes &before 0u32 before.len &after 0u32 after.len).not)
 						(then (return false)))))
+
 			(return (call format_config_current &config))))
 
-	(fn check_format_snapshot
+	(fn check_format_snapshot (params (snapshot (mut ProjectSnapshot)) (flags &[]u8) (options &[]u8) (libraries &[]u8) (numeric_mode u32) (timer (mut []CommandTiming))) (returns ProjectCallerEdits)
 		(@doc "Borrow the source owner only while checking, then return independent edit owners before it moves.")
-		(params (snapshot (mut ProjectSnapshot)) (flags &[]u8) (options &[]u8)
-			(libraries &[]u8) (numeric_mode u32) (timer (mut []CommandTiming))) (returns ProjectCallerEdits)
 		(body
 			(let files &snapshot/files)
-			(let arena &(snapshot/workspace.get arena))
+			(let arena &snapshot/workspace/arena)
+
 			(if
+				(:or?
+					snapshot/resolved/error.gtz?
+					(:not? (call writable_project_snapshot &files &snapshot/workspace/roots)))
 				(@doc "Resolution and writable-root completeness must both succeed before constructing a semantic plan.")
-				(snapshot/resolved/error.gtz.or ((call writable_project_snapshot &files &(snapshot/workspace.get roots)).not))
-				(then (return (call skipped_project_callers 27u32))))
+				(then
+					(return
+						(call skipped_project_callers
+							(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))
+
 			(let cwd (call canonical_path &project_directory))
-			(if cwd.len.eqz (then (return (call skipped_project_callers 27u32))))
+			(if cwd.len.eqz?
+				(then
+					(return
+						(call skipped_project_callers
+							(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))
 			(let-mut prefix ([]u8:alloc cwd.len.inc))
 			(let end (call append_bytes &cwd (&mut prefix) 0u32))
 			(let-mut width end)
-			(if (cwd[cwd.len.dec].not-eq 47u8) (then (prefix.set end 47u8) (width.set width.inc)))
+			(if (:ne? cwd[cwd.len.dec] 47u8)
+				(then
+					(:set prefix end 47u8)
+					(:set width width.inc)))
 			(let environment (call capture_environment))
-			(let callers (call check_project_callers &arena[0..snapshot/length] &files
-				&(snapshot/workspace.get modules) &(snapshot/workspace.get bindings) snapshot/resolved &flags
-				&prefix[0..width] &options
-				&libraries &environment numeric_mode (&mut timer) (&mut snapshot/syntax)))
-			(if
+			(let callers
+				(call check_project_callers
+					&arena[0u32..snapshot/length]
+					&files
+					&snapshot/workspace/modules
+					&snapshot/workspace/bindings
+					snapshot/resolved
+					&flags
+					&prefix[0u32..width]
+					&options
+					&libraries
+					&environment
+					numeric_mode
+					(&mut timer)
+					(&mut snapshot/syntax)))
+
+			(if (:not? (call current_project_snapshot &arena &files &snapshot/workspace/disk))
 				(@doc "A changed dependency invalidates every staged edit before the first file is published.")
-				((call current_project_snapshot &arena &files &(snapshot/workspace.get disk)).not)
-				(then (return (call skipped_project_callers 27u32))))
-			(return (move callers))))
-)
+				(then
+					(return
+						(call skipped_project_callers
+							(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))
+
+			(return (move callers)))))

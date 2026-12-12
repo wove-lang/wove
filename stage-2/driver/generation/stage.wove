@@ -3,74 +3,82 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Stage a complete module artifact set in an already reserved private directory, publishing its manifest marker last.")
 
-	(use wove-file "../../emit/modules/set.wove" (only (type ModuleArtifact) (type ModuleArtifacts)))
-
-	(use wove-file "../../emit/modules/manifest.wove" (only (type ArtifactManifest)))
-
-	(use wove-file "../../io/write.wove" (only write_new_file))
-
-	(use wove-file "../output.wove" (only valid_path_component))
-
-	(use wove-file "../paths.wove" (only join_file_path directory_width))
-
-	(use wove-file "../../text/packed.wove" (only argument_end))
-
-	(use wove-file "../native/options.wove" (only vacant_output))
-
 	(use c-header "<stdio.h>" (only rename))
+	(use wove-file "../../emit/modules/manifest.wove" (only (type ArtifactManifest)))
+	(use wove-file "../../emit/modules/set.wove" (only (type ModuleArtifact) (type ModuleArtifacts)))
+	(use wove-file "../../io/write.wove" (only write_new_file))
+	(use wove-file "../../text/packed.wove" (only argument_end))
+	(use wove-file "../native/options.wove" (only vacant_output))
+	(use wove-file "../output.wove" (only valid_path_component))
+	(use wove-file "../paths.wove" (only join_file_path directory_width))
 
 	(let manifest_name "modules.json")
 
-	(fn stage_artifact
+	(fn stage_artifact (params (anchor &[]u8) (artifact &ModuleArtifact)) (returns bool)
 		(@doc "Create one complete private file exclusively; failed writes remove their own incomplete file and never replace an existing path.")
-		(params (anchor &[]u8) (artifact &ModuleArtifact)) (returns bool)
 		(body
-			(if (bool:not (call valid_path_component &artifact/name)) (then (return false)))
+			(if (:not? (call valid_path_component &artifact/name))
+				(then (return false)))
 			(let path (call join_file_path &anchor &artifact/name))
 			(return (call write_new_file &path &artifact/bytes))))
 
-	(fn stage_module_set
+	(fn stage_module_set (params (anchor &[]u8) (artifacts &ModuleArtifacts) (manifest &ArtifactManifest)) (returns bool)
 		(@doc "Only the final manifest marks a complete private set; the caller owns cleanup of the reserved directory on failure and later atomic tree publication.")
-		(params (anchor &[]u8) (artifacts &ModuleArtifacts) (manifest &ArtifactManifest)) (returns bool)
 		(body
-			(if (bool:or artifacts/complete.not manifest/complete.not) (then (return false)))
+			(match artifacts/preparation
+				(@doc "Only the ready transaction exposes complete artifacts to this consumer; a failed owner remains private cleanup context.")
+				(case Ready)
+				(case Failed (let _) (return false)))
+
+			(if manifest/complete.not?
+				(@doc "The independently prepared manifest or aggregation must also be complete before publication.")
+				(then (return false)))
+
 			(let files &artifacts/files)
-			(for
+
+			(for (let index) (range 0u32 files.len)
 				(@doc "All bytes and names were finished before this first filesystem effect; no partial set is published to a retained tree.")
-				(let index) (range 0u32 files.len)
-				(body (if (bool:not (call stage_artifact &anchor &files[index])) (then (return false)))))
+				(body
+					(if (:not? (call stage_artifact &anchor &files[index]))
+						(then (return false)))))
+
 			(let path (call join_file_path &anchor &manifest_name))
 			(let bytes &manifest/bytes)
-			(return (call write_new_file &path &bytes[0..manifest/length]))))
-	(fn relocate_module_set
+			(return (call write_new_file &path &bytes[0u32..manifest/length]))))
+
+	(fn relocate_module_set (params (source_anchor &[]u8) (target_anchor &[]u8) (paths &[]u8)) (returns bool)
 		(@doc "Move the already owned C/header inventory into the reserved debug object directory after native checking, leaving every stable object in place and the manifest marker last.")
-		(params (source_anchor &[]u8) (target_anchor &[]u8) (paths &[]u8)) (returns bool)
 		(body
 			(let-mut cursor 0u32)
-			(while
+
+			(while (:lt? cursor paths.len)
 				(@doc "Preflight every NUL-framed path before the first move; only exact prepared basenames may enter this build's exclusive directory.")
-				(cursor.lt paths.len)
 				(body
 					(let end (call argument_end &paths cursor))
-					(if (end.eq paths.len) (then (return false)))
+					(if (:eq? end paths.len)
+						(then (return false)))
 					(let path &paths[cursor..end])
 					(let start (call directory_width &path))
 					(let target (call join_file_path &target_anchor &path[start..path.len]))
-					(if (bool:not (call vacant_output &target)) (then (return false)))
+					(if (:not? (call vacant_output &target))
+						(then (return false)))
 					(set cursor end.inc)))
+
 			(let marker (call join_file_path &source_anchor &manifest_name))
 			(let completed (call join_file_path &target_anchor &manifest_name))
-			(if (bool:not (call vacant_output &completed)) (then (return false)))
+			(if (:not? (call vacant_output &completed))
+				(then (return false)))
 			(set cursor 0u32)
-			(while
+
+			(while (:lt? cursor paths.len)
 				(@doc "A partial move remains in this build's two owned directories and can never publish an executable.")
-				(cursor.lt paths.len)
 				(body
 					(let end (call argument_end &paths cursor))
 					(let path &paths[cursor..end])
 					(let start (call directory_width &path))
 					(let target (call join_file_path &target_anchor &path[start..path.len]))
-					(if (i32:not-eqz (call rename &path &target)) (then (return false)))
+					(if (:nez? (call rename &path &target))
+						(then (return false)))
 					(set cursor end.inc)))
-			(return (i32:eqz (call rename &marker &completed)))))
-)
+
+			(return (:eqz? (call rename &marker &completed))))))

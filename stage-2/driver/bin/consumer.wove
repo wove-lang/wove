@@ -3,22 +3,18 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve one C++ frontend job while separating consumer context from C implementation inputs.")
 
-	(use wove-file "../../text/write_result.wove" (only written_offset))
-	(use wove-file "../../clang/run.wove" (only clang_arguments (value private_probe)))
 	(use wove-file "../../clang/observation.wove" (only capture_observation_in_at failed_observation (type ClangObservation)))
+	(use wove-file "../../clang/run.wove" (only clang_arguments (value private_probe)))
 	(use wove-file "../../io/process.wove" (only copy_argument))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only write_bytes))
+	(use wove-file "../../text/write_result.wove" (only written_offset))
 	(use wove-file "../arguments.wove" (only write_plain_argument))
-	(use wove-file "../target.wove" (only scan_separator frontend_arguments quoted_argument_end inline_job_word
-			(value inline_job_inputs) (value inline_job_operands) (value language_option) (value triple_option)))
+	(use wove-file "../target.wove" (only scan_separator frontend_arguments quoted_argument_end inline_job_word (value inline_job_inputs) (value inline_job_operands) (value language_option) (value triple_option)))
+	(use wove-file "../tool/tool.wove" (only selected_context_tool))
 	(use wove-file "./jobs.wove" (only copy_sysroot))
 
-
-	(use wove-file "../tool/tool.wove" (only selected_context_tool))
-
 	(let inherited_directory "")
-
 	(let cpp_driver_flags "-Wno-everything\0-fno-color-diagnostics\0-std=c++20\0-Xclang\0-std=c++20\0-###\0-fsyntax-only\0-x\0c++\0--\0")
 	(let cpp_ast_flags "-ast-dump=json\0-skip-function-bodies\0-std=c++20\0-x\0c++\0")
 	(let frontend_mode "-cc1")
@@ -28,143 +24,217 @@
 
 	(struct ConsumerCommand
 		(@doc "Own the selected frontend executable and its normalized argument block until capture completes.")
-		(fields (program []u8) (arguments []u8) (error u32)))
+		(fields
+			(program []u8)
+			(arguments []u8)
+			(error u32)))
 
-	(fn empty_consumer_command
+	(fn empty_consumer_command (params (error u32)) (returns ConsumerCommand)
 		(@doc "Do not expose a partial frontend command after invalid job output or argument storage.")
-		(params (error u32)) (returns ConsumerCommand)
-		(body (return (ConsumerCommand:new (program ([]u8:alloc 0))
-					(arguments ([]u8:alloc 0)) (error error)))))
-
-	(fn joined_producer_input
-		(@doc "An explicit producer PCM is not an input to the standalone C++ consumer header.")
-		(params (word &[]u8)) (returns bool)
-		(body (return ((word.len.not-lt module_file_prefix.len).and
-					(call same_bytes &word 0u32 module_file_prefix.len
-						&module_file_prefix 0u32 module_file_prefix.len)))))
-
-	(fn consumer_job
-		(@doc "Keep the canonical target, ABI and search options while removing forced producer files and the old input.")
-		(params (line &[]u8) (first u32) (path &[]u8)) (returns ConsumerCommand)
 		(body
-			(let width (line.len.to-u64.add (path.len.to-u64.add (cpp_ast_flags.len.to-u64.add 8u64))))
-			(if (u64:MAX-U32.lt width) (then (return (call empty_consumer_command 3u32))))
+			(return
+				(ConsumerCommand:new
+					(program ([]u8:alloc 0u32))
+					(arguments ([]u8:alloc 0u32))
+					(error error)))))
+
+	(fn joined_producer_input (params (word &[]u8)) (returns bool)
+		(@doc "An explicit producer PCM is not an input to the standalone C++ consumer header.")
+		(body
+			(return
+				(:and?
+					(:not-lt? word.len module_file_prefix.len)
+					(call same_bytes
+						&word
+						0u32
+						module_file_prefix.len
+						&module_file_prefix
+						0u32
+						module_file_prefix.len)))))
+
+	(fn consumer_job (params (line &[]u8) (first u32) (path &[]u8)) (returns ConsumerCommand)
+		(@doc "Keep the canonical target, ABI and search options while removing forced producer files and the old input.")
+		(body
+			(let width (:add line.len.to-u64 path.len.to-u64 cpp_ast_flags.len.to-u64 8u64))
+			(if (:lt? u64:MAX-U32 width)
+				(then (return (call empty_consumer_command 3u32))))
 			(let program_end (call quoted_argument_end &line 2u32))
 			(let program (call copy_sysroot &line 2u32 program_end))
-			(if program.len.eqz (then (return (call empty_consumer_command 6u32))))
+			(if program.len.eqz?
+				(then (return (call empty_consumer_command 6u32))))
 			(let-mut packed ([]u8:alloc width.to-u32))
-			(let-mut written (call write_plain_argument &frontend_mode (&mut packed) (call written_offset 0u32)))
+			(let-mut written
+				(call write_plain_argument &frontend_mode (&mut packed) (call written_offset 0u32)))
 			(let-mut cursor first)
 			(let-mut omit false)
 			(let-mut operand false)
 			(let-mut input false)
-			(while
+
+			(while (:lt? cursor line.len)
 				(@doc "The driver has already expanded response files and normalized forwarded frontend spellings.")
-				(cursor.lt line.len)
 				(body
 					(if
+						(:or?
+							(:not-lt? cursor.inc line.len)
+							(:ne? line[cursor] 32u8)
+							(:ne? line[cursor.inc] 34u8))
 						(@doc "Every canonical word has a complete quoted spelling after its separator.")
-						((cursor.inc.not-lt line.len).or
-							((line[cursor].not-eq 32u8).or (line[cursor.inc].not-eq 34u8)))
 						(then (return (call empty_consumer_command 6u32))))
-					(let start (cursor.add 2u32))
+
+					(let start (:add cursor 2u32))
 					(let end (call quoted_argument_end &line start))
-					(if (end.eq line.len) (then (return (call empty_consumer_command 6u32))))
+					(if (:eq? end line.len)
+						(then (return (call empty_consumer_command 6u32))))
 					(let word (call copy_sysroot &line start end))
-					(cursor.set end.inc)
-					(if
+					(:set cursor end.inc)
+
+					(if omit
 						(@doc "A removed file option owns exactly one canonical operand.")
-						omit
 						(then
-							(omit.set false)
+							(:set omit false)
 							(continue)))
-					(if
+
+					(if operand
 						(@doc "An option value must not be mistaken for another option or the source pathname.")
-						operand
 						(then
-							(written.set (call write_plain_argument &word (&mut packed) written))
-							(operand.set false)
+							(:set written (call write_plain_argument &word (&mut packed) written))
+							(:set operand false)
 							(continue)))
-					(if
+
+					(if (call inline_job_word &word &omitted_operands)
 						(@doc "C forced includes, macro files and precompiled state do not belong to the standalone consumer.")
-						(call inline_job_word &word &omitted_operands)
 						(then
-							(omit.set true)
+							(:set omit true)
 							(continue)))
+
 					(if
+						(call same_bytes
+							&word
+							0u32
+							word.len
+							&producer_action
+							0u32
+							producer_action.len)
 						(@doc "Replace the syntax-only driver action with the frontend AST action.")
-						(call same_bytes &word 0u32 word.len
-							&producer_action 0u32 producer_action.len) (then (continue)))
-					(if (call joined_producer_input &word) (then (continue)))
-					(if
+						(then (continue)))
+
+					(if (call joined_producer_input &word)
+						(then (continue)))
+
+					(if (call same_bytes &word 0u32 word.len &path 0u32 path.len)
 						(@doc "Reattach the checked private input after the final C++ mode and AST action.")
-						(call same_bytes &word 0u32 word.len &path 0u32 path.len)
 						(then
-							(if input (then (return (call empty_consumer_command 6u32))))
-							(input.set true)
+							(if input
+								(then (return (call empty_consumer_command 6u32))))
+							(:set input true)
 							(continue)))
-					(written.set (call write_plain_argument &word (&mut packed) written))
-					(operand.set ((call inline_job_word &word &inline_job_inputs).or
-							((call inline_job_word &word &inline_job_operands).or
-								((call same_bytes &word 0u32 word.len
-										&language_option 0u32 language_option.len).or
-									(call same_bytes &word 0u32 word.len
-										&triple_option 0u32 triple_option.len)))))))
-			(if
+
+					(:set written (call write_plain_argument &word (&mut packed) written))
+					(:set
+						operand
+						(:or?
+							(call inline_job_word &word &inline_job_inputs)
+							(call inline_job_word &word &inline_job_operands)
+							(call same_bytes
+								&word
+								0u32
+								word.len
+								&language_option
+								0u32
+								language_option.len)
+							(call same_bytes
+								&word
+								0u32
+								word.len
+								&triple_option
+								0u32
+								triple_option.len)))))
+
+			(if (:or? input.not? omit operand)
 				(@doc "An incomplete job cannot authorize a different frontend input or a dangling option.")
-				(bool:or input.not (omit.or operand))
 				(then (return (call empty_consumer_command 6u32))))
-			(if written/complete.not (then (return (call empty_consumer_command 3u32))))
+
+			(match written
+				(@doc "Continue only with a successful write while retaining the existing consumer's failure behavior.")
+				(case Written (let _))
+				(case Failed (let _) (return (call empty_consumer_command 3u32))))
+
 			(let flags (call write_bytes &cpp_ast_flags (&mut packed) written))
 			(let final (call write_plain_argument &path (&mut packed) flags))
-			(if final/complete.not (then (return (call empty_consumer_command 3u32))))
-			(return (ConsumerCommand:new (program (move program))
-					(arguments (call copy_argument &packed[0..final/next])) (error 0u32)))))
 
-	(fn consumer_frontend
+			(match final
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_final)
+					(return
+						(ConsumerCommand:new
+							(program (move program))
+							(arguments (call copy_argument &packed[0u32..write_position_final]))
+							(error 0u32))))
+				(case Failed (let _) (return (call empty_consumer_command 3u32))))))
+
+	(fn consumer_frontend (params (trace &[]u8) (path &[]u8)) (returns ConsumerCommand)
 		(@doc "Require one complete frontend job from the selected driver's dry-run output.")
-		(params (trace &[]u8) (path &[]u8)) (returns ConsumerCommand)
 		(body
 			(let-mut cursor 0u32)
 			(let-mut first 0u32)
 			(let-mut found false)
 			(let-mut last 0u32)
 			(let-mut arguments 0u32)
-			(while
+
+			(while (:lt? cursor trace.len)
 				(@doc "Diagnostics are not commands, and multiple frontend jobs are ambiguous for this consumer check.")
-				(cursor.lt trace.len)
 				(body
 					(let end (call scan_separator &trace cursor 10u8))
 					(let start (call frontend_arguments &trace[cursor..end]))
-					(if
+
+					(if start/known
 						(@doc "Keep the exact single quoted command and reject a second frontend.")
-						start/known
 						(then
-							(if found (then (return (call empty_consumer_command 6u32))))
-							(found.set true)
-							(first.set cursor)
-							(last.set end)
-							(arguments.set start/value)))
-					(if (end.eq trace.len) (then (break)))
-					(cursor.set end.inc)))
-			(if found.not (then (return (call empty_consumer_command 6u32))))
+							(if found
+								(then (return (call empty_consumer_command 6u32))))
+							(:set found true)
+							(:set first cursor)
+							(:set last end)
+							(:set arguments start/value)))
+
+					(if (:eq? end trace.len)
+						(then (break)))
+					(:set cursor end.inc)))
+
+			(if found.not?
+				(then (return (call empty_consumer_command 6u32))))
 			(return (call consumer_job &trace[first..last] arguments &path))))
 
-	(fn observe_cpp_header
+	(fn observe_cpp_header (params (program &[]u8) (options &[]u8) (path &[]u8)) (returns ClangObservation)
 		(@doc "Normalize producer options once, then capture the standalone C++ header using the resolved frontend.")
-		(params (program &[]u8) (options &[]u8) (path &[]u8))
-		(returns ClangObservation)
 		(body
-			(let packed (call clang_arguments &options &cpp_driver_flags
-					&path private_probe))
-			(if packed.is-null (then (return (call failed_observation 2u32))))
+			(let packed (call clang_arguments &options &cpp_driver_flags &path private_probe))
+			(if packed.is-null
+				(then (return (call failed_observation 2u32))))
 			(let arguments (move packed.unwrap))
 			(let tool (call selected_context_tool &program))
-			(let query (call capture_observation_in_at &tool/path &program &arguments 1048575i32 1048575i32 true &inherited_directory))
-			(if query/error.gtz (then (return (move query))))
-			(let command (call consumer_frontend &(struct:get query trace) &path))
-			(if command/error.gtz (then (return (call failed_observation command/error))))
+			(let query
+				(call capture_observation_in_at
+					&tool/path
+					&program
+					&arguments
+					1048575i32
+					1048575i32
+					true
+					&inherited_directory))
+			(if query/error.gtz?
+				(then (return (move query))))
+			(let command (call consumer_frontend &query/trace &path))
+			(if command/error.gtz?
+				(then (return (call failed_observation command/error))))
 			(let frontend (call selected_context_tool &command/program))
-			(return (call capture_observation_in_at &frontend/path &(struct:get command program)
-					&(struct:get command arguments) 67108864i32 1048575i32 true &inherited_directory))))
-)
+			(return
+				(call capture_observation_in_at
+					&frontend/path
+					&command/program
+					&command/arguments
+					67108864i32
+					1048575i32
+					true
+					&inherited_directory)))))

@@ -3,81 +3,155 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain one checked source graph and its native evidence until canonical formatting has finished publishing its selected files.")
 
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
+	(use wove-file "../files.wove" (only canonical_path))
+	(use wove-file "../inspect/native/context.wove" (only (type InspectScalars) create_inspect_scalars inspect_scalars_current))
 	(use wove-file "../inspect/plan.wove" (only (type FunctionPlan) check_function_plan_with_scalars))
 	(use wove-file "../inspect/target/context.wove" (only (type InspectGraph) load_inspect_graph inspect_target_current))
-	(use wove-file "../inspect/native/context.wove" (only (type InspectScalars) create_inspect_scalars inspect_scalars_current))
+	(use wove-file "../project/callers.wove" (only (type ProjectCallerEdits) stage_project_callers stage_project_numeric combine_project_edits skipped_project_callers))
 	(use wove-file "../project/snapshot.wove" (only current_project_snapshot writable_project_snapshot))
 	(use wove-file "./callers.wove" (only format_config_current))
-	(use wove-file "../project/callers.wove" (only (type ProjectCallerEdits) stage_project_callers stage_project_numeric combine_project_edits skipped_project_callers))
-	(use wove-file "../files.wove" (only canonical_path))
-	(use wove-file "../../text/copy.wove" (only append_bytes))
+
 	(let project_directory ".")
 
-	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation)))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options))
 
 	(struct FormatCanonical
 		(@doc "Keep unoptimized source identities, committed body facts and their checked native witnesses under the same owner.")
-		(fields (graph InspectGraph) (plan FunctionPlan) (scalars InspectScalars) (options []u8) (option_end u32) (valid bool)))
+		(fields
+			(graph InspectGraph)
+			(plan FunctionPlan)
+			(scalars InspectScalars)
+			(options []u8)
+			(option_end u32)
+			(valid bool)))
 
-	(fn prepare_canonical_format
+	(fn prepare_canonical_format (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (paths &[][]u8) (order &[]i32) (count i32)) (returns FormatCanonical)
 		(@doc "Load selected roots and their imports read-only, then reuse the ordinary compiler's type, signature and body planning authority.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(paths &[][]u8) (order &[]i32) (count i32)) (returns FormatCanonical)
 		(body
 			(let empty ([]u8:alloc 0u32))
 			(let capacity (call frontend_capacity bytes.len config.len invocation/rows.to-u32 0u64))
 			(let-mut options ([]u8:alloc capacity))
-			(let frontend (call write_probe_options &bytes &config invocation &arguments &nodes &settings &empty false (&mut options)))
-			(let graph (call load_inspect_graph &paths &order count &options[0u32..frontend/probe_end] &options[frontend/defines_start..frontend/defines_end]))
+			(let frontend
+				(call write_probe_options
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					&empty
+					false
+					(&mut options)))
+			(let graph
+				(call load_inspect_graph
+					&paths
+					&order
+					count
+					&options[0u32..frontend/probe_end]
+					&options[frontend/defines_start..frontend/defines_end]))
 			(let-mut scalars (call create_inspect_scalars))
-			(let plan (call check_function_plan_with_scalars &graph/snapshot &options[frontend/defines_start..frontend/defines_end] true &options[0u32..frontend/probe_end] &graph/target (&mut scalars)))
-			(let valid (frontend/valid.and (plan/signatures_valid.and plan/bodies_valid)))
-			(return (FormatCanonical:new (graph (move graph)) (plan (move plan)) (scalars (move scalars))
-				(options (move options)) (option_end frontend/probe_end) (valid valid)))))
+			(let plan
+				(call check_function_plan_with_scalars
+					&graph/snapshot
+					&options[frontend/defines_start..frontend/defines_end]
+					true
+					&options[0u32..frontend/probe_end]
+					&graph/target
+					(&mut scalars)))
+			(let valid (:and? frontend/valid plan/signatures_valid plan/bodies_valid))
+			(return
+				(FormatCanonical:new
+					(graph (move graph))
+					(plan (move plan))
+					(scalars (move scalars))
+					(options (move options))
+					(option_end frontend/probe_end)
+					(valid valid)))))
 
-	(fn canonical_format_current
+	(fn canonical_format_current (params (canonical &FormatCanonical) (config &[]u8)) (returns bool)
 		(@doc "Refuse publication if any imported input, effective configuration, target witness or native scalar witness changed after checking.")
-		(params (canonical &FormatCanonical) (config &[]u8)) (returns bool)
 		(body
 			(let snapshot &canonical/graph/snapshot)
 			(let storage &canonical/options)
 			(let options &storage[0u32..canonical/option_end])
-			(return ((call format_config_current &config).and
-				((call current_project_snapshot &(snapshot/workspace.get arena) &snapshot/files &(snapshot/workspace.get disk)).and
-					((call inspect_target_current &canonical/graph/target &options).and (call inspect_scalars_current &canonical/scalars &options)))))))
-	(fn canonical_format_callers
+			(return
+				(:and?
+					(call format_config_current &config)
+					(call current_project_snapshot
+						&snapshot/workspace/arena
+						&snapshot/files
+						&snapshot/workspace/disk)
+					(call inspect_target_current &canonical/graph/target &options)
+					(call inspect_scalars_current &canonical/scalars &options)))))
+
+	(fn canonical_format_callers (params (canonical &FormatCanonical) (invocation CommandInvocation) (refresh bool) (numeric_mode u32)) (returns ProjectCallerEdits)
 		(@doc "Stage only requested caller or numeric edits from the retained plan, without another graph or native classifier.")
-		(params (canonical &FormatCanonical) (invocation CommandInvocation) (refresh bool) (numeric_mode u32)) (returns ProjectCallerEdits)
 		(body
-			(if (refresh.not.and numeric_mode.eqz) (then (return (call skipped_project_callers 0u32))))
+			(if (:and? refresh.not? numeric_mode.eqz?)
+				(then (return (call skipped_project_callers (WriteResult:Written 0u32)))))
 			(let snapshot &canonical/graph/snapshot)
 			(let files &snapshot/files)
+
 			(if
+				(:or?
+					invocation/operands.gtz?
+					(:not? (call writable_project_snapshot &files &snapshot/workspace/roots)))
 				(@doc "Explicit selections and external dependencies retain the original complete-project write boundary for generated callers.")
-				(invocation/operands.gtz.or ((call writable_project_snapshot &files &(snapshot/workspace.get roots)).not))
-				(then (return (call skipped_project_callers 0u32))))
-			(let arena &(snapshot/workspace.get arena))
-			(if
+				(then (return (call skipped_project_callers (WriteResult:Written 0u32)))))
+
+			(let arena &snapshot/workspace/arena)
+
+			(if refresh.not?
 				(@doc "Numeric rewrites keep their complete-project proof without generating or refreshing any caller metadata.")
-				refresh.not
-				(then (return (call stage_project_numeric &arena &files &canonical/plan/trees &canonical/plan/nodes
-					&(snapshot/workspace.get bindings) &canonical/plan/expressions numeric_mode))))
+				(then
+					(return
+						(call stage_project_numeric
+							&arena
+							&files
+							&canonical/plan/trees
+							&canonical/plan/nodes
+							&snapshot/workspace/bindings
+							&canonical/plan/expressions
+							numeric_mode))))
+
 			(let cwd (call canonical_path &project_directory))
-			(if cwd.len.eqz (then (return (call skipped_project_callers 27u32))))
+			(if cwd.len.eqz?
+				(then
+					(return
+						(call skipped_project_callers
+							(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))
 			(let-mut prefix ([]u8:alloc cwd.len.inc))
 			(let end (call append_bytes &cwd (&mut prefix) 0u32))
 			(let-mut width end)
-			(if (cwd[cwd.len.dec].not-eq 47u8) (then (prefix.set end 47u8) (width.set width.inc)))
-			(let callers (call stage_project_callers &arena &files &canonical/plan/trees &canonical/plan/nodes
-				&(snapshot/workspace.get bindings) &canonical/plan/sites canonical/plan/bodies/count &prefix[0u32..width]))
-			(if (numeric_mode.eqz.or callers/result/skipped) (then (return (move callers))))
-			(let numeric (call stage_project_numeric &arena &files &canonical/plan/trees &canonical/plan/nodes
-				&(snapshot/workspace.get bindings) &canonical/plan/expressions numeric_mode))
-			(return (call combine_project_edits &files &callers &numeric))))
-
-)
+			(if (:ne? cwd[cwd.len.dec] 47u8)
+				(then
+					(:set prefix end 47u8)
+					(:set width width.inc)))
+			(let callers
+				(call stage_project_callers
+					&arena
+					&files
+					&canonical/plan/trees
+					&canonical/plan/nodes
+					&snapshot/workspace/bindings
+					&canonical/plan/sites
+					canonical/plan/bodies/count
+					&prefix[0u32..width]))
+			(if (:or? numeric_mode.eqz? callers/result/skipped)
+				(then (return (move callers))))
+			(let numeric
+				(call stage_project_numeric
+					&arena
+					&files
+					&canonical/plan/trees
+					&canonical/plan/nodes
+					&snapshot/workspace/bindings
+					&canonical/plan/expressions
+					numeric_mode))
+			(return (call combine_project_edits &files &callers &numeric)))))

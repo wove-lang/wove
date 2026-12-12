@@ -3,129 +3,173 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Report nonfatal conversion warnings after every fatal check in one successful root graph.")
 
+	(use wove-file "../diagnostics/conversions.wove" (only describe_conversion_warning))
+	(use wove-file "../diagnostics/scalars.wove" (only scalar_name_width write_scalar_name))
+	(use wove-file "../io/process.wove" (only copy_argument))
+	(use wove-file "../scalar/calls/type_names.wove" (only builtin_name_key))
+	(use wove-file "../scalar/conversions.wove" (only same_type_conversion ordinary_integer_conversion))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction)))
-	(use wove-file "../scalar/conversions.wove" (only same_type_conversion ordinary_integer_conversion))
-	(use wove-file "../scalar/calls/type_names.wove" (only builtin_name_key))
 	(use wove-file "../scalar/records.wove" (only (type ScalarRecord) is_native_integer native_integer_index))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
-	(use wove-file "../diagnostics/scalars.wove" (only scalar_name_width write_scalar_name))
-	(use wove-file "../diagnostics/conversions.wove" (only describe_conversion_warning))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../text/write_result.wove" (only written_offset))
-	(use wove-file "../io/process.wove" (only copy_argument))
-	(use wove-file "./graph_locations.wove" (only diagnostic_source_path diagnostic_source_range))
-	(use wove-file "./files.wove" (only canonical_path))
 	(use wove-file "./diagnostics.wove" (only report_packet))
+	(use wove-file "./files.wove" (only canonical_path))
+	(use wove-file "./graph_locations.wove" (only diagnostic_source_path diagnostic_source_range))
 
 	(struct ConversionSite
 		(@doc "Deduplicate repeated checked instances of one authored step and exact type within this root only.")
-		(fields (file i32) (start u32) (end u32) (type u32)))
+		(fields
+			(file i32)
+			(start u32)
+			(end u32)
+			(type u32)))
 
 	(let current_directory ".")
 
-	(fn conversion_type_name
+	(fn conversion_type_name (params (type u32) (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)) (returns []u8)
 		(@doc "Name the already checked builtin or exact defining native alias by indexed lookup; never compare C representations or resolve another declaration.")
-		(params (type u32) (arena &[]u8) (nodes &[]SourceNode)
-			(records &[]ScalarRecord)) (returns []u8)
 		(body
 			(let key (call builtin_name_key type))
 			(let width (call scalar_name_width key))
-			(if
+
+			(if width.gtz?
 				(@doc "Builtin semantic keys have a closed canonical diagnostic spelling.")
-				width.gtz
 				(then
 					(let-mut name ([]u8:alloc width))
-					(let written (call write_scalar_name key (&mut name) (call written_offset 0u32)))
-					(if written/complete (then (return (move name))))))
-			(if
+					(let written
+						(call write_scalar_name key (&mut name) (call written_offset 0u32)))
+
+					(match written
+						(@doc "Publish the existing consumer's complete output only from the successful endpoint, preserving its original failure fallback.")
+						(case Written (let write_position_written) (return (move name)))
+						(case Failed (let _)))))
+
+			(if (call is_native_integer type)
 				(@doc "Native integer identities encode their exact defining row independently of representation facts.")
-				(call is_native_integer type)
 				(then
 					(let index (call native_integer_index type))
-					(if
+
+					(if (:and? index.not-ltz? (:lt? index.to-u32 records.len))
 						(@doc "Missing names remain unavailable rather than borrowing an unrelated provider spelling.")
-						(index.not-ltz.and (index.to-u32.lt records.len))
 						(then
 							(let name records[index.to-u32]/name)
-							(if
+
+							(if (:and? name.not-ltz? (:lt? name.to-u32 nodes.len))
 								(@doc "Only this exact declaration's retained Wove name supplies the nominal type label.")
-								(name.not-ltz.and (name.to-u32.lt nodes.len))
 								(then
 									(let spelling nodes[name.to-u32])
+
 									(if
+										(:and?
+											(:gt? spelling/end spelling/start)
+											(:not-lt? arena.len spelling/end))
 										(@doc "Validate the retained byte interval without interpreting native source.")
-										((spelling/end.gt spelling/start).and (u32:not-lt arena.len spelling/end))
-										(then (return (call copy_argument &arena[spelling/start..spelling/end]))))))))))
-			(let empty ([]u8:alloc 0))
+										(then
+											(return
+												(call copy_argument
+													&arena[spelling/start..spelling/end]))))))))))
+
+			(let empty ([]u8:alloc 0u32))
 			(return (move empty))))
 
-	(fn repeated_conversion
+	(fn repeated_conversion (params (site ConversionSite) (seen &[]ConversionSite) (count u32)) (returns bool)
 		(@doc "Coalesce only identical source spans and exact type identities; separate authored steps retain separate coordinates.")
-		(params (site ConversionSite) (seen &[]ConversionSite) (count u32)) (returns bool)
 		(body
 			(let-mut index 0u32)
-			(while
+
+			(while (:lt? index count)
 				(@doc "Only the initialized prefix belongs to already published warnings.")
-				(index.lt count)
 				(body
 					(let previous seen[index])
+
 					(if
+						(:and?
+							(:eq? site/file previous/file)
+							(:eq? site/start previous/start)
+							(:eq? site/end previous/end)
+							(:eq? site/type previous/type))
 						(@doc "Distinct nominal identities and distinct chain-step spans never deduplicate each other.")
-						((site/file.eq previous/file).and ((site/start.eq previous/start).and
-							((site/end.eq previous/end).and (site/type.eq previous/type))))
 						(then (return true)))
-					(index.set index.inc)))
+
+					(:set index index.inc)))
+
 			(return false)))
 
-	(fn report_conversion_warnings
+	(fn report_conversion_warnings (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (functions &[]ScalarFunction) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (human bool)) (returns i32)
 		(@doc "Walk completed rows in stable graph order; warnings neither reject valid programs nor consume the check error budget.")
-		(params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(records &[]ScalarRecord) (expressions &[]ScalarExpression) (human bool)) (returns i32)
 		(body
 			(let-mut capacity 0u32)
-			(for
+
+			(for (let row) &expressions
 				(@doc "Reserve warning sites only for completed identity conversions, avoiding graph-sized scratch in warning-free checks.")
-				(let row) &expressions
 				(body
-					(if
+					(if (call same_type_conversion row &expressions)
 						(@doc "Each completed identity conversion reserves one possible warning site before deduplication.")
-						(call same_type_conversion row &expressions)
-						(then (capacity.set capacity.inc)))))
-			(if capacity.eqz (then (return 0i32)))
+						(then (:set capacity capacity.inc)))))
+
+			(if capacity.eqz?
+				(then (return 0i32)))
 			(let cwd (call canonical_path &current_directory))
 			(let-mut seen ([]ConversionSite:alloc capacity))
 			(let-mut count 0u32)
-			(for
+
+			(for (let index row) &expressions
 				(@doc "Unvisited templates and unrelated numeric operations do not have identity conversion facts.")
-				(let index row) &expressions
 				(body
-					(if
+					(if (call same_type_conversion row &expressions)
 						(@doc "Only already accepted conversion rows with exactly equal checked types can warn.")
-						(call same_type_conversion row &expressions)
 						(then
 							(let file row/target)
 							(let source (call diagnostic_source_range arena.len &files file))
-							(let site (ConversionSite:new (file file) (start row/start) (end row/end) (type row/type)))
+							(let site
+								(ConversionSite:new
+									(file file)
+									(start row/start)
+									(end row/end)
+									(type row/type)))
+
 							(if
+								(:and?
+									source/available
+									(:gt? row/end row/start)
+									(:not-lt? (:sub source/end source/start) row/end)
+									(:not? (call repeated_conversion site &seen count)))
 								(@doc "A warning needs an actual source interval and is emitted once per exact authored site/type in this root.")
-								(bool:and source/available ((row/end.gt row/start).and
-									(((source/end.sub source/start).not-lt row/end).and
-										((call repeated_conversion site &seen count).not))))
 								(then
-									(let name (call conversion_type_name row/type &arena &nodes &records))
-									(if
+									(let name
+										(call conversion_type_name row/type &arena &nodes &records))
+
+									(if name.len.gtz?
 										(@doc "A missing exact type label suppresses the warning rather than guessing a native compatibility name.")
-										name.len.gtz
 										(then
-											(let display (call diagnostic_source_path &path &cwd &arena &files file))
-											(let direct (call ordinary_integer_conversion index.to-i32 row &nodes &functions))
-											(let packet (call describe_conversion_warning row/start row/end &name &display
-												&arena[source/start..source/end] true direct))
+											(let display
+												(call diagnostic_source_path
+													&path
+													&cwd
+													&arena
+													&files
+													file))
+											(let direct
+												(call ordinary_integer_conversion
+													index.to-i32
+													row
+													&nodes
+													&functions))
+											(let packet
+												(call describe_conversion_warning
+													row/start
+													row/end
+													&name
+													&display
+													&arena[source/start..source/end]
+													true
+													direct))
 											(let status (call report_packet &packet human))
-											(if status.gtz (then (return status)))
-											(seen.set count site)
-											(count.set count.inc)))))))))
-			(return 0i32)))
-)
+											(if status.gtz?
+												(then (return status)))
+											(:set seen count site)
+											(:set count count.inc)))))))))
+
+			(return 0i32))))
