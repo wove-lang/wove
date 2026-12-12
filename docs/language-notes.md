@@ -1907,8 +1907,8 @@ including a native consumer in a loop condition. A surviving cursor copy keeps
 the original loan active; uncertain retention conservatively keeps that
 restriction without granting access. The lexical scope remains an upper bound.
 This supplies neither a Wove pointee view nor a native extent relation. Native
-scatter access through descriptor arrays and fresh-construction helper result
-certificates are not yet provided by this cursor contract.
+scatter access through descriptor arrays is not yet provided by this cursor
+contract.
 
 The opt-in is trusted bridge metadata, independent of the C spelling. Generic
 `c-ext-scoped pointer` alone grants no construction, and raw aliases, opaque
@@ -1926,6 +1926,17 @@ order does not change this relationship. Mutable local results, changed or
 unresolved return paths, and native declarations retain the opaque path.
 An ordinary `(from ...)` dependency alone preserves lifetime restrictions
 without proving pointer identity or acquiring writable authority.
+
+A checked Wove helper can also return a genuine mutable byte-cursor construction
+from its declared original mutable source formal, directly or through an
+unchanged immutable local. Every return must agree on that construction/source
+relationship. The caller acquires a fresh result loan from its still-current,
+once-evaluated argument before that operand retires; concrete helper grant IDs
+never cross the call. The original constructor evaluates and bounds its index
+inside the helper. Forwarding an existing pointer retains its existing loan
+instead. Native or changed results, divergent sources, mutable locals and
+unresolved recursive results supply no construction certificate. These rules
+supply neither an inferred native pointee extent nor ownership of native memory.
 
 A nonowning native record can explicitly retain a scoped pointer field:
 

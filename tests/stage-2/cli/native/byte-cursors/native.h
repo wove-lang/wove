@@ -32,4 +32,6 @@ static inline int32_t fixture_forbidden(const unsigned char *cursor) {
 }
 /* Consume the cursor without retaining it beyond the native call. */
 static inline bool fixture_present(const unsigned char *cursor) { return cursor != NULL; }
+/* Read one fixture-owned initialized byte through the original cursor. */
+static inline uint8_t fixture_byte(const unsigned char *cursor) { return *cursor; }
 #endif
