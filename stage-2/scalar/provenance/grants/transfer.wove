@@ -3,6 +3,8 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Acquire, transfer and end actual value obligations without duplicating them through immutable origin summaries or runtime cleanup ownership.")
 
+	(use wove-file "./types.wove" (only (type GrantOwnerKind)))
+
 	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../loans.wove" (only (type ProvenanceLoans) provenance_loan))
@@ -11,7 +13,7 @@
 	(use wove-file "./access.wove" (only grant_access_allowed))
 	(use wove-file "./current.wove" (only retire_grant_values))
 	(use wove-file "./flow.wove" (only grant_state put_grant_state grant_has_child grant_depends_on clear_grant_requirements copy_grant_flow grant_count valid_grant_requirements publish_grant_requirements))
-	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState) (type GrantOwner) (value temporary_grant_owner) valid_grant_owner same_grant_owner))
+	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantState) (type GrantOwner)  valid_grant_owner same_grant_owner))
 
 	(struct GrantTransfer
 		(@doc "One original field occurrence moves to exactly one destination occurrence. Validate the complete batch before changing any current owner.")
@@ -193,7 +195,7 @@
 			(return false)))
 
 	(fn prune_grant_frontier (params (source &GrantFlow) (values &ProvenanceValues) (current LoanOrigins) (shared LoanOrigins) (readonly bool) (temporaries bool) (scope i32)) (returns GrantFlow)
-		(@doc "Retire unretained readonly leaves, expired exclusive temporaries and optional actual scope-owned leaves together in one finite child-first frontier. Mixed nonphysical collectors and actual parents cannot strand a newly unneeded restriction between separate pruning phases.")
+		(@doc "Retire unretained readonly leaves, expired exclusive temporaries, unretained scoped cursor results and optional actual scope-owned leaves together in one finite child-first frontier. Mixed nonphysical collectors and actual parents cannot strand a newly unneeded restriction between separate pruning phases.")
 		(body
 			(let-mut flow (call copy_grant_flow &source))
 
@@ -221,12 +223,18 @@
 									temporaries
 									row/exclusive
 									row/occupied.not?
-									(:eq? row/owner/kind temporary_grant_owner)
+									(:eq? row/owner/kind GrantOwnerKind:Temporary)
 									(:not?
 										(call retained_grant_identity &values current row/identity))))
-
-							(if (:or? ending shared_end temporary_end)
-								(@doc "End a leaf only at its actual scope, shared-retention or temporary frontier.")
+							(let cursor_end
+								(:and?
+									temporaries
+									row/exclusive
+									(:eq? row/owner/kind GrantOwnerKind:CursorResult)
+									(:not?
+										(call retained_grant_identity &values current row/identity))))
+							(if (:or? ending shared_end temporary_end cursor_end)
+								(@doc "End a leaf only at its actual scope, shared-retention, temporary or complete cursor-retention frontier.")
 								(then
 									(let ended (call end_grant (&mut flow) row/identity row/owner))))))))
 
@@ -238,7 +246,7 @@
 			(return (call prune_grant_frontier &source &values retained retained true false -1i32))))
 
 	(fn prune_retained_grants (params (source &GrantFlow) (values &ProvenanceValues) (current LoanOrigins) (shared LoanOrigins)) (returns GrantFlow)
-		(@doc "At a completed consumer, mixed readonly collectors and expired mutable parents retire in the same child-first fixed point. Surviving current values and readonly histories keep their separate retention authorities.")
+		(@doc "At a completed consumer with complete current retention, mixed readonly collectors, unretained cursor results and expired mutable parents retire in the same child-first fixed point. Surviving current values and readonly histories keep their separate retention authorities.")
 		(body
 			(return (call prune_grant_frontier &source &values current shared true true -1i32))))
 
@@ -252,7 +260,7 @@
 		(body
 			(let old (call grant_state &flow identity))
 
-			(if (:or? old/active.not? (:ne? old/owner/kind temporary_grant_owner))
+			(if (:or? old/active.not? (:ne? old/owner/kind GrantOwnerKind:Temporary))
 				(@doc "Only an active temporary grant can lose temporary access authority.")
 				(then (return false)))
 
@@ -346,10 +354,10 @@
 			(return (move flow))))
 
 	(fn grant_ends_at_scope (params (grant GrantState) (scope i32)) (returns bool)
-		(@doc "Only actual binding/formal destinations end lexically. Temporary ownership ends through the checked consumer frontier, possibly after a child has retained its restricted parent.")
+		(@doc "Actual lexical destinations, including scoped cursor results, retain their lexical ceiling. Temporary ownership ends through the checked consumer frontier, possibly after a child has retained its restricted parent.")
 		(body
 			(return
 				(:and?
 					grant/exclusive
-					(:ne? grant/owner/kind temporary_grant_owner)
+					(:ne? grant/owner/kind GrantOwnerKind:Temporary)
 					(:eq? grant/scope scope))))))
