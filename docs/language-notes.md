@@ -1911,10 +1911,15 @@ The marker accepts no operands and cannot be repeated. Pointer bits supply no
 ownership, arbitrary native cast or additional native field authority.
 Whole source/cursor copies retain established facts; distinct or ambiguous
 windows, range-derived sources and unproved ordinary helper window transfers
-remain unavailable under the existing position rules. Ordinary declared-from
-helpers can return the scoped cursor and retain its lenders without proving a
-caller-side position relation or writable permission. An opaque `(from ...)`
-dependency alone never acquires the mutable constructor's authority.
+remain unavailable under the existing position rules. A checked Wove helper
+that returns its original pointer parameter, or an unchanged immutable copy,
+on every return preserves the caller's established cursor and window facts.
+Mutable cursor links still require their original grant to be live and
+authorized; forwarding does not acquire another grant. Helper declaration
+order does not change this relationship. Mutable local results, changed or
+unresolved return paths, and native declarations retain the opaque path.
+An ordinary `(from ...)` dependency alone preserves lifetime restrictions
+without proving pointer identity or acquiring writable authority.
 
 A nonowning native record can explicitly retain a scoped pointer field:
 
