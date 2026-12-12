@@ -1546,6 +1546,12 @@ The original pointer and other native operands are unchanged. Shared and
 mutable views retain their element identity and ordinary loan rules.
 An authored exact read-only integer expression macro such as
 `(let LIMIT (@pragma (c-ext-macro)) Size)` may also supply a call bound.
+Call bounds also resolve ordinary visible native value imports in the declaring
+Wove module, including renamed imports. Bridge-local declarations and private
+selectors take precedence; the caller's imports do not supply missing names. The
+canonical native declaration, integer type and required headers remain attached
+to the bound. A missing native expression remains a compilation failure even
+when an explicit null DATA argument suppresses its runtime read.
 The current native expression is evaluated once for each present bounded
 argument, after all actual arguments have been evaluated. Explicit nullable
 absence skips this unused bound expression and reaches the original native
