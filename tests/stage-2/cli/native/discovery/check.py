@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support/native"))
 from artifacts import generation_snapshot
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from host_recipe import check_step, read_recipe, snapshot, stage_files
 
 
 
@@ -97,23 +99,14 @@ def main():
 		assert run.returncode == 42, run
 		check_edge_failure(root, entry, (first, second), "./missing.wove", 27)
 		check_edge_failure(root, entry, (first, second), "./hop_0.wove", 28)
-		# Removing standalone check must retain full return-type checking inside build.
-		name = f"hop_{CHAIN_LENGTH - 1}"
-		terminal = root / "chain" / f"{name}.wove"
-		write_module(terminal, name,
-			f"\t(fn {name} (params) (returns i32) (body (return true)))")
-		start = terminal.read_bytes().index(b"true")
-		for compiler in (first, second):
-			result = subprocess.run([compiler, "build", entry, "-o", "failed"],
-				cwd=root, capture_output=True, timeout=30)
-			assert result.returncode == 1 and not result.stdout, result
-			diagnostic = json.loads(result.stderr)
-			assert diagnostic["code"] == 24, diagnostic
-			assert diagnostic["reason"] == "return.type_mismatch", diagnostic
-			assert (diagnostic["expected_type"], diagnostic["actual_type"]) == ("i32", "bool"), diagnostic
-			assert diagnostic["location"] == {"kind": "source", "file": str(terminal),
-				"start": start, "end": start + 4}, diagnostic
-		assert not (root / ".wovec-cache/default/failed/bin/modules/modules.json").exists()
+		# External compiler behavior cases reuse this grown graph and the common recipe assertions.
+		fixtures = Path(__file__).resolve().parent
+		for case in read_recipe(fixtures / "cases.jsonc")["cases"]:
+			stage_files(root, case["files"], fixtures)
+			before = {name: snapshot(root / name) for name in case["files"]}
+			for compiler in (first, second):
+				check_step(compiler, fixtures, root, root, case, case, before, {}, None, {})
+
 
 
 if __name__ == "__main__":
