@@ -424,3 +424,30 @@ Both use original mutable `c-ext-cstr-view` inputs without copying, scratch or
 copy-back. The generic pragma promises input termination only and rescans each
 call; native post-call guarantees remain API-specific. Tokenizers still need
 their separate retained mutable state and alias-output contracts.
+
+## Regular-expression execution
+
+`<regex.h>` now exposes actual `regcomp`, `regerror` and `regfree`, native
+`Regex`, `Match` and `Offset`, and the selected header's flags and statuses.
+Darwin's original `REG_PEND` interval and prepared `REG_ATOI` diagnostic input
+retain their native selectors, source backing and object lifecycle. For
+`REG_ATOI`, the caller must provide a valid NUL-terminated symbolic name at
+`re_endp`. The raw scoped-pointer prepared-member contract establishes presence,
+construction, read permission and lifetime; it does not scan for termination or
+prove a dereference extent. An absent
+`REG_PEND` macro selects the original ordinary NUL-view contract; it does not
+supply a substitute flag value.
+
+Diagnostic output may be null only when its original native capacity is zero;
+the optional compiled-object operand remains independently nullable.
+
+`regexec` remains omitted. `REG_STARTEND` reads the first match record as input
+bounds even at `nmatch == 0`, and accepts an original nonterminated input window.
+It needs a bit-selected interval from those record fields and conditional
+first-record capacity. With a compiled `REG_NOSUB` expression, `nmatch` does not
+bound output writes; preserving that contract also needs retained compilation
+selector evidence. An unconditional NUL check or unconditional `nmatch` extent
+would reject valid native calls. These capabilities are separate from compiled
+object ownership and cannot be replaced by a narrowed signature or companion.
+See the [Darwin regex contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/regex.3.html)
+and [Linux regex contract](https://man7.org/linux/man-pages/man3/regex.3.html).
