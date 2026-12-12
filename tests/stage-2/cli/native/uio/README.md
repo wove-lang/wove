@@ -46,6 +46,7 @@ The v2 cases retain every original count, offset and flag bit for actual Linux
 minus-one current-position updates. Native NOWAIT and APPEND calls compare the
 complete result, errno, bytes and position with direct native calls on equivalent
 fixture-owned state; unsupported filesystem flags keep their native outcome.
-Original header profiles control optional declarations and flags, with exact
-unavailable-selector diagnostics on other contexts. C11, C17 and C23 execution
+Original header profiles control optional declarations and flags, with explicit native-unavailable skips on other contexts. Authored Wove
+declaration checks remain distinct from Clang availability and native execution.
+C11, C17 and C23 execution
 membership is recorded separately from unavailable coverage.

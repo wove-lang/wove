@@ -19,4 +19,8 @@ static inline bool fixture_writev_zero(int fd, ssize_t observed, int observed_er
  ssize_t actual = writev(fd, NULL, 0);
  return observed == actual && (actual >= 0 || observed_errno == errno);
 }
+#if defined(TEST_MEMBER)
+/* Observe the original optional native flag value without a numeric compatibility table. */
+static inline bool fixture_uio_v2_value(int value) { return value == TEST_MEMBER; }
+#endif
 #endif
