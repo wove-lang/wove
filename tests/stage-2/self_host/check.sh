@@ -37,18 +37,21 @@ native_import=stage-2/clang/values.wove
 seed_import=stage-2/source/scan.wove
 asset=runtime/templates/clang/probe_header.tmpl.h
 native_unit=stage-2/.wovec-cache/default/wovec/bin/modules
+full_unit=.wovec-cache/release/wovec/bin/modules
+self_host_unit=stage-2/.wovec-cache/release/wovec-self-hosted/bin/modules
 retained_checks="$source_root/tests/support/native/retained.py"
-products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec wovec stage-2/hashing/fnv1a"
+products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec $full_unit wovec $self_host_unit stage-2/wovec-self-hosted stage-2/hashing/fnv1a"
 
 # Keep the version and output paths fixed while changing only source input bytes.
 build() {
 	"$make" -s "BUILD_DIR=$output" "WOVEC_BUILD_VERSION=$version" "$@"
 }
 
-# Check live-source adoption and byte parity between the two native generations.
+# Check live-source adoption and byte parity between two complete compiler generations.
 check_live_build() {
 	test ! -e "$output/self-host-source"
-	"$python" "$source_root/tests/support/native/compare.py" "$output/$native_unit/modules.json" "$output/.wovec-cache/release/wovec/bin/modules/modules.json"
+	"$output/wovec" build --release stage-2/wovec.wove -o "$output/stage-2/wovec-self-hosted"
+	"$python" "$source_root/tests/support/native/compare.py" "$output/$full_unit/modules.json" "$output/$self_host_unit/modules.json"
 }
 
 # Record both artifact bytes and timestamps before a rebuild.

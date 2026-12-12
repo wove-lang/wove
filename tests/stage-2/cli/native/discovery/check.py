@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "support/native"))
 from artifacts import generation_snapshot
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from host_recipe import check_step, read_recipe, snapshot, stage_files
 
 
 
@@ -71,12 +73,19 @@ def check_edge_failure(root, entry, compilers, requested, code):
 
 # Compare both emitted units and execute the same reached call chain.
 def main():
-	first, second = (Path(arg).resolve() for arg in sys.argv[1:])
+	first, second, final = (Path(arg).resolve() for arg in sys.argv[1:])
 	with TemporaryDirectory(prefix="wove-discovery-") as directory:
 		root = Path(directory).resolve()
 		entry = write_graph(root)
 		entries = set(root.rglob("*"))
-		checked = subprocess.run([second, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
+		fixtures = Path(__file__).resolve().parent
+		recipes = read_recipe(fixtures / "cases.jsonc")
+		# Slim command expectations remain external data; the host retains the complete graph snapshot.
+		for compiler in (first, second):
+			for case in recipes["unsupported_commands"]:
+				check_step(compiler, fixtures, root, root, case, case, {}, {}, None, {})
+				assert set(root.rglob("*")) == entries
+		checked = subprocess.run([final, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
 		assert not checked.stdout and not checked.stderr, checked
 		assert set(root.rglob("*")) == entries
 		subprocess.run([first, "build", entry, "-o", "first"], cwd=root, check=True, timeout=30)
@@ -87,6 +96,13 @@ def main():
 		assert run.returncode == 42, run
 		check_edge_failure(root, entry, (first, second), "./missing.wove", 27)
 		check_edge_failure(root, entry, (first, second), "./hop_0.wove", 28)
+		# External compiler behavior cases reuse this grown graph and the common recipe assertions.
+		for case in recipes["build_failures"]:
+			stage_files(root, case["files"], fixtures)
+			before = {name: snapshot(root / name) for name in case["files"]}
+			for compiler in (first, second):
+				check_step(compiler, fixtures, root, root, case, case, before, {}, None, {})
+
 
 
 if __name__ == "__main__":
