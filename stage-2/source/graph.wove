@@ -16,6 +16,7 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/position.wove" (only no_byte_position))
 	(use wove-file "./array_extent.wove" (only no_array_extent (type ArrayExtent)))
+	(use wove-file "./binding_hash.wove" (only binding_key_mix))
 	(use wove-file "./c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "./c_dependency_paths.wove" (only scoped_uses count_bridge_uses (type BridgeUse)))
 	(use wove-file "./c_headers.wove" (only (type HeaderMatch) find_c_header find_header_kind find_c_declaration find_c_member))
@@ -25,6 +26,7 @@
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./imports.wove" (only import_keyword is_import_name read_import read_selector))
 	(use wove-file "./module.wove" (only form_parts (type SelectedDeclaration) (type FormParts)))
+	(use wove-file "./namespace.wove" (only (type DeclarationNamespace) (type NamespaceRequest) (type NamespaceHeads)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./paths.wove" (only resolve_path (type SuppliedFile)))
 	(use wove-file "./prepared.wove" (only prepare_file select_file_facts finish_source_file new_source_facts fact_capacity (type FileFacts) (type SourceFacts)))
@@ -81,7 +83,7 @@
 			(end u32)
 			(file i32)
 			(declaration i32)
-			(namespace u32)
+			(namespace DeclarationNamespace)
 			(provider u32)
 			(header_start u32)
 			(header_end u32)
@@ -126,12 +128,12 @@
 
 	(let binding_block_width 32i32)
 
-	(fn binding_bucket (params (owner i32) (namespace u32)) (returns u64)
+	(fn binding_bucket (params (owner i32) (namespace DeclarationNamespace)) (returns u64)
 		(@doc "Map a file and namespace pair to one bucket. Exact lookup verifies both keys.")
 		(body
 			(let remainder (:rem owner 64i32))
 			(let file_bits (:add.to-u32 remainder 63i32))
-			(let mixed (:xor (:mul file_bits 0x9e3779b1u32) (:mul namespace 0x85ebca77u32)))
+			(let mixed (call binding_key_mix file_bits namespace))
 			(return (:shl 1u64 (:and.to-i32 mixed 63u32)))))
 
 	(fn append_graph_binding (params (bindings (mut []GraphBinding)) (index i32) (binding GraphBinding)) (returns void)
@@ -227,36 +229,23 @@
 		(body
 			(return
 				(call binding_with_state
-					binding
-					binding/integer_constant
-					binding/constant_bits
-					binding/extent
-					binding/selector_use
-					buckets))))
+					binding binding/integer_constant binding/constant_bits binding/extent
+					binding/selector_use buckets))))
 
 	(fn binding_with_integer_constant (params (binding GraphBinding) (bits u32)) (returns GraphBinding)
 		(@doc "Attach one exact i32 result without changing the binding's selector use state.")
 		(body
 			(return
 				(call binding_with_state
-					binding
-					true
-					bits
-					binding/extent
-					binding/selector_use
-					binding/lookup_buckets))))
+					binding true bits binding/extent binding/selector_use binding/lookup_buckets))))
 
 	(fn binding_with_array_extent (params (binding GraphBinding) (extent ArrayExtent)) (returns GraphBinding)
 		(@doc "Attach an exact unsigned constant extent without changing signed constant facts or binding identity.")
 		(body
 			(return
 				(call binding_with_state
-					binding
-					binding/integer_constant
-					binding/constant_bits
-					extent
-					binding/selector_use
-					binding/lookup_buckets))))
+					binding binding/integer_constant binding/constant_bits extent
+					binding/selector_use binding/lookup_buckets))))
 
 	(let c_dependency_provider 10u32)
 
@@ -313,7 +302,7 @@
 			(local_end u32)
 			(local_bare bool)
 			(error u32)
-			(namespace u32)
+			(namespace NamespaceRequest)
 			(local_node i32)))
 
 	(struct GraphResult
@@ -474,9 +463,7 @@
 					(let owner files[read/file.to-u32])
 					(let relative
 						(call rebase_c_argument_reference
-							reference
-							owner/source_start
-							owner/source_end))
+							reference owner/source_start owner/source_end))
 
 					(if relative/known
 						(@doc "Only the selected physical provider's original intervals become diagnostic evidence.")
@@ -663,25 +650,16 @@
 					(arch graph/arch)
 					(deployment graph/deployment)))))
 
-	(fn find_binding_from (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings &[]GraphBinding) (count i32) (owner i32) (locals_only bool) (base u32) (namespace u32) (begin i32)) (returns i32)
+	(fn find_binding_from (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings &[]GraphBinding) (count i32) (owner i32) (locals_only bool) (base u32) (namespace DeclarationNamespace) (begin i32)) (returns i32)
 		(@doc "Search the proven publication interval while discarding its observed first owner/namespace row.")
 		(body
 			(let-mut first begin)
 			(return
 				(call find_binding_observing_first
-					&names
-					&spelling
-					start
-					end
-					&bindings
-					count
-					owner
-					locals_only
-					base
-					namespace
+					&names &spelling start end &bindings count owner locals_only base namespace
 					(&mut first)))))
 
-	(fn find_binding_observing_first (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings &[]GraphBinding) (count i32) (owner i32) (locals_only bool) (base u32) (namespace u32) (begin (mut i32))) (returns i32)
+	(fn find_binding_observing_first (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings &[]GraphBinding) (count i32) (owner i32) (locals_only bool) (base u32) (namespace DeclarationNamespace) (begin (mut i32))) (returns i32)
 		(@doc `Locate a name in a proven publication interval and retain its first owner/namespace candidate. The mutable begin starts at a proven lower bound and ends at the first key candidate, or count when no key occurs. Later appends cannot invalidate that bound for the same owner and namespace.
 
 		Walk blocks and matching rows in publication order. The spelling may
@@ -691,6 +669,12 @@
 		rows in [begin, count) are eligible. Block summaries remain aligned to
 		the full table, including an interval beginning within a block.`)
 		(body
+			(if (:eq? namespace DeclarationNamespace:None)
+				(@doc "No-namespace rows cannot supply lexical candidates or reusable named-namespace frontiers.")
+				(then
+					(:set begin count)
+					(return -1i32)))
+
 			(let bucket (call binding_bucket owner namespace))
 			(let lower begin)
 			(let-mut observed count)
@@ -744,12 +728,8 @@
 															(:eq? item/provider 3u32)
 															(:eq? item/file owner)))
 													(call same_bytes
-														&names
-														(:add base item/start)
-														(:add base item/end)
-														&spelling
-														start
-														end))
+														&names (:add base item/start)
+														(:add base item/end) &spelling start end))
 												(@doc "The observed range never substitutes for the original provider and exact spelling checks.")
 												(then
 													(:set begin observed)
@@ -762,21 +742,12 @@
 			(:set begin observed)
 			(return -1i32)))
 
-	(fn find_binding (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings &[]GraphBinding) (count i32) (owner i32) (locals_only bool) (base u32) (namespace u32)) (returns i32)
+	(fn find_binding (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings &[]GraphBinding) (count i32) (owner i32) (locals_only bool) (base u32) (namespace DeclarationNamespace)) (returns i32)
 		(@doc "Search the complete published prefix when no narrower ownership interval is established.")
 		(body
 			(return
 				(call find_binding_from
-					&names
-					&spelling
-					start
-					end
-					&bindings
-					count
-					owner
-					locals_only
-					base
-					namespace
+					&names &spelling start end &bindings count owner locals_only base namespace
 					0i32))))
 
 	(let unreferenced_selector 1u8)
@@ -788,11 +759,7 @@
 		(body
 			(return
 				(call binding_with_state
-					binding
-					binding/integer_constant
-					binding/constant_bits
-					binding/extent
-					state
+					binding binding/integer_constant binding/constant_bits binding/extent state
 					binding/lookup_buckets))))
 
 	(fn track_wove_selectors (params (bindings (mut []GraphBinding))) (returns void)
@@ -828,20 +795,12 @@
 						index.to-u32
 						(call binding_with_selector_use binding deferred_selector))))))
 
-	(fn find_binding_use (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings (mut []GraphBinding)) (owner i32) (base u32) (namespace u32)) (returns i32)
+	(fn find_binding_use (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (bindings (mut []GraphBinding)) (owner i32) (base u32) (namespace DeclarationNamespace)) (returns i32)
 		(@doc "Resolve a semantic use and record the selected import identity when tracking is enabled.")
 		(body
 			(let index
 				(call find_binding
-					&names
-					&spelling
-					start
-					end
-					&bindings
-					bindings.len.to-i32
-					owner
-					false
-					base
+					&names &spelling start end &bindings bindings.len.to-i32 owner false base
 					namespace))
 
 			(if index.not-ltz?
@@ -862,7 +821,7 @@
 
 			(return index)))
 
-	(fn collect_definition (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (name i32) (declaration i32) (file i32) (namespace u32) (extent ArrayExtent) (bindings (mut []GraphBinding)) (count i32) (definition_first i32)) (returns GraphRead)
+	(fn collect_definition (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (name i32) (declaration i32) (file i32) (namespace DeclarationNamespace) (extent ArrayExtent) (bindings (mut []GraphBinding)) (count i32) (definition_first i32)) (returns GraphRead)
 		(@doc "Record a local definition before imports can add aliases to its namespace.")
 		(body
 			(if name.ltz?
@@ -876,22 +835,15 @@
 			(if
 				(:or?
 					(:not? (call is_import_name &source name_node))
-					(:and? (:ne? namespace 1u32) (:not? (call is_value_name &source name_node))))
+					(:and?
+						(:ne? namespace DeclarationNamespace:Type)
+						(:not? (call is_value_name &source name_node))))
 				(@doc "An invalid name keeps the name node's original span.")
 				(then (return (call graph_read count start end 26u32))))
 
 			(let existing
 				(call find_binding_from
-					&source
-					&source
-					start
-					end
-					&bindings
-					count
-					file
-					false
-					0u32
-					namespace
+					&source &source start end &bindings count file false 0u32 namespace
 					definition_first))
 
 			(if existing.not-ltz?
@@ -905,13 +857,13 @@
 							(:eq? prior/provider 3u32)
 							(:eq? prior/owner file)
 							(:eq? prior/file file)
-							(:not-lt? 2u32 namespace))
+							(:ne? namespace DeclarationNamespace:None))
 						(@doc "Only an earlier ordinary definition in this file and the same closed namespace establishes this declaration conflict.")
 						(then
 							(:set
 								rejected/conflict
 								(DeclarationConflict:new
-									(kind namespace.inc)
+									(kind namespace)
 									(original
 										(SourceLocation:new
 											(file prior/file)
@@ -925,8 +877,7 @@
 				(then (return (call graph_read count start end 16u32))))
 
 			(call append_graph_binding
-				(&mut bindings)
-				count
+				(&mut bindings) count
 				(GraphBinding:new
 					(owner file)
 					(start start)
@@ -980,33 +931,24 @@
 	(fn collect_wove_definition (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (tag u32) (declaration i32) (file i32) (bindings (mut []GraphBinding)) (count i32) (definition_first i32)) (returns GraphRead)
 		(@doc "Publish a selected function, type, or value in its module namespace.")
 		(body
-			(let-mut namespace 0u32)
+			(let-mut namespace DeclarationNamespace:Function)
 			(let name parts/name)
 
 			(if (call is_wove_type_definition tag)
 				(@doc "Nominal types and aliases own a separate declaration namespace.")
-				(then (:set namespace 1u32)))
+				(then (:set namespace DeclarationNamespace:Type)))
 
 			(let-mut extent (call no_array_extent))
 
 			(if (:eq? tag 12u32)
 				(@doc "Read a module value's initializer from the first ordinary operand after metadata.")
 				(then
-					(:set namespace 2u32)
+					(:set namespace DeclarationNamespace:Value)
 					(:set extent (call immutable_extent_value &source &nodes parts/operands))))
 
 			(return
 				(call collect_definition
-					&source
-					&nodes
-					node
-					name
-					declaration
-					file
-					namespace
-					extent
-					(&mut bindings)
-					count
+					&source &nodes node name declaration file namespace extent (&mut bindings) count
 					definition_first))))
 
 	(fn is_wove_type_definition (params (tag u32)) (returns bool)
@@ -1038,16 +980,8 @@
 						(then
 							(let result
 								(call collect_wove_definition
-									&source
-									&nodes
-									node
-									parts
-									tag
-									declaration
-									file
-									(&mut bindings)
-									count
-									0i32))
+									&source &nodes node parts tag declaration file (&mut bindings)
+									count 0i32))
 							(if result/error.gtz?
 								(then (return result)))
 							(:set count result/next)))
@@ -1174,10 +1108,10 @@
 		(@doc `Summarize one selected declaration list in the graph tables.
 
 		Use definition_first = 0 unless the caller proves that earlier rows cannot
-		conflict in this file's local namespaces 0, 1, or 2. A fresh graph frame
+		conflict in this file's local function, type, or value namespaces. A fresh graph frame
 		uses binding_offset: ordinary locals and aliases are published only after
 		entering their owner. Earlier native prerequisite rows may name an unseen
-		owner, but occupy namespace 3. Collection precedes every import operation;
+		owner, but have no declaration namespace. Collection precedes every import operation;
 		capacity retries roll back to the same complete prefix.`)
 		(body
 			(let-mut binding_count binding_offset)
@@ -1198,16 +1132,8 @@
 						(then
 							(let result
 								(call collect_wove_definition
-									&source
-									&nodes
-									node
-									parts
-									tag
-									declaration
-									file
-									(&mut bindings)
-									binding_count
-									definition_first))
+									&source &nodes node parts tag declaration file (&mut bindings)
+									binding_count definition_first))
 							(let error result/error)
 
 							(if error.gtz?
@@ -1215,13 +1141,8 @@
 								(then
 									(let-mut rejected
 										(call file_read
-											binding_count
-											use_count
-											selector_count
-											true
-											result/start
-											result/end
-											error))
+											binding_count use_count selector_count true result/start
+											result/end error))
 									(:set rejected/conflict result/conflict)
 									(return rejected)))
 
@@ -1232,14 +1153,8 @@
 						(then
 							(let use
 								(call collect_use
-									&source
-									&nodes
-									node
-									parts/operands
-									(&mut uses)
-									(&mut selectors)
-									use_count
-									selector_count))
+									&source &nodes node parts/operands (&mut uses) (&mut selectors)
+									use_count selector_count))
 							(let error use/error)
 
 							(if error.gtz?
@@ -1247,13 +1162,8 @@
 								(then
 									(return
 										(call file_read
-											binding_count
-											use_count
-											selector_count
-											true
-											use/start
-											use/end
-											error))))
+											binding_count use_count selector_count true use/start
+											use/end error))))
 
 							(:set selector_count use/next)
 							(:set use_count use_count.inc)))
@@ -1272,12 +1182,7 @@
 								(then
 									(return
 										(call file_read
-											binding_count
-											use_count
-											selector_count
-											true
-											start
-											end
+											binding_count use_count selector_count true start end
 											16u32))))
 
 							(:set
@@ -1305,16 +1210,8 @@
 		(body
 			(return
 				(call read_graph_file
-					&source
-					&facts[file.to-u32]
-					&selections[file.to-u32]
-					file
-					check_headers
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					binding_offset
-					use_offset
+					&source &facts[file.to-u32] &selections[file.to-u32] file check_headers
+					(&mut bindings) (&mut uses) (&mut selectors) binding_offset use_offset
 					selector_offset))))
 
 	(fn read_graph_file (params (source &[]u8) (facts &FileFacts) (selection &SelectedFile) (file i32) (check_headers bool) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (binding_offset i32) (use_offset i32) (selector_offset i32)) (returns FileRead)
@@ -1327,13 +1224,8 @@
 				(then
 					(let-mut result
 						(call file_read
-							binding_offset
-							use_offset
-							selector_offset
-							false
-							checked/start
-							checked/end
-							checked/error))
+							binding_offset use_offset selector_offset false checked/start
+							checked/end checked/error))
 					(:set result/failure checked/failure)
 					(return result)))
 
@@ -1347,12 +1239,7 @@
 				(then
 					(let-mut skipped
 						(call file_read
-							binding_offset
-							use_offset
-							selector_offset
-							false
-							module/start
-							module/end
+							binding_offset use_offset selector_offset false module/start module/end
 							error))
 					(:set skipped/failure module/failure)
 					(return (call retain_file_form skipped checked))))
@@ -1362,28 +1249,13 @@
 				(then
 					(return
 						(call file_read
-							binding_offset
-							use_offset
-							selector_offset
-							false
-							selection/selected/start
-							selection/selected/end
-							selection/selected/error))))
+							binding_offset use_offset selector_offset false selection/selected/start
+							selection/selected/end selection/selected/error))))
 
 			(let collected
 				(call collect_module
-					&source
-					&nodes
-					&declarations
-					module/count
-					file
-					check_headers
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					binding_offset
-					use_offset
-					selector_offset
+					&source &nodes &declarations module/count file check_headers (&mut bindings)
+					(&mut uses) (&mut selectors) binding_offset use_offset selector_offset
 					binding_offset))
 			(return (call retain_file_form collected checked))))
 
@@ -1397,8 +1269,7 @@
 				(then
 					(return
 						(call graph_read_with_reason
-							(call graph_read -1i32 edge/start edge/end edge_error)
-							edge/reason))))
+							(call graph_read -1i32 edge/start edge/end edge_error) edge/reason))))
 
 			(let start edge/path_start)
 			(let end edge/path_end)
@@ -1449,8 +1320,7 @@
 				(then
 					(return
 						(call graph_read_with_reason
-							(call graph_read -1i32 edge/start edge/end error)
-							edge/reason))))
+							(call graph_read -1i32 edge/start edge/end error) edge/reason))))
 
 			(let-mut index 0i32)
 
@@ -1542,13 +1412,7 @@
 			(let-mut begin 0i32)
 			(return
 				(call publish_binding_from
-					&source
-					selector
-					importer
-					target
-					(&mut bindings)
-					index
-					(&mut begin)))))
+					&source selector importer target (&mut bindings) index (&mut begin)))))
 
 	(fn publish_binding_from (params (source &[]u8) (selector GraphSelector) (importer i32) (target GraphBinding) (bindings (mut []GraphBinding)) (index i32) (begin (mut i32))) (returns GraphRead)
 		(@doc "Reserve a file-local alias and retain only the observed lower bound for this exact importer and target namespace.")
@@ -1561,29 +1425,22 @@
 				(:or?
 					(:and?.not? selector/local_bare (call is_c_identifier &source start end))
 					(:and?
-						(:ne? namespace 1u32)
+						(:ne? namespace DeclarationNamespace:Type)
 						(:not-ltz? (call read_boolean_word &source start end))))
 				(@doc "Validate the local spelling only after resolving the requested definition.")
 				(then (return (call graph_read index start end 26u32))))
 
 			(let existing
 				(call find_binding_observing_first
-					&source
-					&source
-					start
-					end
-					&bindings
-					index
-					importer
-					false
-					0u32
-					namespace
+					&source &source start end &bindings index importer false 0u32 namespace
 					(&mut begin)))
 
 			(if
 				(:or?
 					existing.not-ltz?
-					(:and? (:eq? namespace 1u32) (call is_reserved_type_name &source start end)))
+					(:and?
+						(:eq? namespace DeclarationNamespace:Type)
+						(call is_reserved_type_name &source start end)))
 				(@doc "A conflict points at the new local spelling.")
 				(then (return (call graph_read index start end 30u32))))
 
@@ -1592,8 +1449,7 @@
 				(then (return (call graph_read index start end 16u32))))
 
 			(call append_graph_binding
-				(&mut bindings)
-				index
+				(&mut bindings) index
 				(GraphBinding:new
 					(owner importer)
 					(start start)
@@ -1649,33 +1505,16 @@
 		(body
 			(return
 				(call bind_edge_with_definition_range
-					&source
-					&provider_source
-					importer
-					provider
-					edge
-					&selectors
-					(&mut bindings)
-					offset
-					0i32
-					-1i32))))
+					&source &provider_source importer provider edge &selectors (&mut bindings)
+					offset 0i32 -1i32))))
 
 	(fn bind_edge_with_definition_range (params (source &[]u8) (provider_source &[]u8) (importer i32) (provider i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (definition_first i32) (definition_limit i32)) (returns GraphRead)
 		(@doc "Keep provider-only standalone callers on the full publication prefix, including caller-seeded ordinary and native aliases.")
 		(body
 			(return
 				(call bind_edge_from_frontiers
-					&source
-					&provider_source
-					importer
-					provider
-					edge
-					&selectors
-					(&mut bindings)
-					offset
-					definition_first
-					definition_limit
-					0i32))))
+					&source &provider_source importer provider edge &selectors (&mut bindings)
+					offset definition_first definition_limit 0i32))))
 
 	(fn graph_publication_first (params (frame &GraphModule) (owner i32) (count i32) (capacity u32)) (returns i32)
 		(@doc "Read a lower publication frontier only from the current-pass canonical frame owned by walk_graph. Numeric bounds alone do not establish freshness for standalone callers, which never use this path.")
@@ -1702,23 +1541,11 @@
 			(let definition_limit modules[provider.to-u32]/definition_limit)
 			(let first
 				(call graph_publication_first
-					&modules[importer.to-u32]
-					importer
-					offset
-					bindings.len))
+					&modules[importer.to-u32] importer offset bindings.len))
 			(return
 				(call bind_edge_from_frontiers
-					&source
-					&provider_source
-					importer
-					provider
-					edge
-					&selectors
-					(&mut bindings)
-					offset
-					definition_first
-					definition_limit
-					first))))
+					&source &provider_source importer provider edge &selectors (&mut bindings)
+					offset definition_first definition_limit first))))
 
 	(fn bind_edge_from_frontiers (params (source &[]u8) (provider_source &[]u8) (importer i32) (provider i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (definition_first i32) (definition_limit i32) (publication_first i32)) (returns GraphRead)
 		(@doc "Keep provider definition lookup separate from alias publication: the caller proves any publication lower frontier, while every duplicate check retains the full current committed upper prefix.")
@@ -1734,7 +1561,7 @@
 					(@doc "Graph-owned callers prove freshness separately; unavailable or truncated numeric bounds keep the standalone zero lower frontier.")
 					(then publication_first)
 					(else 0i32)))
-			(let-mut firsts ([]i32{3}:new first first first))
+			(let-mut firsts (NamespaceHeads:new (functions first) (types first) (values first)))
 			(let bounded
 				(:and?
 					definition_first.not-ltz?
@@ -1752,7 +1579,7 @@
 					(let selector selectors[index.to-u32])
 					(let original_start selector/original_start)
 					(let original_end selector/original_end)
-					(let namespace selector/namespace)
+					(let request selector/namespace)
 					(let error selector/error)
 
 					(if error.gtz?
@@ -1767,37 +1594,40 @@
 						(@doc "Independent callers retain the complete current prefix, including earlier selectors on this edge.")
 						(then definition_limit)
 						(else count)))
-					(let-mut definition
-						(call find_binding_from
-							&provider_source
-							&source
-							original_start
-							original_end
-							&bindings
-							limit
-							provider
-							true
-							0u32
-							namespace
-							lower))
+					(let-mut definition -1i32)
 
-					(if (:and? namespace.eqz? definition.ltz?)
-						(@doc "An unqualified selector uses a module value when no defining function matches.")
-						(then
+					(match request
+						(@doc "Resolve exact selectors only in their named namespace; implicit selectors retain clean function-before-value lookup.")
+						(case Exact
+							(let namespace)
+
+							(if (:eq? namespace DeclarationNamespace:None)
+								(@doc "No-namespace rows cannot satisfy an authored declaration request.")
+								(then
+									(return
+										(call graph_read count original_start original_end 26u32))))
+
 							(:set
 								definition
 								(call find_binding_from
-									&provider_source
-									&source
-									original_start
-									original_end
-									&bindings
-									limit
-									provider
-									true
-									0u32
-									2u32
-									lower))))
+									&provider_source &source original_start original_end &bindings
+									limit provider true 0u32 namespace lower)))
+						(case Implicit
+							(:set
+								definition
+								(call find_binding_from
+									&provider_source &source original_start original_end &bindings
+									limit provider true 0u32 DeclarationNamespace:Function lower))
+
+							(if definition.ltz?
+								(@doc "Only an unavailable defining function permits the value fallback.")
+								(then
+									(:set
+										definition
+										(call find_binding_from
+											&provider_source &source original_start original_end
+											&bindings limit provider true 0u32
+											DeclarationNamespace:Value lower))))))
 
 					(if definition.ltz?
 						(@doc "An unavailable declaration points at its original requested name.")
@@ -1807,27 +1637,27 @@
 					(let owner_namespace target/namespace)
 					(let-mut begin 0i32)
 
-					(if (:lt? owner_namespace 3u32)
-						(@doc "Each local namespace reuses only a lower bound observed for this same importer during this edge.")
-						(then (:set begin firsts[owner_namespace])))
+					(match owner_namespace
+						(@doc "Each named namespace retains only its own observed importer publication lower bound.")
+						(case Function (:set begin firsts/functions))
+						(case Type (:set begin firsts/types))
+						(case Value (:set begin firsts/values))
+						(case None))
 
 					(let published
 						(call publish_binding_from
-							&source
-							selector
-							importer
-							target
-							(&mut bindings)
-							count
-							(&mut begin)))
+							&source selector importer target (&mut bindings) count (&mut begin)))
 
 					(if published/error.gtz?
 						(@doc "Keep the failed alias at the importing source span.")
 						(then (return published)))
 
-					(if (:lt? owner_namespace 3u32)
-						(@doc "Successful aliases append at or after the observed bound; a failed edge returns before retaining any local range fact.")
-						(then (:set firsts owner_namespace begin)))
+					(match owner_namespace
+						(@doc "Successful publication retains the same named bound; failures return before updating any frontier.")
+						(case Function (:set firsts/functions begin))
+						(case Type (:set firsts/types begin))
+						(case Value (:set firsts/values begin))
+						(case None))
 
 					(:set count published/next)
 					(:set index index.inc)))
@@ -1916,19 +1746,11 @@
 						(then
 							(return
 								(call graph_read_with_reason
-									(call graph_read count start end error)
-									selector/reason))))
+									(call graph_read count start end error) selector/reason))))
 
 					(let member
 						(call find_c_declaration
-							&arena
-							&nodes
-							header/node
-							&source
-							start
-							end
-							selector/namespace
-							context
+							&arena &nodes header/node &source start end selector/namespace context
 							&flags))
 					(let namespace member/namespace)
 					(let rejected member/error)
@@ -1939,16 +1761,9 @@
 							(return
 								(call graph_read_with_c_argument_reference
 									(call c_scope_error
-										&files
-										&trees
-										header/file
-										count
-										member/start
-										member/end
+										&files &trees header/file count member/start member/end
 										rejected)
-									member/reason
-									member/argument_reference
-									&files))))
+									member/reason member/argument_reference &files))))
 
 					(let declaration member/declaration)
 
@@ -1989,14 +1804,10 @@
 							(native_type native_row)
 							(drop_start
 								(call c_file_offset
-									member/drop_start
-									native_base
-									member/drop_known))
+									member/drop_start native_base member/drop_known))
 							(drop_end
 								(call c_file_offset
-									member/drop_end
-									native_base
-									member/drop_known))
+									member/drop_end native_base member/drop_known))
 							(type_start (:sub member/type_start native_base))
 							(type_end (:sub member/type_end native_base))
 							(name_node -1i32)
@@ -2030,12 +1841,7 @@
 							(requested_known false)))
 					(let published
 						(call publish_binding
-							&source
-							selector
-							importer
-							target
-							(&mut bindings)
-							count))
+							&source selector importer target (&mut bindings) count))
 
 					(if published/error.gtz?
 						(@doc "An alias conflict or short destination belongs to the importing file.")
@@ -2072,12 +1878,7 @@
 				(then
 					(let header
 						(call find_header_kind
-							&arena
-							&files
-							&decoded[0u32..key/written]
-							context
-							false
-							&flags
+							&arena &files &decoded[0u32..key/written] context false &flags
 							(&mut syntax)))
 					(return
 						(GraphRead:new
@@ -2092,12 +1893,7 @@
 
 			(let header
 				(call find_c_header
-					&arena
-					&files
-					&decoded[0u32..key/written]
-					context
-					&flags
-					(&mut syntax)))
+					&arena &files &decoded[0u32..key/written] context &flags (&mut syntax)))
 			(let provider header/file)
 			(let error header/error)
 
@@ -2126,20 +1922,8 @@
 			(let-mut visiting ([]CScopeVisit:alloc bindings.len))
 			(return
 				(call bind_c_header_scope
-					&arena
-					&files
-					&source
-					importer
-					header
-					edge
-					&selectors
-					(&mut bindings)
-					offset
-					context
-					(&mut visiting)
-					0i32
-					&flags
-					(&mut syntax)))))
+					&arena &files &source importer header edge &selectors (&mut bindings) offset
+					context (&mut visiting) 0i32 &flags (&mut syntax)))))
 
 	(fn pending_c_layout_provider (params (files &[]SuppliedFile) (modules &[]GraphModule) (bindings &[]GraphBinding) (first i32) (end i32)) (returns i32)
 		(@doc "An owning bridge result brings its defining module into the ordinary graph privately.")
@@ -2193,11 +1977,8 @@
 
 			(let input files[file.to-u32])
 			(call prepare_file
-				&arena[input/source_start..input/source_end]
-				input/source_start
-				input/source_end
-				(&mut syntax)
-				file.to-u32)
+				&arena[input/source_start..input/source_end] input/source_start input/source_end
+				(&mut syntax) file.to-u32)
 			(let rows (call c_syntax_rows &syntax[file.to-u32]))
 
 			(if (:or? rows.ltz? (:lt? (:sub i32:MAX next) rows))
@@ -2257,15 +2038,14 @@
 					(:set node (:sub selector trees[owner.to-u32]/base))))
 
 			(call append_graph_binding
-				(&mut bindings)
-				count
+				(&mut bindings) count
 				(GraphBinding:new
 					(owner owner)
 					(start 0u32)
 					(end 0u32)
 					(file native_file)
 					(declaration node)
-					(namespace 3u32)
+					(namespace DeclarationNamespace:None)
 					(provider c_dependency_provider)
 					(header_start header_start)
 					(header_end header_end)
@@ -2386,20 +2166,8 @@
 			(let selectors ([]GraphSelector:alloc 0u32))
 			(return
 				(call bind_c_header_scope
-					&arena
-					&files
-					&arena
-					owner
-					header
-					edge
-					&selectors
-					(&mut bindings)
-					offset
-					context
-					(&mut visiting)
-					depth
-					&flags
-					(&mut syntax)))))
+					&arena &files &arena owner header edge &selectors (&mut bindings) offset context
+					(&mut visiting) depth &flags (&mut syntax)))))
 
 	(fn check_c_dependency_constant (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse) (name SourceNode) (offset i32) (capacity u32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Check a private constant through its defining provider's ordinary selection path, including that provider's private type dependencies. Scratch bindings never become consumer exports or numeric facts.")
@@ -2450,25 +2218,13 @@
 					(local_end name/end)
 					(local_bare true)
 					(error 0u32)
-					(namespace 2u32)
+					(namespace (NamespaceRequest:Exact DeclarationNamespace:Value))
 					(local_node -1i32)))
 			(let-mut scratch ([]GraphBinding:alloc capacity))
 			(let checked
 				(call bind_c_header_scope
-					&arena
-					&files
-					&arena
-					use/owner
-					header
-					edge
-					&selectors
-					(&mut scratch)
-					0i32
-					context
-					(&mut visiting)
-					depth
-					&flags
-					(&mut syntax)))
+					&arena &files &arena use/owner header edge &selectors (&mut scratch) 0i32
+					context (&mut visiting) depth &flags (&mut syntax)))
 
 			(if checked/error.gtz?
 				(@doc "A missing request retains its importing span; a malformed declaration retains its defining file. Recovery keeps only the real committed binding prefix.")
@@ -2478,12 +2234,7 @@
 						(then
 							(return
 								(call c_scope_error
-									&files
-									&trees
-									use/owner
-									offset
-									checked/start
-									checked/end
+									&files &trees use/owner offset checked/start checked/end
 									checked/error))))
 
 					(return
@@ -2510,17 +2261,8 @@
 				(body
 					(let required
 						(call bind_c_provider_prerequisites
-							&arena
-							&files
-							&trees
-							uses[index.to-u32]
-							(&mut prerequisites)
-							count
-							context
-							(&mut visiting)
-							depth
-							&flags
-							(&mut syntax)))
+							&arena &files &trees uses[index.to-u32] (&mut prerequisites) count
+							context (&mut visiting) depth &flags (&mut syntax)))
 					(if required/error.gtz?
 						(then (return required)))
 					(:set
@@ -2545,45 +2287,25 @@
 					(:set
 						next
 						(call extend_c_scope_tree
-							&arena
-							&files
-							(&mut trees)
-							(&mut syntax)
-							binding/owner
-							next))
+							&arena &files (&mut trees) (&mut syntax) binding/owner next))
 					(if next.ltz?
 						(then (return -1i32)))
 					(:set
 						next
 						(call extend_c_scope_tree
-							&arena
-							&files
-							(&mut trees)
-							(&mut syntax)
-							binding/native_file
-							next))
+							&arena &files (&mut trees) (&mut syntax) binding/native_file next))
 					(if next.ltz?
 						(then (return -1i32)))
 					(:set
 						next
 						(call extend_c_scope_tree
-							&arena
-							&files
-							(&mut trees)
-							(&mut syntax)
-							binding/header_file
-							next))
+							&arena &files (&mut trees) (&mut syntax) binding/header_file next))
 					(if next.ltz?
 						(then (return -1i32)))
 					(:set
 						next
 						(call extend_c_scope_tree
-							&arena
-							&files
-							(&mut trees)
-							(&mut syntax)
-							binding/default_file
-							next))
+							&arena &files (&mut trees) (&mut syntax) binding/default_file next))
 					(if next.ltz?
 						(then (return -1i32)))
 					(:set index index.inc)))
@@ -2646,13 +2368,7 @@
 								(then
 									(return
 										(call c_scope_error
-											&files
-											&trees
-											owner
-											count
-											use/start
-											use/end
-											16u32))))
+											&files &trees owner count use/start use/end 16u32))))
 
 							(let-mut binding prerequisites[prerequisite.to-u32])
 
@@ -2677,16 +2393,8 @@
 						(then
 							(let saved
 								(call write_c_dependency
-									&files
-									&trees
-									use
-									-1i32
-									-1i32
-									true
-									(&mut bindings)
-									count
-									prerequisite_start
-									prerequisite_end))
+									&files &trees use -1i32 -1i32 true (&mut bindings) count
+									prerequisite_start prerequisite_end))
 							(if saved/error.gtz?
 								(then (return saved)))
 							(:set count saved/next)))
@@ -2696,22 +2404,34 @@
 						(body
 							(let selector (call read_selector &arena &nodes row))
 
-							(if
-								(:or?
-									selector/error.gtz?
-									(:or?.not?
-										(:eq? selector/namespace 1u32)
-										(:eq? selector/namespace 2u32)))
-								(@doc "Private dependencies select native types or immutable native constants.")
+							(if selector/error.gtz?
+								(@doc "Reject a malformed private selector before reading its operands.")
 								(then
 									(return
 										(call c_scope_error
-											&files
-											&trees
-											owner
-											count
-											selector/start
-											selector/end
+											&files &trees owner count selector/start selector/end
+											26u32))))
+
+							(let-mut namespace DeclarationNamespace:None)
+
+							(match selector/namespace
+								(@doc "Private dependency selectors require an explicit type or value namespace.")
+								(case Implicit
+									(return
+										(call c_scope_error
+											&files &trees owner count selector/start selector/end
+											26u32)))
+								(case Exact (let requested) (:set namespace requested)))
+
+							(if
+								(:or?.not?
+									(:eq? namespace DeclarationNamespace:Type)
+									(:eq? namespace DeclarationNamespace:Value))
+								(@doc "Functions and absence are not private native dependency declarations.")
+								(then
+									(return
+										(call c_scope_error
+											&files &trees owner count selector/start selector/end
 											26u32))))
 
 							(let name nodes[selector/first.to-u32])
@@ -2720,61 +2440,33 @@
 							(let base trees[use/file.to-u32]/base)
 							(let-mut found_declaration -1i32)
 
-							(if (:eq? selector/namespace 2u32)
+							(if (:eq? namespace DeclarationNamespace:Value)
 								(@doc "A constant is validated in its complete defining scope before linking its canonical row into this consumer.")
 								(then
 									(let checked
 										(call check_c_dependency_constant
-											&arena
-											&files
-											&trees
-											use
-											name
-											count
-											bindings.len
-											context
-											(&mut visiting)
-											depth
-											&flags
-											(&mut syntax)))
+											&arena &files &trees use name count bindings.len context
+											(&mut visiting) depth &flags (&mut syntax)))
 									(if checked/error.gtz?
 										(then (return checked)))
 									(let found
 										(call find_c_member
-											&arena
-											&nodes
-											(:add base use/node)
-											13u32
-											&arena
-											start
-											end
-											context
-											&flags))
+											&arena &nodes (:add base use/node) 13u32 &arena start
+											end context &flags))
 									(:set found_declaration found/declaration))
 								(else
 									(let found
 										(call find_c_declaration
-											&arena
-											&nodes
-											(:add base use/node)
-											&arena
-											start
-											end
-											1u32
-											context
-											&flags))
+											&arena &nodes (:add base use/node) &arena start end
+											(NamespaceRequest:Exact DeclarationNamespace:Type)
+											context &flags))
 
 									(if found/error.gtz?
 										(@doc "Malformed native type contracts retain their original provider locations.")
 										(then
 											(return
 												(call c_scope_error
-													&files
-													&trees
-													owner
-													count
-													found/start
-													found/end
+													&files &trees owner count found/start found/end
 													found/error))))
 
 									(:set found_declaration found/declaration)))
@@ -2786,15 +2478,9 @@
 								(then
 									(return
 										(call c_scope_error
-											&files
-											&trees
-											owner
-											count
-											start
-											end
-											29u32))))
+											&files &trees owner count start end 29u32))))
 
-							(if (:eq? selector/namespace 2u32)
+							(if (:eq? namespace DeclarationNamespace:Value)
 								(@doc "Value selection adds only const declarations; mutable storage and callable imports retain their existing boundary.")
 								(then
 									(let parts
@@ -2808,13 +2494,7 @@
 										(then
 											(return
 												(call c_scope_error
-													&files
-													&trees
-													owner
-													count
-													start
-													end
-													26u32))))))
+													&files &trees owner count start end 26u32))))))
 
 							(let local_name nodes[selector/second.to-u32])
 							(let local_start local_name/start)
@@ -2824,49 +2504,31 @@
 								(:or?
 									(:not? (call is_import_name &arena local_name))
 									(:and?
-										(:ne? selector/namespace 1u32)
+										(:ne? namespace DeclarationNamespace:Type)
 										(:not? (call is_value_name &arena local_name))))
 								(@doc "A private local spelling must be a bare identifier just as in a module use.")
 								(then
 									(return
 										(call c_scope_error
-											&files
-											&trees
-											owner
-											count
-											local_start
-											local_end
+											&files &trees owner count local_start local_end
 											26u32))))
 
 							(if
 								(:and?
-									(:eq? selector/namespace 1u32)
+									(:eq? namespace DeclarationNamespace:Type)
 									(call is_reserved_type_name &arena local_start local_end))
 								(@doc "A private type alias cannot shadow an intrinsic type name.")
 								(then
 									(return
 										(call c_scope_error
-											&files
-											&trees
-											owner
-											count
-											local_start
-											local_end
+											&files &trees owner count local_start local_end
 											30u32))))
 
 							(call connect_bridge_dependency (&mut nodes) row definition)
 							(let saved
 								(call write_c_dependency
-									&files
-									&trees
-									use
-									row
-									definition
-									true
-									(&mut bindings)
-									count
-									prerequisite_start
-									prerequisite_end))
+									&files &trees use row definition true (&mut bindings) count
+									prerequisite_start prerequisite_end))
 							(if saved/error.gtz?
 								(then (return saved)))
 							(:set count saved/next)
@@ -2889,22 +2551,13 @@
 					(:set
 						next
 						(call extend_c_scope_tree
-							&arena
-							&files
-							(&mut trees)
-							(&mut syntax)
-							match/file
-							next))
+							&arena &files (&mut trees) (&mut syntax) match/file next))
 					(if next.not-ltz?
 						(then
 							(:set
 								next
 								(call extend_c_scope_tree
-									&arena
-									&files
-									(&mut trees)
-									(&mut syntax)
-									match/default_file
+									&arena &files (&mut trees) (&mut syntax) match/default_file
 									next))))
 
 					(if next.ltz?
@@ -2917,18 +2570,8 @@
 			(let-mut ranges ([]CPrerequisiteRange:alloc length.to-u32))
 			(let planned
 				(call plan_c_prerequisites
-					&arena
-					&files
-					&trees
-					&uses
-					length
-					(&mut prerequisites)
-					(&mut ranges)
-					context
-					(&mut visiting)
-					depth
-					&flags
-					(&mut syntax)))
+					&arena &files &trees &uses length (&mut prerequisites) (&mut ranges) context
+					(&mut visiting) depth &flags (&mut syntax)))
 
 			(if planned/error.gtz?
 				(@doc "A failed prerequisite plan retains its defining diagnostic without publishing scratch bindings.")
@@ -2947,13 +2590,7 @@
 			(:set
 				next
 				(call extend_c_prerequisite_trees
-					&arena
-					&files
-					&prerequisites
-					planned/next
-					(&mut trees)
-					(&mut syntax)
-					next))
+					&arena &files &prerequisites planned/next (&mut trees) (&mut syntax) next))
 
 			(if next.ltz?
 				(@doc "Report transitive tree exhaustion at the original requesting import.")
@@ -2982,10 +2619,7 @@
 							(let file files[index.to-u32])
 							(let built
 								(call copy_c_tree
-									&syntax[index.to-u32]
-									base
-									file/source_start
-									(&mut nodes)))
+									&syntax[index.to-u32] base file/source_start (&mut nodes)))
 
 							(if built/error.gtz?
 								(@doc "A retained provider source error keeps its original defining file.")
@@ -3017,8 +2651,7 @@
 							(let base trees[match/file.to-u32]/base)
 							(let bundled trees[fallback.to-u32]/base)
 							(call connect_bridge_overlay
-								(&mut nodes)
-								(:add base match/node)
+								(&mut nodes) (:add base match/node)
 								(:add bundled match/default_node))))
 
 					(:set index index.inc)))
@@ -3026,50 +2659,22 @@
 			(call restore_c_prerequisite_links &trees &prerequisites planned/next (&mut nodes))
 			(let read
 				(call bind_c_dependencies
-					&arena
-					&files
-					&trees
-					&uses
-					length
-					&prerequisites
-					&ranges
-					(&mut nodes)
-					(&mut bindings)
-					offset
-					context
-					(&mut visiting)
-					depth
-					&flags
-					(&mut syntax)))
+					&arena &files &trees &uses length &prerequisites &ranges (&mut nodes)
+					(&mut bindings) offset context (&mut visiting) depth &flags (&mut syntax)))
 			(if read/error.gtz?
 				(then (return read)))
 			(return
 				(call bind_c_members
-					&source
-					&arena
-					&files
-					&nodes
-					importer
-					header
-					&trees
-					edge
-					&selectors
-					(&mut bindings)
-					offset
-					read/next
-					context
-					&flags))))
+					&source &arena &files &nodes importer header &trees edge &selectors
+					(&mut bindings) offset read/next context &flags))))
 
 	(fn bind_c_header_scope (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (header HeaderMatch) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (visiting (mut []CScopeVisit)) (depth i32) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Copy retained pristine provider syntax into private namespace trees and keep each defining source offset.")
 		(body
 			(let primary files[header/file.to-u32])
 			(call prepare_file
-				&arena[primary/source_start..primary/source_end]
-				primary/source_start
-				primary/source_end
-				(&mut syntax)
-				header/file.to-u32)
+				&arena[primary/source_start..primary/source_end] primary/source_start
+				primary/source_end (&mut syntax) header/file.to-u32)
 			(let rows (call c_syntax_rows &syntax[header/file.to-u32]))
 			(let fallback header/default_file)
 			(let-mut extra 0i32)
@@ -3079,11 +2684,8 @@
 				(then
 					(let bundled files[fallback.to-u32])
 					(call prepare_file
-						&arena[bundled/source_start..bundled/source_end]
-						bundled/source_start
-						bundled/source_end
-						(&mut syntax)
-						fallback.to-u32)
+						&arena[bundled/source_start..bundled/source_end] bundled/source_start
+						bundled/source_end (&mut syntax) fallback.to-u32)
 					(:set extra (call c_syntax_rows &syntax[fallback.to-u32]))))
 
 			(if (:lt? (:sub i32:MAX rows) extra)
@@ -3114,10 +2716,7 @@
 					(let bundled files[fallback.to-u32])
 					(let inherited
 						(call copy_c_tree
-							&syntax[fallback.to-u32]
-							rows
-							bundled/source_start
-							(&mut flat)))
+							&syntax[fallback.to-u32] rows bundled/source_start (&mut flat)))
 
 					(if inherited/error.gtz?
 						(@doc "Bundled tree errors retain the bundled source location.")
@@ -3134,9 +2733,7 @@
 									(conflict (call no_declaration_conflict))))))
 
 					(call connect_bridge_overlay
-						(&mut flat)
-						header/node
-						(:add rows header/default_node))))
+						(&mut flat) header/node (:add rows header/default_node))))
 
 			(let-mut trees ([]CScopeTree:alloc files.len))
 			(:set trees header/file.to-u32 (CScopeTree:new (base 0i32) (rows rows)))
@@ -3155,14 +2752,7 @@
 			(let-mut uses ([]BridgeUse:alloc capacity.to-u32))
 			(let plan
 				(call scoped_uses
-					&arena
-					&files
-					&flat
-					header
-					fallback_row
-					context
-					(&mut uses)
-					&flags
+					&arena &files &flat header fallback_row context (&mut uses) &flags
 					(&mut syntax)))
 
 			(if plan/error.gtz?
@@ -3194,41 +2784,14 @@
 						(CScopeVisit:new (file header/file) (node header/node)))
 					(return
 						(call bind_c_extended_scope
-							&arena
-							&files
-							&source
-							importer
-							header
-							edge
-							&selectors
-							&flat
-							&uses
-							plan/count
-							(&mut trees)
-							(&mut bindings)
-							offset
-							context
-							(&mut visiting)
-							depth.inc
-							&flags
-							(&mut syntax)))))
+							&arena &files &source importer header edge &selectors &flat &uses
+							plan/count (&mut trees) (&mut bindings) offset context (&mut visiting)
+							depth.inc &flags (&mut syntax)))))
 
 			(return
 				(call bind_c_members
-					&source
-					&arena
-					&files
-					&flat
-					importer
-					header
-					&trees
-					edge
-					&selectors
-					(&mut bindings)
-					offset
-					offset
-					context
-					&flags))))
+					&source &arena &files &flat importer header &trees edge &selectors
+					(&mut bindings) offset offset context &flags))))
 
 	(fn store_frame (params (modules (mut []GraphModule)) (file i32) (frame GraphModule) (state u32) (next i32) (failed bool)) (returns void)
 		(@doc "Store the next traversal operation without changing the file's discovery data.")
@@ -3294,15 +2857,8 @@
 		(body
 			(return
 				(call resolve_graph_for_target
-					&arena
-					&files
-					entry
-					(call default_selection mode)
-					(&mut modules)
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					&no_cfg_flags))))
+					&arena &files entry (call default_selection mode) (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) &no_cfg_flags))))
 
 	(fn resolve_graph_for_target (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (flags &[]u8)) (returns GraphResult)
 		(@doc "Resolve a virtual graph using the lexical paths supplied by its caller.")
@@ -3312,20 +2868,8 @@
 			(let-mut facts (call new_source_facts files.len))
 			(return
 				(call walk_graph
-					&arena
-					&files
-					entry
-					context
-					(&mut modules)
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					false
-					false
-					false
-					&edges
-					(&mut progress)
-					(&mut facts)
+					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
+					(&mut selectors) false false false &edges (&mut progress) (&mut facts)
 					&flags))))
 
 	(fn resolve_disk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8)) (returns GraphResult)
@@ -3334,19 +2878,8 @@
 			(let-mut hint -1i32)
 			(return
 				(call resolve_disk_graph_with_hint
-					&arena
-					&files
-					entry
-					context
-					(&mut modules)
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					&edges
-					(&mut progress)
-					(&mut facts)
-					recover
-					&flags
+					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
+					(&mut selectors) &edges (&mut progress) (&mut facts) recover &flags
 					(&mut hint)))))
 
 	(fn resolve_loader_disk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8)) (returns GraphResult)
@@ -3360,19 +2893,8 @@
 
 			(return
 				(call resolve_disk_graph_with_hint
-					&arena
-					&files
-					entry
-					context
-					(&mut modules)
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					&edges
-					(&mut progress)
-					(&mut facts)
-					recover
-					&flags
+					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
+					(&mut selectors) &edges (&mut progress) (&mut facts) recover &flags
 					(&mut hint)))))
 
 	(fn resolve_disk_graph_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
@@ -3390,22 +2912,9 @@
 				(then
 					(let loaded
 						(call walk_graph_with_hint
-							&arena
-							&files
-							entry
-							context
-							(&mut modules)
-							(&mut bindings)
-							(&mut uses)
-							(&mut selectors)
-							true
-							true
-							recover
-							&edges
-							(&mut progress)
-							(&mut facts)
-							&flags
-							(&mut hint)))
+							&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
+							(&mut selectors) true true recover &edges (&mut progress) (&mut facts)
+							&flags (&mut hint)))
 
 					(if loaded/error.gtz?
 						(@doc "The resolver can resume after the driver appends the requested edge or reserves space.")
@@ -3416,34 +2925,12 @@
 						(then (:set hint 0i32)))
 
 					(call save_graph_progress
-						(&mut progress)
-						0i32
-						true
-						0i32
-						-1i32
-						-1i32
-						0i32
-						0i32
-						0i32
-						0i32)))
+						(&mut progress) 0i32 true 0i32 -1i32 -1i32 0i32 0i32 0i32 0i32)))
 
 			(return
 				(call walk_graph_with_hint
-					&arena
-					&files
-					entry
-					context
-					(&mut modules)
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					true
-					false
-					recover
-					&edges
-					(&mut progress)
-					(&mut facts)
-					&flags
+					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
+					(&mut selectors) true false recover &edges (&mut progress) (&mut facts) &flags
 					(&mut hint)))))
 
 	(fn save_graph_progress (params (progress (mut []GraphProgress)) (files i32) (binding bool) (current i32) (pending_path i32) (pending_parent i32) (modules i32) (bindings i32) (uses i32) (selectors i32)) (returns void)
@@ -3471,15 +2958,7 @@
 				(then
 					(call fail_graph_file (&mut modules) importer next)
 					(call save_graph_progress
-						(&mut progress)
-						length
-						binding
-						importer
-						-1i32
-						-1i32
-						reached
-						prefix
-						uses
+						(&mut progress) length binding importer -1i32 -1i32 reached prefix uses
 						selectors)
 					(return
 						(call recovered_graph_error context reached prefix file start end error))))
@@ -3492,21 +2971,8 @@
 			(let-mut hint -1i32)
 			(return
 				(call walk_graph_with_hint
-					&arena
-					&files
-					entry
-					context
-					(&mut modules)
-					(&mut bindings)
-					(&mut uses)
-					(&mut selectors)
-					disk
-					loading
-					recover
-					&edges
-					(&mut progress)
-					(&mut facts)
-					&flags
+					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
+					(&mut selectors) disk loading recover &edges (&mut progress) (&mut facts) &flags
 					(&mut hint)))))
 
 	(fn walk_graph_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (disk bool) (loading bool) (recover bool) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
@@ -3599,32 +3065,18 @@
 						(@doc "Reuse immutable syntax and exact-context local declarations while each graph phase publishes its own bindings and operations.")
 						(then
 							(call prepare_file
-								&arena[source_start..source_end]
-								source_start
-								source_end
-								(&mut facts/files)
-								current.to-u32)
+								&arena[source_start..source_end] source_start source_end
+								(&mut facts/files) current.to-u32)
 							(call select_file_facts
-								&arena[source_start..source_end]
-								&facts/files
-								current.to-u32
-								(&mut facts/selections)
-								context
-								&flags)
+								&arena[source_start..source_end] &facts/files current.to-u32
+								(&mut facts/selections) context &flags)
 							(let definition_first binding_count)
 							(let loaded
 								(call read_graph_file_views
-									&arena[source_start..source_end]
-									&facts/files
-									&facts/selections/files
-									current
-									(:or?.not? loading file/bundled)
-									(&mut bindings)
-									(&mut uses)
-									(&mut selectors)
-									binding_count
-									use_count
-									selector_count))
+									&arena[source_start..source_end] &facts/files
+									&facts/selections/files current (:or?.not? loading file/bundled)
+									(&mut bindings) (&mut uses) (&mut selectors) binding_count
+									use_count selector_count))
 							(let error loaded/error)
 
 							(if (:and? loading.not? (:ne? error 16u32))
@@ -3635,15 +3087,8 @@
 								(@doc "Keep the last complete table prefixes when an operation needs more space.")
 								(then
 									(call save_graph_progress
-										(&mut progress)
-										length.to-i32
-										binding
-										current
-										pending_path
-										pending_parent
-										module_count
-										binding_count
-										use_count
+										(&mut progress) length.to-i32 binding current pending_path
+										pending_parent module_count binding_count use_count
 										selector_count)))
 
 							(if error.gtz?
@@ -3669,41 +3114,22 @@
 													(form (call no_graph_form))))
 											(let reached module_count.inc)
 											(call save_graph_progress
-												(&mut progress)
-												length.to-i32
-												binding
-												current
-												-1i32
-												pending_parent
-												reached
-												binding_count
-												use_count
+												(&mut progress) length.to-i32 binding current -1i32
+												pending_parent reached binding_count use_count
 												selector_count)
 											(return
 												(call graph_with_source_failure
 													(call recovered_graph_error
-														context
-														reached
-														binding_count
-														current
-														loaded/start
-														loaded/end
-														error)
-													loaded/failure
-													loaded/conflict))))
+														context reached binding_count current
+														loaded/start loaded/end error)
+													loaded/failure loaded/conflict))))
 
 									(return
 										(call graph_with_source_failure
 											(call graph_result
-												context
-												module_count
-												loaded/bindings
-												current
-												loaded/start
-												loaded/end
-												error)
-											loaded/failure
-											loaded/conflict))))
+												context module_count loaded/bindings current
+												loaded/start loaded/end error)
+											loaded/failure loaded/conflict))))
 
 							(:set binding_count loaded/bindings)
 							(let active loaded/active)
@@ -3713,13 +3139,8 @@
 								(then
 									(return
 										(call graph_result
-											context
-											module_count
-											binding_count
-											current
-											loaded/start
-											loaded/end
-											31u32))))
+											context module_count binding_count current loaded/start
+											loaded/end 31u32))))
 
 							(let end_use loaded/uses)
 							(:set
@@ -3778,16 +3199,9 @@
 										(then
 											(let bound
 												(call resolve_c_header_operation
-													&arena
-													&files
-													&arena[source_start..source_end]
-													current
-													edge
-													&selectors
-													(&mut bindings)
-													binding_count
-													context
-													&flags
+													&arena &files &arena[source_start..source_end]
+													current edge &selectors (&mut bindings)
+													binding_count context &flags
 													(&mut facts/files)))
 											(let error bound/error)
 
@@ -3795,15 +3209,9 @@
 												(@doc "Keep the last complete table prefixes when an operation needs more space.")
 												(then
 													(call save_graph_progress
-														(&mut progress)
-														length.to-i32
-														binding
-														current
-														pending_path
-														pending_parent
-														module_count
-														binding_count
-														use_count
+														(&mut progress) length.to-i32 binding
+														current pending_path pending_parent
+														module_count binding_count use_count
 														selector_count)))
 
 											(if error.gtz?
@@ -3818,34 +3226,19 @@
 													(return
 														(call graph_with_read_failure
 															(call finish_edge_error
-																context
-																recover
-																error
-																file
-																bound/start
-																bound/end
-																current
-																next.inc
-																length.to-i32
-																binding
-																module_count
-																binding_count
-																bound/next
-																use_count
-																selector_count
-																(&mut modules)
-																(&mut progress))
+																context recover error file
+																bound/start bound/end current
+																next.inc length.to-i32 binding
+																module_count binding_count
+																bound/next use_count selector_count
+																(&mut modules) (&mut progress))
 															bound))))
 
 											(let end bound/next)
 											(:set
 												layout_provider
 												(call pending_c_layout_provider
-													&files
-													&modules
-													&bindings
-													binding_count
-													end))
+													&files &modules &bindings binding_count end))
 
 											(if layout_provider.ltz?
 												(@doc "Publish the C selectors only after their layout modules have been reached.")
@@ -3863,15 +3256,8 @@
 									(let disk_edge (:and? disk file/bundled.not?))
 									(let resolved
 										(call resolve_graph_edge_with_hint
-											&arena
-											&files
-											&arena[source_start..source_end]
-											current
-											frame/path
-											edge
-											disk_edge
-											&edges
-											(&mut hint)))
+											&arena &files &arena[source_start..source_end] current
+											frame/path edge disk_edge &edges (&mut hint)))
 
 									(if
 										(:and?
@@ -3882,22 +3268,12 @@
 										(@doc "Request host files for project imports. Bundled modules resolve within supplied sources.")
 										(then
 											(call save_graph_progress
-												(&mut progress)
-												length.to-i32
-												binding
-												current
-												pending_path
-												pending_parent
-												module_count
-												binding_count
-												use_count
-												selector_count)
+												(&mut progress) length.to-i32 binding current
+												pending_path pending_parent module_count
+												binding_count use_count selector_count)
 											(return
 												(call disk_request
-													context
-													module_count
-													binding_count
-													current
+													context module_count binding_count current
 													edge))))
 
 									(let error resolved/error)
@@ -3908,23 +3284,11 @@
 											(return
 												(call graph_with_read_failure
 													(call finish_edge_error
-														context
-														recover
-														error
-														current
-														resolved/start
-														resolved/end
-														current
-														next.inc
-														length.to-i32
-														binding
-														module_count
-														binding_count
-														binding_count
-														use_count
-														selector_count
-														(&mut modules)
-														(&mut progress))
+														context recover error current resolved/start
+														resolved/end current next.inc length.to-i32
+														binding module_count binding_count
+														binding_count use_count selector_count
+														(&mut modules) (&mut progress))
 													resolved))))
 
 									(let path resolved/next)
@@ -3936,32 +3300,15 @@
 										(then
 											(let entry
 												(call graph_cycle_entry
-													arena.len
-													&files
-													&modules
-													&uses
-													current
-													target))
+													arena.len &files &modules &uses current target))
 											(return
 												(call graph_with_import_cycle
 													(call finish_edge_error
-														context
-														recover
-														28u32
-														current
-														edge/start
-														edge/end
-														current
-														next.inc
-														length.to-i32
-														binding
-														module_count
-														binding_count
-														binding_count
-														use_count
-														selector_count
-														(&mut modules)
-														(&mut progress))
+														context recover 28u32 current edge/start
+														edge/end current next.inc length.to-i32
+														binding module_count binding_count
+														binding_count use_count selector_count
+														(&mut modules) (&mut progress))
 													entry))))
 
 									(if (:eq? state 2u32)
@@ -3983,18 +3330,13 @@
 								(@doc "A failed provider blocks its importers without a second diagnostic.")
 								(then
 									(call fail_graph_file
-										(&mut modules)
-										importer
-										importer_frame/next_use))
+										(&mut modules) importer importer_frame/next_use))
 								(else
 									(if (:eq? edge/provider 8u32)
 										(@doc "A C edge activates layouts without importing the provider's ordinary names.")
 										(then
 											(call update_frame
-												(&mut modules)
-												importer
-												1u32
-												edge_index))
+												(&mut modules) importer 1u32 edge_index))
 										(else
 											(let from files[importer.to-u32])
 											(let target files[provider.to-u32])
@@ -4002,28 +3344,17 @@
 												(call bind_graph_edge
 													&arena[from/source_start..from/source_end]
 													&arena[target/source_start..target/source_end]
-													importer
-													provider
-													edge
-													&selectors
-													(&mut bindings)
-													binding_count
-													&modules))
+													importer provider edge &selectors
+													(&mut bindings) binding_count &modules))
 											(let error bound/error)
 
 											(if (:eq? error 16u32)
 												(@doc "A short table retries this edge with the same published prefix.")
 												(then
 													(call save_graph_progress
-														(&mut progress)
-														length.to-i32
-														binding
-														current
-														pending_path
-														pending_parent
-														module_count
-														binding_count
-														use_count
+														(&mut progress) length.to-i32 binding
+														current pending_path pending_parent
+														module_count binding_count use_count
 														selector_count)))
 
 											(if error.gtz?
@@ -4033,31 +3364,17 @@
 														(@doc "A finished provider stays available to subsequent importers.")
 														(then
 															(call update_frame
-																(&mut modules)
-																current
-																2u32
-																next)))
+																(&mut modules) current 2u32 next)))
 
 													(let failure
 														(call graph_with_read_failure
 															(call finish_edge_error
-																context
-																recover
-																error
-																importer
-																bound/start
-																bound/end
-																importer
-																edge_index.inc
-																length.to-i32
-																binding
-																module_count
-																binding_count
-																bound/next
-																use_count
-																selector_count
-																(&mut modules)
-																(&mut progress))
+																context recover error importer
+																bound/start bound/end importer
+																edge_index.inc length.to-i32 binding
+																module_count binding_count
+																bound/next use_count selector_count
+																(&mut modules) (&mut progress))
 															bound))
 
 													(if (:eq? error 29u32)
@@ -4065,8 +3382,7 @@
 														(then
 															(return
 																(call graph_failure_at_use
-																	failure
-																	edge_index))))
+																	failure edge_index))))
 
 													(return failure)))
 
@@ -4083,14 +3399,6 @@
 								(then (call update_frame (&mut modules) current 1u32 next.inc)))))))
 
 			(call save_graph_progress
-				(&mut progress)
-				length.to-i32
-				binding
-				-1i32
-				-1i32
-				-1i32
-				module_count
-				binding_count
-				use_count
-				selector_count)
+				(&mut progress) length.to-i32 binding -1i32 -1i32 -1i32 module_count binding_count
+				use_count selector_count)
 			(return (call graph_result context module_count binding_count -1i32 0u32 0u32 0u32)))))

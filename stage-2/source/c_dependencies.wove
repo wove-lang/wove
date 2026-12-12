@@ -3,117 +3,142 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Read lexical C dependencies and retain their original native declaration identities.")
 
-	(use wove-file "./scan.wove" (only head_matches (type SourceNode)))
-	(use wove-file "./module.wove" (only form_parts))
-	(use wove-file "./imports.wove" (only import_keyword read_import read_selector))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./imports.wove" (only import_keyword read_import read_selector))
+	(use wove-file "./module.wove" (only form_parts))
+	(use wove-file "./namespace.wove" (only (type DeclarationNamespace)))
+	(use wove-file "./scan.wove" (only head_matches (type SourceNode)))
 
 	(struct CDependencyName
 		(@doc "Identify the selected bridge declaration or the selector that duplicated its name.")
-		(fields (declaration i32) (duplicate i32)))
+		(fields
+			(declaration i32)
+			(duplicate i32)))
 
-	(fn first_bridge_operand
+	(fn first_bridge_operand (params (source &[]u8) (nodes &[]SourceNode) (bridge i32)) (returns i32)
 		(@doc "Start at the bridge's first ordinary member after its metadata prefix.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bridge i32))
-		(returns i32)
-		(body (return (struct:get (call form_parts &source &nodes
-			nodes[bridge.to-u32]) operands))))
+		(body
+			(return (:get (call form_parts &source &nodes nodes[bridge.to-u32]) operands))))
 
 	(let native_include_head "include")
 
-	(fn is_native_include
+	(fn is_native_include (params (source &[]u8) (head SourceNode)) (returns bool)
 		(@doc "Recognize the explicit native-only prerequisite without assigning it a declaration namespace.")
-		(params (source &[]u8) (head SourceNode)) (returns bool)
-		(body (return (call head_matches &source head &native_include_head))))
+		(body
+			(return (call head_matches &source head &native_include_head))))
 
-	(fn next_bridge_dependency
+	(fn next_bridge_dependency (params (source &[]u8) (nodes &[]SourceNode) (first i32) (native_only bool)) (returns i32)
 		(@doc "Find the next direct bridge use, admitting native-only includes only for the prerequisite planner.")
-		(params (source &[]u8) (nodes &[]SourceNode) (first i32) (native_only bool))
-		(returns i32)
 		(body
 			(let-mut row first)
-			(while
+
+			(while row.not-ltz?
 				(@doc "Walk only the direct bridge members. Their declaration groups retain local selection rules.")
-				row.not-ltz
 				(body
 					(let node nodes[row.to-u32])
 					(let head node/first_child)
+
 					(if
+						(:and?
+							head.not-ltz?
+							(:or?
+								(:eq? (call import_keyword &source nodes[head.to-u32]) 2u32)
+								(:and?
+									native_only
+									(call is_native_include &source nodes[head.to-u32]))))
 						(@doc "Native includes enter the same ordered plan without contributing lexical selectors.")
-						(head.not-ltz.and
-							(((call import_keyword &source nodes[head.to-u32]).eq 2u32).or
-								(native_only.and (call is_native_include &source nodes[head.to-u32]))))
 						(then (return row)))
-					(row.set node/next_sibling)))
+
+					(:set row node/next_sibling)))
+
 			(return -1i32)))
 
-	(fn next_bridge_use
+	(fn next_bridge_use (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
 		(@doc "Find only declaration-importing uses when resolving linked private selectors.")
-		(params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
-		(body (return (call next_bridge_dependency &source &nodes first false))))
+		(body
+			(return (call next_bridge_dependency &source &nodes first false))))
 
-	(fn next_bridge_requirement
+	(fn next_bridge_requirement (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
 		(@doc "Retain authored order across declaration imports and explicit native prerequisites.")
-		(params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
-		(body (return (call next_bridge_dependency &source &nodes first true))))
+		(body
+			(return (call next_bridge_dependency &source &nodes first true))))
 
-	(fn connect_bridge_dependency
+	(fn connect_bridge_dependency (params (nodes (mut []SourceNode)) (selector i32) (declaration i32)) (returns void)
 		(@doc "Link a private type or constant selector to the original definition in the current checked tree.")
-		(params (nodes (mut []SourceNode)) (selector i32) (declaration i32))
-		(returns void)
 		(body
 			(let node nodes[selector.to-u32])
-			(nodes.set selector.to-u32 (SourceNode:new
-				(kind node/kind) (start node/start) (end node/end)
-				(parent node/parent) (first_child node/first_child)
-				(next_sibling node/next_sibling)
-				(bridge_project declaration) (bridge_default node/bridge_default)
-				(generic_kind node/generic_kind) (generic_value node/generic_value) (generic_type node/generic_type)
-				(c_ordinal node/c_ordinal)))))
+			(:set
+				nodes
+				selector.to-u32
+				(SourceNode:new
+					(kind node/kind)
+					(start node/start)
+					(end node/end)
+					(parent node/parent)
+					(first_child node/first_child)
+					(next_sibling node/next_sibling)
+					(bridge_project declaration)
+					(bridge_default node/bridge_default)
+					(generic_kind node/generic_kind)
+					(generic_value node/generic_value)
+					(generic_type node/generic_type)
+					(c_ordinal node/c_ordinal)))))
 
-	(fn find_bridge_dependency
+	(fn find_bridge_dependency (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (start u32) (end u32) (namespace DeclarationNamespace)) (returns CDependencyName)
 		(@doc "Resolve a private spelling in its exact namespace using the linked selectors of its own declaring bridge.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bridge i32)
-			(start u32) (end u32) (namespace u32))
-		(returns CDependencyName)
 		(body
 			(let first (call first_bridge_operand &source &nodes bridge))
 			(let-mut row (call next_bridge_use &source &nodes first))
 			(let-mut found -1i32)
-			(while
+
+			(while row.not-ltz?
 				(@doc "A bridge-local use contributes only its linked explicit selectors in the requested namespace.")
-				row.not-ltz
 				(body
 					(let node nodes[row.to-u32])
 					(let parts (call form_parts &source &nodes node))
-					(let import (call read_import &source &nodes
-						node parts/operands))
+					(let import (call read_import &source &nodes node parts/operands))
 					(let-mut selector import/second)
-					(while
+
+					(while selector.not-ltz?
 						(@doc "Ignore unlinked selectors from inactive imports or forms outside the active graph.")
-						selector.not-ltz
 						(body
 							(let item nodes[selector.to-u32])
 							(let definition item/bridge_project)
-							(if
+
+							(if definition.not-ltz?
 								(@doc "A linked selector retains the ordinary name and rename grammar.")
-								definition.not-ltz
 								(then
 									(let name (call read_selector &source &nodes selector))
 									(let local_name nodes[name/second.to-u32])
+
 									(if
+										(:and?
+											(match name/namespace
+												(@doc "Only an explicit named namespace can identify a linked private dependency.")
+												(case Implicit false)
+												(case Exact
+													(let requested)
+													(:and?
+														(:ne? requested DeclarationNamespace:None)
+														(:eq? requested namespace))))
+
+											(call same_bytes
+												&source start end &source local_name/start
+												local_name/end))
 										(@doc "Both the declaration namespace and local spelling must match.")
-										((name/namespace.eq namespace).and
-											(call same_bytes &source start end
-												&source local_name/start local_name/end))
 										(then
-											(if
+											(if (:and? found.not-ltz? (:ne? found definition))
 												(@doc "More than one declaration for the same local name is ambiguous.")
-												(found.not-ltz.and (found.not-eq definition))
-												(then (return (CDependencyName:new (declaration -1i32) (duplicate selector)))))
-											(found.set definition)))))
-							(selector.set item/next_sibling)))
-					(row.set (call next_bridge_use &source &nodes
-						node/next_sibling))))
-			(return (CDependencyName:new (declaration found) (duplicate -1i32)))))
-)
+												(then
+													(return
+														(CDependencyName:new
+															(declaration -1i32)
+															(duplicate selector)))))
+
+											(:set found definition)))))
+
+							(:set selector item/next_sibling)))
+
+					(:set row (call next_bridge_use &source &nodes node/next_sibling))))
+
+			(return (CDependencyName:new (declaration found) (duplicate -1i32))))))

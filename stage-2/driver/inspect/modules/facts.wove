@@ -3,156 +3,244 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Project authored Wove import edges by joining committed graph tables, without resolving or checking source again.")
 
-	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot)))
 	(use wove-file "../../../source/graph.wove" (only (type GraphModule) (type GraphUse) (type GraphSelector) (type GraphBinding)))
+	(use wove-file "../../../source/namespace.wove" (only (type DeclarationNamespace)))
+	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot)))
 
 	(struct ModuleImport
 		(@doc "One committed authored use keeps its importer, graph operation and established canonical target; minus one leaves the target unavailable.")
-		(fields (file i32) (operation i32) (target i32) (error u32)))
+		(fields
+			(file i32)
+			(operation i32)
+			(target i32)
+			(error u32)))
 
 	(struct ModuleImports
 		(@doc "Own only a bounded projection of existing graph rows, with no second graph, semantic plan or native observation.")
-		(fields (rows []ModuleImport) (count u32) (complete bool) (unavailable u32) (excluded_operations u32)))
+		(fields
+			(rows []ModuleImport)
+			(count u32)
+			(complete bool)
+			(unavailable u32)
+			(excluded_operations u32)))
 
-	(fn module_use_begin
+	(fn module_use_begin (params (modules &[]GraphModule) (files u32) (order i32)) (returns i32)
 		(@doc "Successful module reads append their whole use block before visiting children: order zero begins at zero, and each later order begins at its predecessor's end_use. next_use is consumed and must never supply this boundary.")
-		(params (modules &[]GraphModule) (files u32) (order i32)) (returns i32)
 		(body
-			(if order.eqz (then (return 0i32)))
-			(if order.ltz (then (return -1i32)))
-			(for
+			(if order.eqz?
+				(then (return 0i32)))
+			(if order.ltz?
+				(then (return -1i32)))
+
+			(for (let index) (range 0u32 files)
 				(@doc "Only initialized canonical module frames participate in insertion order, including selected modules with no active uses.")
-				(let index) (range 0u32 files)
 				(body
 					(let row modules[index])
-					(if (row/state.gtz.and (row/order.eq order.dec)) (then (return row/end_use)))))
+					(if (:and? row/state.gtz? (:eq? row/order order.dec))
+						(then (return row/end_use)))))
+
 			(return -1i32)))
 
-	(fn selected_module_available
+	(fn selected_module_available (params (snapshot &ProjectSnapshot) (file i32)) (returns bool)
 		(@doc "A loaded source identity is queryable only after its complete module form published an initialized frame in this root forest.")
-		(params (snapshot &ProjectSnapshot) (file i32)) (returns bool)
 		(body
-			(if snapshot/resolved/modules.not-gtz (then (return false)))
-			(let modules &(snapshot/workspace.get modules))
+			(if snapshot/resolved/modules.not-gtz?
+				(then (return false)))
+			(let modules &snapshot/workspace/modules)
 			(let files &snapshot/files)
-			(if (bool:or file.ltz ((file.to-u32.not-lt files.len).or (file.to-u32.not-lt modules.len))) (then (return false)))
+			(if (:or? file.ltz? (:not-lt? file.to-u32 files.len) (:not-lt? file.to-u32 modules.len))
+				(then (return false)))
 			(let row modules[file.to-u32])
-			(return (bool:and row/state.gtz (bool:and row/order.not-ltz ((row/order.lt snapshot/resolved/modules).and row/form/known))))))
+			(return
+				(:and?
+					row/state.gtz?
+					row/order.not-ltz?
+					(:lt? row/order snapshot/resolved/modules)
+					row/form/known))))
 
-	(fn bound_module_target
+	(fn bound_module_target (params (file i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings &[]GraphBinding) (count i32)) (returns i32)
 		(@doc "A virtual or bundled edge has a proven target only when every selector already published the same direct provider identity; no path lookup or resolver is called.")
-		(params (file i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings &[]GraphBinding) (count i32)) (returns i32)
 		(body
-			(if (edge/first.ltz.or (edge/first.not-lt edge/limit)) (then (return -1i32)))
-			(if (edge/limit.to-u32.gt selectors.len) (then (return -1i32)))
-			(if (count.ltz.or (count.to-u32.gt bindings.len)) (then (return -1i32)))
+			(if (:or? edge/first.ltz? (:not-lt? edge/first edge/limit))
+				(then (return -1i32)))
+			(if (:gt? edge/limit.to-u32 selectors.len)
+				(then (return -1i32)))
+			(if (:or? count.ltz? (:gt? count.to-u32 bindings.len))
+				(then (return -1i32)))
 			(let-mut target -1i32)
-			(for
+
+			(for (let index) (range edge/first edge/limit)
 				(@doc "Each requested selector must have its exact local alias and namespace in the committed binding prefix.")
-				(let index) (range edge/first edge/limit)
 				(body
 					(let selector selectors[index.to-u32])
-					(if selector/error.gtz (then (return -1i32)))
+					(if selector/error.gtz?
+						(then (return -1i32)))
 					(let-mut selected -1i32)
-					(for
+
+					(for (let position) (range 0i32 count)
 						(@doc "Match the retained selector coordinates rather than resolving either spelling again.")
-						(let position) (range 0i32 count)
 						(body
 							(let binding bindings[position.to-u32])
+
 							(if
+								(:and?
+									(:eq? binding/owner file)
+									(:eq? binding/start selector/local_start)
+									(:eq? binding/end selector/local_end)
+
+									(match selector/namespace
+										(@doc "Preserve the inspection association: implicit authored selectors associate only with functions, even when lookup selected a value.")
+										(case Implicit
+											(:eq? binding/namespace DeclarationNamespace:Function))
+										(case Exact
+											(let requested)
+											(:and?
+												(:ne? requested DeclarationNamespace:None)
+												(:eq? binding/namespace requested))))
+
+									binding/requested_known
+									(:eq? binding/requested_start selector/original_start)
+									(:eq? binding/requested_end selector/original_end))
 								(@doc "Only this exact imported selector can establish the virtual edge's provider.")
-								((binding/owner.eq file).and
-									((binding/start.eq selector/local_start).and ((binding/end.eq selector/local_end).and
-										((binding/namespace.eq selector/namespace).and (bool:and binding/requested_known
-											((binding/requested_start.eq selector/original_start).and (binding/requested_end.eq selector/original_end)))))))
-								(then (selected.set binding/file) (break)))))
-					(if selected.ltz (then (return -1i32)))
-					(if (target.not-ltz.and (target.not-eq selected)) (then (return -1i32)))
-					(target.set selected)))
+								(then
+									(:set selected binding/file)
+									(break)))))
+
+					(if selected.ltz?
+						(then (return -1i32)))
+					(if (:and? target.not-ltz? (:ne? target selected))
+						(then (return -1i32)))
+					(:set target selected)))
+
 			(return target)))
 
-	(fn store_module_import
+	(fn store_module_import (params (rows (mut []ModuleImport)) (index u32) (row ModuleImport)) (returns void)
 		(@doc "Write one reserved projection row through the owner field's mutable descriptor.")
-		(params (rows (mut []ModuleImport)) (index u32) (row ModuleImport)) (returns void)
-		(body (rows.set index row) (return)))
+		(body
+			(:set rows index row)
+			(return)))
 
-	(fn collect_module_imports
+	(fn collect_module_imports (params (snapshot &ProjectSnapshot)) (returns ModuleImports)
 		(@doc "Join each initialized authored use to its cached canonical disk edge, retaining unresolved targets and excluding synthetic native operations.")
-		(params (snapshot &ProjectSnapshot)) (returns ModuleImports)
 		(body
 			(let files &snapshot/files)
-			(let modules &(snapshot/workspace.get modules))
-			(let uses &(snapshot/workspace.get uses))
-			(let selectors &(snapshot/workspace.get selectors))
-			(let bindings &(snapshot/workspace.get bindings))
-			(let edges &(snapshot/workspace.get edges))
-			(let-mut found (ModuleImports:new (rows ([]ModuleImport:alloc uses.len)) (count 0u32)
-				(complete snapshot/resolved/error.eqz) (unavailable 0u32) (excluded_operations 0u32)))
-			(if
+			(let modules &snapshot/workspace/modules)
+			(let uses &snapshot/workspace/uses)
+			(let selectors &snapshot/workspace/selectors)
+			(let bindings &snapshot/workspace/bindings)
+			(let edges &snapshot/workspace/edges)
+			(let-mut found
+				(ModuleImports:new
+					(rows ([]ModuleImport:alloc uses.len))
+					(count 0u32)
+					(complete snapshot/resolved/error.eqz?)
+					(unavailable 0u32)
+					(excluded_operations 0u32)))
+
+			(if snapshot/resolved/modules.not-gtz?
 				(@doc "A root read or first-form failure can precede module-table initialization; no reached module means no frame may be inspected.")
-				snapshot/resolved/modules.not-gtz
 				(then (return (move found))))
+
 			(if
+				(:or?
+					(:gt? files.len modules.len)
+					snapshot/edges.ltz?
+					(:gt? snapshot/edges.to-u32 edges.len))
 				(@doc "Reject invalid initialized-prefix metadata before reading either table, never substituting array capacity for the committed count.")
-				((files.len.gt modules.len).or (bool:or snapshot/edges.ltz (snapshot/edges.to-u32.gt edges.len)))
-				(then (found/complete.set false) (return (move found))))
-			(for
+				(then
+					(:set found/complete false)
+					(return (move found))))
+
+			(for (let file input) &files
 				(@doc "Canonical file identities own the module frames; path aliases must not duplicate authored import edges.")
-				(let file input) &files
 				(body
-					(if (input/identity.not-eq file.to-i32) (then (continue)))
+					(if (:ne? input/identity file.to-i32)
+						(then (continue)))
 					(let frame modules[file])
-					(if ((call selected_module_available &snapshot file.to-i32).not) (then (continue)))
+					(if (:not? (call selected_module_available &snapshot file.to-i32))
+						(then (continue)))
 					(let begin (call module_use_begin &modules files.len frame/order))
+
 					(if
+						(:or?
+							begin.ltz?
+							(:lt? frame/end_use begin)
+							(:gt? frame/end_use.to-u32 uses.len))
 						(@doc "Only a complete published block can supply initialized operations; malformed or short intervals weaken the entire inventory.")
-						(bool:or begin.ltz ((frame/end_use.lt begin).or (frame/end_use.to-u32.gt uses.len)))
-						(then (found/complete.set false) (continue)))
-					(for
+						(then
+							(:set found/complete false)
+							(continue)))
+
+					(for (let index) (range begin frame/end_use)
 						(@doc "Use blocks are disjoint by insertion order even after the DFS cursor has consumed every import.")
-						(let index) (range begin frame/end_use)
 						(body
 							(let edge uses[index.to-u32])
-							(if
+
+							(if (:ne? edge/provider 3u32)
 								(@doc "C-header declarations and synthetic validation/layout operations are not authored Wove module imports.")
-								(edge/provider.not-eq 3u32)
-								(then (found/excluded_operations.set found/excluded_operations.inc) (continue)))
+								(then
+									(:set found/excluded_operations found/excluded_operations.inc)
+									(continue)))
+
 							(let-mut target -1i32)
 							(let-mut error edge/error)
-							(if
+
+							(if input/bundled
 								(@doc "Bundled providers already resolve in the supplied graph; only their published selector identities may establish a target here.")
-								input/bundled
-								(then (target.set (call bound_module_target file.to-i32 edge &selectors &bindings snapshot/resolved/bindings)))
+								(then
+									(:set
+										target
+										(call bound_module_target
+											file.to-i32 edge &selectors &bindings
+											snapshot/resolved/bindings)))
 								(else
-									(for
+									(for (let position) (range 0i32 snapshot/edges)
 										(@doc "The snapshot retains the exact initialized disk-edge count; unused array capacity is never inspected.")
-										(let position) (range 0i32 snapshot/edges)
 										(body
 											(let known edges[position.to-u32])
-											(if
-												(@doc "A canonical edge belongs to one importing identity and exact authored use span.")
-												((known/file.eq file.to-i32).and (known/start.eq edge/start))
-												(then (target.set known/target) (error.set known/error) (break)))))))
-							(if
-								(@doc "Only an established supplied row can become a canonical target; failed or unavailable edges remain explicit.")
-								(bool:and error.eqz (bool:and target.not-ltz (target.to-u32.lt files.len)))
-								(then (target.set files[target.to-u32]/identity))
-								(else (target.set -1i32)))
-							(if
-								(@doc "An unknown target can hide an incoming dependency anywhere in the chosen root forest.")
-								target.ltz
-								(then
-									(found/complete.set false)
-									(found/unavailable.set found/unavailable.inc)
-									(if
-										(@doc "A failed loader may publish no disk edge; retain its existing diagnostic only on the exact containing authored use.")
-										(bool:and error.eqz (bool:and snapshot/resolved/error.gtz
-											((snapshot/resolved/file.eq file.to-i32).and
-												((snapshot/resolved/start.not-lt edge/start).and (edge/end.not-lt snapshot/resolved/end)))))
-										(then (error.set snapshot/resolved/error)))))
-							(if (found/count.not-lt uses.len) (then (found/complete.set false) (return (move found))))
-							(call store_module_import (&mut found/rows) found/count (ModuleImport:new (file file.to-i32) (operation index) (target target) (error error)))
-							(found/count.set found/count.inc)))))
-			(return (move found))))
 
-)
+											(if
+												(:and?
+													(:eq? known/file file.to-i32)
+													(:eq? known/start edge/start))
+												(@doc "A canonical edge belongs to one importing identity and exact authored use span.")
+												(then
+													(:set target known/target)
+													(:set error known/error)
+													(break)))))))
+
+							(if (:and? error.eqz? target.not-ltz? (:lt? target.to-u32 files.len))
+								(@doc "Only an established supplied row can become a canonical target; failed or unavailable edges remain explicit.")
+								(then (:set target files[target.to-u32]/identity))
+								(else (:set target -1i32)))
+
+							(if target.ltz?
+								(@doc "An unknown target can hide an incoming dependency anywhere in the chosen root forest.")
+								(then
+									(:set found/complete false)
+									(:set found/unavailable found/unavailable.inc)
+
+									(if
+										(:and?
+											error.eqz?
+											snapshot/resolved/error.gtz?
+											(:eq? snapshot/resolved/file file.to-i32)
+											(:not-lt? snapshot/resolved/start edge/start)
+											(:not-lt? edge/end snapshot/resolved/end))
+										(@doc "A failed loader may publish no disk edge; retain its existing diagnostic only on the exact containing authored use.")
+										(then (:set error snapshot/resolved/error)))))
+
+							(if (:not-lt? found/count uses.len)
+								(then
+									(:set found/complete false)
+									(return (move found))))
+							(call store_module_import
+								(&mut found/rows) found/count
+								(ModuleImport:new
+									(file file.to-i32)
+									(operation index)
+									(target target)
+									(error error)))
+							(:set found/count found/count.inc)))))
+
+			(return (move found)))))

@@ -3,92 +3,97 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve explicit generic operation names to concrete Wove declarations before checking the specialization key.")
 
-	(use wove-file "../../source/bindings.wove" (only (type BindingView) binding_view_row find_view_binding_use))
-
-	(use wove-file "../../source/generics.wove" (only function_generic_list generic_argument_kind with_generic_operand
-		(value generic_operation_kind) (value checked_operation_operand) (value checked_operation_identity)))
-
-	(use wove-file "../../source/module.wove" (only form_parts (type ModuleRead)))
-	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../emit/names.wove" (only function_identity))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView) binding_view_row find_view_binding_use))
+	(use wove-file "../../source/generics.wove" (only function_generic_list generic_argument_kind with_generic_operand (value generic_operation_kind) (value checked_operation_operand) (value checked_operation_identity)))
+	(use wove-file "../../source/module.wove" (only form_parts (type ModuleRead)))
+	(use wove-file "../../source/namespace.wove" (only (type DeclarationNamespace)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../records.wove" (only specialization_first (type TypeScope)))
 	(use wove-file "../syntax.wove" (only entry_keyword is_scalar_name))
 	(use wove-file "../trees.wove" (only (type ScalarTree)))
 
-	(fn resolve_operation_operand
+	(fn resolve_operation_operand (params (arena &[]u8) (nodes (mut []SourceNode)) (bindings (mut BindingView)) (trees &[]ScalarTree) (views &[]ModuleRead) (scope TypeScope) (entry_file i32) (index i32)) (returns void)
 		(@doc "Bind a bare argument in the caller's function namespace and retain its defining declaration and stable identity.")
-		(params (arena &[]u8) (nodes (mut []SourceNode)) (bindings (mut BindingView))
-			(trees &[]ScalarTree) (views &[]ModuleRead)
-			(scope TypeScope) (entry_file i32) (index i32))
-		(returns void)
 		(body
 			(let operand nodes[index.to-u32])
-			(if
+
+			(if (:or? operand/generic_kind.nez? (:not? (call is_scalar_name &arena operand)))
 				(@doc "Forwarded operations are already resolved. A value or type substitution cannot name a function.")
-				(operand/generic_kind.not-eqz.or
-					((call is_scalar_name &arena operand).not))
 				(then (return)))
-			(let bound (call find_view_binding_use &arena &arena
-				operand/start operand/end
-				(&mut bindings)
-				scope/file scope/source_base 0u32))
-			(if bound.ltz (then (return)))
+
+			(let bound
+				(call find_view_binding_use
+					&arena &arena operand/start operand/end (&mut bindings) scope/file
+					scope/source_base DeclarationNamespace:Function))
+			(if bound.ltz?
+				(then (return)))
 			(let binding (call binding_view_row &bindings bound.to-u32))
-			(if
+
+			(if (:ne? binding/provider 3u32)
 				(@doc "Only selected Wove functions are candidates for a compile-time operation.")
-				(binding/provider.not-eq 3u32)
 				(then (return)))
+
 			(let file binding/file)
 			(let tree trees[file.to-u32])
 			(let base tree/base)
-			(let declaration (base.add binding/declaration))
+			(let declaration (:add base binding/declaration))
 			(let node nodes[declaration.to-u32])
-			(if
+
+			(if (:not-ltz? (call function_generic_list &arena &nodes node))
 				(@doc "The named operation already needs a concrete signature.")
-				((call function_generic_list &arena &nodes node).not-ltz)
 				(then (return)))
+
 			(let parts (call form_parts &arena &nodes node))
 			(let name parts/name)
-			(if name.ltz (then (return)))
+			(if name.ltz?
+				(then (return)))
 			(let spelling nodes[name.to-u32])
 			(let view views[file.to-u32])
+
 			(if
+				(:and?
+					(:eq? file entry_file)
+					(:lt? view/mode 2u32)
+					(:eq? (call entry_keyword &arena &nodes name) 2u32))
 				(@doc "The executable root's host entry cannot be selected as an ordinary function.")
-				(((file.eq entry_file).and (view/mode.lt 2u32)).and
-					((call entry_keyword &arena &nodes name).eq 2u32))
 				(then (return)))
-			(if
+
+			(if (:ne? node/generic_kind checked_operation_identity)
 				(@doc "Cache the stable C identity once per defining declaration in the private checked tree.")
-				(node/generic_kind.not-eq checked_operation_identity)
 				(then
-					(let identity (call function_identity &arena
-						spelling/start spelling/end tree/module_id))
-					(nodes.set declaration.to-u32
+					(let identity
+						(call function_identity &arena spelling/start spelling/end tree/module_id))
+					(:set
+						nodes
+						declaration.to-u32
 						(call with_generic_operand node checked_operation_identity identity))))
-			(nodes.set index.to-u32
+
+			(:set
+				nodes
+				index.to-u32
 				(call with_generic_operand operand checked_operation_operand declaration.to-u32))))
 
-	(fn resolve_function_operations
+	(fn resolve_function_operations (params (arena &[]u8) (nodes (mut []SourceNode)) (bindings (mut BindingView)) (trees &[]ScalarTree) (views &[]ModuleRead) (scope TypeScope) (entry_file i32) (site i32) (parameters i32)) (returns void)
 		(@doc "Resolve operation arguments in place and leave kind or arity failures to the common argument checker.")
-		(params (arena &[]u8) (nodes (mut []SourceNode)) (bindings (mut BindingView))
-			(trees &[]ScalarTree) (views &[]ModuleRead)
-			(scope TypeScope) (entry_file i32) (site i32) (parameters i32))
-		(returns void)
 		(body
 			(let-mut formal parameters)
 			(let-mut actual (call specialization_first &arena &nodes site))
-			(while
+
+			(while (:and? formal.not-ltz? actual.not-ltz?)
 				(@doc "A formal and actual advance together. Missing or extra arguments retain the existing span.")
-				(formal.not-ltz.and actual.not-ltz)
 				(body
 					(let parameter nodes[formal.to-u32])
+
 					(if
-						(@doc "Only a declared fn parameter uses the caller's function namespace.")
-						((call generic_argument_kind &arena &nodes parameter).eq
+						(:eq?
+							(call generic_argument_kind &arena &nodes parameter)
 							generic_operation_kind)
-						(then (call resolve_operation_operand &arena (&mut nodes)
-							(&mut bindings) &trees
-							&views scope entry_file actual)))
-					(actual.set nodes[actual.to-u32]/next_sibling)
-					(formal.set parameter/next_sibling)))))
-)
+						(@doc "Only a declared fn parameter uses the caller's function namespace.")
+						(then
+							(call resolve_operation_operand
+								&arena (&mut nodes) (&mut bindings) &trees &views scope entry_file
+								actual)))
+
+					(:set actual nodes[actual.to-u32]/next_sibling)
+					(:set formal parameter/next_sibling))))))
