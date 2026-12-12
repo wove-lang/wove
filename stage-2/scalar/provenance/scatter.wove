@@ -1,0 +1,309 @@
+(module scalar_exclusive_scatter
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Check actual writable native vector occurrences at the complete original call boundary. Raw native pointee and length validity remain caller obligations; no sidecar or native field relation is inferred.")
+
+	(use wove-file "../../c/gather.wove" (only (type NativeVectorAccess)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_fixed_array fixed_array_element is_scoped_native_record_layout is_scoped_native_pointer slice_element_type))
+	(use wove-file "../scoped_native/mutable.wove" (only checked_mutable_native_cursor))
+	(use wove-file "./array_occurrences.wove" (only checked_array_occurrences))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance))
+	(use wove-file "./gather.wove" (only complete_readonly_gather))
+	(use wove-file "./grants/call_arguments.wove" (only (type CallLender) (type CallLenders) append_call_argument_lenders append_captured_call_lenders compatible_call_lenders))
+	(use wove-file "./grants/call_schema.wove" (only (type CarrierCallOperand) (value ordinary_call_operand)))
+	(use wove-file "./grants/flow.wove" (only grant_state))
+	(use wove-file "./leaf.wove" (only known_origin_transfer))
+	(use wove-file "./occurrences.wove" (only (type ArrayOccurrences) array_occurrence_count array_occurrence_row))
+	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member))
+	(use wove-file "./types.wove" (only origin_free_value_type))
+	(use wove-file "./values.wove" (only provenance_value provenance_component provenance_value_count))
+
+	(fn scatter_lender_count (params (lenders &CallLenders)) (returns u32)
+		(@doc "End the immutable frontier view before another explicit occurrence can grow its owner.")
+		(body
+			(let rows &lenders/rows)
+			(return rows.len)))
+
+	(fn append_scatter_sequence (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (sequence ArrayOccurrences) (element u32) (remaining u32) (lenders (mut CallLenders))) (returns bool)
+		(@doc "Walk complete immutable sequence runs with multiplicity before any lender set union. Two copies of a run with actual writable lenders suffice to expose its duplicate conflict; null-only runs require no per-element expansion.")
+		(body
+			(let-mut current sequence)
+			(let-mut budget (call array_occurrence_count &context/values/array_occurrences))
+
+			(while true
+				(@doc "Every canonical prefix is finite and bounded by the actual immutable arena; unknown or malformed alternatives fail closed.")
+				(body
+					(match current
+						(@doc "Empty supplies no invented child; an actual run retains its exact original value and positive occurrence count.")
+						(case Unknown (return false))
+						(case Empty (return true))
+						(case Elements
+							(let identity)
+
+							(if
+								(:or?
+									budget.eqz?
+									(:not-lt?
+										identity
+										(call array_occurrence_count
+											&context/values/array_occurrences)))
+								(@doc "Foreign and cyclic handles cannot supply a complete call frontier.")
+								(then (return false)))
+
+							(let row
+								(call array_occurrence_row
+									&context/values/array_occurrences identity))
+
+							(if (:or? row/copies.eqz? (:gt? row/copies row/count))
+								(@doc "A malformed run never proves an initialized descriptor occurrence.")
+								(then (return false)))
+
+							(let before (call scatter_lender_count &lenders))
+
+							(if
+								(:not?
+									(call append_scatter_components
+										(&mut context) &records &expressions row/value element
+										remaining (&mut lenders)))
+								(@doc "Every original component requires its exact current acquisition and captured expected owner.")
+								(then (return false)))
+
+							(if
+								(:and?
+									(:gt? row/copies 1u32)
+									(:gt? (call scatter_lender_count &lenders) before))
+								(@doc "Repeated writable components must remain two explicit occurrences so all-pairs compatibility rejects them; no deduplication can turn a repeated pointer into one unique writer.")
+								(then
+									(if
+										(:not?
+											(call append_scatter_components
+												(&mut context) &records &expressions row/value
+												element remaining (&mut lenders)))
+										(@doc "The repeated actual occurrence retains every original writable component.")
+										(then (return false)))))
+
+							(set current row/prefix)
+							(set budget budget.dec)))))))
+
+	(fn append_scatter_components (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (value u32) (type u32) (remaining u32) (lenders (mut CallLenders))) (returns bool)
+		(@doc "Traverse complete actual native descriptor fields, preserving distinct occurrence identity. Genuine mutable cursor links retain their expected acquisition owner; opaque native bits and lifetime-only from dependencies supply no writable capability.")
+		(body
+			(let fact (call provenance_value &context/values value))
+			(let proof (call known_origin_transfer &context value))
+
+			(if (:or? remaining.eqz? proof/known.not? fact/checked_shape.not? (:ne? fact/type type))
+				(@doc "Unknown, incomplete or differently typed actual children cannot authorize a native write.")
+				(then (return false)))
+
+			(if (call is_scoped_native_pointer &records type)
+				(@doc "Only an explicit pointer role may supply a native pointee. Null is a canonical no-backing value, never a recovered mutable grant.")
+				(then
+					(match fact/cursor
+						(@doc "The producer certificate identifies a genuine current mutable acquisition, independently of native bits or retained lifetime.")
+						(case MutableByteCursor
+							(let acquisition)
+
+							(if
+								(:not?
+									(call checked_mutable_native_cursor
+										(&mut context) &records &expressions acquisition))
+								(@doc "Ended, transferred or suspended permission cannot be revived from copied metadata.")
+								(then (return false)))
+
+							(:push
+								lenders/rows
+								(CallLender:new (identity acquisition/identity) (exclusive true)))
+							(return true))
+						(case _))
+
+					(match fact/window
+						(@doc "A genuine typed null has no pointed backing; original native validity and error behavior remain the caller's responsibility without inferred length semantics.")
+						(case Null
+							(return
+								(:and?
+									fact/direct_loans/identity.eqz?
+									fact/direct_storage/identity.eqz?)))
+						(case _ (return false)))))
+
+			(if (call origin_free_value_type &records type)
+				(@doc "Ordinary native scalar fields supply their original values, never a pointee access grant or inferred length relation.")
+				(then (return true)))
+
+			(if (:not? (call is_record_type type))
+				(@doc "Unsupported references and opaque retaining aliases remain outside explicit native vector component access.")
+				(then (return false)))
+
+			(let index (call record_index type))
+
+			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
+				(@doc "Only the original canonical complete layout supplies fields or a fixed inline array.")
+				(then (return false)))
+
+			(let layout records[index.to-u32])
+
+			(if (call is_fixed_array layout)
+				(@doc "Nested fixed arrays preserve their actual occurrence proof rather than their joined element summary.")
+				(then
+					(return
+						(call append_scatter_sequence
+							(&mut context) &records &expressions fact/occurrences
+							(call fixed_array_element &records layout) remaining.dec
+							(&mut lenders)))))
+
+			(if
+				(:or?
+					(:not? (call is_scoped_native_record_layout layout))
+					(:ne? fact/count layout/count.to-u32))
+				(@doc "An opaque, incomplete or differently shaped layout cannot masquerade as initialized native descriptor fields.")
+				(then (return false)))
+
+			(for (let offset) (range 0u32 fact/count)
+				(@doc "Each complete original field contributes its actual child once; equal pointer IDs in different fields remain distinct occurrences.")
+				(body
+					(let component
+						(call provenance_component &context/values (:add fact/first offset)))
+
+					(match component/value
+						(@doc "Only initialized actual payloads supply their canonical field contents; Unit and unknown payloads grant nothing.")
+						(case Payload
+							(let child)
+							(let actual (call provenance_value &context/values child))
+
+							(if
+								(:not?
+									(call append_scatter_components
+										(&mut context) &records &expressions child actual/type
+										remaining.dec (&mut lenders)))
+								(@doc "Any unsupported or noncurrent child loses complete scatter eligibility without erasing passive restrictions.")
+								(then (return false))))
+						(case _ (return false)))))
+
+			(return true)))
+
+	(fn append_scatter_argument (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (argument i32) (lenders (mut CallLenders))) (returns bool)
+		(@doc "The shared descriptor array contributes only its metadata read lenders, followed by every actual writable pointed occurrence and all remaining passive captures. A joined readonly element summary must not introduce a duplicate passive self-conflict.")
+		(body
+			(let row expressions[argument.to-u32])
+			(let value (call evaluated_provenance &context/evaluation argument))
+
+			(if (:not? (call complete_readonly_gather (&mut context) &records row/type value))
+				(@doc "All original shared storage, canonical layout and initialization obligations remain mandatory for scatter metadata.")
+				(then (return false)))
+
+			(let fact (call provenance_value &context/values value))
+			(let element (call slice_element_type &records row/type))
+			(let sequence (call checked_array_occurrences (&mut context) value row/type element))
+			(let-mut direct (CallLenders:new (rows ([]CallLender:alloc 0u32))))
+
+			(if (:not? (call known_origin_set &context/values/loan_sets fact/direct_loans/identity))
+				(@doc "Shared metadata itself must retain every actual current direct lender.")
+				(then (return false)))
+
+			(let loans (call origin_set_row &context/values/loan_sets fact/direct_loans/identity))
+
+			(for (let offset) (range 0u32 loans/count)
+				(@doc "Descriptor storage is read through its original shared loan; writable permission applies only to actual pointed components.")
+				(body
+					(let identity
+						(call origin_set_member &context/values/loan_sets (:add loans/first offset)))
+					(let state (call grant_state &context/flow/grants identity))
+
+					(if (:and? state/identity.nez? state/active.not?)
+						(@doc "A previously tracked ended metadata lender cannot become an untracked shared source.")
+						(then (return false)))
+
+					(:push direct/rows (CallLender:new (identity identity) (exclusive false)))))
+
+			(let remaining (call provenance_value_count &context/values))
+
+			(if
+				(:not?
+					(call append_scatter_sequence
+						(&mut context) &records &expressions sequence element remaining
+						(&mut direct)))
+				(@doc "Every actual occurrence must be complete before publishing this argument's frontier.")
+				(then (return false)))
+
+			(return (call append_captured_call_lenders (&mut context) value &direct (&mut lenders)))))
+
+	(fn compatible_scatter_call (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (first i32)) (returns bool)
+		(@doc "After every original argument has evaluated, recheck all scatter acquisitions and all other actual lenders together before the native call. Multiple independent arrays and buffers share the same complete all-pairs proof.")
+		(body
+			(let-mut selected false)
+			(let-mut argument first)
+			(let-mut budget nodes.len)
+
+			(while argument.not-ltz?
+				(@doc "Only an actual explicit exclusive vector role enables this additional native call boundary; unrelated calls keep their existing contracts.")
+				(body
+					(if
+						(:or?
+							budget.eqz?
+							(:not-lt? argument.to-u32 expressions.len)
+							(:not-lt? argument.to-u32 nodes.len))
+						(@doc "Original operand chains must be complete and acyclic.")
+						(then (return false)))
+
+					(match expressions[argument.to-u32]/argument_mode
+						(@doc "Canonical typed access selects scatter independently of native API names.")
+						(case NativeVectorArray
+							(let role)
+
+							(if (:eq? role/access NativeVectorAccess:Exclusive)
+								(@doc "An explicit writable vector requires the complete current frontier after later operand effects.")
+								(then (set selected true))))
+						(case _))
+
+					(set argument nodes[argument.to-u32]/next_sibling)
+					(set budget budget.dec)))
+
+			(if selected.not?
+				(@doc "Readonly gather and unrelated native calls retain their original acceptance behavior.")
+				(then (return true)))
+
+			(let-mut lenders (CallLenders:new (rows ([]CallLender:alloc 0u32))))
+			(set argument first)
+
+			(while argument.not-ltz?
+				(@doc "The previously bounded original chain supplies every actual operand once, preserving cross-array and ordinary argument conflicts.")
+				(body
+					(let row expressions[argument.to-u32])
+					(let-mut scatter false)
+
+					(match row/argument_mode
+						(@doc "Only the explicit exclusive role replaces the ordinary readonly component walk with the actual writable occurrence frontier.")
+						(case NativeVectorArray
+							(let role)
+							(set scatter (:eq? role/access NativeVectorAccess:Exclusive)))
+						(case _))
+
+					(if (:ne? row/kind c_null_argument_kind)
+						(@doc "An independently checked explicit native null supplies no Wove storage or lender.")
+						(then
+							(let operand
+								(CarrierCallOperand:new
+									(parameter -1i32) (argument argument) (parameter_type row/type)
+									(type row/type) (shape 0u32) (role ordinary_call_operand)))
+							(let accepted
+								(if scatter
+									(@doc "Both paths retain original once-evaluated arguments; no hidden argument or adapter supplies authority.")
+									(then
+										(call append_scatter_argument
+											(&mut context) &records &expressions argument
+											(&mut lenders)))
+									(else
+										(call append_call_argument_lenders
+											(&mut context) &records &expressions operand
+											(&mut lenders)))))
+
+							(if accepted.not?
+								(@doc "A single incomplete, stale or incompatible actual cannot publish native call effects.")
+								(then (return false)))))
+
+					(set argument nodes[argument.to-u32]/next_sibling)))
+
+			(return (call compatible_call_lenders (&mut context) &records &expressions &lenders)))))

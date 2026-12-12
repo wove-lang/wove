@@ -2316,6 +2316,32 @@ byte extent. It creates no sidecar or replacement native record. Mutable/scatter
 gathers, owning descriptor elements and incomplete native factory payloads remain
 unsupported by this readonly contract.
 
+### Exclusive native scatter arrays
+
+`(c-ext-exclusive-scatter vectors)` composes with the same original counted
+shared native descriptor array, native count domain, and independent absence
+policies. Descriptor metadata stays shared and uses its declared C layout.
+Every actual pointed component must carry a genuine mutable byte cursor
+acquisition from its original `u8` or native character buffer. Exact identity
+helpers preserve the existing acquisition; certified fresh constructor helpers
+acquire from the caller's still-current original mutable operand. Opaque native
+results and `(from ...)` dependencies retain lifetime restrictions only.
+
+Fixed constructors and ordinary appends retain the actual complete ordered
+component occurrences. Equal complete proofs survive control-flow joins;
+differing or unknown proofs, ranges, and unrepresented mutations lose scatter
+eligibility while retaining conservative lender histories. Every actual writable
+occurrence must coexist with all other arguments and all other scatter arrays
+in the native call. Copies and repeated entries retain their multiplicity:
+passing one writable pointer twice cannot become a single unique writer.
+Current permission is rechecked after all original operands evaluate.
+
+A canonical typed null pointer contributes no pointed backing or writable
+capability. Raw native pointee and length validity remain caller obligations;
+this contract infers no relation between an arbitrary native length member and
+a cursor's source extent. Native counts, offsets, results and errors remain
+unchanged, with no sidecar or replacement record.
+
 ## Native build paths
 
 `build` retains generated C, headers and objects together in a flat `modules`
