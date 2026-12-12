@@ -29,7 +29,7 @@ snapshots and caller-backed descriptor results remain unsupported.
 Direct Wove helpers accept `T` or `(optional T)` and return either exact type
 with an explicit `from` contract. The source must be a matching descriptor
 formal or the exact shared Owner. Immutable locals, copies, direct nested calls,
-`.is-none`, `.unwrap`, `optional:none T`, and conditionals with the same proved
+`.none?`, `.unwrap`, `optional:none T`, and conditionals with the same proved
 present origin preserve the existing loan. Explicit none is owner-free; a
 factory's runtime absence and a presence test never erase its origin.
 `optional:some` is not admitted for this payload in the first slice.

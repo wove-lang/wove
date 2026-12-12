@@ -25,6 +25,8 @@ It recognizes qualified constructors such as `Point:new`, `Point:alloc`, and
 `Status:Ok`.
 Inferred prefix operations such as `(:add left right)` and `(:to-u32 value)`
 share the operation highlighting of explicit type operations.
+Optional presence predicates such as `(optional:none? value)`, `(:some? value)`
+and `record/value.none?.not?` use the same question-mark operation highlighting.
 Conversion operations such as `i32:to-u32` and `index.to-u32` use the
 same operation highlighting as other qualified or receiver forms.
 Adjacent expression suffixes such as `((a.add b).add c)` and
