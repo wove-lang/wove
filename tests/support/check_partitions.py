@@ -76,7 +76,8 @@ def check_headers():
 		common = [make, "--no-print-directory", "-s", "-rR", "-f", str(root / "Makefile"),
 			"TEST_COMPILER=" + str(compiler), "BUILD_DIR=" + str(stage / "build"), "PYTHON=" + sys.executable,
 			"-o", str(compiler), "-o", str(stage / "build/stage-1/runtime.o"),
-			"-o", str(stage / "build/stage-2/utime/oracle")]
+			"-o", str(stage / "build/stage-2/utime/oracle"),
+			"-o", str(stage / "build/stage-2/regex/native-startend")]
 
 		# Preserve production prerequisites while substituting only the scheduled leaf actions.
 		def run(arguments, *, observed=False, fail="", log=None):
@@ -84,7 +85,8 @@ def check_headers():
 			if observed:
 				argv.append("MAKE=" + shlex.join([make, "-f", str(root / "Makefile"), "-f", str(transport),
 					"-o", str(compiler), "-o", str(stage / "build/stage-1/runtime.o"),
-					"-o", str(stage / "build/stage-2/utime/oracle")]))
+					"-o", str(stage / "build/stage-2/utime/oracle"),
+					"-o", str(stage / "build/stage-2/regex/native-startend")]))
 			return subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=60,
 				env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "MAKEFLAGS": "",
 					"PARTITION_TEST_LOG": str(log), "PARTITION_TEST_FAIL": fail})
@@ -93,7 +95,7 @@ def check_headers():
 		assert result.returncode == 0, result.stderr[-4000:]
 		inventory = result.stdout.splitlines()
 		assert inventory and len(inventory) == len(set(inventory))
-		auxiliary = {"test-stage-2-header-shards", "test-native-utime-oracle",
+		auxiliary = {"test-stage-2-header-shards", "test-native-utime-oracle", "test-native-regex-startend-oracle",
 			"test-native-spawn-deployment", "test-native-stdlib-termination", "test-native-loader-paths"}
 		assert auxiliary <= set(inventory)
 		full = run(["-n", "test-stage-2-interop-headers"])
