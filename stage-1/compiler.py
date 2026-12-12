@@ -1715,20 +1715,36 @@ class FunctionEmitter:
 		self.emit_line("}")
 		return result
 
-	# Store one boolean arm before releasing its payload-binding scope.
-	def boolean_match_arm(self, body: Form, result: Value) -> bool:
-		operand, = form(body, "body", 1).operands
-		value = self.typed(operand, BOOL)
-		self.emit_line(f"{result.c} = {value.c};")
-		self.cleanup(self.scopes[-1:])
-		scope = self.scopes.pop()
-		self.moved.difference_update(scope.values())
-		return True
+	# Join copyable enum-query results before their arm-local payload bindings are released.
+	def copyable_match_value(self, node: Form) -> Value:
+		result = None
+		declaration = len(self.lines)
+		indent = "    " * len(self.scopes)
 
-	# Reuse ordinary enum capture and arm dispatch for a copyable boolean case query.
-	def boolean_match_value(self, node: Form) -> Value:
-		result = self.temporary(BOOL, "0")
-		self.integer_match(node, lambda body: self.boolean_match_arm(body, result))
+		# Infer the first arm's existing copyable type, then require that exact type in every other arm.
+		def compile_arm(body: Form) -> bool:
+			nonlocal result
+			operand, = form(body, "body", 1).operands
+			# A value match adds no owning-result or branch-lifetime transport.
+			if result is None:
+				value = self.expression(operand)
+				# Reuse the seed's existing copyable value boundary without admitting void or owners.
+				if value.kind == VOID or not copyable(value.kind):
+					raise SourceError(operand.line)
+				result = self.value_slot(value.kind)
+			else:
+				value = self.typed(operand, result.kind)
+			self.emit_line(f"{result.c} = {value.c};")
+			self.cleanup(self.scopes[-1:])
+			scope = self.scopes.pop()
+			self.moved.difference_update(scope.values())
+			return True
+
+		self.integer_match(node, compile_arm)
+		# Existing exhaustive dispatch normally supplies a first arm; malformed empty matches stay rejected.
+		if result is None:
+			raise SourceError(node.line)
+		self.lines.insert(declaration, f"{indent}{c_type(result.kind)} {result.c};")
 		return result
 
 	# Evaluate one selected arm and keep its result after the branch.
@@ -1973,9 +1989,9 @@ class FunctionEmitter:
 		if expr.tag == "if":
 			return self.conditional_value(expr)
 
-		# Compiler case predicates use the existing enum match syntax as boolean values.
+		# Compiler enum queries retain their existing copyable scalar or nominal payload result.
 		if expr.tag == "match":
-			return self.boolean_match_value(expr)
+			return self.copyable_match_value(expr)
 
 		# Negation requires a boolean and keeps its type.
 		if expr.tag == "bool:not":
