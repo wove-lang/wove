@@ -78,15 +78,12 @@ def main():
 		root = Path(directory).resolve()
 		entry = write_graph(root)
 		entries = set(root.rglob("*"))
-		# Slim stages reject standalone commands before reading or publishing their source graph.
+		fixtures = Path(__file__).resolve().parent
+		recipes = read_recipe(fixtures / "cases.jsonc")
+		# Slim command expectations remain external data; the host retains the complete graph snapshot.
 		for compiler in (first, second):
-			for arguments in (["check", str(entry)], ["format", str(entry)],
-					["test", str(entry)], ["inspect", "symbols", "hop", str(entry)]):
-				result = subprocess.run([compiler, *arguments], cwd=root, capture_output=True, timeout=30)
-				assert result.returncode == 1 and not result.stdout, (arguments, result)
-				diagnostic = json.loads(result.stderr)
-				assert diagnostic["code"] == 9, (arguments, diagnostic)
-				assert diagnostic["location"] == {"kind": "argv", "index": 0}, (arguments, diagnostic)
+			for case in recipes["unsupported_commands"]:
+				check_step(compiler, fixtures, root, root, case, case, {}, {}, None, {})
 				assert set(root.rglob("*")) == entries
 		checked = subprocess.run([final, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
 		assert not checked.stdout and not checked.stderr, checked
@@ -100,8 +97,7 @@ def main():
 		check_edge_failure(root, entry, (first, second), "./missing.wove", 27)
 		check_edge_failure(root, entry, (first, second), "./hop_0.wove", 28)
 		# External compiler behavior cases reuse this grown graph and the common recipe assertions.
-		fixtures = Path(__file__).resolve().parent
-		for case in read_recipe(fixtures / "cases.jsonc")["cases"]:
+		for case in recipes["build_failures"]:
 			stage_files(root, case["files"], fixtures)
 			before = {name: snapshot(root / name) for name in case["files"]}
 			for compiler in (first, second):
