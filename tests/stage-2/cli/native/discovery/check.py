@@ -71,12 +71,22 @@ def check_edge_failure(root, entry, compilers, requested, code):
 
 # Compare both emitted units and execute the same reached call chain.
 def main():
-	first, second = (Path(arg).resolve() for arg in sys.argv[1:])
+	first, second, final = (Path(arg).resolve() for arg in sys.argv[1:])
 	with TemporaryDirectory(prefix="wove-discovery-") as directory:
 		root = Path(directory).resolve()
 		entry = write_graph(root)
 		entries = set(root.rglob("*"))
-		checked = subprocess.run([second, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
+		# Slim stages reject standalone commands before reading or publishing their source graph.
+		for compiler in (first, second):
+			for arguments in (["check", str(entry)], ["format", str(entry)],
+					["test", str(entry)], ["inspect", "symbols", "hop", str(entry)]):
+				result = subprocess.run([compiler, *arguments], cwd=root, capture_output=True, timeout=30)
+				assert result.returncode == 1 and not result.stdout, (arguments, result)
+				diagnostic = json.loads(result.stderr)
+				assert diagnostic["code"] == 9, (arguments, diagnostic)
+				assert diagnostic["location"] == {"kind": "argv", "index": 0}, (arguments, diagnostic)
+				assert set(root.rglob("*")) == entries
+		checked = subprocess.run([final, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
 		assert not checked.stdout and not checked.stderr, checked
 		assert set(root.rglob("*")) == entries
 		subprocess.run([first, "build", entry, "-o", "first"], cwd=root, check=True, timeout=30)
@@ -87,6 +97,22 @@ def main():
 		assert run.returncode == 42, run
 		check_edge_failure(root, entry, (first, second), "./missing.wove", 27)
 		check_edge_failure(root, entry, (first, second), "./hop_0.wove", 28)
+		# Removing standalone check must retain full return-type checking inside build.
+		name = f"hop_{CHAIN_LENGTH - 1}"
+		terminal = root / "chain" / f"{name}.wove"
+		write_module(terminal, name,
+			f"\t(fn {name} (params) (returns i32) (body (return true)))")
+		start = terminal.read_bytes().index(b"true")
+		for compiler in (first, second):
+			result = subprocess.run([compiler, "build", entry, "-o", "failed"],
+				cwd=root, capture_output=True, timeout=30)
+			assert result.returncode == 1 and not result.stdout, result
+			diagnostic = json.loads(result.stderr)
+			assert diagnostic["code"] == 24, diagnostic
+			assert diagnostic["reason"] == "scalar.return_type_mismatch", diagnostic
+			assert diagnostic["location"] == {"kind": "source", "file": str(terminal),
+				"start": start, "end": start + 4}, diagnostic
+		assert not (root / ".wovec-cache/default/failed/bin/modules/modules.json").exists()
 
 
 if __name__ == "__main__":

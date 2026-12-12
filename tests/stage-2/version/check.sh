@@ -10,6 +10,8 @@ compiler=$3
 version=$4
 manifest=$5
 python=${6:-python3}
+seed_compiler=$7
+final_compiler=$8
 generator=tools/build-info.sh
 retained=tests/support/native/retained.py
 work=$(mktemp -d "$build/version-check.XXXXXX")
@@ -35,7 +37,7 @@ same_timestamp() {
 # Check the archive's two aliases byte-for-byte against the generated line.
 check_compiler() {
 	# Both invocations must write the same output and have no diagnostics.
-	for alias in version --version; do
+	for alias in version --version -V; do
 		"$1" "$alias" > "$work/stdout" 2> "$work/stderr"
 		test ! -s "$work/stderr"
 		check_line "wovec 0.0.$2" "$work/stdout"
@@ -67,6 +69,7 @@ check_rebuild() {
 	native_asset="$work/native/version.txt"
 	build_compiler "$1"
 	check_compiler "$native" "$1"
+	check_compiler "$work/native/stage-1/wovec" "$1"
 	check_generation
 
 	touch -t 200001010000 "$native_asset"
@@ -83,6 +86,7 @@ check_rebuild() {
 	find "$emitted" -type f -exec touch -r "$native" {} +
 	build_compiler "$2"
 	check_compiler "$native" "$2"
+	check_compiler "$work/native/stage-1/wovec" "$2"
 	check_generation
 
 	mv "$native_asset" "$work/version.moved"
@@ -92,6 +96,8 @@ check_rebuild() {
 }
 
 check_compiler "$compiler" "$(cat "$version")"
+check_compiler "$seed_compiler" "$(cat "$version")"
+check_compiler "$final_compiler" "$(cat "$version")"
 project="$work/project"
 mkdir -p "$project/tools"
 cp "$generator" "$project/tools/"

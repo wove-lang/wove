@@ -2943,6 +2943,9 @@ def cfg_matches(node: Node) -> bool:
 		results = [cfg_matches(child) for child in node.operands]
 		return all(results) if node.tag == "all" else any(results)
 	operand, = form(node, arity=1).operands
+	# The trusted seed has no explicit Wove flags; the recognized unary form observes that empty set.
+	if node.tag == "flag":
+		return False
 	# Target identity takes a quoted OS or architecture name.
 	if node.tag in ("os", "arch"):
 		# A bare atom is not a target name.

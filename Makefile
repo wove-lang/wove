@@ -364,8 +364,7 @@ stage-2: $(NATIVE_COMPILER)
 # Compare generated C, headers and manifests, validate objects, and exercise the final executable.
 self-host: $(FINAL_COMPILER)
 	"$(FINAL_COMPILER)" build --release "$(COMPILER_ROOT)" -o "$(SELF_HOST_VERIFIED)"
-	$(PYTHON) tests/support/native/compare.py "$(STAGE2)/.wovec-cache/default/wovec/bin/modules/modules.json" "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/modules/modules.json"
-	$(PYTHON) tests/support/native/compare.py "$(STAGE2)/.wovec-cache/default/wovec/bin/modules/modules.json" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/modules/modules.json"
+	$(PYTHON) tests/support/native/compare.py "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/modules/modules.json" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/modules/modules.json"
 	"$(FINAL_COMPILER)" build "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(SELF_HOST_FIXTURES)/check_only.py" "$(FINAL_COMPILER)" "$(BUILD_VERSION)"
@@ -1241,8 +1240,8 @@ test-native-target-scope: $(STAGE2)/target-scope-controls
 $(STAGE2)/target-scope-controls: tests/stage-2/target_scope/main.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS)
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
-test-native-discovery:
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)"
+test-native-discovery: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/discovery/check.py" "$(BOOTSTRAP_COMPILER)" "$(NATIVE_COMPILER)" "$(TEST_COMPILER)"
 
 test-native-debug:
 	sh "$(NATIVE_CLI_FIXTURES)/debug/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/debug/cases.tsv"
@@ -1877,9 +1876,9 @@ $(PACKED_SNAPSHOT_PROBE): $(PACKED_SNAPSHOT_PROBE).c $(SNAPSHOT_PROBE_RUNTIME) $
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -I runtime -I "$(PACKED_SNAPSHOT_FIXTURES)" -I "$(SNAPSHOT_PROBE_SUPPORT)" $(filter-out %.h,$^) -o "$@"
 
 # Check generated metadata and version invalidation in an isolated build.
-test-stage-2-version: $(NATIVE_COMPILER) $(BUILD_VERSION)
+test-stage-2-version: $(BOOTSTRAP_COMPILER) $(NATIVE_COMPILER) $(FINAL_COMPILER) $(BUILD_VERSION)
 	+sh "$(VERSION_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(NATIVE_COMPILER)" "$(BUILD_VERSION)" \
-		"$(VERSION_FIXTURES)/cases.tsv" "$(PYTHON)"
+		"$(VERSION_FIXTURES)/cases.tsv" "$(PYTHON)" "$(BOOTSTRAP_COMPILER)" "$(FINAL_COMPILER)"
 
 # Retain shared JSON syntax authority in reader and diagnostic storage, closing raw and foreign tags.
 .PHONY: test-native-json-syntax-types
@@ -2184,7 +2183,7 @@ define build_with_wovec
 endef
 
 $(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
-	$(call build_with_wovec,,-o "$@")
+	$(call build_with_wovec,--define bootstrap,-o "$@")
 
 $(FINAL_COMPILER): $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
 	$(call build_with_wovec,--release)
