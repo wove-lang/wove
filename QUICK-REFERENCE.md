@@ -237,6 +237,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
 | Scoped native value | `(type Cursor (@pragma (c-ext-scoped)) (c-type "cursor_t"))`; direct by-value loans require `(returns Cursor (from input))`. Original mutable source views retain exclusive restrictions. |
 | Scoped native pointer | `(type Cursor (@pragma (c-ext-scoped pointer)) (c-type "char *"))`; `cursor.is-null` or `(:is-null cursor)` returns bool and retains its lenders. |
+| Scoped native field | `(data (@pragma (c-ext-scoped-field)) Cursor)` in a nonowning native `struct` retains the exact scoped pointer's lenders through construction, copies, field assignment and initialized arrays. Nested native value members retain them transitively. |
 | Typed native null | `(Cursor:null)` constructs a null value of that exact scoped pointer alias, without backing, lenders or ownership. |
 | Native scoped output | `(out (mut Cursor) (from input) (writes always))` replaces an initialized `(&mut cursor)`; `(writes maybe)` retains both possible lenders. `c-ext-nullable out` permits native `null`. |
 | Original byte cursor | `(type Cursor (@pragma (c-ext-scoped pointer) (c-ext-byte-cursor)) (c-type "const char *"))`; `(Cursor:at &input index)` constructs an original readonly byte/character boundary at a `u32` index in `0..=input.len`. |

@@ -1860,6 +1860,34 @@ remain unavailable under the existing position rules. Ordinary declared-from
 helpers can return the scoped cursor and retain its lenders without proving a
 caller-side position relation.
 
+A nonowning native record can explicitly retain a scoped pointer field:
+
+```wove
+(struct Span (c-type "struct native_span")
+  (fields
+    (data (@pragma (c-ext-scoped-field)) Cursor)
+    (length Size)))
+```
+
+The field marker accepts no operands, cannot repeat, and requires an exact
+`c-ext-scoped pointer` alias. Raw pointers, opaque scoped values and owners
+cannot acquire this role. The native record keeps its original C layout and
+array stride. Construction, copies, assignments and initialized array elements
+retain the actual field's lenders, storage history and available cursor/window
+facts. A native value member containing such a record retains those obligations
+transitively. Missing provenance remains unknown. Default positive-count
+allocation does not construct initialized scoped pointer fields; an empty heap
+array can receive explicitly initialized records through ordinary insertion.
+
+A readonly Wove helper reference to a retaining record requires a complete
+initialized caller payload. It retains all incoming lenders while executing;
+its declared type alone supplies no pointer position relation. A pointer copied
+out of a record keeps its original referent obligations independently of the
+record's containing slot. Native field mutation still excludes live loans of
+the whole native object. The marker grants no ownership, writable pointee access,
+per-field disjointness, pointee bounds or native pointer/length validity promise.
+Clang continues to own native representation and member semantics.
+
 A synchronous native bridge may additionally declare
 `(@pragma (c-ext-interior-result input))` on a pointer-qualified scoped result,
 or `(@pragma (c-ext-interior-output output input))` for a native cursor output.

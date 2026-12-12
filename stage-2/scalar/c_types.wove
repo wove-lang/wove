@@ -15,8 +15,9 @@
 	(use wove-file "../source/c_borrowed.wove" (only read_c_borrowed))
 	(use wove-file "../source/c_counts.wove" (only is_c_count_request))
 	(use wove-file "../source/c_extents.wove" (only resolve_c_extent))
+	(use wove-file "../source/c_field_scope.wove" (only read_c_field_scope c_record_field_scope))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
-	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_parameter_with_effects read_c_named_field_type read_c_scoped_type find_c_borrowed_owner))
+	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_parameter_with_effects read_c_record_field_type read_c_scoped_type find_c_borrowed_owner))
 	(use wove-file "../source/c_init_bits.wove" (only read_init_bit_declaration))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_owners.wove" (only read_c_type c_type_exact (value c_exact_long_double) (value c_exact_nullptr) (value c_exact_scoped_pointer)))
@@ -59,6 +60,7 @@
 			(let name parts/name)
 			(let-mut literal 0i32)
 			(let-mut scoped false)
+			(let-mut retained_fields false)
 			(let-mut first -1i32)
 			(let-mut count -1i32)
 
@@ -68,7 +70,13 @@
 					(let record (call read_c_record &arena &nodes node))
 					(:set literal record/native)
 					(:set first record/first)
-					(:set count record/count))
+					(:set count record/count)
+
+					(match (call c_record_field_scope &arena &nodes record/first)
+						(@doc "Native aggregates retain their children separately from the opaque scoped-alias ABI.")
+						(case ScopedPointer (set retained_fields true))
+						(case Plain)
+						(case Invalid (let _))))
 				(else
 					(let alias (call read_c_type &arena &nodes node))
 					(set scoped alias/scoped)
@@ -140,11 +148,11 @@
 					(context_layout -1i32) (context_site -1i32) (c_name_ordinal 0i32) (name name)
 					(file file) (identity identity) (first first) (count count)
 					(declaration relative) (native literal) (source_base input/source_start)
-					(emit_row 0i32) (native_scope scoped) (owns_arrays false) (borrows_bytes scoped)
-					(nested_borrows false) (exclusive_borrows false) (generic -1i32)
-					(specialization -1i32) (argument_file -1i32) (argument_base 0i32)
-					(argument_source_base 0u32) (failure_reason DiagnosticReason:None)
-					(alias_of -1i32) (fixed_extent 0u32)))
+					(emit_row 0i32) (native_scope scoped) (owns_arrays false)
+					(borrows_bytes (:or? scoped retained_fields)) (nested_borrows retained_fields)
+					(exclusive_borrows false) (generic -1i32) (specialization -1i32)
+					(argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32)
+					(failure_reason DiagnosticReason:None) (alias_of -1i32) (fixed_extent 0u32)))
 			(return next.inc)))
 
 	(fn register_borrowed_owner (params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (next i32) (flags &[]u8)) (returns i32)
@@ -406,6 +414,21 @@
 					(let parts (call form_parts &arena &nodes node))
 					(let-mut operand parts/operands)
 					(let builtin (call scalar_type &arena &nodes operand))
+
+					(match (call read_c_field_scope &arena &nodes parts)
+						(@doc "The scoped-pointer field role belongs only to a nonowning native value record and a bare nominal field type.")
+						(case Invalid
+							(let error)
+							(let-mut failure nodes[operand.to-u32])
+							(set failure/start error/start)
+							(set failure/end error/end)
+							(return (call entry_at failure -1i32 23u32)))
+						(case ScopedPointer
+							(if (:or? row/count.ltz? row/native.not-gtz? builtin.nez?)
+								(@doc "Managed storage and builtin/compound fields cannot reuse this unowned nominal pointer role.")
+								(then (return (call entry_at nodes[operand.to-u32] -1i32 23u32)))))
+						(case Plain))
+
 					(let inline (call read_c_inline_field &arena &nodes nodes[operand.to-u32]))
 					(let preparing
 						(:and?
@@ -476,8 +499,8 @@
 											&arena &nodes nodes[parts/operands.to-u32] bridge
 											context &flags))
 									(else
-										(call read_c_named_field_type
-											&arena &nodes nodes[operand.to-u32] bridge context
+										(call read_c_record_field_type
+											&arena &nodes node nodes[operand.to-u32] bridge context
 											&flags))))
 
 							(if (:and? preparing type/error.eqz?)

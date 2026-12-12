@@ -9,7 +9,7 @@
 	(use wove-file "../loans.wove" (only is_buffered_field_projection (value indirect_local_place)))
 	(use wove-file "../optional/types.wove" (only optional_record_payload))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_native_record is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_optional_buffered_record is_buffered_record buffered_record_layout is_writable_slice slice_element_type is_optional_readonly_view))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_native_record is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_optional_buffered_record is_buffered_record buffered_record_layout is_writable_slice slice_element_type is_optional_readonly_view is_scoped_native_record_layout))
 	(use wove-file "../syntax.wove" (only (value buffered_cstrs_type)))
 	(use wove-file "./capture.wove" (only capture_value_loans attach_value_obligations))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
@@ -20,7 +20,7 @@
 	(use wove-file "./values.wove" (only (type ValueComponent) (type EnumCaseValue) (type LoanOrigins) (type StorageOrigins) provenance_value provenance_component intern_provenance_value retain_checked_shape))
 
 	(fn native_record_address_type (params (records &[]ScalarRecord) (type u32)) (returns bool)
-		(@doc "An opaque address keeps the exact declared native record type; no pointee fields, scratch interval or mutable carrier map are inferred from that address.")
+		(@doc "An opaque address keeps the exact declared native record type; explicitly retaining native records use their actual component producer instead. No pointee fields, scratch interval or mutable carrier map are inferred from this opaque role.")
 		(body
 			(if (:not? (call is_place_reference type))
 				(then (return false)))
@@ -30,7 +30,11 @@
 			(let index (call record_index target))
 			(if (:or? index.ltz? (:not-lt? index.to-u32 records.len))
 				(then (return false)))
-			(return (call is_native_record records[index.to-u32]))))
+			(let layout records[index.to-u32])
+			(return
+				(:and?
+					(call is_native_record layout)
+					(:not? (call is_scoped_native_record_layout layout))))))
 
 	(fn checked_native_record_address (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
 		(@doc "The original checked place-borrow operation proves an initialized native address and its original access restriction, independently of any bounded result construction.")
@@ -47,13 +51,9 @@
 			(let identity site.to-u32.inc)
 			(let registered
 				(call register_provenance_loan
-					(&mut context/loans)
-					identity
-					site
+					(&mut context/loans) identity site
 					(PlaceOrigin:new
-						(target row/target)
-						(local row/borrowed_owner)
-						(path row/projection))
+						(target row/target) (local row/borrowed_owner) (path row/projection))
 					(call is_mutable_place_reference row/type)))
 			(if registered.not?
 				(then (return (call unknown_provenance_transfer))))
@@ -61,11 +61,8 @@
 			(let fields ([]ValueComponent:alloc 0u32))
 			(let address
 				(call intern_provenance_value
-					(&mut context/values)
-					row/type
-					(LoanOrigins:new (identity lease))
-					(StorageOrigins:new (identity 0u32))
-					&fields))
+					(&mut context/values) row/type (LoanOrigins:new (identity lease))
+					(StorageOrigins:new (identity 0u32)) &fields))
 			(let checked (call retain_checked_shape (&mut context/values) address true))
 			(return (call known_origin_transfer &context checked))))
 
@@ -104,10 +101,7 @@
 
 			(let record_loans
 				(call capture_value_loans
-					(&mut context/values)
-					&context/flow
-					record
-					(LoanOrigins:new (identity 0u32))))
+					(&mut context/values) &context/flow record (LoanOrigins:new (identity 0u32))))
 			(let scratch_loans
 				(call capture_value_loans (&mut context/values) &context/flow scratch record_loans))
 			(let-mut fields ([]ValueComponent:alloc 0u32))
@@ -116,11 +110,8 @@
 			(:push fields (ValueComponent:new (key 2i32) (value (EnumCaseValue:Payload extent))))
 			(let value
 				(call intern_provenance_value
-					(&mut context/values)
-					row/type
-					scratch_loans
-					(StorageOrigins:new (identity 0u32))
-					&fields))
+					(&mut context/values) row/type scratch_loans
+					(StorageOrigins:new (identity 0u32)) &fields))
 			(let checked (call retain_checked_shape (&mut context/values) value true))
 			(return (call known_origin_transfer &context checked))))
 
@@ -143,21 +134,18 @@
 			(let scratch (call provenance_component &context/values fact/first.inc))
 			(let extent (call provenance_component &context/values (:add fact/first 2u32)))
 
-			(match
+			(match record/value
 				(@doc "Only this actual initialized component payload proceeds through the original exact constructor and ownership checks.")
-				record/value
 				(case Payload
 					(let address_identity)
 
-					(match
+					(match scratch/value
 						(@doc "Only this actual initialized component payload proceeds through the original exact constructor and ownership checks.")
-						scratch/value
 						(case Payload
 							(let bytes_identity)
 
-							(match
+							(match extent/value
 								(@doc "Only this actual initialized component payload proceeds through the original exact constructor and ownership checks.")
-								extent/value
 								(case Payload
 									(let count_identity)
 									(let address
@@ -182,8 +170,7 @@
 										(:or?
 											(:not?
 												(call native_record_address_type
-													&records
-													address/type))
+													&records address/type))
 											(:not? (call is_mutable_place_reference address/type))
 											(:not? (call is_writable_slice bytes/type))
 											(:ne?
@@ -242,10 +229,7 @@
 
 					(let value
 						(call intern_provenance_value
-							(&mut context/values)
-							row/type
-							fact/direct_loans
-							fact/direct_storage
+							(&mut context/values) row/type fact/direct_loans fact/direct_storage
 							&fields))
 					(let checked (call retain_checked_shape (&mut context/values) value true))
 					(return (call known_origin_transfer &context checked))))
@@ -273,10 +257,7 @@
 
 			(let loans
 				(call capture_value_loans
-					(&mut context/values)
-					&context/flow
-					receiver
-					(LoanOrigins:new (identity 0u32))))
+					(&mut context/values) &context/flow receiver (LoanOrigins:new (identity 0u32))))
 			(let-mut value 0u32)
 
 			(if (:eq? row/type buffered_cstrs_type)
@@ -286,11 +267,7 @@
 					(set
 						value
 						(call intern_provenance_value
-							(&mut context/values)
-							row/type
-							loans
-							fact/storage
-							&fields))
+							(&mut context/values) row/type loans fact/storage &fields))
 					(set value (call retain_checked_shape (&mut context/values) value true)))
 				(else
 					(if
