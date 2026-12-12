@@ -1885,8 +1885,9 @@ construction with a separate type-level marker:
 (let cursor (Cursor:at &input index))
 ```
 
-The source must be an admitted exact original readonly `u8` or native `char`
-window. The index must have exactly type `u32`; both operands are evaluated once,
+The source must be an admitted exact original `u8` or native `char` window,
+borrowed with `&input` or explicitly with `(&mut input)`. The index must have
+exactly type `u32`; both operands are evaluated once,
 in written order. The runtime checks the inclusive boundary `0..=input.len`
 before calculating an address. The result has the exact authored nominal type,
 points into the original backing without copying, and retains that source's
@@ -1895,16 +1896,25 @@ no dereference authority. A present-empty source produces its nonnull boundary;
 a null-backed empty source produces null at zero without null arithmetic.
 An out-of-bounds index traps at the authored constructor before its consumer runs.
 
+An explicit mutable source acquires its own derived loan before the source
+operand ends. Cursor copies retain the same acquisition; they do not acquire a
+second permission or revive an ended loan. Overlapping source reads, writes,
+replacement and moves remain subject to ordinary exclusive-loan checks. The
+cursor's lexical scope bounds its acquisition, and a loop may acquire a fresh
+cursor only after the previous acquisition and retained occurrences have ended.
+This supplies neither a Wove pointee view nor a native extent relation.
+
 The opt-in is trusted bridge metadata, independent of the C spelling. Generic
 `c-ext-scoped pointer` alone grants no construction, and raw aliases, opaque
 scoped values and unrelated nominal aliases do not acquire this capability.
-The marker accepts no operands and cannot be repeated. Construction supplies no
-ownership, mutation, arbitrary native cast or additional native field authority.
+The marker accepts no operands and cannot be repeated. Pointer bits supply no
+ownership, arbitrary native cast or additional native field authority.
 Whole source/cursor copies retain established facts; distinct or ambiguous
 windows, range-derived sources and unproved ordinary helper window transfers
 remain unavailable under the existing position rules. Ordinary declared-from
 helpers can return the scoped cursor and retain its lenders without proving a
-caller-side position relation.
+caller-side position relation or writable permission. An opaque `(from ...)`
+dependency alone never acquires the mutable constructor's authority.
 
 A nonowning native record can explicitly retain a scoped pointer field:
 

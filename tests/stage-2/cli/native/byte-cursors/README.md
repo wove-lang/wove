@@ -15,8 +15,16 @@ The bounds case uses ordinary and maximum-u32 out-of-range indices. Each must
 trap at its authored constructor with empty stdout before the observable native
 consumer. Both builds keep strict C17 warnings and ASan/UBSan enabled.
 
+Explicit mutable construction acquires a genuine derived grant before the raw
+source operand retires. A copied cursor retains that acquisition's identity;
+source writes and rebinding remain rejected until its scope ends. The mutable
+runtime factory preserves writable storage and shares the original byte-bound
+validation, including a trap before the native consumer for an oversized index.
+Opaque native results and ordinary declared-from helpers still retain lifetime
+restrictions only; they acquire no writable permission from that annotation.
+
 Focused static cases preserve exact primary authored spans, diagnostic framing,
 messages and ownership reasons. They check explicit opt-in, marker validity,
-exact index/element/nominal types, readonly authority, retained loans and escape,
+exact index/element/nominal types, source authority, retained loans and escape,
 and conservative range, different-window, ambiguous-join and helper-window
 boundaries. They do not freeze generated C names, byte lengths or module counts.
