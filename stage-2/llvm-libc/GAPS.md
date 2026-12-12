@@ -425,9 +425,9 @@ copy-back. The generic pragma promises input termination only and rescans each
 call; native post-call guarantees remain API-specific. Tokenizers still need
 their separate retained mutable state and alias-output contracts.
 
-## Regular-expression execution
+## Regular-expression raw pointer obligations
 
-`<regex.h>` now exposes actual `regcomp`, `regerror` and `regfree`, native
+`<regex.h>` exposes actual `regcomp`, `regexec`, `regerror` and `regfree`, native
 `Regex`, `Match` and `Offset`, and the selected header's flags and statuses.
 Darwin's original `REG_PEND` interval and prepared `REG_ATOI` diagnostic input
 retain their native selectors, source backing and object lifecycle. For
@@ -441,13 +441,14 @@ supply a substitute flag value.
 Diagnostic output may be null only when its original native capacity is zero;
 the optional compiled-object operand remains independently nullable.
 
-`regexec` remains omitted. `REG_STARTEND` reads the first match record as input
-bounds even at `nmatch == 0`, and accepts an original nonterminated input window.
-It needs a bit-selected interval from those record fields and conditional
-first-record capacity. With a compiled `REG_NOSUB` expression, `nmatch` does not
-bound output writes; preserving that contract also needs retained compilation
-selector evidence. An unconditional NUL check or unconditional `nmatch` extent
-would reject valid native calls. These capabilities are separate from compiled
-object ownership and cannot be replaced by a narrowed signature or companion.
+Execution preserves the complete native source, count, match pointer, flags and
+status. The generic first-record interval contract checks first-record presence and
+capacity before either native `REG_STARTEND` field is read, including at count
+zero, then validates both offsets against the original source window. Successful original
+`REG_NOSUB` initializer evidence suppresses the output-count obligation before
+narrowing; it never suppresses that input record. Ordinary calls retain bounded
+NUL validation. Explicit null match storage requires every selected access
+obligation to be empty. Neither native flags nor the native count is rewritten.
+
 See the [Darwin regex contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/regex.3.html)
 and [Linux regex contract](https://man7.org/linux/man-pages/man3/regex.3.html).
