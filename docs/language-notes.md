@@ -1367,6 +1367,38 @@ view still fails. Without that declaration, null is rejected. All operands retai
 existing single-evaluation, element-identity, lender and loan rules. An original
 mutable view grants only its already declared call-scoped exclusive permission.
 
+A fixed native function may read an original byte interval from the first
+record of an ordinary native array:
+
+```wove
+(@pragma (c-ext-cstr-view text)
+         (c-ext-array records count)
+         (c-ext-cstr-range text (first records start end)
+           (when-bit flags NATIVE_CONST)))
+```
+
+When the captured native bit is set, Wove validates the original array count,
+presence, capacity and native element layout before reading either direct field.
+The first record is required even when `count` is zero. Both declared integer
+offsets are read once after all argument effects, preserving native width and
+negative values. They must satisfy `0 <= start <= end <= text.len`. Empty and
+one-past intervals are accepted; the original source base, array pointer, count,
+flags and native result are unchanged. When the bit is clear, the original bounded
+NUL check remains required and neither record field is read. Existing borrowing
+and native array initialization rules remain in force.
+
+Use `when-defined-bit` for an explicit macro-absence fallback, with the same native
+constant policy described below. This slice requires a nonnullable readonly
+variable source view, direct signed builtin or declared native-integer fields,
+an ordinary native record array, an ordinary by-value integer count and selector,
+and one source relation per array. Native aliases retain Clang's declared
+semantics. Literal, constant, reference, capped and spare count contracts,
+independent element widths, macro/variadic calls, copied or independently bounded
+source views and duplicate relations are rejected. Array nullability remains its
+existing separate promise: an interval-selected call always needs a first record,
+including at zero count; `c-ext-nullable-when-zero` still tests the original count
+on the ordinary path.
+
 A fixed native storage initializer may additionally declare:
 
 ```wove

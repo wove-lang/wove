@@ -1,0 +1,220 @@
+(module emit_c_arrays
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Share original array pointer and capacity checks across ordinary and first-record input obligations.")
+
+	(use wove-file "../c/arguments.wove" (only c_array_count_formal (value c_constant_array_count)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../scalar/records.wove" (only is_writable_slice slice_element_type (type ScalarRecord)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./c_actuals.wove" (only (type CActual)))
+	(use wove-file "./c_extent_counts.wove" (only write_extent_count_value))
+	(use wove-file "./c_views.wove" (only write_extent_view))
+	(use wove-file "./inline_extents.wove" (only write_c_native_extent))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./records.wove" (only write_value_type write_array_layout_argument))
+	(use wove-file "./runtime.wove" (only close_runtime_call write_c_count))
+	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name))
+
+	(let literal_array_check "wvrt_check_c_array(")
+	(let capped_array_check "wvrt_check_c_array_negative_cap_native(")
+	(let named_array_check "wvrt_check_c_array_native(")
+	(let spare_array_check "wvrt_check_c_array_spare_native(")
+	(let const_pointer "const ")
+	(let null_array_check "wvrt_check_c_null_array(")
+	(let zero_count_comparison " == 0")
+
+	(fn write_c_array_pointer_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (view u32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Write the exact C pointee type and qualify the element of a shared view.")
+		(body
+			(let-mut cursor offset)
+
+			(if (:not? (call is_writable_slice view))
+				(@doc "A shared view passes a const-qualified element pointer.")
+				(then
+					(:set cursor (call c_literal_text &const_pointer (&mut output) cursor writing))))
+
+			(let type
+				(call write_value_type
+					&source
+					&nodes
+					&records
+					(call slice_element_type &records view)
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(return (call c_byte (&mut output) type 42u8 writing))))
+
+	(fn write_c_array_check (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (actuals &[]CActual) (argument i32) (parameter ScalarParameter) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Check a literal, formal or canonical native constant against the captured native array view.")
+		(body
+			(let type parameter/type)
+			(let count (call c_array_count_formal parameter/c_mode parameter/c_count))
+			(let-mut cursor offset)
+
+			(match parameter/c_mode
+				(@doc "The capped alternatives select one shared runtime bound; ordinary array policies retain their existing full-width checks.")
+				(case NegativeCappedArray
+					(let _)
+					(set
+						cursor
+						(call c_literal_text &capped_array_check (&mut output) cursor writing)))
+				(case NullableNegativeCappedArray
+					(let _)
+					(set
+						cursor
+						(call c_literal_text &capped_array_check (&mut output) cursor writing)))
+				(case NullableZeroNegativeCappedArray
+					(let _)
+					(set
+						cursor
+						(call c_literal_text &capped_array_check (&mut output) cursor writing)))
+				(case _
+					(if (:or? (:lt? -1i32 count) (:eq? count c_constant_array_count))
+						(@doc "Named counts retain their original integer width and signedness.")
+						(then
+							(if parameter/c_spare.nez?
+								(@doc "A declared margin shares the original prefix validation and captured COUNT without count-plus-spare arithmetic.")
+								(then
+									(:set
+										cursor
+										(call c_literal_text
+											&spare_array_check
+											(&mut output)
+											cursor
+											writing)))
+								(else
+									(:set
+										cursor
+										(call c_literal_text
+											&named_array_check
+											(&mut output)
+											cursor
+											writing)))))
+						(else
+							(:set
+								cursor
+								(call c_literal_text
+									&literal_array_check
+									(&mut output)
+									cursor
+									writing))))))
+
+			(:set
+				cursor
+				(call write_extent_view
+					&nodes
+					argument
+					(call is_writable_slice type)
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set
+				cursor
+				(call write_array_layout_argument
+					&source
+					&nodes
+					&records
+					(call slice_element_type &records type)
+					false
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+
+			(if count.ltz?
+				(@doc "Render a checked literal directly or read the incoming count from its captured operand.")
+				(then
+					(if (:eq? count c_constant_array_count)
+						(@doc "A native constant retains its original C spelling and width through the native integer extent check.")
+						(then
+							(:set
+								cursor
+								(call write_c_native_extent
+									&source
+									&nodes
+									parameter/c_size
+									(&mut output)
+									cursor
+									writing)))
+						(else
+							(:set
+								cursor
+								(call write_c_count
+									(&mut output)
+									cursor
+									parameter/c_literal_count
+									writing)))))
+				(else
+					(let actual actuals[count.to-u32])
+					(:set
+						cursor
+						(call write_extent_count_value
+							&nodes
+							actual
+							(&mut output)
+							cursor
+							&name_plan
+							writing))))
+
+			(match parameter/c_mode
+				(@doc "Only the capped alternative owns a maximum, written as bridge-authored descriptor data after the unchanged captured count.")
+				(case NegativeCappedArray
+					(let bound)
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor (call write_c_count (&mut output) cursor bound/maximum writing)))
+				(case NullableNegativeCappedArray
+					(let bound)
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor (call write_c_count (&mut output) cursor bound/maximum writing)))
+				(case NullableZeroNegativeCappedArray
+					(let bound)
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor (call write_c_count (&mut output) cursor bound/maximum writing)))
+				(case _))
+
+			(if parameter/c_spare.nez?
+				(@doc "Only a validated named writable relation carries a literal margin; the native COUNT operand remains unchanged.")
+				(then
+					(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(:set
+						cursor
+						(call write_c_count (&mut output) cursor parameter/c_spare writing))))
+
+			(let node nodes[argument.to-u32])
+			(let source_base caller/source_base)
+			(:set
+				cursor
+				(call close_runtime_call
+					(&mut output)
+					cursor
+					caller/file
+					(:sub node/start source_base)
+					(:sub node/end source_base)
+					writing))
+			(return (call c_byte (&mut output) cursor 59u8 writing))))
+
+	(fn write_c_null_array_check (params (nodes &[]SourceNode) (actuals &[]CActual) (argument i32) (parameter ScalarParameter) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Compare the original typed captured count to zero before an absent array can enter native code.")
+		(body
+			(let actual
+				actuals[(:to-u32 (call c_array_count_formal parameter/c_mode parameter/c_count))])
+			(let open (call c_literal_text &null_array_check (&mut output) offset writing))
+			(let value
+				(call write_temporary_name &nodes actual/node (&mut output) open &name_plan writing))
+			(let comparison
+				(call c_literal_text &zero_count_comparison (&mut output) value writing))
+			(let node nodes[argument.to-u32])
+			(let end
+				(call close_runtime_call
+					(&mut output)
+					comparison
+					caller/file
+					(:sub node/start caller/source_base)
+					(:sub node/end caller/source_base)
+					writing))
+			(return (call c_byte (&mut output) end 59u8 writing)))))
