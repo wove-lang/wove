@@ -930,7 +930,23 @@ static uint32_t wvrt_c_storage_checked_tail_count(const wvrt_c_storage *wvrt_sto
 	return wvrt_count;
 }
 
-// Prepare a stable native storage loan according to the initialization contract.
+// Validate an original initializer capture without changing native contents or lifecycle state.
+void wvrt_c_storage_init_check(const wvrt_c_storage *wvrt_storage,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	wvrt_c_storage_require_state(wvrt_storage, 1, wvrt_file, wvrt_start, wvrt_end);
+}
+
+// Prepare an already validated initializer immediately before native entry; this phase cannot fail.
+void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage) {
+	// Restore only the declared byte-tail count, including after a failed sizing attempt.
+	if (wvrt_storage->wvrt_count_offset != SIZE_MAX) {
+		uint32_t wvrt_count = (uint32_t)wvrt_storage->wvrt_tail_capacity;
+		memcpy((unsigned char *)wvrt_storage->wvrt_data + wvrt_storage->wvrt_count_offset,
+			&wvrt_count, sizeof wvrt_count);
+	}
+}
+
+// Preserve the runtime access API for callers that request validation and preparation together.
 void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
 	wvrt_c_storage_require_state(wvrt_storage, wvrt_initializing, wvrt_file, wvrt_start, wvrt_end);
@@ -938,9 +954,7 @@ void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing
 	if (wvrt_storage->wvrt_count_offset != SIZE_MAX) {
 		// Start each initialization with the actual capacity. Failed calls may overwrite the count.
 		if (wvrt_initializing) {
-			uint32_t wvrt_count = (uint32_t)wvrt_storage->wvrt_tail_capacity;
-			memcpy((unsigned char *)wvrt_storage->wvrt_data + wvrt_storage->wvrt_count_offset,
-				&wvrt_count, sizeof wvrt_count);
+			wvrt_c_storage_init_prepare(wvrt_storage);
 		// A live loan may expose only a report that fits its original allocation.
 		} else {
 			(void)wvrt_c_storage_checked_tail_count(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
