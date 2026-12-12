@@ -2153,7 +2153,10 @@ publication still verifies each target's identity and preserves existing modes.
 expression groups that exceed the remaining display columns. The default is
 100; zero disables width wrapping. An expanded group places its ordinary operands
 on separate indented lines while retaining names, call targets and constructor
-types beside their tag. Small nested expressions stay inline. Existing mandatory
+types beside their tag. Expanded array `new` constructors instead fill indented
+rows with complete elements up to the configured width, retaining adjacent
+prefixes and postfixes. Multiline elements, metadata and explicit call or
+constructor line preferences retain their boundaries. Small nested expressions stay inline. Existing mandatory
 layout rules still apply. Four-column tab stops and Unicode display cells count
 toward the target; metadata text, indivisible tokens and declaration headers are
 not split. `--no-defaults` suppresses the built-in width while explicit profile
