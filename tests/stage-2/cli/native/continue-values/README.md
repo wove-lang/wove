@@ -15,7 +15,8 @@ argument retain their whole-form spans. Explicit value admission still precedes
 cfg metadata, while inferred metadata rejection still precedes the terminal
 literal failure. Valid doc metadata retains the cause. Extra operands, ordinary
 missing literals, pattern contexts, outside-loop statements and earlier call
-resolution/arity failures keep their original diagnostics.
+resolution/arity failures stay outside the continue cause; their respective
+diagnostics remain covered exactly.
 
 Failed format preserves all selected input bytes, open descriptors, identities,
 modes and modification times, plus prior output and absence of temporary
