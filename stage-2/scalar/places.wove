@@ -4,132 +4,142 @@
 	(@doc "Compare checked binding identities and static field paths without changing loan state.")
 
 	(use wove-file "../ir/expression/kinds.wove" (only (value owned_field_view_kind)))
-
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) is_indexed_record_place))
 
 	(struct PlaceOrigin
 		(@doc "Separate the original storage identity and conservative conflict path from the emitted subobject path.")
-		(fields (target i32) (local bool) (path i32)))
+		(fields
+			(target i32)
+			(local bool)
+			(path i32)))
 
-	(fn loan_place_origin
+	(fn loan_place_origin (params (binding ScalarExpression) (place i32)) (returns PlaceOrigin)
 		(@doc "An indexed subobject retains its parent array's namespace and overlap boundary.")
-		(params (binding ScalarExpression) (place i32)) (returns PlaceOrigin)
 		(body
-			(if
+			(if (call is_indexed_record_place binding)
 				(@doc "The indexed address transports its original array identity independently of the runtime source file.")
-				(call is_indexed_record_place binding)
-				(then (return (PlaceOrigin:new (target binding/auxiliary_first)
-					(local binding/borrowed_owner) (path binding/projection)))))
-			(return (PlaceOrigin:new (target binding/target)
-				(local (binding/kind.eq 6u32)) (path place)))))
+				(then
+					(return
+						(PlaceOrigin:new
+							(target binding/auxiliary_first) (local binding/borrowed_owner)
+							(path binding/projection)))))
 
-	(fn indexed_field_path
+			(return
+				(PlaceOrigin:new
+					(target binding/target) (local (:eq? binding/kind 6u32)) (path place)))))
+
+	(fn indexed_field_path (params (expressions &[]ScalarExpression) (place i32)) (returns bool)
 		(@doc "A field path rooted at a captured indexed address needs that address evaluated before use.")
-		(params (expressions &[]ScalarExpression) (place i32)) (returns bool)
 		(body
-			(if place.ltz (then (return false)))
+			(if place.ltz?
+				(@doc "An absent place has no captured indexed address to evaluate.")
+				(then (return false)))
+
 			(let root (call field_place_root &expressions place))
 			(return (call is_indexed_record_place expressions[root.to-u32]))))
 
-	(fn conflict_field_path
+	(fn conflict_field_path (params (expressions &[]ScalarExpression) (place i32)) (returns i32)
 		(@doc "Dynamic indexed subobjects overlap the complete original array, without inferring index disjointness.")
-		(params (expressions &[]ScalarExpression) (place i32)) (returns i32)
 		(body
 			(let-mut path place)
-			(while
+
+			(while path.not-ltz?
 				(@doc "A nested indexed path inherits the conservative containing-array path until a static root is reached.")
-				path.not-ltz
 				(body
 					(let root (call field_place_root &expressions path))
 					(let value expressions[root.to-u32])
-					(if ((call is_indexed_record_place value).not) (then (return path)))
-					(path.set value/projection)))
+
+					(if (:not? (call is_indexed_record_place value))
+						(@doc "A nonindexed place retains its ordinary field-path conflict scope.")
+						(then (return path)))
+
+					(:set path value/projection)))
+
 			(return path)))
 
-	(fn loan_place_operand
+	(fn loan_place_operand (params (expressions &[]ScalarExpression) (place i32)) (returns i32)
 		(@doc "Evaluate only indexed field paths; ordinary named places already have stable storage.")
-		(params (expressions &[]ScalarExpression) (place i32)) (returns i32)
 		(body
-			(if (call indexed_field_path &expressions place) (then (return place)))
+			(if (call indexed_field_path &expressions place)
+				(@doc "An indexed field path must evaluate its captured address before use.")
+				(then (return place)))
+
 			(return -1i32)))
 
-	(fn field_place_root
-		(@doc `Follow checked field projections toward the original binding or value expression.`)
-		(params (expressions &[]ScalarExpression) (place i32))
-		(returns i32)
+	(fn field_place_root (params (expressions &[]ScalarExpression) (place i32)) (returns i32)
+		(@doc "Follow checked field projections toward the original binding or value expression.")
 		(body
 			(let-mut root place)
+
 			(while
+				(:or?
+					(:eq? expressions[root.to-u32]/kind 52u32)
+					(:eq? expressions[root.to-u32]/kind owned_field_view_kind))
 				(@doc "Each checked field points at its immediate receiver.")
-				(bool:or (u32:eq expressions[root.to-u32]/kind 52u32)
-					(u32:eq expressions[root.to-u32]/kind owned_field_view_kind))
-				(body (root.set expressions[root.to-u32]/first)))
+				(body
+					(:set root expressions[root.to-u32]/first)))
+
 			(return root)))
 
-	(fn field_path_relation
-		(@doc `Compare paths from one binding. Return disjoint, equal, left ancestor, or right ancestor.`)
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression)
-			(left_place i32) (right_place i32))
-		(returns u32)
+	(fn field_path_relation (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (left_place i32) (right_place i32)) (returns u32)
+		(@doc "Compare paths from one binding. Return disjoint, equal, left ancestor, or right ancestor.")
 		(body
 			(let left (call conflict_field_path &expressions left_place))
 			(let right (call conflict_field_path &expressions right_place))
-			(if
+
+			(if left.ltz?
 				(@doc "A whole binding covers every field below it.")
-				left.ltz
 				(then
-					(if right.ltz (then (return 1u32)))
+					(if right.ltz?
+						(@doc "Two whole-binding paths refer to the same complete place.")
+						(then (return 1u32)))
+
 					(return 2u32)))
-			(if right.ltz (then (return 3u32)))
+
+			(if right.ltz?
+				(@doc "The whole right binding encloses the selected left field path.")
+				(then (return 3u32)))
+
 			(let-mut a expressions[left.to-u32]/projection)
 			(let-mut b expressions[right.to-u32]/projection)
-			(while
+
+			(while (:or?.not? (:eq? a left) (:eq? b right))
 				(@doc "Walk out from each root through the matched field ordinals.")
-				(((a.eq left).or (b.eq right)).not)
 				(body
-					(a.set nodes[a.to-u32]/parent)
-					(b.set nodes[b.to-u32]/parent)
-					(if
+					(:set a nodes[a.to-u32]/parent)
+					(:set b nodes[b.to-u32]/parent)
+
+					(if (:ne? expressions[a.to-u32]/target expressions[b.to-u32]/target)
 						(@doc "Different fields of the same enclosing record have independent storage.")
-						(i32:not-eq expressions[a.to-u32]/target
-							expressions[b.to-u32]/target)
 						(then (return 0u32)))))
-			(if
+
+			(if (:eq? a left)
 				(@doc "The left path ended at or before the right path.")
-				(a.eq left)
 				(then
-					(if (b.eq right) (then (return 1u32)))
+					(if (:eq? b right)
+						(@doc "Two paths ending at the same matched field sequence are equal.")
+						(then (return 1u32)))
+
 					(return 2u32)))
+
 			(return 3u32)))
 
-	(fn paths_overlap
+	(fn paths_overlap (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (left i32) (right i32)) (returns bool)
 		(@doc "A path overlaps itself and any enclosing or enclosed place.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression)
-			(left i32) (right i32))
-		(returns bool)
 		(body
-			(return ((call field_path_relation &nodes
-				&expressions left right).not-eqz))))
+			(return (:nez? (call field_path_relation &nodes &expressions left right)))))
 
-	(fn path_covers
+	(fn path_covers (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (left i32) (right i32) (strict bool)) (returns bool)
 		(@doc "Test whether the left place contains the right one, optionally requiring a proper ancestor.")
-		(params (nodes &[]SourceNode) (expressions &[]ScalarExpression)
-			(left i32) (right i32) (strict bool))
-		(returns bool)
 		(body
-			(let relation (call field_path_relation &nodes
-				&expressions left right))
-			(return ((relation.eq 2u32).or
-				(strict.not.and (relation.eq 1u32))))))
+			(let relation (call field_path_relation &nodes &expressions left right))
+			(return (:or? (:eq? relation 2u32) (:and? strict.not? (:eq? relation 1u32))))))
 
-	(fn same_binding
-		(@doc `Compare binding rows within their local or parameter namespace.`)
-		(params (target i32) (local_binding bool) (other i32) (other_local bool))
-		(returns bool)
+	(fn same_binding (params (target i32) (local_binding bool) (other i32) (other_local bool)) (returns bool)
+		(@doc "Compare binding rows within their local or parameter namespace.")
 		(body
-			(return ((target.eq other).and
-				((local_binding.and other_local).or
-					((local_binding.or other_local).not))))))
-
-)
+			(return
+				(:and?
+					(:eq? target other)
+					(:or? (:and? local_binding other_local) (:or?.not? local_binding other_local)))))))
