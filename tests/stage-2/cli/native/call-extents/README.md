@@ -17,3 +17,9 @@ caller-only, missing, inactive and ordinary Wove values cannot supply the bound;
 readonly/mutable globals, converted/floating macros and inline layouts remain
 rejected. Native absence fails in Clang even for a null-only call, preserving the
 previous executable without evaluating the absent bound.
+
+`header-only-graphs.tsv` supplies the callable provider without a Wove-file edge.
+The ordinary graph activates that declaring module, resolves its renamed value
+import, and retries the original native selection. Existing native read counters,
+argument effects and caller-storage guards verify the resulting call; the runner
+validates the full emission frame without freezing its C byte length.
