@@ -20,7 +20,7 @@
 	(use wove-file "./enums.wove" (only is_owning_enum_constructor completed_enum_provenance))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance publish_evaluated_provenance retain_provenance_temporary release_provenance_consumer))
 	(use wove-file "./fixed_views.wove" (only completed_retaining_fixed_view))
-	(use wove-file "./flow.wove" (only provenance_binding register_storage_fact weak_store_provenance))
+	(use wove-file "./flow.wove" (only provenance_binding register_storage_fact register_empty_array_storage weak_store_provenance))
 	(use wove-file "./grants/entry_values.wove" (only current_formal_carrier_value))
 	(use wove-file "./grants/holders.wove" (only retain_completed_carrier_holder))
 	(use wove-file "./grants/raw_entry.wove" (only current_raw_formal_value))
@@ -36,6 +36,7 @@
 	(use wove-file "./native_borrows.wove" (only is_native_scalar_formal_borrow checked_native_scalar_formal_provenance checked_scalar_address_provenance checked_native_handle_loan_provenance checked_native_owner_call_provenance))
 	(use wove-file "./native_owners.wove" (only completed_native_owner))
 	(use wove-file "./native_records.wove" (only is_native_record_formal_borrow checked_native_record_formal_provenance is_readonly_native_record_field checked_native_record_field_provenance))
+	(use wove-file "./occurrences.wove" (only (type ArrayOccurrences) append_array_occurrence repeat_array_occurrence))
 	(use wove-file "./optional.wove" (only completed_optional_value))
 	(use wove-file "./owned/entry.wove" (only completed_owned_aggregate_result))
 	(use wove-file "./owned_results.wove" (only completed_owned_call_result))
@@ -45,7 +46,7 @@
 	(use wove-file "./sets.wove" (only singleton_origin_set join_origin_sets))
 	(use wove-file "./source_windows.wove" (only (type ExactSourceWindow) (type WholeSourceDescriptor) (type OwnedSourceDescriptor) no_exact_source_window))
 	(use wove-file "./types.wove" (only origin_free_value_type))
-	(use wove-file "./values.wove" (only retain_exact_source_window (type ValueComponent) (type LoanOrigins) (type StorageOrigins) (type InlineElements) provenance_value provenance_component proven_leaf_value intern_array_provenance_value intern_provenance_shape join_provenance_values retain_checked_shape retain_provenance_history))
+	(use wove-file "./values.wove" (only retain_exact_source_window retain_array_occurrences (type ValueComponent) (type LoanOrigins) (type StorageOrigins) (type InlineElements) provenance_value provenance_component proven_leaf_value intern_array_provenance_value intern_provenance_shape join_provenance_values retain_checked_shape retain_provenance_history))
 
 	(fn completed_fixed_provenance (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
 		(@doc "Join only actually evaluated list/repeat operand snapshots into an immutable inline summary. No initialized elements and an unknown initialized child remain different facts.")
@@ -69,6 +70,7 @@
 				(then (return (call unknown_provenance_transfer))))
 
 			(let element (call fixed_array_element &records layout))
+			(let-mut occurrences ArrayOccurrences:Empty)
 			(let-mut current 0u32)
 			(let-mut count 0u32)
 			(let-mut typed true)
@@ -90,7 +92,24 @@
 
 					(if fact/checked_shape.not?
 						(@doc "An unchecked element snapshot cannot establish a typed array summary.")
-						(then (set typed false)))
+						(then
+							(set typed false)
+							(set occurrences ArrayOccurrences:Unknown))
+						(else
+							(if (:eq? row/kind 72u32)
+								(@doc "A repeat evaluates its initializer once and retains its real declared multiplicity without metadata expansion.")
+								(then
+									(set
+										occurrences
+										(call repeat_array_occurrence
+											(&mut context/values/array_occurrences)
+											ArrayOccurrences:Empty value layout/fixed_extent)))
+								(else
+									(set
+										occurrences
+										(call append_array_occurrence
+											(&mut context/values/array_occurrences) occurrences
+											value))))))
 
 					(if (:and? value.nez? (:ne? fact/type element))
 						(@doc "A represented element must match the array's exact element type.")
@@ -130,7 +149,16 @@
 					(&mut context/values) row/type element state (LoanOrigins:new (identity 0u32))
 					(StorageOrigins:new (identity 0u32)) current))
 			(let checked (call retain_checked_shape (&mut context/values) value typed))
-			(return (call known_origin_transfer &context checked))))
+			(let-mut exact checked)
+
+			(if typed
+				(@doc "Only complete original element snapshots attach their exact occurrence proof; unchecked constructors retain their previous failure and unknown boundaries.")
+				(then
+					(set
+						exact
+						(call retain_array_occurrences (&mut context/values) checked occurrences))))
+
+			(return (call known_origin_transfer &context exact))))
 
 	(fn completed_allocation_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
 		(@doc "Register the genuine checked allocation site once. Origin-free default values have represented contents; retaining payloads require separate runtime initialization proof before admission.")
@@ -141,7 +169,11 @@
 
 			(let element (call array_owner_element &records row/type))
 			(let identity site.to-u32.inc)
-			(let registered (call register_storage_fact (&mut context/flow) identity element))
+			(let registered
+				(if (:and? row/array_extent/known row/array_extent/value.eqz?)
+					(@doc "Only an actual zero-count allocation can introduce a complete empty sequence; unknown or positive defaults keep their existing initialization boundaries.")
+					(then (call register_empty_array_storage (&mut context/flow) identity element))
+					(else (call register_storage_fact (&mut context/flow) identity element))))
 
 			(if registered.not?
 				(@doc "The allocation requires its registered original producer site.")
@@ -516,7 +548,10 @@
 							(let ranged
 								(call retain_exact_source_window
 									(&mut context/values) value (call no_exact_source_window)))
-							(return (call known_origin_transfer &context ranged))))))
+							(let uncertain
+								(call retain_array_occurrences
+									(&mut context/values) ranged ArrayOccurrences:Unknown))
+							(return (call known_origin_transfer &context uncertain))))))
 
 			(if (:eq? row/kind 52u32)
 				(@doc "A non-origin-free field requires its exact captured receiver and canonical component; unavailable payloads remain unknown.")
@@ -782,7 +817,8 @@
 				(call retain_provenance_history (&mut context/values) value fact/passive_loans))
 			(let checked
 				(call retain_checked_shape (&mut context/values) retained fact/checked_shape))
-			(let-mut described checked)
+			(let-mut described
+				(call retain_array_occurrences (&mut context/values) checked fact/occurrences))
 
 			(if (:and? slot row/borrowed_owner row/projection.ltz?)
 				(@doc "Only the current whole-array descriptor under its original shared or mutable slot lease gains an owner-window witness. This identifies the source without granting access; existing loans still forbid replacement, resizing and moving, while field and range projections remain unsupported.")
@@ -790,7 +826,7 @@
 					(set
 						described
 						(call retain_exact_source_window
-							(&mut context/values) checked
+							(&mut context/values) described
 							(ExactSourceWindow:OwnerWhole
 								(OwnedSourceDescriptor:new
 									(descriptor
