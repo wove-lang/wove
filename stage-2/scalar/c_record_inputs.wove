@@ -6,81 +6,106 @@
 	(use wove-file "../c/arguments.wove" (only is_c_array_mode is_c_bytes_mode is_c_value_mode))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "./function_rows.wove" (only find_parameter (type ScalarParameter)))
-	(use wove-file "./records.wove" (only is_mutable_place_reference is_native_record
-		is_record_type place_reference_target record_index (type ScalarRecord)))
+	(use wove-file "./records.wove" (only is_mutable_place_reference is_native_record is_record_type place_reference_target record_index (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only same_name))
 
 	(struct RecordInputRead
 		(@doc "Pair a Wove record array with the native pointer and count parameters that consume it.")
-		(fields (record i32) (data i32) (count i32) (pointer_name i32) (count_name i32)
-			(start u32) (end u32) (error u32)))
+		(fields
+			(record i32)
+			(data i32)
+			(count i32)
+			(pointer_name i32)
+			(count_name i32)
+			(start u32)
+			(end u32)
+			(error u32)))
 
-	(fn record_input_error
+	(fn record_input_error (params (site SourceNode)) (returns RecordInputRead)
 		(@doc "Keep a rejected part of the contract at its original source span.")
-		(params (site SourceNode)) (returns RecordInputRead)
 		(body
-			(return (RecordInputRead:new
-				(record -1i32) (data -1i32) (count -1i32) (pointer_name -1i32) (count_name -1i32)
-				(start site/start) (end site/end) (error 23u32)))))
+			(return
+				(RecordInputRead:new
+					(record -1i32) (data -1i32) (count -1i32) (pointer_name -1i32)
+					(count_name -1i32) (start site/start) (end site/end) (error 23u32)))))
 
-	(fn check_record_input
+	(fn check_record_input (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (first i32) (limit i32) (operands i32)) (returns RecordInputRead)
 		(@doc "Bind one mutable native record, one borrowed extent, and an ordinary count value.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(parameters &[]ScalarParameter) (first i32) (limit i32)
-			(operands i32)) (returns RecordInputRead)
 		(body
-			(if
+			(if operands.ltz?
 				(@doc "Ordinary native signatures need no temporary member setup.")
-				operands.ltz
-				(then (return (RecordInputRead:new
-					(record -1i32) (data -1i32) (count -1i32) (pointer_name -1i32) (count_name -1i32)
-					(start 0u32) (end 0u32) (error 0u32)))))
+				(then
+					(return
+						(RecordInputRead:new
+							(record -1i32) (data -1i32) (count -1i32) (pointer_name -1i32)
+							(count_name -1i32) (start 0u32) (end 0u32) (error 0u32)))))
+
 			(let name nodes[operands.to-u32])
-			(let record (call find_parameter &source &nodes
-				name &parameters first limit))
-			(if record.ltz (then (return (call record_input_error name))))
+			(let record (call find_parameter &source &nodes name &parameters first limit))
+
+			(if record.ltz?
+				(@doc "The record-input directive must resolve its original record formal.")
+				(then (return (call record_input_error name))))
+
 			(let place parameters[record.to-u32])
 			(let type place/type)
+
 			(if
+				(:and?.not?
+					(call is_c_value_mode place/c_mode)
+					(call is_mutable_place_reference type))
 				(@doc "Preparing both fields requires exclusive access to the original native record.")
-				(((call is_c_value_mode place/c_mode).and
-					(call is_mutable_place_reference type)).not)
 				(then (return (call record_input_error name))))
+
 			(let layout (call place_reference_target &records type))
+
 			(if
+				(:and?.not?
+					(call is_record_type layout)
+					(call is_native_record records[(:to-u32 (call record_index layout))]))
 				(@doc "The two named fields belong to one complete native layout.")
-				(((call is_record_type layout).and
-					(call is_native_record records[(call record_index layout).to-u32])).not)
 				(then (return (call record_input_error name))))
+
 			(let data_name nodes[name/next_sibling.to-u32])
-			(let data (call find_parameter &source &nodes
-				data_name &parameters first limit))
-			(if data.ltz (then (return (call record_input_error data_name))))
+			(let data (call find_parameter &source &nodes data_name &parameters first limit))
+
+			(if data.ltz?
+				(@doc "The record-input directive must resolve the borrowed data formal it names.")
+				(then (return (call record_input_error data_name))))
+
 			(let view parameters[data.to-u32])
 			(let mode view/c_mode)
 			(let ordinal view/c_count)
+
 			(if
+				(:or?
+					ordinal.ltz?
+					(:or?.not?
+						(call is_c_array_mode mode)
+						(:and? (call is_c_bytes_mode mode) view/c_size.ltz?)))
 				(@doc "Reuse one existing byte or element check with a named by-value extent.")
-				(ordinal.ltz.or
-					(((call is_c_array_mode mode).or
-						((call is_c_bytes_mode mode).and view/c_size.ltz)).not))
 				(then (return (call record_input_error data_name))))
-			(let count (first.add ordinal))
+
+			(let count (:add first ordinal))
 			(let extent parameters[count.to-u32])
+
 			(if
-				(@doc "Temporary count fields accept scalar values without capturing a writable count pointer.")
-				(((call is_c_value_mode extent/c_mode).not).or
+				(:or?
+					(:not? (call is_c_value_mode extent/c_mode))
 					(call is_mutable_place_reference extent/type))
+				(@doc "Temporary count fields accept scalar values without capturing a writable count pointer.")
 				(then (return (call record_input_error nodes[extent/name.to-u32]))))
+
 			(let pointer_name data_name/next_sibling)
 			(let pointer nodes[pointer_name.to-u32])
 			(let count_name pointer/next_sibling)
 			(let length nodes[count_name.to-u32])
-			(if
+
+			(if (call same_name &source pointer length)
 				(@doc "Each field has a separate native representation and is restored independently.")
-				(call same_name &source pointer length)
 				(then (return (call record_input_error length))))
-			(return (RecordInputRead:new (record record) (data data) (count count)
-				(pointer_name pointer_name) (count_name count_name)
-				(start 0u32) (end 0u32) (error 0u32)))))
-)
+
+			(return
+				(RecordInputRead:new
+					(record record) (data data) (count count) (pointer_name pointer_name)
+					(count_name count_name) (start 0u32) (end 0u32) (error 0u32))))))
