@@ -7,7 +7,7 @@
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) is_indexed_record_place))
 	(use wove-file "../loans.wove" (only indexed_array_origin (value indirect_local_place)))
 	(use wove-file "../places.wove" (only loan_place_origin (type PlaceOrigin)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_record_reference_layout record_index))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_record_reference_layout record_index is_scoped_native_record_layout))
 	(use wove-file "./array.wove" (only checked_array_element_provenance))
 	(use wove-file "./capture.wove" (only attach_value_obligations))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
@@ -34,8 +34,12 @@
 			(let target (call place_reference_target &records type))
 			(if (:not? (call is_record_reference_layout &records target))
 				(then (return 0u32)))
-			(if records[(:to-u32 (call record_index target))]/native.nez?
+			(let layout records[(:to-u32 (call record_index target))])
+
+			(if (:and? layout/native.nez? (:not? (call is_scoped_native_record_layout layout)))
+				(@doc "Native component pointers require the explicit retaining nonowning layout. An unrelated opaque native reference cannot acquire a by-value pointee payload.")
 				(then (return 0u32)))
+
 			(let-mut children ([]ValueComponent:alloc 0u32))
 			(let value (call provenance_value &context/values payload))
 
@@ -62,19 +66,13 @@
 				(then (return binding)))
 			(let parent
 				(call reference_place_payload
-					(&mut context)
-					&records
-					&expressions
-					row/first
-					binding
-					remaining.dec))
+					(&mut context) &records &expressions row/first binding remaining.dec))
 			(let unwrapped (call checked_reference_payload (&mut context) &records parent))
 			(if unwrapped/known.not?
 				(then (return 0u32)))
 
-			(match
+			(match (call lookup_component_value &context/values unwrapped/value row/target)
 				(@doc "Only the actual current child payload proceeds through the original exact type, owner and permission checks.")
-				(call lookup_component_value &context/values unwrapped/value row/target)
 				(case Payload
 					(let child)
 					(let fact (call provenance_value &context/values child))
@@ -158,28 +156,19 @@
 								(then
 									(let binding
 										(call provenance_binding
-											&context/flow
-											row/target.to-u32.inc))
+											&context/flow row/target.to-u32.inc))
 									(if binding/has_value.not?
 										(then (return (call unknown_provenance_transfer))))
 									(set
 										selected
 										(call reference_place_payload
-											(&mut context)
-											&records
-											&expressions
-											receiver
-											binding/value
-											expressions.len))
+											(&mut context) &records &expressions receiver
+											binding/value expressions.len))
 									(set
 										payload
 										(call reference_place_payload
-											(&mut context)
-											&records
-											&expressions
-											row/projection
-											binding/value
-											expressions.len)))
+											(&mut context) &records &expressions row/projection
+											binding/value expressions.len)))
 								(else
 									(if (:eq? expressions[receiver.to-u32]/kind 2u32)
 										(@doc "An original formal pointer supplies its own caller-backed lease. An opaque formal's stored pointer field cannot supply a different pointee lease.")
@@ -188,9 +177,7 @@
 												selected
 												(:get
 													(call checked_named_reference_provenance
-														(&mut context)
-														&records
-														&expressions
+														(&mut context) &records &expressions
 														receiver)
 													value))))))
 
@@ -201,11 +188,7 @@
 								(then (return (call unknown_provenance_transfer))))
 							(let pointer
 								(call checked_shared_reference_value
-									(&mut context)
-									&records
-									row/type
-									fact/loans
-									fact/storage
+									(&mut context) &records row/type fact/loans fact/storage
 									payload))
 							(return (call known_origin_transfer &context pointer))))
 
@@ -237,12 +220,8 @@
 								(then (return (call known_origin_transfer &context binding/value))))
 							(let selected
 								(call reference_place_payload
-									(&mut context)
-									&records
-									&expressions
-									row/projection
-									binding/value
-									expressions.len))
+									(&mut context) &records &expressions row/projection
+									binding/value expressions.len))
 
 							(if
 								(:and?
@@ -258,11 +237,7 @@
 
 							(let pointer
 								(call checked_shared_reference_value
-									(&mut context)
-									&records
-									row/type
-									fact/loans
-									fact/storage
+									(&mut context) &records row/type fact/loans fact/storage
 									selected))
 							(return (call known_origin_transfer &context pointer))))
 
@@ -274,12 +249,8 @@
 							(set
 								payload
 								(call reference_place_payload
-									(&mut context)
-									&records
-									&expressions
-									row/projection
-									binding/value
-									expressions.len))
+									(&mut context) &records &expressions row/projection
+									binding/value expressions.len))
 
 							(if (:eq? expressions[row/projection.to-u32]/type row/type)
 								(@doc "Reading a retained reference field forwards its proven pointee lease rather than borrowing the current Holder slot.")
@@ -296,21 +267,14 @@
 			(let identity site.to-u32.inc)
 			(let registered
 				(call register_provenance_loan
-					(&mut context/loans)
-					identity
-					site
-					(PlaceOrigin:new (target row/target) (local local) (path path))
-					false))
+					(&mut context/loans) identity site
+					(PlaceOrigin:new (target row/target) (local local) (path path)) false))
 			(if registered.not?
 				(then (return (call unknown_provenance_transfer))))
 			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
 			(let pointer
 				(call checked_shared_reference_value
-					(&mut context)
-					&records
-					row/type
-					(LoanOrigins:new (identity lease))
-					storage
+					(&mut context) &records row/type (LoanOrigins:new (identity lease)) storage
 					payload))
 			(return (call known_origin_transfer &context pointer))))
 
@@ -343,11 +307,7 @@
 			(let target (call place_reference_target &records row/type))
 			(let selected
 				(call checked_array_element_provenance
-					(&mut context)
-					receiver
-					array/type
-					target
-					array/direct_loans
+					(&mut context) receiver array/type target array/direct_loans
 					array/direct_storage))
 			(if (:or? selected/normal.not? selected/known.not?)
 				(then (return selected)))
@@ -365,11 +325,7 @@
 					(let identity site.to-u32.inc)
 					(let registered
 						(call register_provenance_loan
-							(&mut context/loans)
-							identity
-							site
-							origin
-							false))
+							(&mut context/loans) identity site origin false))
 					(if registered.not?
 						(then (return (call unknown_provenance_transfer))))
 					(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
@@ -380,17 +336,12 @@
 					(ValueComponent:new (key 0i32) (value (EnumCaseValue:Payload selected/value)))))
 			(let wrapped
 				(call intern_provenance_value
-					(&mut context/values)
-					row/type
-					(LoanOrigins:new (identity loans))
-					array/direct_storage
-					&payload))
+					(&mut context/values) row/type (LoanOrigins:new (identity loans))
+					array/direct_storage &payload))
 			(let child (call provenance_value &context/values selected/value))
 			(let checked
 				(call retain_checked_shape
-					(&mut context/values)
-					wrapped
-					(:and? array/checked_shape child/checked_shape)))
+					(&mut context/values) wrapped (:and? array/checked_shape child/checked_shape)))
 			(return (call known_origin_transfer &context checked))))
 
 	(fn checked_reference_payload (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (identity u32)) (returns ProvenanceTransfer)
@@ -410,9 +361,8 @@
 
 			(let component (call provenance_component &context/values row/first))
 
-			(match
+			(match component/value
 				(@doc "A represented pointee is an actual payload with its original exact type and inherited receiver restrictions.")
-				component/value
 				(case Payload
 					(let identity)
 					(let child (call provenance_value &context/values identity))
@@ -427,14 +377,9 @@
 
 					(let retained
 						(call retain_provenance_history
-							(&mut context/values)
-							identity
-							row/passive_loans))
+							(&mut context/values) identity row/passive_loans))
 					(let payload
 						(call attach_value_obligations
-							(&mut context/values)
-							retained
-							row/direct_loans
-							row/direct_storage))
+							(&mut context/values) retained row/direct_loans row/direct_storage))
 					(return (call known_origin_transfer &context payload)))
 				(case _ (return (call unknown_provenance_transfer)))))))

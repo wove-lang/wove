@@ -821,6 +821,68 @@
 						(call is_owning_record &records type)
 						(:eq? records[(:to-u32 (call record_index type))]/name optional_record_name))))))
 
+	(fn is_scoped_native_record_layout (params (layout ScalarRecord)) (returns bool)
+		(@doc "Recognize an explicitly retaining nonowning native aggregate without treating its fields as an opaque scoped alias or changing its native storage layout.")
+		(body
+			(return
+				(:and?
+					layout/native.gtz?
+					layout/name.gtz?
+					layout/count.not-ltz?
+					layout/borrows_bytes
+					layout/native_scope.not?
+					layout/owns_arrays.not?
+					layout/exclusive_borrows.not?))))
+
+	(fn has_record_components (params (layout ScalarRecord)) (returns bool)
+		(@doc "Canonical ordinary constructors and explicitly retaining native aggregates share exact ordinal component facts. Synthetic, generic and opaque native layouts acquire no field payload.")
+		(body
+			(return
+				(:and?
+					layout/name.gtz?
+					layout/count.not-ltz?
+					(:not? (call is_generic_template layout))
+					(:or? layout/native.eqz? (call is_scoped_native_record_layout layout))))))
+
+	(fn is_shared_component_reference (params (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Identify readonly record references whose actual pointee can carry canonical components. Native storage requires an explicit retaining value layout; no opaque or independent native pointer is promoted into this role.")
+		(body
+			(if (:or? (:not? (call is_place_reference type)) (call is_mutable_place_reference type))
+				(@doc "Only an existing shared pointer supplies the readonly reference role.")
+				(then (return false)))
+
+			(let target (call place_reference_target &records type))
+
+			(if (:not? (call is_record_reference_layout &records target))
+				(@doc "Synthetic and nonrecord targets retain their distinct transport contracts.")
+				(then (return false)))
+
+			(return (call has_record_components records[(:to-u32 (call record_index target))]))))
+
+	(fn record_member_at_ordinal (params (nodes &[]SourceNode) (layout ScalarRecord) (ordinal i32)) (returns i32)
+		(@doc "Recover the original declared field from its checked canonical ordinal; native spelling stays in its defining node rather than becoming a second IR field identity.")
+		(body
+			(if (:or? ordinal.ltz? (:not-lt? ordinal layout/count))
+				(@doc "A foreign or missing ordinal never becomes a source-node index.")
+				(then (return -1i32)))
+
+			(let-mut field layout/first)
+
+			(for (let index) (range 0i32 ordinal)
+				(@doc "Follow only the actual declaration's bounded field chain in canonical order.")
+				(body
+					(if (:or? field.ltz? (:not-lt? field.to-u32 nodes.len))
+						(@doc "Incomplete internal declarations cannot supply a different field's spelling.")
+						(then (return -1i32)))
+
+					(set field nodes[field.to-u32]/next_sibling)))
+
+			(if (:or? field.ltz? (:not-lt? field.to-u32 nodes.len))
+				(@doc "The selected field itself must remain part of the checked source graph.")
+				(then (return -1i32)))
+
+			(return field)))
+
 	(fn is_initialized_value_layout (params (layout ScalarRecord)) (returns bool)
 		(@doc "Select occupied slots for complete concrete nonowning Wove aggregates that retain shared captures. Exclusive borrowed carriers stay outside container transport; occupancy grants no ownership, destructor or exclusive-copy capability.")
 		(body
@@ -1065,7 +1127,11 @@
 				(then (return (:not? (call is_writable_slice type)))))
 			(if (:not? (call is_record_type type))
 				(then (return false)))
-			(return (call is_initialized_value_layout records[(:to-u32 (call record_index type))]))))
+			(let layout records[(:to-u32 (call record_index type))])
+			(return
+				(:or?
+					(call is_initialized_value_layout layout)
+					(call is_scoped_native_record_layout layout)))))
 
 	(fn scoped_storage_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (index i32)) (returns u32)
 		(@doc "Resolve a provisional shared value only in a local storage role. Existing independent owner/signature readers remain unchanged, and the original function planner must record the resulting ordered obligation.")
@@ -4577,12 +4643,12 @@
 				(then (return false)))
 
 			(let layout records[(:to-u32 (call record_index type))])
-			(return (:and? layout/native.eqz? layout/count.not-ltz? layout/owns_arrays.not?))))
+			(return (:and? (call has_record_components layout) layout/owns_arrays.not?))))
 
 	(fn requires_readonly_inline_formal (params (records &[]ScalarRecord) (parameter u32) (result u32) (source bool)) (returns bool)
 		(@doc "Select the original signature contracts needing complete readonly inline payload proof: newly admitted nested layouts and the exact declared source of a readonly view result. Existing simple scalar-returning record helpers retain their original contract; mutable formals acquire no new pointee representation.")
 		(body
-			(if (:not? (call is_shared_wove_reference &records parameter))
+			(if (:not? (call is_shared_component_reference &records parameter))
 				(then (return false)))
 			(let target (call place_reference_target &records parameter))
 			(if (:not? (call is_readonly_inline_reference_target &records target))
@@ -5615,13 +5681,18 @@
 
 			(let layout records[index.to-u32])
 
-			(if (:or? layout/native.nez? layout/borrows_bytes.not? layout/exclusive_borrows)
-				(@doc "The readonly field extension does not alter native or affine value transport.")
+			(if
+				(:or?
+					(:and? layout/native.nez? (:not? (call is_scoped_native_record_layout layout)))
+					layout/borrows_bytes.not?
+					layout/exclusive_borrows)
+				(@doc "Only complete explicit native retention joins the existing readonly captured-value field role; opaque and affine transports stay separate.")
 				(then (return false)))
 
 			(return
 				(:or?
 					(call is_initialized_value_layout layout)
+					(call is_scoped_native_record_layout layout)
 					(:and?
 						layout/name.gtz?
 						layout/owns_arrays
@@ -6533,8 +6604,11 @@
 						(call is_owned_row_layout layout)
 						(call is_generic_template layout)
 						(call is_specialization_alias layout))
-					(:or? layout/native.eqz? (call is_payload_enum layout)))
-				(@doc "Named Wove records and payload enums traverse their declaration members.")
+					(:or?
+						layout/native.eqz?
+						(call is_payload_enum layout)
+						(call is_native_record layout)))
+				(@doc "Wove records, payload enums and Wove-declared native value members share dependency ordering; this supplies no C completeness or ABI validation.")
 				(then (:set field layout/first)))
 
 			(:set marks row.to-u32 1u8)
@@ -6743,8 +6817,11 @@
 					(call is_owned_row_layout layout)
 					(call is_generic_template layout)
 					(call is_specialization_alias layout)
-					(:or?.not? layout/native.eqz? (call is_payload_enum layout)))
-				(@doc "Only ordinary Wove records and payload enums have typed value members.")
+					(:or?.not?
+						layout/native.eqz?
+						(call is_payload_enum layout)
+						(call is_native_record layout)))
+				(@doc "Only declared value-member layouts propagate retained contents; opaque native aliases and storage owners keep their separate roles.")
 				(then (return ok)))
 
 			(let-mut owns layout/owns_arrays)
@@ -6762,8 +6839,15 @@
 						(@doc "Aggregate array descriptors are already marked owning and validated after their exact row identities are interned.")
 						(then
 							(let type
-								(call member_value_type_with_uses
-									&source &nodes &records (&mut bindings) layout member field))
+								(if (call is_native_record layout)
+									(@doc "A native member keeps its defining bridge and canonical nominal type; only Wove-declared retention dependencies are read here.")
+									(then
+										(call native_field_type
+											&source &nodes &records layout field))
+									(else
+										(call member_value_type_with_uses
+											&source &nodes &records (&mut bindings) layout member
+											field))))
 
 							(if
 								(:and?
@@ -6775,6 +6859,12 @@
 									(call capture_direct_nominal_use
 										&nodes &records (&mut bindings) layout/file
 										layout/source_base parts/operands type field 3u32)))
+
+							(if (:and? type.eqz? (call is_native_record layout))
+								(@doc "Legacy native inline or buffered field roles keep their separate representation; absence of an ordinary value type adds no retention or ABI claim.")
+								(then
+									(set field member/next_sibling)
+									(continue)))
 
 							(if type.eqz?
 								(@doc "A declared member requires a supported value type.")
@@ -6890,12 +6980,23 @@
 												(then
 													(:set
 														type
-														(call member_value_type
-															&source &nodes &records (&mut bindings)
-															layout member))
+														(if (call is_native_record layout)
+															(@doc "Order only the bridge-declared native value dependency, without interpreting a header or validating its native layout.")
+															(then
+																(call native_field_type
+																	&source &nodes &records layout
+																	field))
+															(else
+																(call member_value_type
+																	&source &nodes &records
+																	(&mut bindings) layout
+																	member))))
 
-													(if type.eqz?
-														(@doc "A unit variant can omit its type. Other members require a supported value type.")
+													(if
+														(:and?
+															type.eqz?
+															(:not? (call is_native_record layout)))
+														(@doc "A Wove unit variant can omit its type; native inline or buffered roles retain their separate original representation.")
 														(then
 															(let parts
 																(call form_parts
