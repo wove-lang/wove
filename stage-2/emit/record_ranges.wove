@@ -1,0 +1,543 @@
+(module emit_record_ranges
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Check one original first-record input interval after all actual effects, preserving native operands and ordinary fallback order.")
+
+	(use wove-file "../c/record_range.wove" (only (type RecordRangeGuard) (type ResolvedRecordRange) record_range_requirement record_range_array))
+	(use wove-file "../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../scalar/records.wove" (only (type ScalarRecord) is_writable_slice))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/search.wove" (only find_bytes))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
+	(use wove-file "./c_actuals.wove" (only (type CActual)))
+	(use wove-file "./c_arrays.wove" (only write_c_array_check))
+	(use wove-file "./c_constant_text.wove" (only write_c_value_name write_c_value_identifier))
+	(use wove-file "./c_views.wove" (only write_extent_view write_c_string_view_check))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./records.wove" (only write_value_type))
+	(use wove-file "./runtime.wove" (only close_runtime_call write_c_number write_site_count))
+	(use wove-file "./text.wove" (only c_byte c_literal_text c_span write_temporary_name))
+
+	(let select_template (embed "../../runtime/templates/emit/record_range_select.tmpl.c"))
+	(let defined_template (embed "../../runtime/templates/emit/record_range_defined_select.tmpl.c"))
+	(let branch_template (embed "../../runtime/templates/emit/record_range_branch.tmpl.c"))
+	(let off_template (embed "../../runtime/templates/emit/record_range_off.tmpl.c"))
+	(let macro_template (embed "../../runtime/templates/emit/source_end_guard.tmpl.c"))
+	(let begin_marker "@begin@")
+	(let name_marker "@name@")
+	(let value_marker "@value@")
+	(let constant_marker "@constant@")
+	(let assign_marker "@assign@")
+	(let end_marker "@end@")
+	(let selection_marker "@selection@")
+	(let selected_marker "@selected@")
+	(let ordinary_marker "@ordinary@")
+	(let body_marker "@body@")
+	(let guard_marker "@guard@")
+	(let present_marker "@present@")
+	(let absent_marker "@absent@")
+	(let selection_suffix "_record_range")
+	(let bit_open "((")
+	(let bit_operator ") & (")
+	(let bit_close ")) != 0")
+	(let record_check "WVRT_C_RECORD_RANGE(")
+	(let absent_check "wvrt_missing_c_record_range_record(")
+
+	(enum RecordRangeOwner
+		(@doc "An ordinary array retains its existing frontier; a selected relation identifies its one source formal.")
+		(variants
+			(Absent)
+			(Present i32)))
+
+	(fn record_range_owner (params (parameters &[]ScalarParameter) (callee ScalarFunction) (array i32)) (returns RecordRangeOwner)
+		(@doc "Find the one explicit source relation without granting any new capacity or alias permission.")
+		(body
+			(for (let index) (range 0i32 callee/arity)
+				(@doc "Source normalization has already refused ambiguous array relations.")
+				(body
+					(match parameters[(:add.to-u32 callee/params index)]/c_mode
+						(@doc "Only an actual first-record mode owns an interval branch.")
+						(case RecordRangeStringView
+							(let guard)
+
+							(if (:eq? (call record_range_array guard) array)
+								(@doc "The formal ordinal is stable after canonical resolution.")
+								(then (return (RecordRangeOwner:Present index)))))
+						(case _))))
+
+			(return RecordRangeOwner:Absent)))
+
+	(fn write_range_part (params (template &[]u8) (left &[]u8) (right &[]u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Copy one fixed scaffold segment between explicit insertion points in both writer passes.")
+		(body
+			(let begin (call find_bytes &template &left 0u32))
+			(let end (call find_bytes &template &right 0u32))
+
+			(if (:or? begin/known.not? end/known.not? (:gt? (:add begin/value left.len) end/value))
+				(@doc "A damaged embedded scaffold cannot publish a partial native check.")
+				(then (return (WriteResult:Failed WriteFailure:Unavailable))))
+
+			(return
+				(call c_span
+					&template
+					(:add begin/value left.len)
+					end/value
+					(&mut output)
+					offset
+					writing))))
+
+	(fn write_range_name (params (nodes &[]SourceNode) (argument i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Name a per-call captured predicate separately from its original source descriptor.")
+		(body
+			(let name
+				(call write_temporary_name &nodes argument (&mut output) offset &name_plan writing))
+			(return (call c_literal_text &selection_suffix (&mut output) name writing))))
+
+	(fn write_record_range_selection (params (template &[]u8) (source &[]u8) (nodes &[]SourceNode) (actuals &[]CActual) (expected ResolvedRecordRange) (guard RecordRangeGuard) (argument i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Write one original native predicate using the enum-selected immutable scaffold without rebinding a borrowed template.")
+		(body
+			(let-mut cursor offset)
+			(set
+				cursor
+				(call write_range_part
+					&template
+					&begin_marker
+					&name_marker
+					(&mut output)
+					cursor
+					writing))
+			(set
+				cursor
+				(call write_range_name &nodes argument (&mut output) cursor &name_plan writing))
+
+			(match guard
+				(@doc "A macro-defined declaration begins false and evaluates the bit only in its present native branch.")
+				(case DefinedMacroBit
+					(let _)
+					(set
+						cursor
+						(call write_range_part
+							&template
+							&name_marker
+							&constant_marker
+							(&mut output)
+							cursor
+							writing))
+					(set
+						cursor
+						(call write_c_value_identifier
+							&source
+							nodes[expected/constant.to-u32]
+							(&mut output)
+							cursor
+							writing))
+					(set
+						cursor
+						(call write_range_part
+							&template
+							&constant_marker
+							&assign_marker
+							(&mut output)
+							cursor
+							writing))
+					(set
+						cursor
+						(call write_range_name
+							&nodes
+							argument
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(set
+						cursor
+						(call write_range_part
+							&template
+							&assign_marker
+							&value_marker
+							(&mut output)
+							cursor
+							writing)))
+				(case RequiredBit
+					(let _)
+					(set
+						cursor
+						(call write_range_part
+							&template
+							&name_marker
+							&value_marker
+							(&mut output)
+							cursor
+							writing))))
+
+			(set cursor (call c_literal_text &bit_open (&mut output) cursor writing))
+			(set
+				cursor
+				(call write_temporary_name
+					&nodes
+					actuals[expected/selector.to-u32]/node
+					(&mut output)
+					cursor
+					&name_plan
+					writing))
+			(set cursor (call c_literal_text &bit_operator (&mut output) cursor writing))
+			(set
+				cursor
+				(call write_c_value_name
+					&source
+					nodes[expected/constant.to-u32]
+					(&mut output)
+					cursor
+					writing))
+			(set cursor (call c_literal_text &bit_close (&mut output) cursor writing))
+			(set
+				cursor
+				(call write_range_part
+					&template
+					&value_marker
+					&end_marker
+					(&mut output)
+					cursor
+					writing))
+			(return cursor)))
+
+	(fn write_record_range_selections (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (actuals &[]CActual) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Evaluate declared native bit predicates once after all argument effects, without reading either record field.")
+		(body
+			(let-mut cursor offset)
+
+			(for (let index) (range 0i32 callee/arity)
+				(@doc "Ordinary native calls allocate no extra predicate state.")
+				(body
+					(match parameters[(:add.to-u32 callee/params index)]/c_mode
+						(@doc "Only a canonical interval relation creates one local native predicate result.")
+						(case RecordRangeStringView
+							(let guard)
+
+							(match (call record_range_requirement guard)
+								(@doc "Accepted emission owns resolved canonical constant identities.")
+								(case Authored (let _))
+								(case Resolved
+									(let expected)
+									(let argument actuals[index.to-u32]/node)
+
+									(match guard
+										(@doc "The actual guard selects its immutable scaffold directly, with no mutable borrowed binding needed by the seed.")
+										(case DefinedMacroBit
+											(let _)
+											(set
+												cursor
+												(call write_record_range_selection
+													&defined_template
+													&source
+													&nodes
+													&actuals
+													expected
+													guard
+													argument
+													(&mut output)
+													cursor
+													&name_plan
+													writing)))
+										(case RequiredBit
+											(let _)
+											(set
+												cursor
+												(call write_record_range_selection
+													&select_template
+													&source
+													&nodes
+													&actuals
+													expected
+													guard
+													argument
+													(&mut output)
+													cursor
+													&name_plan
+													writing)))))))
+						(case _))))
+
+			(return cursor)))
+
+	(fn write_record_range_off_open (params (nodes &[]SourceNode) (argument i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Defer an associated array's ordinary check only when its input interval owns the selected capacity frontier.")
+		(body
+			(let open
+				(call write_range_part
+					&off_template
+					&begin_marker
+					&selection_marker
+					(&mut output)
+					offset
+					writing))
+			(let name (call write_range_name &nodes argument (&mut output) open &name_plan writing))
+			(return
+				(call write_range_part
+					&off_template
+					&selection_marker
+					&body_marker
+					(&mut output)
+					name
+					writing))))
+
+	(fn write_record_range_off_close (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Finish the ordinary-only array check without repeating a selected interval's obligations.")
+		(body
+			(return
+				(call write_range_part
+					&off_template
+					&body_marker
+					&end_marker
+					(&mut output)
+					offset
+					writing))))
+
+	(fn write_record_range_check (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (actuals &[]CActual) (expressions &[]ScalarExpression) (argument i32) (caller ScalarFunction) (callee ScalarFunction) (guard RecordRangeGuard) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Validate complete selected array access before loading either signed field; ordinary input scans retain their original formal frontier.")
+		(body
+			(match (call record_range_requirement guard)
+				(@doc "Authored identities cannot supply native field spellings.")
+				(case Authored (let _) (return offset))
+				(case Resolved
+					(let expected)
+					(let open
+						(call write_range_part
+							&branch_template
+							&begin_marker
+							&selection_marker
+							(&mut output)
+							offset
+							writing))
+					(let name
+						(call write_range_name
+							&nodes
+							argument
+							(&mut output)
+							open
+							&name_plan
+							writing))
+					(let-mut cursor
+						(call write_range_part
+							&branch_template
+							&selection_marker
+							&selected_marker
+							(&mut output)
+							name
+							writing))
+
+					(match guard
+						(@doc "Absent macros also exclude every native type and member expression in the selected branch.")
+						(case DefinedMacroBit
+							(let _)
+							(set
+								cursor
+								(call write_range_part
+									&macro_template
+									&begin_marker
+									&guard_marker
+									(&mut output)
+									cursor
+									writing))
+							(set
+								cursor
+								(call write_c_value_identifier
+									&source
+									nodes[expected/constant.to-u32]
+									(&mut output)
+									cursor
+									writing))
+							(set
+								cursor
+								(call write_range_part
+									&macro_template
+									&guard_marker
+									&present_marker
+									(&mut output)
+									cursor
+									writing)))
+						(case RequiredBit (let _)))
+
+					(let array actuals[expected/array.to-u32]/node)
+					(let parameter parameters[(:add.to-u32 callee/params expected/array)])
+
+					(if (:eq? expressions[array.to-u32]/kind c_null_argument_kind)
+						(@doc "A selected input record can never be absent, even at original count zero; no descriptor or field expression exists for null.")
+						(then
+							(set
+								cursor
+								(call c_literal_text &absent_check (&mut output) cursor writing))
+							(let node nodes[array.to-u32])
+							(set
+								cursor
+								(call write_c_number (&mut output) cursor caller/file writing))
+							(set
+								cursor
+								(call write_site_count
+									(&mut output)
+									cursor
+									(:sub node/start caller/source_base)
+									writing))
+							(set
+								cursor
+								(call write_site_count
+									(&mut output)
+									cursor
+									(:sub node/end caller/source_base)
+									writing))
+							(set cursor (call c_byte (&mut output) cursor 41u8 writing))
+							(set cursor (call c_byte (&mut output) cursor 59u8 writing)))
+						(else
+							(set
+								cursor
+								(call write_c_array_check
+									&source
+									&nodes
+									&records
+									&actuals
+									array
+									parameter
+									caller
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(let-mut first_record parameter)
+							(set first_record/c_count -1i32)
+							(set first_record/c_literal_count 1u32)
+							(set
+								cursor
+								(call write_c_array_check
+									&source
+									&nodes
+									&records
+									&actuals
+									array
+									first_record
+									caller
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(set
+								cursor
+								(call c_literal_text &record_check (&mut output) cursor writing))
+							(set
+								cursor
+								(call write_value_type
+									&source
+									&nodes
+									&records
+									expected/record
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(let first nodes[expected/start_member.to-u32])
+							(set
+								cursor
+								(call c_span
+									&source
+									first/start
+									first/end
+									(&mut output)
+									cursor
+									writing))
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(let last nodes[expected/end_member.to-u32])
+							(set
+								cursor
+								(call c_span
+									&source
+									last/start
+									last/end
+									(&mut output)
+									cursor
+									writing))
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(set
+								cursor
+								(call write_extent_view
+									&nodes
+									array
+									(call is_writable_slice parameter/type)
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(set
+								cursor
+								(call write_temporary_name
+									&nodes
+									argument
+									(&mut output)
+									cursor
+									&name_plan
+									writing))
+							(let node nodes[argument.to-u32])
+							(set
+								cursor
+								(call close_runtime_call
+									(&mut output)
+									cursor
+									caller/file
+									(:sub node/start caller/source_base)
+									(:sub node/end caller/source_base)
+									writing))
+							(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
+
+					(match guard
+						(@doc "The inactive preprocessor arm contains no native field or backing use.")
+						(case DefinedMacroBit
+							(let _)
+							(set
+								cursor
+								(call write_range_part
+									&macro_template
+									&present_marker
+									&absent_marker
+									(&mut output)
+									cursor
+									writing))
+							(set
+								cursor
+								(call write_range_part
+									&macro_template
+									&absent_marker
+									&end_marker
+									(&mut output)
+									cursor
+									writing)))
+						(case RequiredBit (let _)))
+
+					(set
+						cursor
+						(call write_range_part
+							&branch_template
+							&selected_marker
+							&ordinary_marker
+							(&mut output)
+							cursor
+							writing))
+					(set
+						cursor
+						(call write_c_string_view_check
+							&nodes
+							argument
+							false
+							caller
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(return
+						(call write_range_part
+							&branch_template
+							&ordinary_marker
+							&end_marker
+							(&mut output)
+							cursor
+							writing)))))))

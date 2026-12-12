@@ -10,6 +10,7 @@
 	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
+	(use wove-file "../c/record_range.wove" (only (type RecordRangeGuard) (type RecordRangeRequirement) (type AuthoredRecordRange) record_range_array))
 	(use wove-file "../c/source_end.wove" (only (type SourceEndRequirement) (type SourceEndGuard)))
 	(use wove-file "../diagnostics/array_count_facts.wove" (only (value count_shared_data) (value count_mutable_data)))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference))
@@ -20,6 +21,7 @@
 	(use wove-file "./c_init.wove" (only read_init_statuses))
 	(use wove-file "./c_markers.wove" (only matches_pragma (value macro_directive)))
 	(use wove-file "./c_owners.wove" (only is_native_name read_c_type_form))
+	(use wove-file "./c_record_ranges.wove" (only read_record_range_operands))
 	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./owned.wove" (only is_byte_owner_descriptor))
@@ -89,6 +91,8 @@
 			(access u32)
 			(element i32)))
 
+	(let record_range_directive "c-ext-cstr-range")
+	(let record_range_defined "when-defined-bit")
 	(let array_cap "cap")
 	(let array_negative "negative")
 	(let array_directive "c-ext-array")
@@ -2194,6 +2198,110 @@
 			(:set contracts input/position.to-u32 slot)
 			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
 
+	(fn read_record_range_directive (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Normalize explicit first-record syntax only after ordinary argument transports and nullability are established.")
+		(body
+			(match (call read_record_range_operands &source &nodes directive begin)
+				(@doc "Syntax errors retain their own authored span; only a complete relation can name formals.")
+				(case Invalid (let node) (return (call c_argument_error_at node)))
+				(case Parsed
+					(let operands)
+					(let input
+						(call find_named_c_formal &source &nodes first nodes[operands/input.to-u32]))
+					(let array
+						(call find_named_c_formal &source &nodes first nodes[operands/array.to-u32]))
+					(let selector
+						(call find_named_c_formal
+							&source
+							&nodes
+							first
+							nodes[operands/selector.to-u32]))
+
+					(if (:or? input/position.ltz? array/position.ltz? selector/position.ltz?)
+						(@doc "All relations select actual formals of this exact native function.")
+						(then (return (call c_argument_error_at directive))))
+
+					(let control contracts[selector/position.to-u32])
+					(let target contracts[array/position.to-u32])
+
+					(if
+						(:or?
+							control/integer.not?
+							control/scalar_ref.nez?
+							(:not? (call is_c_value_mode control/mode)))
+						(@doc "The native bit test retains an ordinary captured by-value integer selector.")
+						(then (return (call c_argument_error_at nodes[operands/selector.to-u32]))))
+
+					(match target/mode
+						(@doc "This slice accepts only ordinary counted record arrays, preserving their existing null policy.")
+						(case Array)
+						(case NullableArray)
+						(case NullableZeroArray)
+						(case _ (return (call c_argument_error_at nodes[operands/array.to-u32]))))
+
+					(if (:or? target/count.ltz? target/spare.nez? target/size.not-ltz?)
+						(@doc "Literal, canonical-constant, spare and independent-width bounds require a separate composition slice.")
+						(then (return (call c_argument_error_at nodes[operands/array.to-u32]))))
+
+					(let count contracts[target/count.to-u32])
+
+					(if
+						(:or?
+							count/integer.not?
+							count/scalar_ref.nez?
+							(:not? (call is_c_value_mode count/mode)))
+						(@doc "No mutable count reference is read ahead of its original extent frontier.")
+						(then (return (call c_argument_error_at nodes[operands/array.to-u32]))))
+
+					(for (let index) (range 0u32 contracts.len)
+						(@doc "One first-record consumer owns each array's selected check; repeated and ambiguous relations are refused.")
+						(body
+							(match contracts[index]/mode
+								(@doc "Only another interval may already own this relation.")
+								(case RecordRangeStringView
+									(let old)
+
+									(if (:eq? (call record_range_array old) array/position)
+										(@doc "A duplicate array relation cannot reorder native field reads.")
+										(then (return (call c_argument_error_at directive)))))
+								(case _))))
+
+					(let view
+						(call read_c_view_type &source &nodes nodes[input/type_node.to-u32] false))
+
+					(if (:ne? view/access 34u32)
+						(@doc "The source remains a complete readonly variable byte view.")
+						(then (return (call c_argument_error_at nodes[operands/input.to-u32]))))
+
+					(let described
+						(RecordRangeRequirement:Authored
+							(AuthoredRecordRange:new
+								(array array/position)
+								(start_member operands/start_member)
+								(end_member operands/end_member)
+								(selector selector/position)
+								(constant operands/constant))))
+					(let-mut policy (RecordRangeGuard:RequiredBit described))
+
+					(if
+						(call matches_pragma
+							&source
+							nodes[operands/condition.to-u32]
+							&record_range_defined)
+						(@doc "Macro absence is allowed only by the explicit authored fallback.")
+						(then (set policy (RecordRangeGuard:DefinedMacroBit described))))
+
+					(let-mut slot contracts[input/position.to-u32])
+
+					(match slot/mode
+						(@doc "Only an uncomposed original terminated view may gain this bounded interval.")
+						(case StringView
+							(set slot/mode (CArgumentMode:RecordRangeStringView policy)))
+						(case _ (return (call c_argument_error_at nodes[operands/input.to-u32]))))
+
+					(:set contracts input/position.to-u32 slot)
+					(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))))
+
 	(fn read_prepared_consumer_pragmas (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Compose guarded lifecycle permission after all init-read and nullability clauses, independently of authored metadata order.")
 		(body
@@ -2215,6 +2323,16 @@
 								(body
 									(let item nodes[index.to-u32])
 									(let form (call form_parts &source &nodes item))
+
+									(if
+										(:and?
+											(:eq? item/kind SourceNodeKind:Atom)
+											(call matches_pragma
+												&source
+												item
+												&record_range_directive))
+										(@doc "A bare interval directive cannot silently lose all of its explicit safety operands.")
+										(then (return (call c_argument_error_at item))))
 
 									(if
 										(:and?
@@ -2258,6 +2376,28 @@
 
 											(if checked/error.nez?
 												(@doc "No malformed source interval falls back to an unconditional native call.")
+												(then (return checked)))))
+
+									(if
+										(:and?
+											form/head.not-ltz?
+											(call matches_pragma
+												&source
+												nodes[form/head.to-u32]
+												&record_range_directive))
+										(@doc "First-record intervals compose after ordinary array and view normalization.")
+										(then
+											(let checked
+												(call read_record_range_directive
+													&source
+													&nodes
+													first
+													item
+													form/operands
+													(&mut contracts)))
+
+											(if checked/error.nez?
+												(@doc "An invalid interval never becomes an ordinary unchecked call.")
 												(then (return checked)))))
 
 									(set index item/next_sibling)))))
@@ -2704,6 +2844,9 @@
 						(body
 							(match contract/mode
 								(@doc "Only the new conditional original-view contract requires this fixed prototype.")
+								(case RecordRangeStringView
+									(let _)
+									(return (call c_argument_error_at nodes[function/name.to-u32])))
 								(case ConditionalStringView
 									(let _)
 									(return (call c_argument_error_at nodes[function/name.to-u32])))

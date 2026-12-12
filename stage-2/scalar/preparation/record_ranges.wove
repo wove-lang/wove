@@ -1,0 +1,129 @@
+(module scalar_record_ranges
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Resolve a declared first-record interval using ordinary Wove record and native constant identities.")
+
+	(use wove-file "../../c/record_range.wove" (only (type RecordRangeGuard) (type ResolvedRecordRange) record_range_requirement))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../source/c_headers.wove" (only read_c_extent))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../../source/types.wove" (only is_signed_builtin_integer))
+	(use wove-file "../fields.wove" (only resolve_field_member))
+	(use wove-file "../records.wove" (only (type ScalarRecord) slice_element_type is_record_type record_index is_native_record is_native_integer))
+	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
+
+	(enum RecordRangeResolution
+		(@doc "Failed field or constant resolution keeps its original diagnostic; success owns the exact declared identities.")
+		(variants
+			(Invalid EntryRead)
+			(Resolved ResolvedRecordRange)))
+
+	(fn resolve_record_range (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (view u32) (guard RecordRangeGuard) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns RecordRangeResolution)
+		(@doc "Resolve direct signed offset fields and canonical native bit data without inspecting a foreign declaration.")
+		(body
+			(match (call record_range_requirement guard)
+				(@doc "Source normalization supplies authored syntax exactly once.")
+				(case Resolved
+					(let _)
+					(return
+						(RecordRangeResolution:Invalid
+							(call entry_at nodes[bridge.to-u32] -1i32 23u32))))
+				(case Authored
+					(let authored)
+					(let record (call slice_element_type &records view))
+					(let start nodes[authored/start_member.to-u32])
+
+					(if (:not? (call is_record_type record))
+						(@doc "Scalar element arrays cannot supply native record members.")
+						(then
+							(return
+								(RecordRangeResolution:Invalid (call entry_at start -1i32 23u32)))))
+
+					(let layout records[(:to-u32 (call record_index record))])
+
+					(if (:not? (call is_native_record layout))
+						(@doc "This contract reads canonical native records and never guesses a Wove record's C layout.")
+						(then
+							(return
+								(RecordRangeResolution:Invalid (call entry_at start -1i32 23u32)))))
+
+					(let declaration nodes[nodes[layout/name.to-u32]/parent.to-u32])
+					(let low
+						(call resolve_field_member
+							&source
+							&nodes
+							declaration
+							start
+							record
+							&records
+							(&mut bindings)))
+
+					(if low/checked/error.nez?
+						(@doc "A bad start member retains ordinary field diagnostics.")
+						(then (return (RecordRangeResolution:Invalid low/checked))))
+
+					(let end nodes[authored/end_member.to-u32])
+					(let high
+						(call resolve_field_member
+							&source
+							&nodes
+							declaration
+							end
+							record
+							&records
+							(&mut bindings)))
+
+					(if high/checked/error.nez?
+						(@doc "A bad end member retains ordinary field diagnostics.")
+						(then (return (RecordRangeResolution:Invalid high/checked))))
+
+					(if
+						(:or?
+							low/buffered
+							low/extent/known
+							low/extent_node.not-ltz?
+							(:or?.not?
+								(call is_signed_builtin_integer low/type)
+								(call is_native_integer low/type)))
+						(@doc "A direct signed Wove offset or native integer alias retains its declared native width; pointers and arrays cannot become offsets.")
+						(then
+							(return
+								(RecordRangeResolution:Invalid (call entry_at start -1i32 23u32)))))
+
+					(if
+						(:or?
+							high/buffered
+							high/extent/known
+							high/extent_node.not-ltz?
+							(:or?.not?
+								(call is_signed_builtin_integer high/type)
+								(call is_native_integer high/type)))
+						(@doc "Clang owns native alias semantics; no header signedness validation or offset narrowing occurs here.")
+						(then
+							(return (RecordRangeResolution:Invalid (call entry_at end -1i32 23u32)))))
+
+					(let constant
+						(call read_c_extent &source &nodes authored/constant bridge context &flags))
+
+					(if (:or? constant/error.nez? constant/value_macro)
+						(@doc "Only a native constant declaration may select the bit, never an expression macro or mutable native storage.")
+						(then
+							(return
+								(RecordRangeResolution:Invalid
+									(call entry_at nodes[authored/constant.to-u32] -1i32 23u32)))))
+
+					(let definition
+						(call form_parts &source &nodes nodes[constant/declaration.to-u32]))
+					(return
+						(RecordRangeResolution:Resolved
+							(ResolvedRecordRange:new
+								(array authored/array)
+								(record record)
+								(start_member low/target)
+								(end_member high/target)
+								(start_type low/type)
+								(end_type high/type)
+								(selector authored/selector)
+								(constant definition/name)))))))))

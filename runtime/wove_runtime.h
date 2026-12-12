@@ -215,6 +215,9 @@ void wvrt_check_c_cstr_view(wvrt_slice wvrt_view,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_check_c_cstr_end(wvrt_slice wvrt_view, const void *wvrt_endpoint,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_missing_c_record_range_record(int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_check_c_record_range(wvrt_slice wvrt_view, int64_t wvrt_first, int64_t wvrt_last,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_missing_c_source_pair(int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
 // Select validation from original captured flags without reading any unproved endpoint member.
@@ -288,6 +291,16 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 		} \
 		wvrt_extent_result; \
 	})
+
+// Read one present native record only after its complete original capacity and layout were checked.
+#define WVRT_C_RECORD_RANGE(type, first, last, records, source, file, start, end) \
+ do { \
+  const wvrt_slice wvrt_range_records = (records); \
+  const type *wvrt_range_record = (const type *)wvrt_range_records.wvrt_items; \
+  const int64_t wvrt_range_first = WVRT_INTEGER_EXTENT(wvrt_range_record->first); \
+  const int64_t wvrt_range_last = WVRT_INTEGER_EXTENT(wvrt_range_record->last); \
+  wvrt_check_c_record_range((source), wvrt_range_first, wvrt_range_last, (file), (start), (end)); \
+ } while (0)
 
 // Forward a named count without narrowing or reinterpreting its signedness.
 #define wvrt_check_c_array_native(view, element_size, count, file, start, end) \

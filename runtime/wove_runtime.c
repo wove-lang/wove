@@ -556,6 +556,24 @@ void wvrt_check_c_cstr_end(wvrt_slice wvrt_view, const void *wvrt_endpoint,
 	}
 }
 
+// A selected input record is mandatory even when the unchanged native output count is zero.
+void wvrt_missing_c_record_range_record(int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+ wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing first C array record");
+}
+
+// Validate original signed offsets in the descriptor domain without shifting the native source base.
+void wvrt_check_c_record_range(wvrt_slice wvrt_view, int64_t wvrt_first, int64_t wvrt_last,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+ // Even an empty interval must retain a real original byte view.
+ if (wvrt_view.wvrt_items == NULL || wvrt_view.wvrt_element_size != 1) {
+  wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid original C string window");
+ }
+ // Wide or negative offsets cannot wrap into a fitting endpoint; equality admits empty and one-past intervals.
+ if (wvrt_first < 0 || wvrt_last < wvrt_first || wvrt_last > wvrt_view.wvrt_length) {
+  wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C string interval outside original window");
+ }
+}
+
 // Copy a nonempty fixed value while the result pointer's declared storage is live.
 void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt_source, size_t wvrt_bytes,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
