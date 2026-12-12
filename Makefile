@@ -1288,6 +1288,11 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 
 # Preserve native interior metadata and original-window projections through formatting.
 # Preserve explicit integer-pattern type comparisons without reinterpreting their magnitudes.
+.PHONY: test-native-continue-value-diagnostics
+NATIVE_CLI_WORK += test-native-continue-value-diagnostics
+test-native-continue-value-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/continue-values/cases.jsonc"
+
 .PHONY: test-native-integer-pattern-type-diagnostics
 NATIVE_CLI_WORK += test-native-integer-pattern-type-diagnostics
 test-native-integer-pattern-type-diagnostics: $(TEST_COMPILER)
