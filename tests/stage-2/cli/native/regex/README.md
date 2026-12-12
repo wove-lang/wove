@@ -30,3 +30,24 @@ The same lifecycle executable also rejects a positive-capacity null diagnostic
 output at its exact authored operand before native entry. A test-only forwarding
 guard aborts before any invalid libc call if that refusal regresses. Native null
 outputs at zero capacity and independently nullable object operands remain valid.
+
+The STARTEND fixture keeps its original three-byte descriptor nonterminated.
+Its backing has a nonzero matching guard just beyond that window, followed by
+a physical NUL for Linux sanitizer interception. Empty one-past matching still
+must ignore that guard. The original maximum-count NOSUB call uses a nonempty
+no-match interval; a separate zero-count call verifies successful combined
+STARTEND/NOSUB execution. Ordinary successful NOSUB with maximum count and null
+output remains covered by the lifecycle control. All original native counts,
+pointers and flags are forwarded, and ASan/UBSan stay enabled. This arrangement
+avoids the interceptor's unconditional string scan and success-only output-range
+annotation without changing the provider's raw contract.
+
+`make test-native-regex-startend-oracle` separately executes the successful
+STARTEND/NOSUB maximum-count call with a nonnull first record and entirely
+nonterminated backing. It calls libc directly with the original operands,
+checks surrounding records and every input byte, and frees the compiled regex
+once. This native control uses strict optimized compilation and UBSan without
+ASan's interceptor; the Wove integration cases retain full ASan/UBSan coverage.
+Clang selects native REG_STARTEND availability, and an unavailable target is
+reported explicitly rather than counted as an execution. The control participates
+in the stock regex group and native-header CI partitions.
