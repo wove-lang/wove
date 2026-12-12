@@ -8,7 +8,7 @@
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../text/bytes.wove" (only same_bytes write_byte))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
 	(use wove-file "./caller_sites.wove" (only order_occurrences (type CallerOccurrence)))
 	(use wove-file "./edits.wove" (only record_source_edit publish_source_edits (type SourceEdit)))
 	(use wove-file "./graph.wove" (only (type GraphBinding)))
@@ -20,18 +20,17 @@
 		(@doc "Return populated output prefixes or a skipped or failed operation with untouched views.")
 		(fields
 			(count i32)
-			(written u32)
-			(error u32)
+			(result WriteResult)
 			(skipped bool)))
 
 	(let callers_head "@callers")
 	(let callers_start "(@callers")
 	(let caller_group_start " (")
 
-	(fn callers_failure (params (error u32)) (returns CallerEdits)
+	(fn callers_failure (params (result WriteResult)) (returns CallerEdits)
 		(@doc "Publish neither a replacement nor an edit row after a failure.")
 		(body
-			(return (CallerEdits:new (count 0i32) (written 0u32) (error error) (skipped false)))))
+			(return (CallerEdits:new (count 0i32) (result result) (skipped false)))))
 
 	(fn project_contains (params (arena &[]u8) (file SuppliedFile) (project &[]u8)) (returns bool)
 		(@doc "Require an original UTF-8 path below the supplied absolute directory prefix.")
@@ -207,8 +206,11 @@
 					(:set
 						cursor
 						(call write_call_occurrence &arena &nodes site ordinal (&mut output) cursor))
-					(if cursor/complete.not?
-						(then (return cursor)))))
+
+					(match cursor
+						(@doc "Continue only with a successful write and retain its original failure otherwise.")
+						(case Written (let _))
+						(case _ (return cursor)))))
 
 			(if file.not-ltz?
 				(then (:set cursor (call write_byte (&mut output) cursor 41u8))))
@@ -251,56 +253,84 @@
 					(:set start (call caller_insertion_offset &arena &nodes name))
 					(:set end start)))
 
-			(let first state/written)
-			(let written
-				(call write_callers_entry
-					&arena
-					&files
-					&nodes
-					&sites
-					site_start
-					site_end
-					prefix
-					existing.ltz?
-					(&mut output)
-					(call written_offset first)))
-			(if written/complete.not?
-				(then (return (call callers_failure 16u32))))
-			(let-mut last written/next)
-			(let-mut count state/count)
+			(match state/result
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let first)
+					(let written
+						(call write_callers_entry
+							&arena
+							&files
+							&nodes
+							&sites
+							site_start
+							site_end
+							prefix
+							existing.ltz?
+							(&mut output)
+							(call written_offset first)))
 
-			(if (call same_bytes &arena start end &output first last)
-				(@doc "Byte-identical entries need no edit and release their private replacement space.")
-				(then (:set last first))
-				(else
-					(:set
-						count
-						(call record_source_edit file base start end first last (&mut edits) count))
-					(if count.ltz?
-						(then (return (call callers_failure 16u32))))))
+					(match written
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let written_end)
+							(let-mut last written_end)
+							(let-mut count state/count)
 
-			(let-mut duplicate (call next_callers_entry &arena &nodes next))
+							(if (call same_bytes &arena start end &output first last)
+								(@doc "Byte-identical entries need no edit and release their private replacement space.")
+								(then (:set last first))
+								(else
+									(:set
+										count
+										(call record_source_edit
+											file
+											base
+											start
+											end
+											first
+											last
+											(&mut edits)
+											count))
+									(if count.ltz?
+										(then
+											(return
+												(call callers_failure
+													(WriteResult:Failed WriteFailure:OutputCapacity)))))))
 
-			(while duplicate.not-ltz?
-				(@doc "Remove duplicate generated forms without touching surrounding bytes.")
-				(body
-					(let entry nodes[duplicate.to-u32])
-					(:set
-						count
-						(call record_source_edit
-							file
-							base
-							entry/start
-							entry/end
-							last
-							last
-							(&mut edits)
-							count))
-					(if count.ltz?
-						(then (return (call callers_failure 16u32))))
-					(:set duplicate (call next_callers_entry &arena &nodes entry/next_sibling))))
+							(let-mut duplicate (call next_callers_entry &arena &nodes next))
 
-			(return (CallerEdits:new (count count) (written last) (error 0u32) (skipped false)))))
+							(while duplicate.not-ltz?
+								(@doc "Remove duplicate generated forms without touching surrounding bytes.")
+								(body
+									(let entry nodes[duplicate.to-u32])
+									(:set
+										count
+										(call record_source_edit
+											file
+											base
+											entry/start
+											entry/end
+											last
+											last
+											(&mut edits)
+											count))
+									(if count.ltz?
+										(then
+											(return
+												(call callers_failure
+													(WriteResult:Failed WriteFailure:OutputCapacity)))))
+									(:set
+										duplicate
+										(call next_callers_entry &arena &nodes entry/next_sibling))))
+
+							(return
+								(CallerEdits:new
+									(count count)
+									(result (WriteResult:Written last))
+									(skipped false))))
+						(case _ (return (call callers_failure written)))))
+				(case _ (return state)))))
 
 	(fn stage_caller_edits (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (targets &[]u8) (sites &[]CallerOccurrence) (site_count i32) (prefix u32) (edits (mut []SourceEdit)) (output (mut []u8))) (returns CallerEdits)
 		(@doc "Visit canonical files and their selected declarations in source order.")
@@ -345,8 +375,11 @@
 											(&mut edits)
 											(&mut output)
 											state))
-									(if state/error.gtz?
-										(then (return state)))))
+
+									(match state/result
+										(@doc "Continue only with a successful write and retain its original failure otherwise.")
+										(case Written (let _))
+										(case _ (return state)))))
 
 							(:set declaration declaration.inc)))))
 
@@ -358,14 +391,24 @@
 			(tests "stage-2/caller_edits.tsv")
 			(issues "gh:wove-lang/wove:106"))
 		(body
-			(if (:or? complete.not? checked_error.gtz?)
+			(if checked_error.gtz?
+				(@doc "Retain the original checker diagnostic independently of graph completeness.")
+				(then
+					(return
+						(CallerEdits:new
+							(count 0i32)
+							(result
+								(WriteResult:Failed
+									(WriteFailure:SourceDiagnostic checked_error)))
+							(skipped true)))))
+
+			(if complete.not?
 				(@doc "A partial or failed graph leaves every saved callers list untouched.")
 				(then
 					(return
 						(CallerEdits:new
 							(count 0i32)
-							(written 0u32)
-							(error checked_error)
+							(result (WriteResult:Failed WriteFailure:Unavailable))
 							(skipped true)))))
 
 			(if
@@ -374,11 +417,14 @@
 					(:ne? project[0u32] 47u8)
 					(:ne? project[project.len.dec] 47u8))
 				(@doc "The project prefix is an absolute directory spelling ending at a slash boundary.")
-				(then (return (call callers_failure 27u32))))
+				(then
+					(return
+						(call callers_failure
+							(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))
 
 			(if (:or? site_count.ltz? (:lt? sites.len.to-i32 site_count))
 				(@doc "Only the populated prefix from the successful body plan contributes facts.")
-				(then (return (call callers_failure 16u32))))
+				(then (return (call callers_failure (WriteResult:Failed WriteFailure:Unavailable)))))
 
 			(let-mut targets ([]u8:alloc nodes.len))
 
@@ -392,7 +438,10 @@
 						&project
 						(&mut targets)))
 				(@doc "Validate every editable declaration path before staging any metadata.")
-				(then (return (call callers_failure 27u32))))
+				(then
+					(return
+						(call callers_failure
+							(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))
 
 			(let-mut occurrences ([]CallerOccurrence:alloc site_count.to-u32))
 			(let count
@@ -406,7 +455,10 @@
 					&targets
 					(&mut occurrences)))
 			(if count.ltz?
-				(then (return (call callers_failure 27u32))))
+				(then
+					(return
+						(call callers_failure
+							(WriteResult:Failed (WriteFailure:SourceDiagnostic 27u32))))))
 			(call order_occurrences &arena &files (&mut occurrences) count)
 			(let-mut scratch ([]u8:alloc output.len))
 			(let-mut pending ([]SourceEdit:alloc edits.len))
@@ -422,12 +474,21 @@
 					project.len
 					(&mut pending)
 					(&mut scratch)))
-			(if result/error.gtz?
-				(then (return result)))
-			(call publish_source_edits
-				&pending
-				result/count
-				&scratch[0u32..result/written]
-				(&mut edits)
-				(&mut output))
-			(return result))))
+
+			(match result/result
+				(@doc "Continue only with a successful write and retain its original failure otherwise.")
+				(case Written (let _))
+				(case _ (return result)))
+
+			(match result/result
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let publication_end)
+					(call publish_source_edits
+						&pending
+						result/count
+						&scratch[0u32..publication_end]
+						(&mut edits)
+						(&mut output))
+					(return result))
+				(case _ (return result))))))

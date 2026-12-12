@@ -56,19 +56,28 @@
 	(fn writer_offset (params (writer JsonWriter) (next WriteResult)) (returns JsonWriter)
 		(@doc "Commit an emission cursor or translate its failure to a writer error.")
 		(body
-			(if (:eq? next/error 2u8)
-				(@doc "The string emitter rejects malformed UTF-8 with its own error category.")
-				(then (return (call writer_error writer JsonWriteError:InvalidUtf8))))
+			(match next
+				(@doc "Commit only a successful cursor and retain the actual text-writing failure category; unrelated result domains are invalid writer inputs.")
+				(case Written
+					(let position)
+					(return
+						(JsonWriter:new
+							(written position)
+							(depth writer/depth)
+							(error JsonWriteError:None))))
+				(case Failed
+					(let failure)
 
-			(if next/complete.not?
-				(@doc "An incomplete result carries a capacity failure independently of the cursor.")
-				(then (return (call writer_error writer JsonWriteError:OutputCapacity))))
+					(match failure
+						(@doc "Consume the original shared failure payload directly; successful endpoints never enter this branch.")
+						(case OutputCapacity
+							(return (call writer_error writer JsonWriteError:OutputCapacity)))
+						(case InvalidUtf8
+							(return (call writer_error writer JsonWriteError:InvalidUtf8)))
+						(case SourceDiagnostic (let _))
+						(case Unavailable))))
 
-			(return
-				(JsonWriter:new
-					(written next/next)
-					(depth writer/depth)
-					(error JsonWriteError:None)))))
+			(return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 	(fn start_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "A root value needs no prefix. An array value may follow a comma, and an object value must follow a key.")
@@ -127,13 +136,17 @@
 
 			(let next (call json_byte (&mut output) (call written_offset state/written) opener))
 
-			(if next/complete.not?
-				(@doc "Only a written delimiter opens a new frame.")
-				(then (return (call writer_error state JsonWriteError:OutputCapacity))))
-
-			(:set stack depth.to-u32 frame)
-			(return
-				(JsonWriter:new (written next/next) (depth depth.inc) (error JsonWriteError:None)))))
+			(match next
+				(@doc "Only a successfully written delimiter publishes the new nesting frame and cursor.")
+				(case Written
+					(let position)
+					(:set stack depth.to-u32 frame)
+					(return
+						(JsonWriter:new
+							(written position)
+							(depth depth.inc)
+							(error JsonWriteError:None))))
+				(case _ (return (call writer_offset state next))))))
 
 	(fn json_begin_object (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "Start an object in the current value position.")
@@ -179,11 +192,13 @@
 
 			(let next (call json_byte (&mut output) (call written_offset writer/written) closer))
 
-			(if next/complete.not?
-				(@doc "A failed closing delimiter keeps its frame open.")
-				(then (return (call writer_error writer JsonWriteError:OutputCapacity))))
-
-			(return (JsonWriter:new (written next/next) (depth top) (error JsonWriteError:None)))))
+			(match next
+				(@doc "Only a successfully written closing delimiter removes its frame; failure retains the original depth and populated prefix.")
+				(case Written
+					(let position)
+					(return
+						(JsonWriter:new (written position) (depth top) (error JsonWriteError:None))))
+				(case _ (return (call writer_offset writer next))))))
 
 	(fn json_end_object (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame)) (returns JsonWriter)
 		(@doc "Close the current complete object.")
@@ -240,15 +255,17 @@
 
 			(:set next (call json_quoted (&mut output) next &text))
 
-			(if next/complete.not?
+			(match next
 				(@doc "A failed key cannot advance the object into its value state.")
-				(then (return (call writer_offset writer next))))
+				(case Written (let _))
+				(case _ (return (call writer_offset writer next))))
 
 			(:set next (call json_byte (&mut output) next 58u8))
 
-			(if next/complete
-				(@doc "A complete key includes the colon before its value.")
-				(then (:set stack top.to-u32 JsonWriteFrame:ObjectNeedsValue)))
+			(match next
+				(@doc "Publish the pending value state only after its complete key includes the colon.")
+				(case Written (let _) (:set stack top.to-u32 JsonWriteFrame:ObjectNeedsValue))
+				(case _))
 
 			(return (call writer_offset writer next))))
 

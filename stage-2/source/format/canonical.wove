@@ -9,7 +9,7 @@
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_record_type record_index is_enum_layout))
 	(use wove-file "../../scalar/syntax.wove" (only entry_keyword enum_operands receiver_assignment (value enum_short_kind)))
 	(use wove-file "../../text/bytes.wove" (only write_byte))
-	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset write_failed write_failure))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
 	(use wove-file "../edits.wove" (only (type SourceEdit)))
 	(use wove-file "../module.wove" (only form_parts))
 	(use wove-file "../node_kind.wove" (only (type SourceNodeKind)))
@@ -40,20 +40,14 @@
 	(struct CanonicalResult
 		(@doc "Return complete bytes or the original source span whose canonical spelling was unavailable.")
 		(fields
-			(written u32)
-			(error u32)
+			(result WriteResult)
 			(start u32)
 			(end u32)))
 
-	(fn canonical_result (params (written u32) (error u32) (node SourceNode)) (returns CanonicalResult)
+	(fn canonical_result (params (result WriteResult) (node SourceNode)) (returns CanonicalResult)
 		(@doc "Keep diagnostic coordinates in the same source arena as the semantic nodes.")
 		(body
-			(return
-				(CanonicalResult:new
-					(written written)
-					(error error)
-					(start node/start)
-					(end node/end)))))
+			(return (CanonicalResult:new (result result) (start node/start) (end node/end)))))
 
 	(fn canonical_native_conversion (params (source &[]u8) (head SourceNode) (fact ScalarExpression)) (returns NamedConversion)
 		(@doc "Reuse the checked native integer receiver's exact conversion catalog when a builtin namespace cannot spell its declared source type.")
@@ -101,9 +95,10 @@
 							(&mut scratch)
 							(call written_offset 0u32)))
 
-					(if namespace/complete
+					(match namespace
 						(@doc "A supported checked namespace needs no native conversion fallback.")
-						(then (return true)))
+						(case Written (let _) (return true))
+						(case _))
 
 					(let conversion (call canonical_native_conversion &source head fact))
 					(return conversion/kind.gtz?)))
@@ -179,7 +174,7 @@
 
 					(if separator/known.not?
 						(@doc "A missing checked conversion separator is a rendering failure rather than a guessed spelling.")
-						(then (return (call write_failed))))
+						(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 
 					(let-mut scratch ([]u8:alloc 32u32))
 					(let namespace
@@ -189,9 +184,22 @@
 							(&mut scratch)
 							(call written_offset 0u32)))
 
-					(if namespace/complete.not?
-						(@doc "A declared native integer converts through the existing explicit int:convert form while retaining its exact checked destination type.")
-						(then
+					(match namespace
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let namespace_end)
+							(let prefix
+								(call write_fragment
+									(&mut output)
+									start
+									&scratch[0u32..namespace_end]))
+							(let colon (call write_byte (&mut output) prefix 58u8))
+							(return
+								(call write_fragment
+									(&mut output)
+									colon
+									&source[separator/value.inc..head/end])))
+						(case _
 							(let conversion (call canonical_native_conversion &source head fact))
 							(let prefix
 								(call write_fragment (&mut output) start &native_conversion))
@@ -200,16 +208,7 @@
 									0u32
 									conversion/type
 									(&mut output)
-									prefix))))
-
-					(let prefix
-						(call write_fragment (&mut output) start &scratch[0u32..namespace/next]))
-					(let colon (call write_byte (&mut output) prefix 58u8))
-					(return
-						(call write_fragment
-							(&mut output)
-							colon
-							&source[separator/value.inc..head/end]))))
+									prefix))))))
 
 			(return (call write_fragment (&mut output) start &source[head/start..head/end]))))
 
@@ -220,7 +219,9 @@
 
 			(if parts/checked/error.gtz?
 				(@doc "Preserve the enum reader's failure instead of emitting a partial constructor.")
-				(then (return (call write_failed))))
+				(then
+					(return
+						(WriteResult:Failed (WriteFailure:SourceDiagnostic parts/checked/error)))))
 
 			(let opening (if bare
 				(@doc "Only a bare enum variant needs a newly introduced opening delimiter.")
@@ -273,13 +274,13 @@
 
 			(if (:not? (call canonical_head_available &source node fact owner))
 				(@doc "Missing semantic head facts must fail expansion instead of inventing a namespace.")
-				(then (return (call write_failure 24u8))))
+				(then (return (WriteResult:Failed (WriteFailure:SourceDiagnostic 24u32)))))
 
 			(let literal (call canonical_literal_fact &source &nodes index fact owner))
 
 			(if literal/error.gtz?
 				(@doc "Propagate literal classification errors before writing any literal expansion.")
-				(then (return (call write_failure literal/error.to-u8))))
+				(then (return (WriteResult:Failed (WriteFailure:SourceDiagnostic literal/error)))))
 
 			(if (call canonical_literal_atom &source node literal/fact)
 				(@doc "Primitive payloads receive their omitted type wrapper before layout rules run.")
@@ -409,7 +410,11 @@
 
 					(if (:eq? allocation_element -2i32)
 						(@doc "An ambiguous allocation descriptor cannot be serialized as a canonical element.")
-						(then (return (call canonical_result written/next 24u32 node))))
+						(then
+							(return
+								(call canonical_result
+									(WriteResult:Failed (WriteFailure:SourceDiagnostic 24u32))
+									node))))
 
 					(let-mut replaced false)
 
@@ -488,18 +493,10 @@
 												written
 												(call write_byte (&mut output) written 40u8))))
 
-									(if written/complete.not?
-										(@doc "Report the first failed structural write at its owning source node.")
-										(then
-											(return
-												(call canonical_result
-													written/next
-													(if (:gt? written/error 1u8)
-														(@doc "Preserve a specific writer error while mapping ordinary exhaustion to the canonical capacity error.")
-														(then written/error.to-u32)
-														(else 16u32))
-
-													node))))
+									(match written
+										(@doc "Preserve the exact failed write together with its original owning source node; successful writes continue the same traversal.")
+										(case Written (let _))
+										(case _ (return (call canonical_result written node))))
 
 									(:set
 										current
@@ -594,18 +591,10 @@
 													written
 													&replacement[edit/replacement_start..edit/replacement_end]))))))))
 
-					(if written/complete.not?
-						(@doc "Report the first failed leaf write at its owning source node.")
-						(then
-							(return
-								(call canonical_result
-									written/next
-									(if (:gt? written/error 1u8)
-										(@doc "Preserve a specific leaf error while mapping ordinary exhaustion to the canonical capacity error.")
-										(then written/error.to-u32)
-										(else 16u32))
-
-									node))))
+					(match written
+						(@doc "Preserve the exact failed write together with its original owning source node; successful writes continue the same traversal.")
+						(case Written (let _))
+						(case _ (return (call canonical_result written node))))
 
 					(let parent
 						(if opaque.ltz?
@@ -633,9 +622,10 @@
 						(@doc "Do not emit the receiver operand twice after moving it into a parsed head.")
 						(then (:set sibling nodes[sibling.to-u32]/next_sibling)))
 
-					(if written/complete.not?
-						(@doc "A failed closing or separator write terminates the canonical traversal.")
-						(then (return (call canonical_result written/next 16u32 node))))
+					(match written
+						(@doc "Preserve the exact failed write together with its original owning source node; successful writes continue the same traversal.")
+						(case Written (let _))
+						(case _ (return (call canonical_result written node))))
 
 					(:set closing sibling.ltz?)
 					(:set current (if closing
@@ -643,4 +633,4 @@
 						(then node/parent)
 						(else sibling)))))
 
-			(return (call canonical_result written/next 0u32 nodes[root.to-u32])))))
+			(return (call canonical_result written nodes[root.to-u32])))))

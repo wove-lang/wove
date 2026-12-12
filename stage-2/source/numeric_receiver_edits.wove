@@ -11,7 +11,7 @@
 	(use wove-file "../scalar/syntax.wove" (only scalar_receiver_operation entry_keyword))
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../text/bytes.wove" (only same_bytes write_byte))
-	(use wove-file "../text/write_result.wove" (only written_offset))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
 	(use wove-file "./edits.wove" (only (type SourceEdit) record_source_edit publish_source_edits))
 	(use wove-file "./field_paths.wove" (only field_path_prefix))
 	(use wove-file "./generics.wove" (only function_generic_list))
@@ -67,10 +67,9 @@
 			(kind u32)
 			(receiver u32)
 			(result u32)
-			(count u32)
-			(error u32)))
+			(spelling WriteResult)))
 
-	(fn numeric_suffix_failure (params) (returns NumericReceiverSuffix)
+	(fn numeric_suffix_failure (params (spelling WriteResult)) (returns NumericReceiverSuffix)
 		(@doc "Separate replacement storage exhaustion from a known operation with no receiver spelling.")
 		(body
 			(return
@@ -78,8 +77,7 @@
 					(kind 0u32)
 					(receiver 0u32)
 					(result 0u32)
-					(count 0u32)
-					(error 16u32)))))
+					(spelling spelling)))))
 
 	(fn numeric_short_suffix (params (source &[]u8) (nodes &[]SourceNode) (head_index i32) (scratch (mut []u8))) (returns NumericReceiverSuffix)
 		(@doc "Prove a canonical numeric head's receiver spelling using the existing operation and conversion catalogs.")
@@ -133,19 +131,25 @@
 									(&mut scratch)
 									start))))
 
-					(if written/complete.not?
-						(then (return (call numeric_suffix_failure))))
-					(let candidate
-						(call read_source_conversion &scratch 0u32 written/next conversion/operand))
-					(if (:not? (call same_numeric_conversion conversion candidate))
-						(then (return (struct:alloc NumericReceiverSuffix))))
-					(return
-						(NumericReceiverSuffix:new
-							(kind (call checked_numeric_conversion_kind kind))
-							(receiver conversion/operand)
-							(result conversion/type)
-							(count written/next)
-							(error 0u32)))))
+					(match written
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let candidate_end)
+							(let candidate
+								(call read_source_conversion
+									&scratch
+									0u32
+									candidate_end
+									conversion/operand))
+							(if (:not? (call same_numeric_conversion conversion candidate))
+								(then (return (struct:alloc NumericReceiverSuffix))))
+							(return
+								(NumericReceiverSuffix:new
+									(kind (call checked_numeric_conversion_kind kind))
+									(receiver conversion/operand)
+									(result conversion/type)
+									(spelling written))))
+						(case _ (return (call numeric_suffix_failure written))))))
 
 			(if (:ne? (call scalar_receiver_operation &source first head/end namespace) kind)
 				(@doc "Ordinary predicates, arithmetic and bit operations keep their full checked namespace and opcode.")
@@ -156,15 +160,18 @@
 					(&mut scratch)
 					(call written_offset 0u32)
 					&source[first..head/end]))
-			(if written/complete.not?
-				(then (return (call numeric_suffix_failure))))
+
+			(match written
+				(@doc "Continue only with a successful write and retain its original failure otherwise.")
+				(case Written (let _))
+				(case _ (return (call numeric_suffix_failure written))))
+
 			(return
 				(NumericReceiverSuffix:new
 					(kind kind)
 					(receiver namespace)
 					(result 0u32)
-					(count written/next)
-					(error 0u32)))))
+					(spelling written)))))
 
 	(fn possible_numeric_suffix (params (source &[]u8) (start u32) (end u32)) (returns bool)
 		(@doc "Recognize only a potential numeric catalog name for an unavailable result; these family representatives never supply a rewrite type or opcode.")
@@ -190,66 +197,97 @@
 			(if (:not? (call plain_numeric_binding_shape &source receiver))
 				(then (return state)))
 			(let suffix (call numeric_short_suffix &source &nodes head_index (&mut scratch)))
-			(if suffix/error.gtz?
-				(then (return (call receiver_edit_error suffix/error file base head))))
-			(if suffix/kind.eqz?
-				(then (return state)))
 
-			(if generic
-				(@doc "A concrete instantiation cannot authorize a different spelling of the shared generic operation.")
-				(then (return (call receiver_edit_error 24u32 file base head))))
+			(match suffix/spelling
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let suffix_end)
+					(if suffix/kind.eqz?
+						(then (return state)))
 
-			(let operand expressions[parts/operands.to-u32])
-			(let operation expressions[head/parent.to-u32])
+					(if generic
+						(@doc "A concrete instantiation cannot authorize a different spelling of the shared generic operation.")
+						(then
+							(return
+								(call receiver_edit_error
+									(WriteResult:Failed (WriteFailure:SourceDiagnostic 24u32))
+									file
+									base
+									head))))
 
-			(if
-				(:or?
-					operand/kind.eqz?
-					(:ne? operand/type suffix/receiver)
-					(:ne? operation/kind suffix/kind)
-					(:and? suffix/result.gtz? (:ne? operation/type suffix/result)))
-				(@doc "Unvisited generic source or mismatched facts never borrow a specialization's receiver type.")
-				(then (return (call receiver_edit_error 24u32 file base head))))
+					(let operand expressions[parts/operands.to-u32])
+					(let operation expressions[head/parent.to-u32])
 
-			(let binding
-				(call write_fragment
-					(&mut output)
-					(call written_offset state/written)
-					&source[receiver/start..receiver/end]))
-			(let dot (call write_byte (&mut output) binding 46u8))
-			(let written (call write_fragment (&mut output) dot &scratch[0u32..suffix/count]))
-			(if written/complete.not?
-				(then (return (call receiver_edit_error 16u32 file base head))))
-			(let count
-				(call record_source_edit
-					file
-					base
-					head/start
-					head/end
-					state/written
-					written/next
-					(&mut edits)
-					state/count))
-			(let removed
-				(call record_source_edit
-					file
-					base
-					receiver/start
-					receiver/end
-					written/next
-					written/next
-					(&mut edits)
-					count))
-			(if removed.ltz?
-				(then (return (call receiver_edit_error 16u32 file base head))))
-			(return
-				(ReceiverEdits:new
-					(count removed)
-					(written written/next)
-					(error 0u32)
-					(file file)
-					(start 0u32)
-					(end 0u32)))))
+					(if
+						(:or?
+							operand/kind.eqz?
+							(:ne? operand/type suffix/receiver)
+							(:ne? operation/kind suffix/kind)
+							(:and? suffix/result.gtz? (:ne? operation/type suffix/result)))
+						(@doc "Unvisited generic source or mismatched facts never borrow a specialization's receiver type.")
+						(then
+							(return
+								(call receiver_edit_error
+									(WriteResult:Failed (WriteFailure:SourceDiagnostic 24u32))
+									file
+									base
+									head))))
+
+					(match state/result
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let first)
+							(let binding
+								(call write_fragment
+									(&mut output)
+									(call written_offset first)
+									&source[receiver/start..receiver/end]))
+							(let dot (call write_byte (&mut output) binding 46u8))
+							(let written
+								(call write_fragment (&mut output) dot &scratch[0u32..suffix_end]))
+
+							(match written
+								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+								(case Written
+									(let written_end)
+									(let count
+										(call record_source_edit
+											file
+											base
+											head/start
+											head/end
+											first
+											written_end
+											(&mut edits)
+											state/count))
+									(let removed
+										(call record_source_edit
+											file
+											base
+											receiver/start
+											receiver/end
+											written_end
+											written_end
+											(&mut edits)
+											count))
+									(if removed.ltz?
+										(then
+											(return
+												(call receiver_edit_error
+													(WriteResult:Failed WriteFailure:OutputCapacity)
+													file
+													base
+													head))))
+									(return
+										(ReceiverEdits:new
+											(count removed)
+											(result written)
+											(file file)
+											(start 0u32)
+											(end 0u32))))
+								(case _ (return (call receiver_edit_error written file base head)))))
+						(case _ (return state))))
+				(case _ (return (call receiver_edit_error suffix/spelling file base head))))))
 
 	(fn expand_numeric_receiver (params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (fact ScalarExpression) (generic bool) (file i32) (base u32) (state ReceiverEdits) (probe (mut []SourceNode)) (edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(@doc "Reuse the existing expansion writer only after the checked plain binding proves its exact numeric family and type.")
@@ -265,7 +303,13 @@
 				(@doc "Known nonnumeric families are untouched; unknown possible numeric requests return an authored unavailable span.")
 				(then
 					(if (call possible_numeric_suffix &source receiver/end.inc head/end)
-						(then (return (call receiver_edit_error 24u32 file base head))))
+						(then
+							(return
+								(call receiver_edit_error
+									(WriteResult:Failed (WriteFailure:SourceDiagnostic 24u32))
+									file
+									base
+									head))))
 					(return state)))
 
 			(if
@@ -365,8 +409,7 @@
 					(return
 						(ReceiverEdits:new
 							(count 0i32)
-							(written 0u32)
-							(error 16u32)
+							(result (WriteResult:Failed WriteFailure:Unavailable))
 							(file -1i32)
 							(start 0u32)
 							(end 0u32)))))
@@ -446,15 +489,22 @@
 													(&mut pending)
 													(&mut bytes)))))
 
-									(if state/error.gtz?
-										(then (return state)))))
+									(match state/result
+										(@doc "Continue only with a successful write and retain its original failure otherwise.")
+										(case Written (let _))
+										(case _ (return state)))))
 
 							(:set row row.inc)))))
 
-			(call publish_source_edits
-				&pending
-				state/count
-				&bytes[0u32..state/written]
-				(&mut edits)
-				(&mut output))
-			(return state))))
+			(match state/result
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let publication_end)
+					(call publish_source_edits
+						&pending
+						state/count
+						&bytes[0u32..publication_end]
+						(&mut edits)
+						(&mut output))
+					(return state))
+				(case _ (return state))))))

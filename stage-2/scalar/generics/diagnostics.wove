@@ -9,7 +9,7 @@
 	(use wove-file "../../diagnostics/record.wove" (only diagnostic_text_range))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
 	(use wove-file "../records.wove" (only (type ScalarRecord)))
 	(use wove-file "./requirements.wove" (only (type OperationParameter) (type OperationRequirementRead)))
 	(use wove-file "./type_text.wove" (only text number checked_type_text))
@@ -33,40 +33,45 @@
 	(fn write_owner_mode (params (mode CArgumentMode) (output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(@doc "Translate the checked access contract into words rather than exposing internal mode codes in a user diagnostic.")
 		(body
-			(if (match
+			(if (match mode
 				(@doc "Only the actual StorageShared contract selects this native argument policy.")
-				mode (case StorageShared true) (case _ false))
+				(case StorageShared true)
+				(case _ false))
 				(@doc "Preserve the signature diagnostic word for a shared storage loan.")
 				(then (return (call text &shared_storage_word (&mut output) offset measure))))
 
-			(if (match
+			(if (match mode
 				(@doc "Only the actual StorageMut contract selects this native argument policy.")
-				mode (case StorageMut true) (case _ false))
+				(case StorageMut true)
+				(case _ false))
 				(@doc "Preserve the signature diagnostic word for an exclusive storage loan.")
 				(then (return (call text &mutable_storage_word (&mut output) offset measure))))
 
-			(if (match
+			(if (match mode
 				(@doc "Only the actual StorageConsume contract selects this native argument policy.")
-				mode (case StorageConsume true) (case _ false))
+				(case StorageConsume true)
+				(case _ false))
 				(@doc "Preserve the signature diagnostic word for consuming storage.")
 				(then (return (call text &consume_storage_word (&mut output) offset measure))))
 
-			(if (match
+			(if (match mode
 				(@doc "Only the actual HandleMut contract selects this native argument policy.")
-				mode (case HandleMut true) (case _ false))
+				(case HandleMut true)
+				(case _ false))
 				(@doc "Preserve the signature diagnostic word for an exclusive native handle loan.")
 				(then (return (call text &mutable_handle_word (&mut output) offset measure))))
 
-			(return (call write_failed))))
+			(return (WriteResult:Failed WriteFailure:Unavailable))))
 
 	(fn write_parameter_text (params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (files &[]SuppliedFile) (parameter OperationParameter) (output (mut []u8)) (offset WriteResult) (measure bool)) (returns WriteResult)
 		(@doc "Retain exact type, native access, full unsigned extent and paired lender facts without erasing any dependency to make a signature look equal.")
 		(body
 			(let annotated
 				(:or?
-					(match
+					(match parameter/mode
 						(@doc "Only the actual Value contract selects this native argument policy.")
-						parameter/mode (case Value false) (case _ true))
+						(case Value false)
+						(case _ true))
 
 					parameter/extent/known
 					parameter/borrowed_from.not-ltz?))
@@ -86,9 +91,10 @@
 					measure
 					0u32))
 
-			(if (match
+			(if (match parameter/mode
 				(@doc "Only the actual Value contract selects this native argument policy.")
-				parameter/mode (case Value false) (case _ true))
+				(case Value false)
+				(case _ true))
 				(@doc "Native modes remain explicit even when the owner declaration is identical.")
 				(then
 					(:set cursor (call text &mode_prefix (&mut output) cursor measure))
@@ -121,7 +127,7 @@
 		(@doc "Use one structural writer for measurement and output, preserving every ordered parameter and result provenance fact.")
 		(body
 			(if (:or? (:gt? first parameters.len) (:gt? count (:sub parameters.len first)))
-				(then (return (call write_failed))))
+				(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 			(let-mut cursor (call text &signature_prefix (&mut output) offset measure))
 
 			(for (let index) (range 0u32 count)
@@ -206,52 +212,78 @@
 					(&mut empty)
 					expected
 					true))
-			(if (:or? expected/complete.not? actual/complete.not?)
-				(then (return (call no_captured_diagnostic_facts))))
-			(let-mut bytes ([]u8:alloc actual/next))
-			(let first
-				(call write_signature_text
-					&arena
-					&nodes
-					&records
-					&files
-					&facts/parameters
-					0u32
-					facts/expected_count
-					facts/expected_result
-					-1i32
-					-1i32
-					(&mut bytes)
-					(call written_offset 0u32)
-					false))
-			(let second
-				(call write_signature_text
-					&arena
-					&nodes
-					&records
-					&files
-					&facts/parameters
-					facts/expected_count
-					facts/actual_count
-					facts/actual_result
-					facts/actual_return_source
-					facts/actual_return_scratch
-					(&mut bytes)
-					first
-					false))
 
-			(if
-				(:or?
-					first/complete.not?
-					second/complete.not?
-					(:ne? first/next expected/next)
-					(:ne? second/next actual/next))
-				(@doc "Only complete writes with exactly measured boundaries may publish owned type ranges.")
-				(then (return (call no_captured_diagnostic_facts))))
+			(match expected
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let expected_end)
 
-			(return
-				(CapturedDiagnosticFacts:new
-					(reason DiagnosticReason:GenericOperationSignatureMismatch)
-					(expected (call diagnostic_text_range 0u32 first/next))
-					(actual (call diagnostic_text_range first/next second/next))
-					(bytes (move bytes)))))))
+					(match actual
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let actual_end)
+							(let-mut bytes ([]u8:alloc actual_end))
+							(let first
+								(call write_signature_text
+									&arena
+									&nodes
+									&records
+									&files
+									&facts/parameters
+									0u32
+									facts/expected_count
+									facts/expected_result
+									-1i32
+									-1i32
+									(&mut bytes)
+									(call written_offset 0u32)
+									false))
+							(let second
+								(call write_signature_text
+									&arena
+									&nodes
+									&records
+									&files
+									&facts/parameters
+									facts/expected_count
+									facts/actual_count
+									facts/actual_result
+									facts/actual_return_source
+									facts/actual_return_scratch
+									(&mut bytes)
+									first
+									false))
+
+							(match first
+								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+								(case Written
+									(let first_end)
+
+									(match second
+										(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+										(case Written
+											(let second_end)
+
+											(if
+												(:or?
+													(:ne? first_end expected_end)
+													(:ne? second_end actual_end))
+												(@doc "The successful writes must retain exactly their measured signature boundaries before publication.")
+												(then (return (call no_captured_diagnostic_facts))))
+
+											(return
+												(CapturedDiagnosticFacts:new
+													(reason DiagnosticReason:GenericOperationSignatureMismatch)
+													(expected
+														(call diagnostic_text_range
+															0u32
+															first_end))
+													(actual
+														(call diagnostic_text_range
+															first_end
+															second_end))
+													(bytes (move bytes)))))
+										(case _ (return (call no_captured_diagnostic_facts)))))
+								(case _ (return (call no_captured_diagnostic_facts)))))
+						(case _ (return (call no_captured_diagnostic_facts)))))
+				(case _ (return (call no_captured_diagnostic_facts)))))))
