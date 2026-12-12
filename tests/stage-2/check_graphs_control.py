@@ -110,7 +110,7 @@ def check_primary_errors():
 		packets = [
 			[primary, "binding -1 -1 -1", "evidence 0 2 8"],
 			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "arguments 2 1"],
-			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "integer_type 4"],
+			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "integer_type i64"],
 			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 1 0"],
 			[primary, "binding -1 -1 -1", "evidence -1 -1 -1", "function_sections 0 1"],
 		]
