@@ -1366,6 +1366,54 @@ native pointer null without scanning storage or adding a loan; a present empty
 view still fails. Without that declaration, null is rejected. All operands retain
 existing single-evaluation, element-identity, lender and loan rules. An original
 mutable view grants only its already declared call-scoped exclusive permission.
+
+A fixed native storage initializer may additionally declare:
+
+```wove
+(@pragma (c-ext-init object)
+         (c-ext-cstr-view text)
+         (c-ext-cstr-end text object endpoint (when-bit flags NATIVE_CONST)))
+```
+
+This contract replaces NUL-delimited input with the original half-open interval
+`[text, object.endpoint)` when the caller's captured native flags satisfy
+`(flags & NATIVE_CONST) != 0`. Clang evaluates that authored predicate using the
+actual native constant and captured native-typed flags, including compound or
+computed values. Wove neither interprets the constant's value nor recognizes
+library flag names. The bridge author promises the corresponding native behavior.
+When the bit is clear, the original bounded NUL check remains required and the
+endpoint is neither read nor required to be prepared.
+
+The source must be a nonnullable readonly ordinary character view. The owner
+must retain its exact existing storage-initializer contract, and `endpoint` must
+be its explicitly selected preparation field with a nominal byte-cursor type.
+The selector is an unadapted by-value integer formal; its bit operand names an
+authored native integer constant. Imported aliases retain defining identities.
+Nullable, mutable, copied-string, independently bounded, macro and variadic
+adaptations and duplicate clauses are outside this contract.
+
+Arguments evaluate once in existing order. After every argument effect, the
+bounded branch requires the exact still-current original allocation, a definite
+current constructed cursor member, and independently valid equal exact source
+windows with all current read permission, lenders and lifetime obligations.
+Missing evidence makes a selected bounded call trap before any member load or
+native entry; a dynamic flag-off call can still use the ordinary NUL contract.
+Runtime checks require present source and endpoint pointers and inclusive
+containment through one-past. A present empty interval is allowed subject to the
+native API's own behavior; a null-backed empty view is rejected. No endpoint
+byte is read, and the original source address, bytes and native flags are passed
+unchanged. All call checks finish before initializer count preparation; only
+the actual native return updates existing initialization and cleanup state.
+
+This slice recognizes existing exact whole immutable formal, module and current
+owner descriptors, including supported immutable copies and same-window joins.
+Narrowed ranges, different original windows and opaque or null-mixed constructor
+alternatives do not gain pairing from a shared owner, lender or pointer bits.
+An initializer invalidates current member knowledge even after failure; retained
+source history and ordinary move, replacement and cleanup rules remain in force.
+For example, an authored Darwin `regcomp` bridge may select `re_endp` and
+`REG_PEND` without a detached C-string copy; native status and flag-off behavior
+remain those of the complete raw API.
 An explicit existing scoped result may retain the original present lender; it
 gains no pointee, position, extent or ownership authority. Existing native
 alias-output declarations keep their separate readonly source admission.
