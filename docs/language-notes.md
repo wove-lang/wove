@@ -1459,6 +1459,32 @@ Every invocation requires the declared margin, including an empty prefix or a
 call that ultimately finds an existing element. Existing explicit zero-access
 promises and element-width obligations retain their separate meaning.
 
+A bridge can author a capped maximum access requirement with
+`(c-ext-array buffer count (cap N) (negative cap))`. This fixed-prototype
+contract requires an original by-value integer count formal and an unsigned
+u32 decimal maximum. Both policy forms are required. For nonnegative counts,
+the required capacity is `min(count, N)`; for negative counts it is `N`.
+The original count is still captured once and forwarded unchanged to C.
+The cap is applied before narrowing the mathematical access requirement into
+the descriptor domain, including native aliases and integers wider than u64.
+
+This describes maximum possible access, not an actual write count or a promise
+that the output is initialized. The bridge author must assert the bound and
+native valid-input domain for the target; a bounded access requirement does not
+make otherwise invalid native requests valid. No API name is recognized by the
+compiler. Existing element identity, size, backing, permission and lifetime
+checks remain in force after all argument effects. Exact-prefix spare-capacity
+and callback/count relations are separate contracts and cannot be substituted
+with a cap. Native macros, variadic tails and reference counts are excluded in
+this slice.
+
+A capped contract can compose with explicit unconditional native nullability,
+or with `(c-ext-nullable-when-zero buffer count)` naming the same original
+count. Zero access alone never authorizes a null pointer. Under conditional
+nullability only the original zero count admits explicit absence; negative
+counts remain nonzero even when the authored cap itself is zero. A present
+zero-capacity view still retains the normal descriptor and loan checks.
+
 An authored `(c-ext-nullable buffer)` can accompany `c-ext-array` in either
 order on a fixed native function prototype. It accepts the existing explicit
 `null` argument without constructing a view or lending storage. Only that
