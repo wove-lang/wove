@@ -2682,3 +2682,20 @@ Existing alias, command-resolution, owned diagnostic packet and native option/
 profile/entry fixtures cover this transport. Added source refusals protect both
 nominal storage boundaries, and a standalone fixture distinguishes default
 absence, named reset, mapped input and project row zero.
+
+## Generic argv parser outcomes (#2672)
+
+`ArgParseError` stays nominal through `ArgParseResult`, `ArgSelection`, parser
+helper parameters and the standalone options resolver. `OptionsOutcome` carries
+the same actual argv failure, success, missing output, or a separate existing
+configuration-code payload. It replaces the mixed numeric source/error pair;
+there is no argv error-number adapter. Success is checked before any argv
+failure is wrapped. Configuration-code migration is a separate family.
+
+`FlagSelection` distinguishes absent implicit flag evidence from the actual
+Boolean payload, including false. The distinct `BooleanWord` decoder returns
+invalid spelling or a Boolean directly. Neither uses numeric polarity; argv/spec
+indices, original byte spans and parsed value presence remain independent data.
+The terminal host-entry fixture still reports its actual unknown-option argv
+index, selected by the named outcome. Private parser assertions use named
+outcomes rather than decoding numbers.
