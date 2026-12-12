@@ -1,34 +1,21 @@
 (module emit_enums
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Write checked enum constructors, case labels, and case-local payload copies.`)
+	(@doc "Write checked enum constructors, case labels, and case-local payload copies.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value unvisited_expression_kind)))
-
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value unvisited_expression_kind)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) expression_row))
-
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
-
-	(use wove-file "../source/types.wove" (only is_builtin_integer))
-
 	(use wove-file "../scalar/records.wove" (only record_index (type ScalarRecord)))
-
-	(use wove-file "./members.wove" (only named_member variant_at_ordinal write_member))
-
-	(use wove-file "./records.wove" (only write_value_type))
-
-	(use wove-file "./text.wove" (only c_byte c_literal_text c_text_fragment write_temporary_name write_local_name))
-
-	(use wove-file "./runtime.wove" (only write_c_number))
-
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only is_builtin_integer))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "./integers.wove" (only write_integer_literal))
+	(use wove-file "./members.wove" (only named_member variant_at_ordinal write_member))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./records.wove" (only write_value_type))
+	(use wove-file "./runtime.wove" (only write_c_number))
+	(use wove-file "./text.wove" (only c_byte c_literal_text c_text_fragment write_temporary_name write_local_name))
 
 	(let c_switch "switch(")
 	(let c_switch_body "){")
@@ -42,131 +29,135 @@
 	(let c_constructor_payload ",.wvrt_payload={.")
 	(let c_case_payload ".wvrt_payload.")
 
-	(fn write_enum_ordinal
-		(@doc `Use the same checked decimal ordinal for a constructor and its case label.`)
-		(params (ordinal i32) (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_enum_ordinal (params (ordinal i32) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Use the same checked decimal ordinal for a constructor and its case label.")
 		(body
-			(return (call write_c_number (&mut output) offset
-				ordinal writing))))
+			(return (call write_c_number (&mut output) offset ordinal writing))))
 
-	(fn write_case_open
-		(@doc `Open the label and scope of a literal case, enum variant, or wildcard.`)
-		(params (source &[]u8) (expressions &[]ScalarExpression)
-			(label i32) (integer bool) (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
+	(fn write_case_open (params (source &[]u8) (expressions &[]ScalarExpression) (label i32) (integer bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Open the label and scope of a literal case, enum variant, or wildcard.")
 		(body
-			(if
+			(if label.ltz?
 				(@doc "The explicit wildcard provides the switch's default arm.")
-				label.ltz
-				(then (return (call c_literal_text &c_case_default
-					(&mut output) offset writing))))
-			(let-mut cursor (call c_literal_text &c_case
-				(&mut output) offset writing))
-			(if
+				(then (return (call c_literal_text &c_case_default (&mut output) offset writing))))
+
+			(let-mut cursor (call c_literal_text &c_case (&mut output) offset writing))
+
+			(if integer
 				(@doc "Integer labels use the same bounded literals as normal expressions, including signed minima.")
-				integer
-				(then (cursor.set (call write_integer_literal &source
-					expressions[label.to-u32] (&mut output) cursor writing)))
-				(else (cursor.set (call write_enum_ordinal label (&mut output) cursor writing))))
-			(return (call c_literal_text &c_case_body
-				(&mut output) cursor writing))))
+				(then
+					(:set
+						cursor
+						(call write_integer_literal
+							&source expressions[label.to-u32] (&mut output) cursor writing)))
+				(else (:set cursor (call write_enum_ordinal label (&mut output) cursor writing))))
 
-	(fn close_match_switch
+			(return (call c_literal_text &c_case_body (&mut output) cursor writing))))
+
+	(fn close_match_switch (params (arm ScalarStatement) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Only an exhaustive enum match with no wildcard needs a synthesized trap for impossible ordinals.")
-		(params (arm ScalarStatement) (output (mut []u8)) (offset WriteResult) (writing bool))
-		(returns WriteResult)
 		(body
-			(if
+			(if arm/target.ltz?
 				(@doc "A written default already makes the switch exhaustive.")
-				arm/target.ltz
 				(then (return (call c_byte (&mut output) offset 125u8 writing))))
-			(return (call c_literal_text &c_switch_end
-				(&mut output) offset writing))))
 
-	(fn write_payload_constructor
-		(@doc `Build a tagged value using the already evaluated payload in its selected union member.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(row ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
+			(return (call c_literal_text &c_switch_end (&mut output) offset writing))))
+
+	(fn write_payload_constructor (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (row ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Build a tagged value using the already evaluated payload in its selected union member.")
 		(body
 			(let open (call c_byte (&mut output) offset 40u8 writing))
-			(let type (call write_value_type &source &nodes
-				&records row/type
-				(&mut output) open &name_plan writing))
-			(let tag (call c_literal_text &c_constructor_tag
-				(&mut output) type writing))
+			(let type
+				(call write_value_type
+					&source &nodes &records row/type (&mut output) open &name_plan writing))
+			(let tag (call c_literal_text &c_constructor_tag (&mut output) type writing))
 			(let ordinal row/target)
 			(let-mut cursor (call write_enum_ordinal ordinal (&mut output) tag writing))
 			(let value row/first)
-			(if
+
+			(if (:lt? -1i32 value)
 				(@doc "Only a payload constructor explicitly initializes a union member.")
-				(-1i32.lt value)
 				(then
-					(cursor.set (call c_literal_text &c_constructor_payload
-						(&mut output) cursor writing))
-					(let layout records[(call record_index row/type).to-u32])
+					(:set
+						cursor
+						(call c_literal_text &c_constructor_payload (&mut output) cursor writing))
+					(let layout records[(:to-u32 (call record_index row/type))])
 					(let variant (call variant_at_ordinal &nodes layout ordinal))
 					(let member (call named_member layout nodes[variant/first_child.to-u32]))
-					(cursor.set (call write_member &source member
-						(&mut output) cursor &name_plan writing))
-					(cursor.set (call c_byte (&mut output) cursor 61u8 writing))
-					(cursor.set (call write_temporary_name &nodes value (&mut output) cursor &name_plan writing))
-					(cursor.set (call c_byte (&mut output) cursor 125u8 writing))))
+					(:set
+						cursor
+						(call write_member &source member (&mut output) cursor &name_plan writing))
+					(:set cursor (call c_byte (&mut output) cursor 61u8 writing))
+					(:set
+						cursor
+						(call write_temporary_name
+							&nodes value (&mut output) cursor &name_plan writing))
+					(:set cursor (call c_byte (&mut output) cursor 125u8 writing))))
+
 			(return (call c_byte (&mut output) cursor 125u8 writing))))
 
-	(fn close_transfer_outcome
+	(fn close_transfer_outcome (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32) (rejected i32) (value i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Finish a recoverable transfer with unit success or the original captured job or element.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(type u32) (rejected i32) (value i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
-			(let accepted (call expression_row unvisited_expression_kind type (1i32.sub rejected) -1i32 0u32 0u32 false))
-			(let returned (call expression_row unvisited_expression_kind type rejected value 0u32 0u32 false))
+			(let accepted
+				(call expression_row
+					unvisited_expression_kind type (:sub 1i32 rejected) -1i32 0u32 0u32 false))
+			(let returned
+				(call expression_row unvisited_expression_kind type rejected value 0u32 0u32 false))
 			(let choose (call c_byte (&mut output) offset 63u8 writing))
-			(let success (call write_payload_constructor &source &nodes
-				&records accepted
-				(&mut output) choose &name_plan writing))
+			(let success
+				(call write_payload_constructor
+					&source &nodes &records accepted (&mut output) choose &name_plan writing))
 			(let otherwise (call c_byte (&mut output) success 58u8 writing))
-			(let failure (call write_payload_constructor &source &nodes
-				&records returned
-				(&mut output) otherwise &name_plan writing))
+			(let failure
+				(call write_payload_constructor
+					&source &nodes &records returned (&mut output) otherwise &name_plan writing))
 			(return (call c_byte (&mut output) failure 41u8 writing))))
 
-	(fn write_case_entry
-		(@doc `Open the selected case and initialize its payload or hidden wildcard owner.`)
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(statements &[]ScalarStatement) (expressions &[]ScalarExpression)
-			(arm ScalarStatement) (subject_type u32) (subject i32) (tree_base i32)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
+	(fn write_case_entry (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (arm ScalarStatement) (subject_type u32) (subject i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Open the selected case and initialize its payload or hidden wildcard owner.")
 		(body
 			(let ordinal arm/target)
-			(let-mut cursor (call write_case_open &source &expressions
-				ordinal (call is_builtin_integer subject_type) (&mut output) offset writing))
+			(let-mut cursor
+				(call write_case_open
+					&source &expressions ordinal (call is_builtin_integer subject_type)
+					(&mut output) offset writing))
 			(let name arm/value)
-			(if name.ltz (then (return cursor)))
+
+			(if name.ltz?
+				(@doc "A case without a payload binding needs no named payload initialization.")
+				(then (return cursor)))
+
 			(let type statements[name.to-u32]/type)
-			(cursor.set (call write_value_type &source &nodes
-				&records type (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 32u8 writing))
-			(cursor.set (call write_local_name &source &nodes
-				name tree_base (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 61u8 writing))
-			(cursor.set (call write_temporary_name &nodes subject (&mut output) cursor &name_plan writing))
-			(if
+			(:set
+				cursor
+				(call write_value_type
+					&source &nodes &records type (&mut output) cursor &name_plan writing))
+			(:set cursor (call c_byte (&mut output) cursor 32u8 writing))
+			(:set
+				cursor
+				(call write_local_name
+					&source &nodes name tree_base (&mut output) cursor &name_plan writing))
+			(:set cursor (call c_byte (&mut output) cursor 61u8 writing))
+			(:set
+				cursor
+				(call write_temporary_name &nodes subject (&mut output) cursor &name_plan writing))
+
+			(if (:lt? -1i32 ordinal)
 				(@doc "A wildcard owns the whole captured enum. A known variant names only its active union member.")
-				(-1i32.lt ordinal)
 				(then
-					(cursor.set (call c_literal_text &c_case_payload
-						(&mut output) cursor writing))
-					(let layout records[(call record_index subject_type).to-u32])
+					(:set cursor (call c_literal_text &c_case_payload (&mut output) cursor writing))
+					(let layout records[(:to-u32 (call record_index subject_type))])
 					(let variant (call variant_at_ordinal &nodes layout ordinal))
 					(let member (call named_member layout nodes[variant/first_child.to-u32]))
-					(cursor.set (call write_member &source member
-						(&mut output) cursor &name_plan writing))))
-			(cursor.set (call c_byte (&mut output) cursor 59u8 writing))
-			(cursor.set (call c_text_fragment (&mut output) cursor 4u32 writing))
-			(cursor.set (call write_local_name &source &nodes
-				name tree_base (&mut output) cursor &name_plan writing))
+					(:set
+						cursor
+						(call write_member &source member (&mut output) cursor &name_plan writing))))
+
+			(:set cursor (call c_byte (&mut output) cursor 59u8 writing))
+			(:set cursor (call c_text_fragment (&mut output) cursor 4u32 writing))
+			(:set
+				cursor
+				(call write_local_name
+					&source &nodes name tree_base (&mut output) cursor &name_plan writing))
 			(return (call c_byte (&mut output) cursor 59u8 writing)))))

@@ -3,89 +3,106 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain synthetic record options only when a checked signature or value uses their exact layout.")
 
-	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
+	(use wove-file "../scalar/array/types.wove" (only is_array_owner))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/optional/types.wove" (only optional_record_payload))
 	(use wove-file "../scalar/records.wove" (only fixed_array_element record_index is_record_type is_fixed_array is_payload_enum is_generic_template is_specialization_alias member_value_type array_owner_element (type ScalarRecord)))
-	(use wove-file "../scalar/array/types.wove" (only is_array_owner))
+	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../scalar/function_rows.wove" (only checked_function_count (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
-	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 
 	(let value_layout_flag
 		(@doc "The value bit shares the table with the existing low slot and validator bits.")
 		4u32)
 
-	(fn mark_optional_layout
+	(fn mark_optional_layout (params (records &[]ScalarRecord) (type u32) (used (mut []u8))) (returns void)
 		(@doc "Keep the exact interned option row without changing the existing slot and validator bits.")
-		(params (records &[]ScalarRecord) (type u32) (used (mut []u8))) (returns void)
 		(body
 			(let-mut selected type)
-			(while
+
+			(while true
 				(@doc "Heap and fixed element wrappers retain the exact option layout required by their inline values.")
-				true
 				(body
-					(if
+					(if (call is_array_owner selected)
 						(@doc "An array owner decodes its canonical slot before following the inner value.")
-						(call is_array_owner selected)
-						(then (selected.set (call array_owner_element &records selected)) (continue)))
-					(if
-						(@doc "Fixed layouts carry their one by-value element dependency.")
-						(call is_record_type selected)
 						(then
-							(let layout records[(call record_index selected).to-u32])
-							(if (call is_fixed_array layout) (then (selected.set (call fixed_array_element &records layout)) (continue)))))
+							(:set selected (call array_owner_element &records selected))
+							(continue)))
+
+					(if (call is_record_type selected)
+						(@doc "Fixed layouts carry their one by-value element dependency.")
+						(then
+							(let layout records[(:to-u32 (call record_index selected))])
+
+							(if (call is_fixed_array layout)
+								(@doc "Follow fixed-array element types when finding a nested optional layout.")
+								(then
+									(:set selected (call fixed_array_element &records layout))
+									(continue)))))
+
 					(break)))
-			(if ((call optional_record_payload &records selected).eqz) (then (return)))
+
+			(if (:eqz? (call optional_record_payload &records selected))
+				(@doc "Only an actual optional record payload needs this usage bit.")
+				(then (return)))
+
 			(let row (call record_index selected))
 			(let flags used[row.to-u32].to-u32)
-			(used.set row.to-u32 (flags.or value_layout_flag).to-u8)))
+			(:set used row.to-u32 (:or.to-u8 flags value_layout_flag))))
 
-	(fn collect_optional_layouts
+	(fn collect_optional_layouts (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (used (mut []u8))) (returns void)
 		(@doc "Signatures keep direct formal/result types even without a constructor; checked values and bindings retain none, some and cleanup paths.")
-		(params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView))
-			(records &[]ScalarRecord) (functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (statements &[]ScalarStatement)
-			(expressions &[]ScalarExpression) (used (mut []u8))) (returns void)
 		(body
-			(for
+			(for (let layout) &records
 				(@doc "Emitted aggregate definitions require their field option layouts even without a constructor or live function use.")
-				(let layout) &records
 				(body
-					(if layout/name.eqz (then (break)))
+					(if layout/name.eqz?
+						(@doc "Stop at the unnamed sentinel ending the checked layout inventory.")
+						(then (break)))
+
 					(if
+						(:and?
+							layout/name.gtz?
+							(:or? layout/native.eqz? (call is_payload_enum layout))
+							(:or?.not?
+								(call is_generic_template layout)
+								(call is_specialization_alias layout)))
 						(@doc "Only complete named Wove values have source member chains; synthetic options and arrays are handled through their containing type.")
-						(bool:and layout/name.gtz
-							((layout/native.eqz.or (call is_payload_enum layout)).and
-								(((call is_generic_template layout).or (call is_specialization_alias layout)).not)))
 						(then
 							(let-mut member layout/first)
-							(while
+
+							(while member.not-ltz?
 								(@doc "Each checked field/payload type reuses the ordinary defining namespace and storage reader.")
-								member.not-ltz
 								(body
-									(call mark_optional_layout &records (call member_value_type &source &nodes &records
-										(&mut bindings) layout nodes[member.to-u32]) (&mut used))
-									(member.set nodes[member.to-u32]/next_sibling)))))))
+									(call mark_optional_layout
+										&records
+										(call member_value_type
+											&source &nodes &records (&mut bindings) layout
+											nodes[member.to-u32])
+										(&mut used))
+									(:set member nodes[member.to-u32]/next_sibling)))))))
+
 			(let count (call checked_function_count &functions))
-			(for
+
+			(for (let row) (range 0i32 count)
 				(@doc "Every emitted prototype needs its exact result and formal layouts, including uncalled helpers.")
-				(let row) (range 0i32 count)
 				(body
 					(let function functions[row.to-u32])
 					(call mark_optional_layout &records function/result (&mut used))
-					(for
+
+					(for (let formal) (range function/params (:add function/params function/arity))
 						(@doc "Only this signature's checked parameter interval contributes formal types.")
-						(let formal) (range function/params (function/params.add function/arity))
-						(body (call mark_optional_layout &records parameters[formal.to-u32]/type (&mut used))))))
-			(for
+						(body
+							(call mark_optional_layout
+								&records parameters[formal.to-u32]/type (&mut used))))))
+
+			(for (let statement) &statements
 				(@doc "A binding's checked type can retain an owner until a conditional or scope-exit cleanup.")
-				(let statement) &statements
-				(body (call mark_optional_layout &records statement/type (&mut used))))
-			(for
+				(body
+					(call mark_optional_layout &records statement/type (&mut used))))
+
+			(for (let expression) &expressions
 				(@doc "Typed expression rows cover direct constructors and presence operations without an operation-name allowlist.")
-				(let expression) &expressions
-				(body (call mark_optional_layout &records expression/type (&mut used))))))
-)
+				(body
+					(call mark_optional_layout &records expression/type (&mut used)))))))

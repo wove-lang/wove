@@ -3,32 +3,19 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Exchange already evaluated values in their checked original array storage.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only
-		(value fixed_subarray_place)))
-
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
-	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
-
-	(use wove-file "../scalar/records.wove" (only owning_element_index fixed_array_element (type ScalarRecord) slice_element_type is_initialized_array_element record_index record_receiver_type))
-
+	(use wove-file "../ir/expression/kinds.wove" (only (value fixed_subarray_place)))
 	(use wove-file "../scalar/array/types.wove" (only is_array_storage_owner))
-
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
 	(use wove-file "../scalar/loans.wove" (only (value indirect_local_place)))
-
+	(use wove-file "../scalar/records.wove" (only owning_element_index fixed_array_element (type ScalarRecord) slice_element_type is_initialized_array_element record_index record_receiver_type))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./owned_aggregates.wove" (only open_owned_slot_drop_call write_owner_helper_name))
-
 	(use wove-file "./records.wove" (only write_value_type write_field_place))
-
-	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name write_local_place))
-
 	(use wove-file "./runtime.wove" (only close_runtime_call write_c_count))
+	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name write_local_place))
 
 	(let replace_value "wvrt_array_replace_value(")
 	(let replace_owner "wvrt_owned_array_replace(")
@@ -36,81 +23,121 @@
 	(let replace_inline "WVRT_INLINE_ARRAY_EXCHANGE(")
 	(let drop_array "wvrt_inline_array_slot_drop")
 
-	(fn write_replace_operands
+	(fn write_replace_operands (params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Pass the captured index and replacement after the already written receiver.")
-		(params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8))
-			(offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let subscript nodes[expression/first.to-u32]/next_sibling)
 			(let value nodes[subscript.to-u32]/next_sibling)
 			(let comma (call c_byte (&mut output) offset 44u8 writing))
-			(let index (call write_temporary_name &nodes subscript (&mut output) comma &name_plan writing))
+			(let index
+				(call write_temporary_name &nodes subscript (&mut output) comma &name_plan writing))
 			(let separator (call c_byte (&mut output) index 44u8 writing))
-			(return (call write_temporary_name &nodes value (&mut output) separator &name_plan writing))))
+			(return
+				(call write_temporary_name &nodes value (&mut output) separator &name_plan writing))))
 
-	(fn write_array_replacement
+	(fn write_array_replacement (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Select the existing copyable, row, or wrapped-owner representation without changing element admission.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(expressions &[]ScalarExpression) (expression ScalarExpression) (output (mut []u8))
-			(offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(let element (call slice_element_type &records expressions[expression/first.to-u32]/type))
+			(let element
+				(call slice_element_type &records expressions[expression/first.to-u32]/type))
 			(let-mut cursor offset)
-			(if
-				(@doc "Wrapped owners transfer their exact slot and use its destructor only if the operation traps.")
-				(call is_initialized_array_element &records element)
-				(then (set cursor (call open_owned_slot_drop_call &source &nodes
-					records[(call owning_element_index &records element).to-u32] &replace_owner
-					(&mut output) cursor &name_plan writing)))
-				(else
-					(if
-						(@doc "Nested byte owners use their established pointer-valued slot representation.")
-						(call is_array_storage_owner element)
-						(then (cursor.set (call c_literal_text &replace_row (&mut output) cursor writing)))
-						(else
-							(cursor.set (call c_literal_text &replace_value (&mut output) cursor writing))
-							(cursor.set (call write_value_type &source &nodes &records element
-								(&mut output) cursor &name_plan writing))
-							(cursor.set (call c_byte (&mut output) cursor 44u8 writing))))))
-			(cursor.set (call write_temporary_name &nodes expression/first (&mut output) cursor &name_plan writing))
-			(cursor.set (call write_replace_operands &nodes expression (&mut output) cursor &name_plan writing))
-			(return (call close_runtime_call (&mut output) cursor expression/target expression/start expression/end writing))))
 
-	(fn write_inline_owner_replacement
+			(if (call is_initialized_array_element &records element)
+				(@doc "Wrapped owners transfer their exact slot and use its destructor only if the operation traps.")
+				(then
+					(set
+						cursor
+						(call open_owned_slot_drop_call
+							&source &nodes
+							records[(:to-u32 (call owning_element_index &records element))]
+							&replace_owner (&mut output) cursor &name_plan writing)))
+				(else
+					(if (call is_array_storage_owner element)
+						(@doc "Nested byte owners use their established pointer-valued slot representation.")
+						(then
+							(:set
+								cursor
+								(call c_literal_text &replace_row (&mut output) cursor writing)))
+						(else
+							(:set
+								cursor
+								(call c_literal_text &replace_value (&mut output) cursor writing))
+							(:set
+								cursor
+								(call write_value_type
+									&source &nodes &records element (&mut output) cursor &name_plan
+									writing))
+							(:set cursor (call c_byte (&mut output) cursor 44u8 writing))))))
+
+			(:set
+				cursor
+				(call write_temporary_name
+					&nodes expression/first (&mut output) cursor &name_plan writing))
+			(:set
+				cursor
+				(call write_replace_operands
+					&nodes expression (&mut output) cursor &name_plan writing))
+			(return
+				(call close_runtime_call
+					(&mut output) cursor expression/target expression/start expression/end
+					writing))))
+
+	(fn write_inline_owner_replacement (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (expression ScalarExpression) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Check bounds and occupancy while keeping the captured new owner available for failure cleanup.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (expression ScalarExpression)
-			(tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool))
-		(returns WriteResult)
 		(body
 			(let receiver expression/first)
 			(let array expressions[receiver.to-u32])
-			(let layout records[(call record_index (call record_receiver_type array/type)).to-u32])
+			(let layout
+				records[(:to-u32 (call record_index (call record_receiver_type array/type)))])
 			(let-mut cursor (call c_literal_text &replace_inline (&mut output) offset writing))
-			(if
+
+			(if (:eq? array/kind fixed_subarray_place)
 				(@doc "A nested inline receiver already captured the original array's checked address.")
-				(array/kind.eq fixed_subarray_place)
-				(then (cursor.set (call write_temporary_name &nodes receiver (&mut output) cursor &name_plan writing)))
+				(then
+					(:set
+						cursor
+						(call write_temporary_name
+							&nodes receiver (&mut output) cursor &name_plan writing)))
 				(else
-					(cursor.set (call c_byte (&mut output) cursor 38u8 writing))
-					(if
+					(:set cursor (call c_byte (&mut output) cursor 38u8 writing))
+
+					(if (:eq? array/kind 6u32)
 						(@doc "Named locals retain inline storage; a projected receiver retains its checked original field path.")
-						(array/kind.eq 6u32)
-						(then (cursor.set (call write_local_place &source &nodes array/target tree_base
-							(array/projection.eq indirect_local_place) (&mut output) cursor &name_plan writing)))
-						(else (cursor.set (call write_field_place &source &nodes &expressions &parameters &records
-							receiver tree_base (&mut output) cursor &name_plan writing))))))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
-			(cursor.set (call write_c_count (&mut output) cursor layout/fixed_extent writing))
-			(cursor.set (call write_replace_operands &nodes expression (&mut output) cursor &name_plan writing))
-			(cursor.set (call c_byte (&mut output) cursor 44u8 writing))
+						(then
+							(:set
+								cursor
+								(call write_local_place
+									&source &nodes array/target tree_base
+									(:eq? array/projection indirect_local_place) (&mut output)
+									cursor &name_plan writing)))
+						(else
+							(:set
+								cursor
+								(call write_field_place
+									&source &nodes &expressions &parameters &records receiver
+									tree_base (&mut output) cursor &name_plan writing))))))
+
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set cursor (call write_c_count (&mut output) cursor layout/fixed_extent writing))
+			(:set
+				cursor
+				(call write_replace_operands
+					&nodes expression (&mut output) cursor &name_plan writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
 			(let element (call fixed_array_element &records layout))
-			(if
+
+			(if (call is_array_storage_owner element)
 				(@doc "Failure releases only the captured replacement through its existing exact destructor.")
-				(call is_array_storage_owner element)
-				(then (cursor.set (call c_literal_text &drop_array (&mut output) cursor writing)))
-				(else (cursor.set (call write_owner_helper_name &source &nodes
-					records[(call owning_element_index &records element).to-u32] false
-					(&mut output) cursor &name_plan writing))))
-			(return (call close_runtime_call (&mut output) cursor expression/target expression/start expression/end writing))))
-)
+				(then (:set cursor (call c_literal_text &drop_array (&mut output) cursor writing)))
+				(else
+					(:set
+						cursor
+						(call write_owner_helper_name
+							&source &nodes
+							records[(:to-u32 (call owning_element_index &records element))] false
+							(&mut output) cursor &name_plan writing))))
+
+			(return
+				(call close_runtime_call
+					(&mut output) cursor expression/target expression/start expression/end
+					writing)))))
