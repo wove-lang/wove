@@ -252,6 +252,14 @@ Float aliases cover exactly the existing six comparisons. They preserve IEEE
 comparison behavior, including NaNs; integer-only zero predicates and negated
 ordering names do not add floating operations.
 
+Boolean equality and inequality accept `(bool:eq? left right)` and
+`(bool:ne? left right)`, inferred `(:eq? left right)` / `(:ne? left right)`,
+and receiver `(left.eq? right)` / `(left.ne? right)` forms. Both operands must
+have exact type `bool`, and the result is `bool`. Both operands evaluate once,
+left to right, even when the first is false or the result is already determined.
+Canonical `bool:eq` and `bool:not-eq` follow the existing normalization policy.
+Boolean ordering and numeric truthiness conversions are not supplied.
+
 Boolean `and?`, `or?` and `not?` require Boolean operands. `and?` and `or?`
 retain short-circuit behavior; neither performs truthiness conversion. Integer
 `and`, `or`, `xor` and `not` keep their bitwise meaning. There is no Boolean
