@@ -1430,6 +1430,14 @@ is evaluated once by the width-preserving extent check before entering C;
 negative, oversized and insufficient capacities trap without truncation.
 The original pointer and other native operands are unchanged. Shared and
 mutable views retain their element identity and ordinary loan rules.
+An authored read-only integer expression macro such as
+`(let LIMIT (@pragma (c-ext-macro)) Size)` may also supply a call bound.
+The current native expression is evaluated once for each present bounded
+argument, after all actual arguments have been evaluated. Explicit nullable
+absence skips this unused bound expression and reaches the original native
+null path. Plain storage globals and noninteger expressions remain invalid.
+This runtime call contract does not admit expression macros in inline array
+layouts or native bit selectors, which retain their constant requirements.
 A fixed native function can additionally declare
 `(c-ext-array-spare buffer count N)`. Pair it with the exact existing
 `(c-ext-array buffer count)` relationship, in either metadata order. DATA must
