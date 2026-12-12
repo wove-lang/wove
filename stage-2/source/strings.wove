@@ -3,113 +3,109 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Decode checked Wove string tokens. Raw backticks and physical line endings are handled here.")
 
-	(use wove-file "./scan.wove" (only (type Token)))
 	(use wove-file "../text/quoted.wove" (only decode_double_quoted))
 	(use wove-file "../text/utf8.wove" (only copy_utf8_scalar utf8_width))
+	(use wove-file "./scan.wove" (only (type Token)))
 
 	(struct DecodeResult
 		(@doc "Report a decoded string's populated byte count or the authored span of an invalid escape.")
-		(fields (written u32) (start u32) (end u32) (error u32)))
+		(fields
+			(written u32)
+			(start u32)
+			(end u32)
+			(error u32)))
+
 	(struct RawUnit
 		(@doc "Advance over one raw string unit and keep either its replacement byte or -1 to copy the original bytes.")
-		(fields (end u32) (replacement i32)))
+		(fields
+			(end u32)
+			(replacement i32)))
 
-	(fn raw_unit
+	(fn raw_unit (params (source &[]u8) (start u32) (limit u32)) (returns RawUnit)
 		(@doc "Read one raw unit and return -1 to preserve its original UTF-8 bytes.")
-		(params (source &[]u8) (start u32) (limit u32))
-		(returns RawUnit)
 		(body
 			(let byte source[start])
-			(if
+
+			(if (:eq? byte 96u8)
 				(@doc "The raw scanner pairs any backtick inside the delimiters.")
-				(byte.eq 96u8)
-				(then (return (RawUnit:new
-					(end (start.add 2u32)) (replacement 96i32)))))
-			(if
+				(then (return (RawUnit:new (end (:add start 2u32)) (replacement 96i32)))))
+
+			(if (:eq? byte 13u8)
 				(@doc "Emit one LF for a lone CR or a CRLF pair.")
-				(byte.eq 13u8)
 				(then
 					(let-mut end start.inc)
-					(if
+
+					(if (:and? (:lt? end limit) (:eq? source[end] 10u8))
 						(@doc "A CR at the end of the payload is already a complete line break.")
-						((end.lt limit).and
-							(source[end].eq 10u8))
-						(then (end.set end.inc)))
+						(then (:set end end.inc)))
+
 					(return (RawUnit:new (end end) (replacement 10i32)))))
-			(return (RawUnit:new
-				(end (start.add (call utf8_width byte)))
-				(replacement -1i32)))))
 
-	(fn decode_result
+			(return (RawUnit:new (end (:add start (call utf8_width byte))) (replacement -1i32)))))
+
+	(fn decode_result (params (written u32) (start u32) (end u32) (error u32)) (returns DecodeResult)
 		(@doc "Keep the byte count and the original source span together in every decode result.")
-		(params (written u32) (start u32) (end u32) (error u32))
-		(returns DecodeResult)
 		(body
-			(return (DecodeResult:new
-				(written written) (start start) (end end) (error error)))))
+			(return (DecodeResult:new (written written) (start start) (end end) (error error)))))
 
-	(fn decode_raw_string
+	(fn decode_raw_string (params (source &[]u8) (start u32) (end u32) (output (mut []u8))) (returns DecodeResult)
 		(@doc "Decode a checked raw span, collapsing doubled backticks and normalizing line endings.")
-		(params (source &[]u8) (start u32) (end u32) (output (mut []u8)))
-		(returns DecodeResult)
 		(body
 			(let limit end.dec)
 			(let capacity output.len)
 			(let-mut cursor start.inc)
 			(let-mut written 0u32)
-			(while
+
+			(while (:lt? cursor limit)
 				(@doc "Process a whole raw unit before advancing the written prefix.")
-				(cursor.lt limit)
 				(body
 					(let unit (call raw_unit &source cursor limit))
 					(let after unit/end)
 					(let replacement unit/replacement)
-					(let copy replacement.ltz)
+					(let copy replacement.ltz?)
 					(let-mut width 1u32)
-					(if
+
+					(if copy
 						(@doc "Only unmodified input retains its original byte width.")
-						copy
-						(then (width.set (after.sub cursor))))
-					(if
+						(then (:set width (:sub after cursor))))
+
+					(if (:lt? (:sub capacity written) width)
 						(@doc "A short view leaves the next unit and its source span unconsumed.")
-						((capacity.sub written).lt width)
 						(then (return (call decode_result written cursor after 16u32))))
-					(if
+
+					(if copy
 						(@doc "Preserve intact multibyte scalars and write substitutions as single ASCII bytes.")
-						copy
-						(then (call copy_utf8_scalar &source (&mut output)
-							cursor written width))
-						(else (output.set written replacement.to-u8)))
-					(written.set (written.add width))
-					(cursor.set after)))
+						(then (call copy_utf8_scalar &source (&mut output) cursor written width))
+						(else (:set output written replacement.to-u8)))
+
+					(:set written (:add written width))
+					(:set cursor after)))
+
 			(return (call decode_result written start end 0u32))))
 
-	(fn decode_string
+	(fn decode_string (params (source &[]u8) (token Token) (output (mut []u8))) (returns DecodeResult)
 		(@doc "Decode a checked kind-2 token from its original admitted byte view. A failure retains the complete UTF-8 prefix and the source span of the first unit that could not be decoded or written.")
 		(@expect
 			(tests "stage-2/source_decodings.tsv")
 			(issues "gh:wove-lang/wove:65"))
-		(params (source &[]u8) (token Token) (output (mut []u8)))
-		(returns DecodeResult)
 		(body
 			(let start token/start)
 			(let end token/end)
-			(if
+
+			(if (:eq? source[start] 96u8)
 				(@doc "A backtick uses Wove's raw decoding rules.")
-				(source[start].eq 96u8)
-				(then (return (call decode_raw_string &source
-					start end (&mut output)))))
-			(let decoded (call decode_double_quoted &source
-				start end (&mut output)))
+				(then (return (call decode_raw_string &source start end (&mut output)))))
+
+			(let decoded (call decode_double_quoted &source start end (&mut output)))
 			(let code decoded/error)
 			(let-mut error 0u32)
-			(if
+
+			(if (:eq? code 5u32)
 				(@doc "Wove source diagnostics use code 16 for insufficient decoder output.")
-				(code.eq 5u32)
-				(then (error.set 16u32)))
-			(if
+				(then (:set error 16u32)))
+
+			(if (:eq? code 4u32)
 				(@doc "Wove source diagnostics use code 17 for an unpaired surrogate.")
-				(code.eq 4u32)
-				(then (error.set 17u32)))
-			(return (call decode_result decoded/written
-				decoded/start decoded/end error)))))
+				(then (:set error 17u32)))
+
+			(return (call decode_result decoded/written decoded/start decoded/end error)))))
