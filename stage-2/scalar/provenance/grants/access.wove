@@ -4,62 +4,88 @@
 	(@doc "Authorize one checked carrier access by its live grant and exact subpath before considering unrelated overlapping loans.")
 
 	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
-
 	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../../places.wove" (only (type PlaceOrigin) same_binding paths_overlap path_covers))
-
 	(use wove-file "../loans.wove" (only (type ProvenanceLoans) provenance_loan))
-
+	(use wove-file "./flow.wove" (only grant_state grant_ancestor grant_parent_suspended))
 	(use wove-file "./types.wove" (only (type GrantFlow) (type GrantOwner) same_grant_owner valid_grant_owner))
 
-	(use wove-file "./flow.wove" (only grant_state grant_ancestor grant_parent_suspended))
-
-	(fn grant_covers_access
+	(fn grant_covers_access (params (flow &GrantFlow) (loans &ProvenanceLoans) (identity u32) (owner GrantOwner) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (place PlaceOrigin) (exclusive bool)) (returns bool)
 		(@doc "A matching Loan ID is insufficient: require its actual occupied value occurrence, effective permission and covered original lender path.")
-		(params (flow &GrantFlow) (loans &ProvenanceLoans) (identity u32) (owner GrantOwner)
-			(nodes &[]SourceNode) (expressions &[]ScalarExpression) (place PlaceOrigin) (exclusive bool)) (returns bool)
 		(body
-			(if (flow/valid.not.or ((call valid_grant_owner owner).not)) (then (return false)))
+			(if (:or? flow/valid.not? (:not? (call valid_grant_owner owner)))
+				(@doc "Access requires valid current flow and a real authorizing owner.")
+				(then (return false)))
+
 			(let grant (call grant_state &flow identity))
 			(let loan (call provenance_loan &loans identity))
+
 			(if
+				(:or?
+					grant/active.not?
+					loan/known.not?
+					(:and? grant/exclusive grant/occupied.not?)
+					(:not? (call same_grant_owner grant/owner owner)))
 				(@doc "Vacancy, an unrelated owner or incomplete original metadata cannot authorize backing access.")
-				((grant/active.not.or loan/known.not).or
-					((grant/exclusive.and grant/occupied.not).or ((call same_grant_owner grant/owner owner).not)))
 				(then (return false)))
-			(if (exclusive.and (loan/exclusive.not.or grant/exclusive.not)) (then (return false)))
-			(if (bool:not (call same_binding place/target place/local loan/origin/target loan/origin/local)) (then (return false)))
+
+			(if (:and? exclusive (:or? loan/exclusive.not? grant/exclusive.not?))
+				(@doc "A write requires exclusive permission in both the concrete loan and current grant.")
+				(then (return false)))
+
+			(if
+				(:not?
+					(call same_binding
+						place/target place/local loan/origin/target loan/origin/local))
+				(@doc "The access must retain the original checked binding identity.")
+				(then (return false)))
+
 			(return (call path_covers &nodes &expressions loan/origin/path place/path false))))
 
-	(fn grant_access_allowed
+	(fn grant_access_allowed (params (flow &GrantFlow) (loans &ProvenanceLoans) (identity u32) (owner GrantOwner) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (place PlaceOrigin) (exclusive bool)) (returns bool)
 		(@doc "Check the authorizing grant and every independent active grant; only its retained ancestors may coexist without an unrelated conflict exemption.")
-		(params (flow &GrantFlow) (loans &ProvenanceLoans) (identity u32) (owner GrantOwner)
-			(nodes &[]SourceNode) (expressions &[]ScalarExpression) (place PlaceOrigin) (exclusive bool)) (returns bool)
 		(body
 			(if
+				(:or?
+					flow/valid.not?
+					place/target.ltz?
+					(:and?
+						identity.nez?
+						(:not?
+							(call grant_covers_access
+								&flow &loans identity owner &nodes &expressions place exclusive))))
 				(@doc "Direct source access uses identity zero and receives no carrier permission. Carrier access must first prove the exact current owner and subpath.")
-				((flow/valid.not.or place/target.ltz).or (identity.not-eqz.and ((call grant_covers_access &flow &loans identity owner &nodes &expressions place exclusive).not)))
 				(then (return false)))
-			(if
+
+			(if (:and? identity.nez? (call grant_parent_suspended &flow identity exclusive))
 				(@doc "A child through an outer carrier reference suspends that reference even when its backing is a separate array or object.")
-				(identity.not-eqz.and (call grant_parent_suspended &flow identity exclusive))
 				(then (return false)))
-			(for
+
+			(for (let row) &flow/rows
 				(@doc "Children restrict or suspend a parent, siblings preserve conservative overlap, and unrelated lenders remain checked independently.")
-				(let row) &flow/rows
 				(body
 					(if
+						(:and?
+							row/active
+							(:ne? row/identity identity)
+							(:not? (call grant_ancestor &flow row/identity identity)))
 						(@doc "Only the proved authorizing grant and its actual parent chain are excluded; equal origins alone never supply permission.")
-						(row/active.and ((row/identity.not-eq identity).and ((call grant_ancestor &flow row/identity identity).not)))
 						(then
 							(let loan (call provenance_loan &loans row/identity))
-							(if loan/known.not (then (return false)))
+
+							(if loan/known.not?
+								(@doc "An unknown concrete loan cannot authorize access.")
+								(then (return false)))
+
 							(if
+								(:and?
+									(:or? exclusive loan/exclusive)
+									(call same_binding
+										place/target place/local loan/origin/target
+										loan/origin/local)
+									(call paths_overlap
+										&nodes &expressions place/path loan/origin/path))
 								(@doc "An exclusive participant conflicts at the original conservative source path, including any live overlapping child.")
-								((exclusive.or loan/exclusive).and
-									((call same_binding place/target place/local loan/origin/target loan/origin/local).and
-										(call paths_overlap &nodes &expressions place/path loan/origin/path)))
 								(then (return false)))))))
-			(return true)))
-)
+
+			(return true))))
