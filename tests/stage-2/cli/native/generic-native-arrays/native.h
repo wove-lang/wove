@@ -15,4 +15,8 @@ typedef struct { int value; } Pair;
 static inline Pair fixture_pair(int value) { return (Pair){value}; }
 /* Clang must reject specializing this native record operation with a scalar. */
 #define fixture_record(input) ((input)[0].value)
+/* Read through the actual native float pointer ABI. */
+static inline float fixture_float_read(const float *input) { return input[0]; }
+/* Write one actual native double without touching the caller's suffix. */
+static inline void fixture_double_write(double *output) { output[0] = 42.5; }
 #endif
