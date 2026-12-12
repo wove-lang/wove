@@ -9,8 +9,8 @@
 	success written is the byte length without a terminator. Discard the
 	output on failure.
 
-	Errors are sticky. Code 1 means output capacity, 2 means nesting
-	capacity, 3 means an invalid sequence of calls, and 4 means invalid UTF-8.`)
+	Errors are sticky and retain their JsonWriteError category: output capacity,
+	nesting capacity, an invalid sequence of calls, or invalid UTF-8.`)
 
 	(use wove-file "../text/bytes.wove" (only (as write_byte json_byte)))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32 write_decimal_u32))
@@ -27,19 +27,28 @@
 			(ObjectNonempty)
 			(ObjectNeedsValue)))
 
+	(enum JsonWriteError
+		(@doc "Retain success or the exact first JSON-writing failure independently of output positions and nesting state.")
+		(variants
+			(None)
+			(OutputCapacity)
+			(NestingCapacity)
+			(InvalidSequence)
+			(InvalidUtf8)))
+
 	(struct JsonWriter
 		(@doc "Track the populated output prefix, container depth, and first error while writing JSON.")
 		(fields
 			(written u32)
 			(depth i32)
-			(error u32)))
+			(error JsonWriteError)))
 
 	(fn json_writer (params) (returns JsonWriter)
 		(@doc "Start a fresh writer at byte zero with no open containers.")
 		(body
 			(return (struct:alloc JsonWriter))))
 
-	(fn writer_error (params (writer JsonWriter) (error u32)) (returns JsonWriter)
+	(fn writer_error (params (writer JsonWriter) (error JsonWriteError)) (returns JsonWriter)
 		(@doc "Keep the current counters when recording a failure.")
 		(body
 			(return (JsonWriter:new (written writer/written) (depth writer/depth) (error error)))))
@@ -49,18 +58,22 @@
 		(body
 			(if (:eq? next/error 2u8)
 				(@doc "The string emitter rejects malformed UTF-8 with its own error category.")
-				(then (return (call writer_error writer 4u32))))
+				(then (return (call writer_error writer JsonWriteError:InvalidUtf8))))
 
 			(if next/complete.not?
 				(@doc "An incomplete result carries a capacity failure independently of the cursor.")
-				(then (return (call writer_error writer 1u32))))
+				(then (return (call writer_error writer JsonWriteError:OutputCapacity))))
 
-			(return (JsonWriter:new (written next/next) (depth writer/depth) (error 0u32)))))
+			(return
+				(JsonWriter:new
+					(written next/next)
+					(depth writer/depth)
+					(error JsonWriteError:None)))))
 
 	(fn start_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "A root value needs no prefix. An array value may follow a comma, and an object value must follow a key.")
 		(body
-			(if writer/error.nez?
+			(if (:ne? writer/error JsonWriteError:None)
 				(@doc "A failed operation prevents all later output and stack changes.")
 				(then (return writer)))
 
@@ -74,7 +87,7 @@
 						(@doc "A nonempty output at depth zero already contains a root value.")
 						(then (return writer)))
 
-					(return (call writer_error writer 3u32))))
+					(return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
@@ -95,14 +108,14 @@
 				(case ObjectEmpty)
 				(case ObjectNonempty))
 
-			(return (call writer_error writer 3u32))))
+			(return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 	(fn begin_container (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (opener u8) (frame JsonWriteFrame)) (returns JsonWriter)
 		(@doc "Open an object or array as the next value, retaining its exact requested initial frame only after the delimiter is written.")
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
 
-			(if state/error.nez?
+			(if (:ne? state/error JsonWriteError:None)
 				(@doc "A rejected value cannot open another frame.")
 				(then (return state)))
 
@@ -110,16 +123,17 @@
 
 			(if (:not-lt? depth stack.len.to-i32)
 				(@doc "The caller supplies one frame slot per open container.")
-				(then (return (call writer_error state 2u32))))
+				(then (return (call writer_error state JsonWriteError:NestingCapacity))))
 
 			(let next (call json_byte (&mut output) (call written_offset state/written) opener))
 
 			(if next/complete.not?
 				(@doc "Only a written delimiter opens a new frame.")
-				(then (return (call writer_error state 1u32))))
+				(then (return (call writer_error state JsonWriteError:OutputCapacity))))
 
 			(:set stack depth.to-u32 frame)
-			(return (JsonWriter:new (written next/next) (depth depth.inc) (error 0u32)))))
+			(return
+				(JsonWriter:new (written next/next) (depth depth.inc) (error JsonWriteError:None)))))
 
 	(fn json_begin_object (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "Start an object in the current value position.")
@@ -146,7 +160,7 @@
 	(fn end_container (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame) (closer u8) (empty JsonWriteFrame) (nonempty JsonWriteFrame)) (returns JsonWriter)
 		(@doc "Close the requested container only when its frame allows a closing delimiter.")
 		(body
-			(if writer/error.nez?
+			(if (:ne? writer/error JsonWriteError:None)
 				(@doc "Preserve the existing failure before inspecting the nesting stack.")
 				(then (return writer)))
 
@@ -154,22 +168,22 @@
 
 			(if depth.eqz?
 				(@doc "At the root there is no opener to match.")
-				(then (return (call writer_error writer 3u32))))
+				(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
 
 			(if (:or?.not? (:eq? frame empty) (:eq? frame nonempty))
 				(@doc "Closing a different container or leaving a key without a value is invalid.")
-				(then (return (call writer_error writer 3u32))))
+				(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 			(let next (call json_byte (&mut output) (call written_offset writer/written) closer))
 
 			(if next/complete.not?
 				(@doc "A failed closing delimiter keeps its frame open.")
-				(then (return (call writer_error writer 1u32))))
+				(then (return (call writer_error writer JsonWriteError:OutputCapacity))))
 
-			(return (JsonWriter:new (written next/next) (depth top) (error 0u32)))))
+			(return (JsonWriter:new (written next/next) (depth top) (error JsonWriteError:None)))))
 
 	(fn json_end_object (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame)) (returns JsonWriter)
 		(@doc "Close the current complete object.")
@@ -198,7 +212,7 @@
 	(fn json_key (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (text &[]u8)) (returns JsonWriter)
 		(@doc "Write a string key and colon in the current object and require its next value.")
 		(body
-			(if writer/error.nez?
+			(if (:ne? writer/error JsonWriteError:None)
 				(@doc "Preserve the first error and avoid touching either buffer.")
 				(then (return writer)))
 
@@ -206,7 +220,7 @@
 
 			(if depth.eqz?
 				(@doc "Keys exist only inside an object.")
-				(then (return (call writer_error writer 3u32))))
+				(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
@@ -216,7 +230,7 @@
 					(:eq? frame JsonWriteFrame:ObjectEmpty)
 					(:eq? frame JsonWriteFrame:ObjectNonempty))
 				(@doc "A key opens a member only before the first member or after a complete member.")
-				(then (return (call writer_error writer 3u32))))
+				(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 			(let-mut next (call written_offset writer/written))
 
@@ -243,7 +257,7 @@
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
 
-			(if state/error.nez?
+			(if (:ne? state/error JsonWriteError:None)
 				(@doc "Emit the value only after its position is accepted.")
 				(then (return state)))
 
@@ -257,7 +271,7 @@
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
 
-			(if state/error.nez?
+			(if (:ne? state/error JsonWriteError:None)
 				(@doc "Emit the value only after its position is accepted.")
 				(then (return state)))
 
@@ -271,7 +285,7 @@
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
 
-			(if state/error.nez?
+			(if (:ne? state/error JsonWriteError:None)
 				(@doc "Emit the value only after its position is accepted.")
 				(then (return state)))
 
@@ -285,7 +299,7 @@
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
 
-			(if state/error.nez?
+			(if (:ne? state/error JsonWriteError:None)
 				(@doc "A rejected value position leaves the output untouched.")
 				(then (return state)))
 
@@ -313,12 +327,12 @@
 	(fn json_finish (params (writer JsonWriter)) (returns JsonWriter)
 		(@doc "Require exactly one complete value and return its written length or the first error.")
 		(body
-			(if writer/error.nez?
+			(if (:ne? writer/error JsonWriteError:None)
 				(@doc "A previous failure takes precedence over an incomplete document.")
 				(then (return writer)))
 
 			(if (:or? writer/written.eqz? writer/depth.nez?)
 				(@doc "Success requires some output and no remaining open containers.")
-				(then (return (call writer_error writer 3u32))))
+				(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
 
 			(return writer))))

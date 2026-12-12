@@ -3,57 +3,97 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Collect published exact nominal operands once and retry only bounded JSON serialization.")
 
-	(use wove-file "./facts.wove" (only (type NominalType) collect_nominal_references))
-	(use wove-file "./query.wove" (only write_nominal_response))
+	(use wove-file "../../../../io/stdio.wove" (only write_stdout))
+	(use wove-file "../../../../json/writer.wove" (only (type JsonWriteError)))
+	(use wove-file "../../../format/callers.wove" (only format_config_current))
+	(use wove-file "../../../project/snapshot.wove" (only (type ProjectSnapshot) current_project_snapshot))
+	(use wove-file "../../context/index.wove" (only prepare_inspect_context))
+	(use wove-file "../../native/context.wove" (only (type InspectScalars) inspect_scalars_current))
 	(use wove-file "../../plan.wove" (only (type FunctionPlan)))
 	(use wove-file "../../position.wove" (only (type InspectPosition)))
 	(use wove-file "../../presentation.wove" (only (type InspectPresentation)))
-	(use wove-file "../../context/index.wove" (only prepare_inspect_context))
-	(use wove-file "../../native/context.wove" (only (type InspectScalars) inspect_scalars_current))
 	(use wove-file "../../target/context.wove" (only (type InspectTarget) inspect_target_current))
-	(use wove-file "../../../project/snapshot.wove" (only (type ProjectSnapshot) current_project_snapshot))
-	(use wove-file "../../../format/callers.wove" (only format_config_current))
-	(use wove-file "../../../../io/stdio.wove" (only write_stdout))
+	(use wove-file "./facts.wove" (only (type NominalType) collect_nominal_references))
+	(use wove-file "./query.wove" (only write_nominal_response))
 
 	(let newline "\n")
 	(let truncated_references "{\"schema_version\":1,\"query\":\"references\",\"status\":\"truncated\",\"complete\":false,\"declaration\":null,\"references\":null,\"diagnostics\":[{\"reason\":\"output_limit\",\"limit_bytes\":4194304}]}\n")
 	(let truncated_declaration "{\"schema_version\":1,\"query\":\"declaration\",\"status\":\"truncated\",\"complete\":false,\"declaration\":null,\"diagnostics\":[{\"reason\":\"output_limit\",\"limit_bytes\":4194304}]}\n")
 
-	(fn inspect_nominal_snapshot
+	(fn inspect_nominal_snapshot (params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (position InspectPosition) (digest &[]u8) (error u32) (start u32) (end u32) (plan &FunctionPlan) (selected NominalType) (templates bool) (query u32) (query_name &[]u8) (target_info &InspectTarget) (scalars (mut InspectScalars)) (presentation InspectPresentation)) (returns i32)
 		(@doc "Reuse the one successful normal plan and exact selected provider, preserving original snapshot witnesses before publication.")
-		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8) (profile &[]u8)
-			(flags &[]u8) (path &[]u8) (position InspectPosition) (digest &[]u8) (error u32) (start u32) (end u32)
-			(plan &FunctionPlan) (selected NominalType) (templates bool) (query u32) (query_name &[]u8)
-			(target_info &InspectTarget) (scalars (mut InspectScalars)) (presentation InspectPresentation)) (returns i32)
 		(body
-			(let storage &(snapshot/workspace.get arena)) (let arena &(storage.range 0u32 snapshot/length)) (let files &snapshot/files)
+			(let storage &snapshot/workspace/arena)
+			(let arena &storage[0u32..snapshot/length])
+			(let files &snapshot/files)
 			(let uses (call collect_nominal_references &files &plan selected))
 			(let context (call prepare_inspect_context &arena &files))
 			(let complete false)
-			(let current ((call format_config_current &config).and
-				((call current_project_snapshot &arena &files &(snapshot/workspace.get disk)).and
-					((call inspect_target_current &target_info &options).and (call inspect_scalars_current &scalars &options)))))
-			(scalars/current.set current)
+			(let current
+				(:and?
+					(call format_config_current &config)
+					(call current_project_snapshot &arena &files &snapshot/workspace/disk)
+					(call inspect_target_current &target_info &options)
+					(call inspect_scalars_current &scalars &options)))
+			(:set scalars/current current)
 			(let-mut capacity 4096u32)
-			(while
+
+			(while true
 				(@doc "Prepared source links and type-use rows retain the same owner across bounded output-buffer growth.")
-				true
 				(body
-					(let-mut output ([]:alloc u8 capacity))
-					(let result (call write_nominal_response (&mut output) &arena &snapshot &roots &config &options &profile &flags &path position
-						&digest error start end current &plan selected &uses templates query &query_name &target_info &scalars &context presentation))
-					(if
+					(let-mut output ([]u8:alloc capacity))
+					(let result
+						(call write_nominal_response
+							(&mut output)
+							&arena
+							&snapshot
+							&roots
+							&config
+							&options
+							&profile
+							&flags
+							&path
+							position
+							&digest
+							error
+							start
+							end
+							current
+							&plan
+							selected
+							&uses
+							templates
+							query
+							&query_name
+							&target_info
+							&scalars
+							&context
+							presentation))
+
+					(if (:eq? result/error JsonWriteError:None)
 						(@doc "Only complete valid JSON reaches stdout; stale, incomplete and failed queries retain a nonzero process status.")
-						result/error.eqz
 						(then
-							(let written ((call write_stdout &(output.range 0u32 result/written)).and (call write_stdout &newline)))
-							(if written.not (then (return 2i32)))
-							(return (if (current.and (error.eqz.and (snapshot/resolved/error.eqz.and complete))) (then 0i32) (else 1i32)))))
+							(let written
+								(:and?
+									(call write_stdout &output[0u32..result/written])
+									(call write_stdout &newline)))
+							(if written.not?
+								(then (return 2i32)))
+							(return
+								(if (:and? current error.eqz? snapshot/resolved/error.eqz? complete)
+									(then 0i32)
+									(else 1i32)))))
+
 					(if
+						(:or?
+							(:ne? result/error JsonWriteError:OutputCapacity)
+							(:eq? capacity 4194304u32))
 						(@doc "Output exhaustion is explicit and preserves the requested query rather than publishing an incomplete reference array.")
-						((result/error.not-eq 1u32).or (capacity.eq 4194304u32))
 						(then
-							(let written (if query.eqz (then (call write_stdout &truncated_declaration)) (else (call write_stdout &truncated_references))))
+							(let written
+								(if query.eqz?
+									(then (call write_stdout &truncated_declaration))
+									(else (call write_stdout &truncated_references))))
 							(return 1i32)))
-					(capacity.set (capacity.add capacity))))))
-)
+
+					(:set capacity (:add capacity capacity)))))))

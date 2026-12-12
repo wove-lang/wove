@@ -3,67 +3,116 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Join one saved graph's module edges once and retry only bounded JSON serialization.")
 
-	(use wove-file "../presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
+	(use wove-file "../../../io/stdio.wove" (only write_stdout))
+	(use wove-file "../../../json/writer.wove" (only (type JsonWriteError)))
+	(use wove-file "../../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../../format/callers.wove" (only format_config_current))
+	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot) current_project_snapshot))
 	(use wove-file "../context/index.wove" (only prepare_inspect_context))
-
-	(use wove-file "./facts.wove" (only collect_module_imports selected_module_available))
-	(use wove-file "./query.wove" (only write_module_response_with_presentation))
+	(use wove-file "../presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
 	(use wove-file "../render.wove" (only navigation_snapshot_digest))
 	(use wove-file "../target/context.wove" (only (type InspectTarget) inspect_target_current))
-	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot) current_project_snapshot))
-	(use wove-file "../../format/callers.wove" (only format_config_current))
-	(use wove-file "../../../text/bytes.wove" (only same_bytes))
-	(use wove-file "../../../io/stdio.wove" (only write_stdout))
+	(use wove-file "./facts.wove" (only collect_module_imports selected_module_available))
+	(use wove-file "./query.wove" (only write_module_response_with_presentation))
 
 	(let newline "\n")
 	(let truncated_module "{\"schema_version\":1,\"query\":\"module\",\"status\":\"truncated\",\"complete\":false,\"module\":null,\"incoming\":null,\"outgoing\":null,\"diagnostics\":[{\"reason\":\"output_limit\",\"limit_bytes\":4194304}]}\n")
 
-	(fn inspect_module_snapshot_with_presentation
+	(fn inspect_module_snapshot_with_presentation (params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (target_info &InspectTarget) (presentation InspectPresentation)) (returns i32)
 		(@doc "Use committed module/use/selector/disk-edge owners directly, without reparsing, function checking, scalar batches or reference collection.")
-		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8)
-			(profile &[]u8) (flags &[]u8) (path &[]u8) (target_info &InspectTarget) (presentation InspectPresentation)) (returns i32)
 		(body
-			(let arena &(snapshot/workspace.get arena))
+			(let arena &snapshot/workspace/arena)
 			(let files &snapshot/files)
 			(let-mut file -1i32)
-			(for
+
+			(for (let input) &files
 				(@doc "Locate the selected saved file by its established canonical path identity.")
-				(let input) &files
 				(body
 					(if (call same_bytes &arena input/path_start input/path_end &path 0u32 path.len)
-						(then (file.set input/identity) (break)))))
+						(then
+							(:set file input/identity)
+							(break)))))
+
 			(let imports (call collect_module_imports &snapshot))
-			(let current ((call format_config_current &config).and
-					((call current_project_snapshot &arena &files &(snapshot/workspace.get disk)).and
-						(call inspect_target_current &target_info &options))))
-			(let digest (call navigation_snapshot_digest &arena[0..snapshot/length] &files &roots &config &options &profile &target_info))
+			(let current
+				(:and?
+					(call format_config_current &config)
+					(call current_project_snapshot &arena &files &snapshot/workspace/disk)
+					(call inspect_target_current &target_info &options)))
+			(let digest
+				(call navigation_snapshot_digest
+					&arena[0u32..snapshot/length]
+					&files
+					&roots
+					&config
+					&options
+					&profile
+					&target_info))
 			(let context (call prepare_inspect_context &arena &files))
 			(let-mut capacity 4096u32)
-			(while
+
+			(while true
 				(@doc "Only buffer growth and serialization repeat; graph loading, edge joins and witness decisions remain outside the bounded retry loop.")
-				true
 				(body
 					(let-mut output ([]u8:alloc capacity))
-					(let result (call write_module_response_with_presentation (&mut output) &snapshot &roots &config &options &profile &flags &path file &digest current &imports &target_info &context presentation))
-					(if
+					(let result
+						(call write_module_response_with_presentation
+							(&mut output)
+							&snapshot
+							&roots
+							&config
+							&options
+							&profile
+							&flags
+							&path
+							file
+							&digest
+							current
+							&imports
+							&target_info
+							&context
+							presentation))
+
+					(if (:eq? result/error JsonWriteError:None)
 						(@doc "One complete JSON document is published with the same graph-only completion contract as its exit status.")
-						result/error.eqz
 						(then
-							(let written ((call write_stdout &output[0..result/written]).and (call write_stdout &newline)))
-							(if written.not (then (return 2i32)))
-							(return (if (bool:and current (bool:and imports/complete (call selected_module_available &snapshot file))) (then 0i32) (else 1i32)))))
+							(let written
+								(:and?
+									(call write_stdout &output[0u32..result/written])
+									(call write_stdout &newline)))
+							(if written.not?
+								(then (return 2i32)))
+							(return
+								(if
+									(:and?
+										current
+										imports/complete
+										(call selected_module_available &snapshot file))
+									(then 0i32)
+									(else 1i32)))))
+
 					(if
+						(:or?
+							(:ne? result/error JsonWriteError:OutputCapacity)
+							(:eq? capacity 4194304u32))
 						(@doc "The aggregate limit replaces oversized or invalid partial output with one valid explicit truncation response.")
-						((result/error.not-eq 1u32).or (capacity.eq 4194304u32))
-						(then (let written (call write_stdout &truncated_module)) (return 1i32)))
-					(capacity.set (capacity.add capacity))))))
+						(then
+							(let written (call write_stdout &truncated_module))
+							(return 1i32)))
 
-	(fn inspect_module_snapshot
+					(:set capacity (:add capacity capacity))))))
+
+	(fn inspect_module_snapshot (params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (target_info &InspectTarget)) (returns i32)
 		(@doc "Preserve the existing entry point with default presentation and no additional analysis.")
-		(params (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8)
-			(profile &[]u8) (flags &[]u8) (path &[]u8) (target_info &InspectTarget)) (returns i32)
 		(body
-			(return (call inspect_module_snapshot_with_presentation &snapshot &roots &config &options &profile &flags &path &target_info
-					(call default_inspect_presentation)))))
-
-)
+			(return
+				(call inspect_module_snapshot_with_presentation
+					&snapshot
+					&roots
+					&config
+					&options
+					&profile
+					&flags
+					&path
+					&target_info
+					(call default_inspect_presentation))))))
