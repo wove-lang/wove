@@ -3,144 +3,288 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select C-side module includes from exact checked function references and defining storage names; headers retain selective layout closures instead of owner-header cycles.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only
-		(value worker_map_kind)
-		(value fn_ref_kind)
-		(value c_retained_callback_argument)
-		(value c_adapted_callback_argument)
-		(value c_value_snapshot_expression)))
-
-	(use wove-file "./drops.wove" (only mark_native_drop_dependency))
-
-	(use wove-file "./types.wove" (only (type ModuleOwnership)))
-
-	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
-
-	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
-
-	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-
-	(use wove-file "../../scalar/native_owner_types.wove" (only native_owner_type))
-
-	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
-
-	(use wove-file "./sections.wove" (only (type ModuleSections)))
-
-
+	(use wove-file "../../ir/expression/kinds.wove" (only (value worker_map_kind) (value fn_ref_kind) (value c_retained_callback_argument) (value c_adapted_callback_argument) (value c_value_snapshot_expression)))
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
-	(use wove-file "../../scalar/syntax.wove" (only is_direct_call is_worker_launch ))
-
-
-
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../scalar/native_owner_types.wove" (only native_owner_type))
 	(use wove-file "../../scalar/records.wove" (only byte_rows_owner_type is_native_owner_layout (type ScalarRecord)))
+	(use wove-file "../../scalar/syntax.wove" (only is_direct_call is_worker_launch))
+	(use wove-file "../naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "../prepared/helpers.wove" (only (type PreparedHelpers)))
+	(use wove-file "./drops.wove" (only mark_native_drop_dependency))
+	(use wove-file "./init_bits.wove" (only mark_init_bit_dependency))
+	(use wove-file "./interfaces.wove" (only (type UnitLayouts)))
+	(use wove-file "./sections.wove" (only (type ModuleSections)))
+	(use wove-file "./types.wove" (only (type ModuleOwnership)))
 
 	(struct UnitImports
 		(@doc "Retain unique scalar module positions in stable worklist order, independent of call order and worker scheduling.")
-		(fields (units []u32) (vectors []u32) (vector_count u32) (complete bool)))
+		(fields
+			(units []u32)
+			(vectors []u32)
+			(vector_count u32)
+			(complete bool)))
 
-	(fn empty_unit_imports
+	(fn empty_unit_imports (params) (returns UnitImports)
 		(@doc "Invalid checked references cannot publish a partial include list.")
-		(params) (returns UnitImports)
-		(body (return (UnitImports:new (units ([]u32:alloc 0)) (vectors ([]u32:alloc 0)) (vector_count 0u32) (complete false)))))
-
-	(fn prepare_unit_imports
-		(@doc "Inspect only one module's indexed expression rows and discard temporary marks after collecting unique dependencies.")
-		(params (sections &ModuleSections) (expressions &[]ScalarExpression) (statements &[]ScalarStatement)
-			(records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter)
-			(catalog &ModuleOwnership) (layouts &UnitLayouts) (helpers &PreparedHelpers) (names &NamePlan) (unit u32)) (returns UnitImports)
 		(body
-			(if (bool:or sections/complete.not (unit.not-lt sections/count)) (then (return (call empty_unit_imports))))
-			(let bodies &sections/body_rows) (let offsets &bodies/offsets) (let rows &bodies/rows)
-			(let function_owners &sections/function_owner) (let storage &sections/storage_owner)
-			(let-mut marked ([]u8:alloc sections/count)) (let-mut count 0u32)
-			(let-mut vectors ([]u32:alloc (offsets[unit.inc].sub offsets[unit]))) (let-mut vector_count 0u32)
-			(for
+			(return
+				(UnitImports:new
+					(units ([]u32:alloc 0u32))
+					(vectors ([]u32:alloc 0u32))
+					(vector_count 0u32)
+					(complete false)))))
+
+	(fn prepare_unit_imports (params (sections &ModuleSections) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (catalog &ModuleOwnership) (layouts &UnitLayouts) (helpers &PreparedHelpers) (names &NamePlan) (unit u32)) (returns UnitImports)
+		(@doc "Inspect only one module's indexed expression rows and discard temporary marks after collecting unique dependencies.")
+		(body
+			(if (:or? sections/complete.not? (:not-lt? unit sections/count))
+				(then (return (call empty_unit_imports))))
+			(let bodies &sections/body_rows)
+			(let offsets &bodies/offsets)
+			(let rows &bodies/rows)
+			(let function_owners &sections/function_owner)
+			(let storage &sections/storage_owner)
+			(let-mut marked ([]u8:alloc sections/count))
+			(let-mut count 0u32)
+			(let-mut vectors ([]u32:alloc (:sub offsets[unit.inc] offsets[unit])))
+			(let-mut vector_count 0u32)
+
+			(for (let position) (range offsets[unit] offsets[unit.inc])
 				(@doc "Resolved call targets and module references already name their canonical declaration rows; aliases require no source lookup.")
-				(let position) (range offsets[unit] offsets[unit.inc])
 				(body
-					(let row expressions[rows[position]]) (let-mut owner -1i32)
+					(let row expressions[rows[position]])
+					(let-mut owner -1i32)
+
 					(if
+						(:and?
+							(:eq? row/kind c_value_snapshot_expression)
+							(:eq? row/type (call byte_rows_owner_type)))
 						(@doc "A borrowed vector global retains its trusted declared extern at each actual using module, even when the selected native header omits that declaration.")
-						(bool:and (row/kind.eq c_value_snapshot_expression) (row/type.eq (call byte_rows_owner_type)))
 						(then
 							(let-mut known false)
-							(for
+
+							(for (let prior) (range 0u32 vector_count)
 								(@doc "Retain the module's few distinct selected native globals once, without another graph-sized bitmap or source lookup.")
-								(let prior) (range 0u32 vector_count)
-								(body (if (vectors[prior].eq row/projection.to-u32) (then (set known true) (break)))))
-							(if known.not (then (vectors.set vector_count row/projection.to-u32) (set vector_count vector_count.inc)))))
+								(body
+									(if (:eq? vectors[prior] row/projection.to-u32)
+										(then
+											(set known true)
+											(break)))))
+
+							(if known.not?
+								(then
+									(:set vectors vector_count row/projection.to-u32)
+									(set vector_count vector_count.inc)))))
+
 					(if
+						(:or?
+							(call is_direct_call row/kind)
+							(call is_worker_launch row/kind)
+							(:eq? row/kind fn_ref_kind)
+							(:eq? row/kind worker_map_kind)
+							(:eq? row/kind c_retained_callback_argument)
+							(:eq? row/kind c_adapted_callback_argument))
 						(@doc "Function references, adapted callbacks and worker handlers share the existing checked function table.")
-						(bool:or (bool:or (call is_direct_call row/kind) (call is_worker_launch row/kind))
-							(bool:or (bool:or (row/kind.eq fn_ref_kind) (row/kind.eq worker_map_kind)) (bool:or (row/kind.eq c_retained_callback_argument) (row/kind.eq c_adapted_callback_argument))))
 						(then
-							(if (bool:or row/target.ltz (row/target.to-u32.not-lt function_owners.len)) (then (return (call empty_unit_imports))))
+							(if
+								(:or?
+									row/target.ltz?
+									(:not-lt? row/target.to-u32 function_owners.len))
+								(then (return (call empty_unit_imports))))
 							(set owner function_owners[row/target.to-u32])))
-					(if
+
+					(if (:eq? row/kind 62u32)
 						(@doc "A scalar inline constant can have no emitted storage owner; exact stored views and arrays retain their defining name's owner.")
-						(row/kind.eq 62u32)
 						(then
-							(if (bool:or row/target.ltz (row/target.to-u32.not-lt storage.len)) (then (return (call empty_unit_imports))))
+							(if (:or? row/target.ltz? (:not-lt? row/target.to-u32 storage.len))
+								(then (return (call empty_unit_imports))))
 							(set owner storage[row/target.to-u32])))
-					(if (bool:or owner.ltz (owner.to-u32.eq unit)) (then (continue)))
-					(if (owner.to-u32.not-lt marked.len) (then (return (call empty_unit_imports))))
-					(if marked[owner.to-u32].not-eqz (then (continue)))
-					(marked.set owner.to-u32 1u8) (set count count.inc)))
-			(for
+
+					(if (:or? owner.ltz? (:eq? owner.to-u32 unit))
+						(then (continue)))
+					(if (:not-lt? owner.to-u32 marked.len)
+						(then (return (call empty_unit_imports))))
+					(if marked[owner.to-u32].nez?
+						(then (continue)))
+					(:set marked owner.to-u32 1u8)
+					(set count count.inc)))
+
+			(for (let position) (range offsets[unit] offsets[unit.inc])
 				(@doc "Implicit local cleanup and replacement retain their checked native type even without an explicit destructor expression.")
-				(let position) (range offsets[unit] offsets[unit.inc])
 				(body
 					(let row rows[position])
-					(if (bool:not (call mark_native_drop_dependency &records &catalog &names expressions[row]/type unit (&mut marked))) (then (return (call empty_unit_imports))))
-					(if (bool:not (call mark_native_drop_dependency &records &catalog &names statements[row]/type unit (&mut marked))) (then (return (call empty_unit_imports))))))
-			(let definitions &sections/functions) (let function_offsets &definitions/offsets) (let function_rows &definitions/rows)
-			(for
+					(if
+						(:not?
+							(call mark_native_drop_dependency
+								&records
+								&catalog
+								&names
+								expressions[row]/type
+								unit
+								(&mut marked)))
+						(then (return (call empty_unit_imports))))
+
+					(if
+						(:not?
+							(call mark_init_bit_dependency
+								&records
+								&catalog
+								&names
+								expressions[row]/type
+								unit
+								(&mut marked)))
+						(@doc "Borrowed predicate consumers retain their original defining provider independently of destructor selection.")
+						(then (return (call empty_unit_imports))))
+
+					(if
+						(:not?
+							(call mark_native_drop_dependency
+								&records
+								&catalog
+								&names
+								statements[row]/type
+								unit
+								(&mut marked)))
+						(then (return (call empty_unit_imports))))
+
+					(if
+						(:not?
+							(call mark_init_bit_dependency
+								&records
+								&catalog
+								&names
+								statements[row]/type
+								unit
+								(&mut marked)))
+						(@doc "Borrowed predicate consumers retain their original defining provider independently of destructor selection.")
+						(then (return (call empty_unit_imports))))))
+
+			(let definitions &sections/functions)
+			(let function_offsets &definitions/offsets)
+			(let function_rows &definitions/rows)
+
+			(for (let position) (range function_offsets[unit] function_offsets[unit.inc])
 				(@doc "An unused owning formal still has an implicit scope-exit cleanup in its defining function.")
-				(let position) (range function_offsets[unit] function_offsets[unit.inc])
 				(body
 					(let function functions[function_rows[position]])
-					(for
+
+					(for (let formal) (range function/params (:add function/params function/arity))
 						(@doc "Use the checked signature directly rather than looking for a body reference to each parameter.")
-						(let formal) (range function/params (function/params.add function/arity))
 						(body
 							(if
+								(:not?
+									(call mark_native_drop_dependency
+										&records
+										&catalog
+										&names
+										parameters[formal.to-u32]/type
+										unit
+										(&mut marked)))
 								(@doc "An implicit formal cleanup requires a valid provider dependency before any output is published.")
-								(bool:not (call mark_native_drop_dependency &records &catalog &names parameters[formal.to-u32]/type unit (&mut marked)))
+								(then (return (call empty_unit_imports))))
+
+							(if
+								(:not?
+									(call mark_init_bit_dependency
+										&records
+										&catalog
+										&names
+										parameters[formal.to-u32]/type
+										unit
+										(&mut marked)))
+								(@doc "Borrowed predicate consumers retain their original defining provider independently of destructor selection.")
 								(then (return (call empty_unit_imports))))))))
-			(for
+
+			(for (let entry) &layouts/body/entries
 				(@doc "Structural owner and aggregate helper definitions require their native drop-provider headers before helper bodies are rendered.")
-				(let entry) &layouts/body/entries
 				(body
 					(let layout records[entry/row])
-					(if
+
+					(if (call is_native_owner_layout layout)
 						(@doc "A native array slot layout retains the original authored ownership declaration.")
-						(call is_native_owner_layout layout)
 						(then
 							(if
+								(:not?
+									(call mark_native_drop_dependency
+										&records
+										&catalog
+										&names
+										(call native_owner_type layout/first)
+										unit
+										(&mut marked)))
 								(@doc "A structural native slot cannot emit cleanup without its declared type provider.")
-								(bool:not (call mark_native_drop_dependency &records &catalog &names (call native_owner_type layout/first) unit (&mut marked)))
+								(then (return (call empty_unit_imports))))
+
+							(if
+								(:not?
+									(call mark_init_bit_dependency
+										&records
+										&catalog
+										&names
+										(call native_owner_type layout/first)
+										unit
+										(&mut marked)))
+								(@doc "Borrowed predicate consumers retain their original defining provider independently of destructor selection.")
 								(then (return (call empty_unit_imports))))))
-					(let members &helpers/members) (let member_offsets &members/offsets) (let types &members/types)
-					(for
+
+					(let members &helpers/members)
+					(let member_offsets &members/offsets)
+					(let types &members/types)
+
+					(for (let member)
+						(range
+							member_offsets[entry/row]
+							member_offsets[entry/row.inc])
 						(@doc "Prepared member types preserve exact native identities in records and enum payloads.")
-						(let member) (range member_offsets[entry/row] member_offsets[entry/row.inc])
 						(body
 							(if
+								(:not?
+									(call mark_native_drop_dependency
+										&records
+										&catalog
+										&names
+										types[member]
+										unit
+										(&mut marked)))
 								(@doc "Aggregate cleanup retains every native member provider before helper definitions are emitted.")
-								(bool:not (call mark_native_drop_dependency &records &catalog &names types[member] unit (&mut marked)))
+								(then (return (call empty_unit_imports))))
+
+							(if
+								(:not?
+									(call mark_init_bit_dependency
+										&records
+										&catalog
+										&names
+										types[member]
+										unit
+										(&mut marked)))
+								(@doc "Borrowed predicate consumers retain their original defining provider independently of destructor selection.")
 								(then (return (call empty_unit_imports))))))))
+
 			(set count 0u32)
-			(for
+
+			(for (let selected) &marked
 				(@doc "Explicit and implicit edges share one unique stable module inventory.")
-				(let selected) &marked
-				(body (if selected.not-eqz (then (set count count.inc)))))
-			(let-mut units ([]u32:alloc count)) (let-mut position 0u32)
-			(for
+				(body
+					(if selected.nez?
+						(then (set count count.inc)))))
+
+			(let-mut units ([]u32:alloc count))
+			(let-mut position 0u32)
+
+			(for (let owner selected) &marked
 				(@doc "The common module ordering makes the same logical dependencies independent of first-use order.")
-				(let owner selected) &marked
-				(body (if selected.not-eqz (then (units.set position owner) (set position position.inc)))))
-			(return (UnitImports:new (units (move units)) (vectors (move vectors)) (vector_count vector_count) (complete true)))))
-)
+				(body
+					(if selected.nez?
+						(then
+							(:set units position owner)
+							(set position position.inc)))))
+
+			(return
+				(UnitImports:new
+					(units (move units))
+					(vectors (move vectors))
+					(vector_count vector_count)
+					(complete true))))))

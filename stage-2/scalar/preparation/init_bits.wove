@@ -1,0 +1,156 @@
+(module scalar_init_bits
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Resolve one declared initializer predicate through ordinary nominal owner, type and native constant lookup.")
+
+	(use wove-file "../../c/init_bit.wove" (only (type InitBitIdentity) (type ResolvedInitBit)))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../source/c_headers.wove" (only read_c_extent read_c_native_parameter))
+	(use wove-file "../../source/c_init_bits.wove" (only read_init_bit_declaration))
+	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../../source/types.wove" (only is_builtin_integer))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../native_owner_types.wove" (only native_owner_declaration))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_native_storage_owner native_owner_layout_index value_type is_native_integer find_native_node native_value_type))
+	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
+
+	(enum InitBitResolution
+		(@doc "A failed lookup retains its original declaration span; only a complete canonical predicate may enter IR.")
+		(variants
+			(Invalid EntryRead)
+			(Resolved ResolvedInitBit)))
+
+	(fn resolve_init_bit_identity (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (owner u32) (identity InitBitIdentity) (context SelectionContext) (flags &[]u8)) (returns InitBitResolution)
+		(@doc "Resolve the predicate on the exact original storage type without reading a native field or guessing selector values.")
+		(body
+			(match identity
+				(@doc "Only authored names request resolution in this phase.")
+				(case Resolved (let value) (return (InitBitResolution:Resolved value)))
+				(case Authored
+					(let index)
+					(let name nodes[index.to-u32])
+
+					(if (:not? (call is_native_storage_owner &records owner))
+						(@doc "Only managed original storage can carry successful initializer evidence.")
+						(then (return (InitBitResolution:Invalid (call entry_at name -1i32 23u32)))))
+
+					(let layout records[(:to-u32 (call native_owner_layout_index &records owner))])
+					(let declaration nodes[(:to-u32 (call native_owner_declaration owner))])
+
+					(match
+						(call read_init_bit_declaration
+							&source
+							&nodes
+							(call form_parts &source &nodes declaration))
+						(@doc "Missing, repeated or malformed declarations never imply a suppressing predicate.")
+						(case Absent
+							(return (InitBitResolution:Invalid (call entry_at name -1i32 23u32))))
+						(case Invalid
+							(let node)
+							(return (InitBitResolution:Invalid (call entry_at node -1i32 23u32))))
+						(case Declared
+							(let predicate)
+							(let original nodes[predicate/predicate.to-u32])
+
+							(if
+								(:not?
+									(call same_bytes
+										&source
+										name/start
+										name/end
+										&source
+										original/start
+										original/end))
+								(@doc "An unrelated predicate name cannot query or capture this owner's one declared condition.")
+								(then
+									(return
+										(InitBitResolution:Invalid (call entry_at name -1i32 23u32)))))
+
+							(let bridge (call declaring_c_bridge &source &nodes declaration))
+							(let-mut type
+								(call value_type
+									&source
+									&nodes
+									&records
+									(&mut bindings)
+									layout/file
+									layout/source_base
+									predicate/selector_type))
+
+							(if type.eqz?
+								(@doc "A native alias inside the owner's defining bridge uses the same canonical native lookup as an ordinary C formal.")
+								(then
+									(let native
+										(call read_c_native_parameter
+											&source
+											&nodes
+											nodes[predicate/selector_type.to-u32]
+											bridge
+											context
+											&flags))
+
+									(if (:or? native/error.nez? native/declaration.ltz?)
+										(@doc "Missing native types retain the authored selector-type failure boundary.")
+										(then
+											(return
+												(InitBitResolution:Invalid
+													(call entry_at
+														nodes[predicate/selector_type.to-u32]
+														-1i32
+														23u32)))))
+
+									(let definition
+										(call form_parts
+											&source
+											&nodes
+											nodes[native/declaration.to-u32]))
+									(let row (call find_native_node &records definition/name))
+
+									(if row.not-ltz?
+										(@doc "The ordinary native type dependency closure owns the exact representation row.")
+										(then (set type (call native_value_type &records row))))))
+
+							(if
+								(:or?.not?
+									(call is_builtin_integer type)
+									(call is_native_integer type))
+								(@doc "The declared native selector keeps an exact ordinary integer type, excluding references and representations inferred from foreign spelling.")
+								(then
+									(return
+										(InitBitResolution:Invalid
+											(call entry_at
+												nodes[predicate/selector_type.to-u32]
+												-1i32
+												23u32)))))
+
+							(let constant
+								(call read_c_extent
+									&source
+									&nodes
+									predicate/constant
+									bridge
+									context
+									&flags))
+
+							(if (:or? constant/error.nez? constant/value_macro)
+								(@doc "Only the exact authored native constant declaration may select the captured bit.")
+								(then
+									(return
+										(InitBitResolution:Invalid
+											(call entry_at
+												nodes[predicate/constant.to-u32]
+												-1i32
+												23u32)))))
+
+							(let definition
+								(call form_parts &source &nodes nodes[constant/declaration.to-u32]))
+							(return
+								(InitBitResolution:Resolved
+									(ResolvedInitBit:new
+										(owner owner)
+										(predicate predicate/predicate)
+										(selector_type type)
+										(constant definition/name)))))))))))

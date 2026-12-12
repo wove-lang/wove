@@ -8,6 +8,7 @@
 
 	(use wove-file "../c/arguments.wove" (only c_array_count_formal same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
 	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
+	(use wove-file "../c/init_bit.wove" (only (type InitBitCapture) (type InitBitUse) (type InitBitIdentity) (type InitBitArray) (type InitBitArrayNullPolicy)))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
 	(use wove-file "../c/record_range.wove" (only (type RecordRangeGuard) (type RecordRangeRequirement) (type AuthoredRecordRange) record_range_array))
@@ -90,6 +91,16 @@
 		(fields
 			(access u32)
 			(element i32)))
+
+	(let init_bit_capture_word "c-ext-capture-init-bit")
+	(let init_bit_unless_word "unless-init-bit")
+	(let init_bit_absence_word "c-ext-nullable-when-no-access")
+
+	(enum InitBitReadPhase
+		(@doc "Normalize captures and conditional array obligations before composing their independent selected-no-access absence policy.")
+		(variants
+			(Relations)
+			(Absence)))
 
 	(let record_range_directive "c-ext-cstr-range")
 	(let record_range_defined "when-defined-bit")
@@ -945,7 +956,10 @@
 
 			(let cap_node nodes[count_node.to-u32]/next_sibling)
 
-			(if cap_node.not-ltz?
+			(if
+				(:and?
+					cap_node.not-ltz?
+					(:not? (call is_init_bit_array_clause &source &nodes cap_node)))
 				(@doc "Additional operands must spell the complete authored capped-access policy.")
 				(then
 					(return
@@ -2302,6 +2316,319 @@
 					(:set contracts input/position.to-u32 slot)
 					(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))))
 
+	(fn is_init_bit_array_clause (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns bool)
+		(@doc "Recognize only the authored conditional array head; complete operands are validated after ordinary signature normalization.")
+		(body
+			(if index.ltz?
+				(@doc "An ordinary two-operand array has no conditional relation.")
+				(then (return false)))
+
+			(let parts (call form_parts &source &nodes nodes[index.to-u32]))
+			(return
+				(:and?
+					parts/head.not-ltz?
+					(call matches_pragma &source nodes[parts/head.to-u32] &init_bit_unless_word)))))
+
+	(fn read_init_bit_capture (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Bind one existing zero/status-selected storage initializer to an explicit predicate and ordinary by-value native selector.")
+		(body
+			(if begin.ltz?
+				(@doc "The original owner is mandatory.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let predicate nodes[begin.to-u32]/next_sibling)
+
+			(if predicate.ltz?
+				(@doc "A declared predicate name cannot be inferred.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let selector nodes[predicate.to-u32]/next_sibling)
+
+			(if selector.ltz?
+				(@doc "The original selector formal is mandatory.")
+				(then (return (call c_argument_error_at directive))))
+
+			(if
+				(:or?
+					nodes[selector.to-u32]/next_sibling.not-ltz?
+					(:not? (call is_native_name &source nodes[predicate.to-u32])))
+				(@doc "Only three explicit named operands define this capture relation.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let owner (call find_named_c_formal &source &nodes first nodes[begin.to-u32]))
+			(let flags (call find_named_c_formal &source &nodes first nodes[selector.to-u32]))
+
+			(if (:or? owner/position.ltz? flags/position.ltz?)
+				(@doc "Both names must select actual formals of this function.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let control contracts[flags/position.to-u32])
+
+			(if
+				(:or?
+					control/integer.not?
+					control/scalar_ref.nez?
+					(:not? (call is_c_value_mode control/mode)))
+				(@doc "No mutable reference, converted selector or computed native slot supplies captured evidence.")
+				(then (return (call c_argument_error_at nodes[selector.to-u32]))))
+
+			(let-mut slot contracts[owner/position.to-u32])
+
+			(match slot/mode
+				(@doc "An existing success-selected storage initializer owns this capture; duplicates and always-active contracts are outside this slice.")
+				(case StorageInit
+					(set
+						slot/mode
+						(CArgumentMode:StorageInitBit
+							(InitBitCapture:new
+								(identity (InitBitIdentity:Authored predicate))
+								(selector flags/position)))))
+				(case _ (return (call c_argument_error_at nodes[begin.to-u32]))))
+
+			(:set contracts owner/position.to-u32 slot)
+			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
+	(fn read_init_bit_array (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Compose a successful initializer predicate with an existing ordinary by-value original array-count obligation.")
+		(body
+			(if begin.ltz?
+				(@doc "Only a complete ordinary array can request conditional access.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let count nodes[begin.to-u32]/next_sibling)
+
+			(if count.ltz?
+				(@doc "The original count remains explicit and unchanged.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let condition nodes[count.to-u32]/next_sibling)
+
+			(if (:not? (call is_init_bit_array_clause &source &nodes condition))
+				(@doc "Other ordinary array bounds retain their existing reader.")
+				(then (return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
+			(let guard nodes[condition.to-u32])
+			(let parts (call form_parts &source &nodes guard))
+			(let owner parts/operands)
+
+			(if owner.ltz?
+				(@doc "The original active owner cannot be inferred from a neighboring formal.")
+				(then (return (call c_argument_error_at guard))))
+
+			(let predicate nodes[owner.to-u32]/next_sibling)
+
+			(if predicate.ltz?
+				(@doc "The owner predicate name is explicit.")
+				(then (return (call c_argument_error_at guard))))
+
+			(if
+				(:or?
+					guard/next_sibling.not-ltz?
+					nodes[predicate.to-u32]/next_sibling.not-ltz?
+					(:not? (call is_native_name &source nodes[predicate.to-u32])))
+				(@doc "One complete final condition owns exactly the owner and predicate operands.")
+				(then (return (call c_argument_error_at guard))))
+
+			(let array (call find_named_c_formal &source &nodes first nodes[begin.to-u32]))
+			(let resource (call find_named_c_formal &source &nodes first nodes[owner.to-u32]))
+
+			(if (:or? array/position.ltz? resource/position.ltz?)
+				(@doc "Both operands select fixed native formals of this same function.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let supplied contracts[resource/position.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_c_value_mode supplied/mode))
+
+					(match supplied/owner_mode
+						(@doc "The ordinary formal's existing exact native storage classification supplies its readonly owner transport.")
+						(case StorageShared false)
+						(case _ true)))
+				(@doc "Only an unadapted nonnullable active readonly storage loan may supply successful initializer evidence.")
+				(then (return (call c_argument_error_at nodes[owner.to-u32]))))
+
+			(let-mut slot contracts[array/position.to-u32])
+
+			(if (:or? slot/count.ltz? slot/size.not-ltz? slot/spare.nez?)
+				(@doc "Literal, native-constant, independent-width and spare bounds are separate unsupported compositions.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let counter contracts[slot/count.to-u32])
+
+			(if
+				(:or?
+					counter/integer.not?
+					counter/scalar_ref.nez?
+					(:not? (call is_c_value_mode counter/mode)))
+				(@doc "Suppression precedes any narrowing of the original by-value native count; reference-count frontiers remain unchanged.")
+				(then (return (call c_argument_error_at nodes[count.to-u32]))))
+
+			(let-mut absence InitBitArrayNullPolicy:Required)
+
+			(match slot/mode
+				(@doc "Ordinary array null promises compose without changing their meaning or adding an implicit no-access promise.")
+				(case Array)
+				(case NullableArray (set absence InitBitArrayNullPolicy:Nullable))
+				(case NullableZeroArray (set absence InitBitArrayNullPolicy:OriginalZero))
+				(case _ (return (call c_argument_error_at directive))))
+
+			(set
+				slot/mode
+				(CArgumentMode:InitBitArray
+					(InitBitArray:new
+						(condition
+							(InitBitUse:new
+								(identity (InitBitIdentity:Authored predicate))
+								(owner resource/position)))
+						(absence absence))))
+			(:set contracts array/position.to-u32 slot)
+			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
+	(fn read_init_bit_absence (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Grant explicit native absence only when every selected array obligation is empty; original-zero and unconditional policies stay distinct.")
+		(body
+			(if (:or? begin.ltz? nodes[begin.to-u32]/next_sibling.not-ltz?)
+				(@doc "One original array formal is required.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let array (call find_named_c_formal &source &nodes first nodes[begin.to-u32]))
+
+			(if array/position.ltz?
+				(@doc "No foreign or implicit array operand supplies an absence promise.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let-mut slot contracts[array/position.to-u32])
+
+			(match slot/mode
+				(@doc "This bounded policy composes only with one explicit successful-init array condition.")
+				(case InitBitArray
+					(let policy)
+
+					(match policy/absence
+						(@doc "Conflicting or repeated absence promises cannot replace one another silently.")
+						(case Required
+							(let-mut selected policy)
+							(set selected/absence InitBitArrayNullPolicy:NoAccess)
+							(set slot/mode (CArgumentMode:InitBitArray selected)))
+						(case _ (return (call c_argument_error_at directive)))))
+				(case _ (return (call c_argument_error_at directive))))
+
+			(:set contracts array/position.to-u32 slot)
+			(return (call checked_c_arguments 0i32 0i32 1i32 false 0i32))))
+
+	(fn read_init_bit_pragmas (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (phase InitBitReadPhase) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Normalize initializer relations before independent absence policies, regardless of attached metadata order.")
+		(body
+			(let-mut nulls 0i32)
+			(let-mut metadata function/metadata)
+
+			(while metadata.not-ltz?
+				(@doc "Only this exact function's attached native metadata participates.")
+				(body
+					(let entry nodes[metadata.to-u32])
+
+					(if (:eq? (call source_keyword &source nodes[entry/first_child.to-u32]) 3u32)
+						(@doc "Purpose notes and unrelated metadata grant no initializer authority.")
+						(then
+							(let parts (call form_parts &source &nodes entry))
+							(let-mut index parts/operands)
+
+							(while index.not-ltz?
+								(@doc "Malformed explicit new directives retain their original declaration spans.")
+								(body
+									(let item nodes[index.to-u32])
+									(let form (call form_parts &source &nodes item))
+
+									(if
+										(:and?
+											(:eq? item/kind SourceNodeKind:Atom)
+											(:or?
+												(call matches_pragma
+													&source
+													item
+													&init_bit_capture_word)
+												(call matches_pragma
+													&source
+													item
+													&init_bit_absence_word)))
+										(@doc "A bare capture or no-access directive cannot disappear into the ordinary fallback.")
+										(then (return (call c_argument_error_at item))))
+
+									(if form/head.not-ltz?
+										(@doc "Only complete Wove forms may name a new relation.")
+										(then
+											(let name nodes[form/head.to-u32])
+											(let-mut checked
+												(call checked_c_arguments 0i32 0i32 0i32 false 0i32))
+
+											(match phase
+												(@doc "The actual normalization phase owns each directive once.")
+												(case Relations
+													(if
+														(call matches_pragma
+															&source
+															name
+															&init_bit_capture_word)
+														(@doc "Capture supplements an existing successful storage initializer.")
+														(then
+															(set
+																checked
+																(call read_init_bit_capture
+																	&source
+																	&nodes
+																	first
+																	item
+																	form/operands
+																	(&mut contracts)))))
+
+													(if
+														(call matches_pragma
+															&source
+															name
+															&array_directive)
+														(@doc "Only an explicit third conditional operand changes ordinary array access.")
+														(then
+															(set
+																checked
+																(call read_init_bit_array
+																	&source
+																	&nodes
+																	first
+																	item
+																	form/operands
+																	(&mut contracts))))))
+												(case Absence
+													(if
+														(call matches_pragma
+															&source
+															name
+															&init_bit_absence_word)
+														(@doc "No-access absence is composed after every array relation.")
+														(then
+															(set
+																checked
+																(call read_init_bit_absence
+																	&source
+																	&nodes
+																	first
+																	item
+																	form/operands
+																	(&mut contracts)))))))
+
+											(if checked/error.nez?
+												(@doc "No partial predicate relation can publish a native signature.")
+												(then (return checked)))
+
+											(set nulls (:add nulls checked/nulls))))
+
+									(set index item/next_sibling)))))
+
+					(set metadata (call next_form_metadata &source &nodes function entry))))
+
+			(return (call checked_c_arguments 0i32 0i32 nulls false 0i32))))
+
 	(fn read_prepared_consumer_pragmas (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Compose guarded lifecycle permission after all init-read and nullability clauses, independently of authored metadata order.")
 		(body
@@ -2836,6 +3163,32 @@
 				(@doc "Guarded permission is published only after the entire ordinary raw signature is valid.")
 				(then (return prepared)))
 
+			(let bit_relations
+				(call read_init_bit_pragmas
+					&source
+					&nodes
+					function
+					first
+					InitBitReadPhase:Relations
+					(&mut contracts)))
+
+			(if bit_relations/error.nez?
+				(@doc "A malformed initializer relation cannot fall back to ordinary unchecked access.")
+				(then (return bit_relations)))
+
+			(let bit_absence
+				(call read_init_bit_pragmas
+					&source
+					&nodes
+					function
+					first
+					InitBitReadPhase:Absence
+					(&mut contracts)))
+
+			(if bit_absence/error.nez?
+				(@doc "No-access absence requires a complete normalized conditional array contract.")
+				(then (return bit_absence)))
+
 			(if (:or? arguments/macro arguments/variadic.nez?)
 				(@doc "Conditional source windows require the complete fixed native function frontier.")
 				(then
@@ -2844,6 +3197,12 @@
 						(body
 							(match contract/mode
 								(@doc "Only the new conditional original-view contract requires this fixed prototype.")
+								(case InitBitArray
+									(let _)
+									(return (call c_argument_error_at nodes[function/name.to-u32])))
+								(case StorageInitBit
+									(let _)
+									(return (call c_argument_error_at nodes[function/name.to-u32])))
 								(case RecordRangeStringView
 									(let _)
 									(return (call c_argument_error_at nodes[function/name.to-u32])))
@@ -2862,7 +3221,7 @@
 					(strings arguments/strings)
 					(vectors vectors)
 					(extents arguments/extents)
-					(nulls (:add nullable_adaptations nulls/nulls arguments/nulls))
+					(nulls (:add nullable_adaptations nulls/nulls arguments/nulls bit_absence/nulls))
 					(initializers initializers)
 					(handle_out handle_out)
 					(void_pointer void_pointer)

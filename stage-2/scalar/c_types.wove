@@ -16,6 +16,7 @@
 	(use wove-file "../source/c_extents.wove" (only resolve_c_extent))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
 	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_parameter_with_effects read_c_named_field_type read_c_scoped_type find_c_borrowed_owner))
+	(use wove-file "../source/c_init_bits.wove" (only read_init_bit_declaration))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_owners.wove" (only read_c_type c_type_exact (value c_exact_long_double) (value c_exact_nullptr) (value c_exact_scoped_pointer)))
 	(use wove-file "../source/c_preparation.wove" (only next_c_preparation_field c_preparation_names_field))
@@ -27,6 +28,7 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
+	(use wove-file "../source/types.wove" (only is_builtin_integer))
 	(use wove-file "./callable_types.wove" (only read_callable_syntax))
 	(use wove-file "./records.wove" (only find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only no_builtin_mismatch scalar_type entry_at (type EntryRead) no_resolved_type_mismatch))
@@ -372,11 +374,85 @@
 
 			(return next)))
 
+	(fn register_init_bit_type (params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord) (declaration i32) (bridge i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns EntryRead)
+		(@doc "An owner's declared native selector is a real type dependency even when this compilation contains only readonly consumers and no marked initializer call.")
+		(body
+			(match
+				(call read_init_bit_declaration
+					&arena
+					&nodes
+					(call form_parts &arena &nodes nodes[declaration.to-u32]))
+				(@doc "Only complete explicit predicate declarations add a canonical native type dependency.")
+				(case Absent (return (call entry_at nodes[declaration.to-u32] start 0u32)))
+				(case Invalid (let node) (return (call entry_at node -1i32 23u32)))
+				(case Declared
+					(let predicate)
+					(let node nodes[predicate/selector_type.to-u32])
+
+					(if (:ne? row/native native_storage_owner_tag)
+						(@doc "Unmanaged records do not carry successful initializer evidence.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(let builtin (call scalar_type &arena &nodes predicate/selector_type))
+
+					(if builtin.gtz?
+						(@doc "Ordinary builtin integer selectors need no native representation row; other builtin categories cannot supply a bit predicate.")
+						(then
+							(if (:not? (call is_builtin_integer builtin))
+								(@doc "A floating, boolean or compound selector is outside the declared integer contract.")
+								(then (return (call entry_at node -1i32 23u32))))
+
+							(return (call entry_at node start 0u32))))
+
+					(let type
+						(call read_c_native_parameter &arena &nodes node bridge context &flags))
+
+					(if (:or? type/error.nez? type/declaration.ltz?)
+						(@doc "A bad native alias is rejected at its own authored type operand.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(let file (call tree_owner &trees type/declaration))
+					(let next
+						(call remember_native_type
+							&arena
+							&nodes
+							file
+							trees[file.to-u32]/base
+							files[file.to-u32]
+							type/declaration
+							(&mut records)
+							start
+							context
+							&flags))
+					(return (call entry_at node next 0u32))))))
+
 	(fn register_record_dependencies (params (arena &[]u8) (nodes (mut []SourceNode)) (row ScalarRecord) (base i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns EntryRead)
 		(@doc "Resolve a native record's field types in its defining bridge and register each required representation.")
 		(body
 			(let declaration (:add base row/declaration))
 			(let bridge (call declaring_c_bridge &arena &nodes nodes[declaration.to-u32]))
+			(let predicate_type
+				(call register_init_bit_type
+					&arena
+					&nodes
+					row
+					declaration
+					bridge
+					&files
+					&trees
+					context
+					(&mut records)
+					start
+					&flags))
+
+			(if predicate_type/error.nez?
+				(@doc "A missing or invalid explicit selector type cannot disappear when only a borrowed consumer is reached.")
+				(then (return predicate_type)))
+
+			(if (:not? (call is_c_record &arena &nodes nodes[declaration.to-u32]))
+				(@doc "A fieldless managed alias retains its predicate type dependency without inventing a native record field list.")
+				(then (return predicate_type)))
+
 			(let-mut field row/first)
 
 			(if (:eq? row/native native_storage_owner_tag)
@@ -420,7 +496,7 @@
 									declaration_parts
 									prepared/directive))))))
 
-			(let-mut next start)
+			(let-mut next predicate_type/operand)
 
 			(while (:lt? -1i32 field)
 				(@doc "Walk the view's original fields without making their names visible in the importing file.")
