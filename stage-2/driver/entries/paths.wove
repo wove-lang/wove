@@ -3,246 +3,348 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve each entry's publication paths once for immediate or deferred compilation.")
 
-	(use wove-file "../inputs.wove" (only library_command_input))
-	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options))
-	(use wove-file "../target_scope/scope.wove"
-		(only (type TargetScope) target_context report_target_failure))
-
-	(use wove-file "../target_scope/entry.wove" (only select_entry_target))
-
-	(use wove-file "../bin/build.wove" (only stage_directory append_path))
-
-	(use wove-file "../publication.wove" (only ensure_directory))
-
-	(use wove-file "../../io/process.wove" (only copy_argument))
-
 	(use c-header "<unistd.h>" (only rmdir))
-	(use wove-file "../bin/library.wove" (only default_library_path suffix_start public_header_path public_header_state))
-	(use wove-file "../output.wove" (only retained_c_path valid_output_target))
-	(use wove-file "../files.wove" (only path_identity same_path_identity))
-	(use wove-file "../diagnostics.wove" (only report_argv (value project_file) (value invalid_target) (value non_utf8_source)))
-	(use wove-file "../protection.wove" (only (type BuildProtection) protected_input report_input_collision))
-	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value no_phase)))
-	(use wove-file "../../source/scan.wove" (only source_invalid))
-	(use wove-file "../../source/target.wove" (only (type SelectionContext) default_selection (value library_mode)))
-	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument) first_command_argument))
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation) command_setting))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
+	(use wove-file "../../io/process.wove" (only copy_argument))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
+	(use wove-file "../../source/scan.wove" (only source_invalid))
+	(use wove-file "../../source/target.wove" (only (type SelectionContext) default_selection (value library_mode)))
+	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../arguments.wove" (only frontend_capacity write_probe_options))
+	(use wove-file "../bin/build.wove" (only stage_directory append_path))
+	(use wove-file "../bin/library.wove" (only default_library_path suffix_start public_header_path public_header_state))
+	(use wove-file "../diagnostics.wove" (only report_argv (value project_file) (value invalid_target) (value non_utf8_source)))
+	(use wove-file "../files.wove" (only path_identity same_path_identity))
+	(use wove-file "../inputs.wove" (only library_command_input))
+	(use wove-file "../output.wove" (only retained_c_path valid_output_target))
+	(use wove-file "../protection.wove" (only (type BuildProtection) protected_input report_input_collision))
+	(use wove-file "../publication.wove" (only ensure_directory))
+	(use wove-file "../target_scope/entry.wove" (only select_entry_target))
+	(use wove-file "../target_scope/scope.wove" (only (type TargetScope) target_context report_target_failure))
+	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value no_phase)))
 
 	(struct BuildPaths
 		(@doc "Own the resolved destinations and preserve the selected library target or a reported path failure.")
-		(fields (target []u8) (retained []u8) (header []u8) (stage []u8)
-			(context SelectionContext) (target_index i32) (status i32)))
+		(fields
+			(target []u8)
+			(retained []u8)
+			(header []u8)
+			(stage []u8)
+			(context SelectionContext)
+			(target_index i32)
+			(status i32)))
 
 	(let source_suffix ".wove")
 	(let invalid_public_header "cannot replace the shared library's public header")
 	(let modules_suffix "/modules")
 	(let preparation_failure "could not prepare native workspace")
 
-
-	(fn failed_build_paths
+	(fn failed_build_paths (params (index i32) (status i32)) (returns BuildPaths)
 		(@doc "Return a diagnosed path failure without exposing partial publication destinations.")
-		(params (index i32) (status i32)) (returns BuildPaths)
-		(body (return (BuildPaths:new (target ([]u8:alloc 0)) (retained ([]u8:alloc 0))
-			(header ([]u8:alloc 0)) (stage ([]u8:alloc 0)) (context (call default_selection 0u32)) (target_index index) (status status)))))
-
-	(fn discard_stage_reservation
-		(@doc "Release an early native reservation before any source or output has been written into it.")
-		(params (stage &[]u8)) (returns void)
 		(body
-			(if stage.len.eqz (then (return)))
+			(return
+				(BuildPaths:new
+					(target ([]u8:alloc 0u32))
+					(retained ([]u8:alloc 0u32))
+					(header ([]u8:alloc 0u32))
+					(stage ([]u8:alloc 0u32))
+					(context (call default_selection 0u32))
+					(target_index index)
+					(status status)))))
+
+	(fn discard_stage_reservation (params (stage &[]u8)) (returns void)
+		(@doc "Release an early native reservation before any source or output has been written into it.")
+		(body
+			(if stage.len.eqz?
+				(then (return)))
 			(let modules (call append_path &stage &modules_suffix))
 			(let removed_modules (call rmdir &modules))
 			(let removed_stage (call rmdir &stage))))
 
-	(fn discard_build_stage
+	(fn discard_build_stage (params (paths &BuildPaths)) (returns void)
 		(@doc "Discard only the not-yet-prepared directory retained by a resolved destination plan.")
-		(params (paths &BuildPaths)) (returns void)
-		(body (call discard_stage_reservation &paths/stage)))
+		(body
+			(call discard_stage_reservation &paths/stage)))
 
-	(fn failed_build_paths_in
+	(fn failed_build_paths_in (params (index i32) (status i32) (stage &[]u8)) (returns BuildPaths)
 		(@doc "Path failures after native target selection release their reservation before returning the original diagnostic.")
-		(params (index i32) (status i32) (stage &[]u8)) (returns BuildPaths)
 		(body
 			(call discard_stage_reservation &stage)
 			(return (call failed_build_paths index status))))
 
-	(fn entry_stage_hint
+	(fn entry_stage_hint (params (path &[]u8) (bytes &[]u8) (arguments &[]CommandArgument) (explicit i32) (mapped i32)) (returns []u8)
 		(@doc "Choose the output parent independently of a library's target-specific filename suffix.")
-		(params (path &[]u8) (bytes &[]u8) (arguments &[]CommandArgument) (explicit i32) (mapped i32)) (returns []u8)
 		(body
-			(if
+			(if explicit.not-ltz?
 				(@doc "An explicit output retains precedence over a configured per-entry destination.")
-				explicit.not-ltz
 				(then
 					(let slot arguments[explicit.to-u32])
 					(return (call copy_argument &bytes[slot/start..slot/end]))))
+
 			(if
+				(:and?
+					mapped.not-ltz?
+					(:lt? arguments[mapped.to-u32]/start arguments[mapped.to-u32]/end))
 				(@doc "A non-null mapping fixes the output parent before the target is observed.")
-				(mapped.not-ltz.and (u32:lt arguments[mapped.to-u32]/start arguments[mapped.to-u32]/end))
 				(then
 					(let slot arguments[mapped.to-u32])
 					(return (call copy_argument &bytes[slot/start..slot/end]))))
-			(let width (call suffix_start &path &source_suffix))
-			(return (call copy_argument &path[0..width]))))
 
-	(fn admit_entry_path
+			(let width (call suffix_start &path &source_suffix))
+			(return (call copy_argument &path[0u32..width]))))
+
+	(fn admit_entry_path (params (path &[]u8) (index i32) (human bool)) (returns i32)
 		(@doc "Keep invalid UTF-8 source spellings at their original operand before any filesystem work.")
-		(params (path &[]u8) (index i32) (human bool)) (returns i32)
 		(body
-			(if
+			(if (call source_invalid &path)
 				(@doc "Invalid UTF-8 paths cannot supply filesystem or source diagnostic spellings.")
-				(call source_invalid &path)
 				(then (return (call report_argv 3u32 index &non_utf8_source human))))
+
 			(return 0i32)))
 
-	(fn select_library_context
+	(fn select_library_context (params (native bool) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (timer (mut []CommandTiming)) (targets (mut TargetScope)) (native_directory &[]u8)) (returns i32)
 		(@doc "Resolve the real frontend target before computing a library's platform-specific destination.")
-		(params (native bool) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument)
-			(nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(timer (mut []CommandTiming)) (targets (mut TargetScope)) (native_directory &[]u8)) (returns i32)
 		(body
-			(let capacity (call frontend_capacity bytes.len config.len invocation/rows.to-u32 native_directory.len.to-u64))
+			(let capacity
+				(call frontend_capacity
+					bytes.len
+					config.len
+					invocation/rows.to-u32
+					native_directory.len.to-u64))
 			(let-mut options ([]u8:alloc capacity))
-			(let frontend (call write_probe_options &bytes &config
-				invocation &arguments &nodes
-				&settings &native_directory native (&mut options)))
+			(let frontend
+				(call write_probe_options
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					&native_directory
+					native
+					(&mut options)))
 			(call time_phase (&mut timer) probe_phase)
-			(let selection (call select_entry_target (&mut targets) &bytes &config invocation
-				&arguments &nodes &settings native &options[0..frontend/probe_end]))
+			(let selection
+				(call select_entry_target
+					(&mut targets)
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					native
+					&options[0u32..frontend/probe_end]))
 			(call time_phase (&mut timer) no_phase)
 			(return selection)))
 
-	(fn check_command_inputs
+	(fn check_command_inputs (params (protection BuildProtection) (bytes &[]u8) (arguments &[]CommandArgument) (rows i32) (human bool)) (returns i32)
 		(@doc "Protect every selected root and the project settings before preparing an entry's destinations.")
-		(params (protection BuildProtection) (bytes &[]u8) (arguments &[]CommandArgument)
-			(rows i32) (human bool)) (returns i32)
 		(body
 			(let-mut row (call first_command_argument &arguments 0i32 rows -1i32))
-			(while
+
+			(while row.not-ltz?
 				(@doc "An output cannot replace a selected root or any of its filesystem aliases.")
-				row.not-ltz
 				(body
 					(let source arguments[row.to-u32])
 					(let path &bytes[source/start..source/end])
-					(if
+
+					(if (call protected_input &path protection)
 						(@doc "Keep every selected source intact before the destination can be published.")
-						(call protected_input &path protection)
 						(then (return (call report_input_collision &path human))))
-					(row.set (call first_command_argument &arguments row.inc rows -1i32))))
-			(if
+
+					(:set row (call first_command_argument &arguments row.inc rows -1i32))))
+
+			(if (call protected_input &project_file protection)
 				(@doc "The project file supplies effective settings even without an explicitly named profile.")
-				(call protected_input &project_file protection)
 				(then (return (call report_input_collision &project_file human))))
+
 			(return 0i32)))
 
-	(fn resolve_build_paths
+	(fn resolve_build_paths (params (input CommandArgument) (path &[]u8) (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool) (timer (mut []CommandTiming)) (targets (mut TargetScope))) (returns BuildPaths)
 		(@doc "Apply effective output precedence and the existing per-entry defaults before private preparation or publication.")
-		(params (input CommandArgument) (path &[]u8) (bytes &[]u8) (config &[]u8)
-			(invocation CommandInvocation) (arguments &[]CommandArgument)
-			(nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)
-			(timer (mut []CommandTiming)) (targets (mut TargetScope))) (returns BuildPaths)
 		(body
-			(let bin (invocation/command.eq 2u32))
+			(let bin (:eq? invocation/command 2u32))
 			(let rows invocation/rows)
-			(let output (call command_setting invocation &arguments
-				&nodes &settings 3u32 19i32))
-			(let library (call library_command_input input &path
-				&config invocation &arguments
-				&nodes &settings))
-			(let explicit_output (output/origin.eq 2u32))
+			(let output (call command_setting invocation &arguments &nodes &settings 3u32 19i32))
+			(let library
+				(call library_command_input
+					input
+					&path
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings))
+			(let explicit_output (:eq? output/origin 2u32))
 			(let-mut mapped -1i32)
-			(if
+
+			(if (match input/form
+				(@doc "Only a materialized mapped input selects its associated destination row.")
+				(case MappedInput true)
+				(case _ false))
 				(@doc "The source operand carries its own configured destination, separate from the public -o override.")
-				(input/form.eq 5u32)
-				(then (mapped.set input/scalar.to-i32)))
+				(then (:set mapped input/scalar.to-i32)))
+
 			(let profile (call first_command_argument &arguments 0i32 rows -2i32))
 			(let-mut start 0u32)
 			(let-mut end 0u32)
-			(if
+
+			(if profile.not-ltz?
 				(@doc "An omitted profile names the default retained tree. A named profile was validated by resolve_command.")
-				profile.not-ltz
 				(then
 					(let selection arguments[profile.to-u32])
-					(start.set selection/start)
-					(end.set selection/end)))
+					(:set start selection/start)
+					(:set end selection/end)))
+
 			(let-mut target_index input/argv_index)
 			(let admitted (call admit_entry_path &path target_index human))
-			(if admitted.gtz (then (return (call failed_build_paths target_index admitted))))
-			(let-mut stage ([]u8:alloc 0))
+			(if admitted.gtz?
+				(then (return (call failed_build_paths target_index admitted))))
+			(let-mut stage ([]u8:alloc 0u32))
 			(let-mut context (call default_selection 0u32))
-			(if
+
+			(if library
 				(@doc "Use the selected build profile and the effective C target for a configured library.")
-				library
 				(then
-					(let hint (call entry_stage_hint &path &bytes &arguments (if explicit_output (then output/row) (else -1i32)) mapped))
-					(if (bool:not (call valid_output_target &hint)) (then (return (call failed_build_paths target_index (call report_argv 3u32 target_index &invalid_target human)))))
+					(let hint
+						(call entry_stage_hint
+							&path
+							&bytes
+							&arguments
+							(if explicit_output
+								(then output/row)
+								(else -1i32))
+							mapped))
+					(if (:not? (call valid_output_target &hint))
+						(then
+							(return
+								(call failed_build_paths
+									target_index
+									(call report_argv 3u32 target_index &invalid_target human)))))
 					(set stage (call stage_directory &hint))
-					(if stage.len.eqz (then (return (call failed_build_paths target_index (call report_argv 69u32 target_index &preparation_failure human)))))
+					(if stage.len.eqz?
+						(then
+							(return
+								(call failed_build_paths
+									target_index
+									(call report_argv 69u32 target_index &preparation_failure human)))))
 					(let native_directory (call append_path &stage &modules_suffix))
-					(if
+
+					(if (:not? (call ensure_directory &native_directory))
 						(@doc "The child cwd must exist before the first target query can start.")
-						(bool:not (call ensure_directory &native_directory))
-						(then (return (call failed_build_paths_in target_index (call report_argv 69u32 target_index &preparation_failure human) &stage))))
-					(let selection (call select_library_context bin &bytes &config
-						invocation &arguments &nodes &settings (&mut timer) (&mut targets) &native_directory))
+						(then
+							(return
+								(call failed_build_paths_in
+									target_index
+									(call report_argv 69u32 target_index &preparation_failure human)
+									&stage))))
+
+					(let selection
+						(call select_library_context
+							bin
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							(&mut timer)
+							(&mut targets)
+							&native_directory))
 					(let selected (call target_context &targets selection))
-					(context.set (SelectionContext:new (mode library_mode) (os selected/os)
-						(arch selected/arch) (deployment selected/deployment)))
-					(if
+					(:set
+						context
+						(SelectionContext:new
+							(mode library_mode)
+							(os selected/os)
+							(arch selected/arch)
+							(deployment selected/deployment)))
+
+					(if context/os.eqz?
 						(@doc "The loader and linker contracts are defined for ELF Linux and Mach-O macOS.")
-						context/os.eqz
-						(then (return (call failed_build_paths_in target_index
-							(call report_target_failure &targets selection human) &stage))))))
-			(let-mut target ([]u8:alloc 0))
-			(if
+						(then
+							(return
+								(call failed_build_paths_in
+									target_index
+									(call report_target_failure &targets selection human)
+									&stage))))))
+
+			(let-mut target ([]u8:alloc 0u32))
+
+			(if explicit_output
 				(@doc "Keep the effective output authoritative and otherwise derive the entry-specific default.")
-				explicit_output
 				(then
 					(let slot arguments[output/row.to-u32])
-					(target_index.set slot/argv_index)
+					(:set target_index slot/argv_index)
 					(let value &bytes[slot/start..slot/end])
-					(target.set ([]u8:alloc value.len))
+					(:set target ([]u8:alloc value.len))
 					(let copied (call append_bytes &value (&mut target) 0u32)))
 				(else
 					(if
+						(:and?
+							mapped.not-ltz?
+							(:lt? arguments[mapped.to-u32]/start arguments[mapped.to-u32]/end))
 						(@doc "A non-null configured destination belongs only to this resolved source and kind.")
-						(mapped.not-ltz.and (u32:lt arguments[mapped.to-u32]/start arguments[mapped.to-u32]/end))
 						(then
 							(let slot arguments[mapped.to-u32])
 							(let value &bytes[slot/start..slot/end])
-							(target.set ([]u8:alloc value.len))
+							(:set target ([]u8:alloc value.len))
 							(let copied (call append_bytes &value (&mut target) 0u32)))
 						(else
-					(if
-						(@doc "Configured libraries use their platform suffix, and executable defaults keep the source stem.")
-						library
-						(then (target.set (call default_library_path &path context/os)))
-						(else
-							(let width (call suffix_start &path &source_suffix))
-							(target.set ([]u8:alloc width))
-							(let copied (call append_bytes &path[0..width] (&mut target) 0u32))))))))
-			(if
+							(if library
+								(@doc "Configured libraries use their platform suffix, and executable defaults keep the source stem.")
+								(then (:set target (call default_library_path &path context/os)))
+								(else
+									(let width (call suffix_start &path &source_suffix))
+									(:set target ([]u8:alloc width))
+									(let copied
+										(call append_bytes &path[0u32..width] (&mut target) 0u32))))))))
+
+			(if (:not? (call valid_output_target &target))
 				(@doc "The final target component must fit the retained publication layout.")
-				((call valid_output_target &target).not)
-				(then (return (call failed_build_paths_in target_index (call report_argv 3u32 target_index &invalid_target human) &stage))))
-			(let retained (call retained_c_path &target
-				&bytes[start..end] invocation/mode))
-			(let-mut header ([]u8:alloc 0))
-			(if
-				(@doc "Native shared libraries check their public header destination before publication.")
-				(bin.and library)
 				(then
-					(header.set (call public_header_path &target context/os))
+					(return
+						(call failed_build_paths_in
+							target_index
+							(call report_argv 3u32 target_index &invalid_target human)
+							&stage))))
+
+			(let retained (call retained_c_path &target &bytes[start..end] invocation/mode))
+			(let-mut header ([]u8:alloc 0u32))
+
+			(if (:and? bin library)
+				(@doc "Native shared libraries check their public header destination before publication.")
+				(then
+					(:set header (call public_header_path &target context/os))
+
 					(if
+						(:or?
+							header.len.eqz?
+							(:ltz? (call public_header_state &header))
+							(call same_path_identity
+								(call path_identity &target)
+								(call path_identity &header)))
 						(@doc "Never replace a handwritten header or merge the header and binary identities.")
-						(header.len.eqz.or
-							(((call public_header_state &header).ltz).or
-								(call same_path_identity (call path_identity &target)
-									(call path_identity &header))))
-						(then (return (call failed_build_paths_in target_index (call report_argv 69u32 target_index &invalid_public_header human) &stage))))))
-			(return (BuildPaths:new (target (move target)) (retained (move retained)) (header (move header)) (stage (move stage))
-				(context context) (target_index target_index) (status 0i32)))))
-)
+						(then
+							(return
+								(call failed_build_paths_in
+									target_index
+									(call report_argv
+										69u32
+										target_index
+										&invalid_public_header
+										human)
+									&stage))))))
+
+			(return
+				(BuildPaths:new
+					(target (move target))
+					(retained (move retained))
+					(header (move header))
+					(stage (move stage))
+					(context context)
+					(target_index target_index)
+					(status 0i32))))))

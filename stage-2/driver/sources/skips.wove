@@ -3,88 +3,132 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve inherited formatter exclusions, CLI additions, and explicit resets.")
 
-	(use wove-file "./rows.wove" (only (type SourcePaths)))
-	(use wove-file "../bin/library.wove" (only valid_configured_path))
-	(use wove-file "../diagnostics.wove" (only report_source report_argv (value project_file) (value invalid_config) (value invalid_arguments)))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
 	(use wove-file "../../cli/command/resolve.wove" (only (type CommandInvocation) command_config_row))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../config/schema.wove" (only project_fmt_skip_rule))
-	(use wove-file "../../json/reader.wove" (only (type JsonNode) json_decode_string))
+	(use wove-file "../../diagnostics/argv_facts.wove" (only (type OptionForm)))
 	(use wove-file "../../io/process.wove" (only copy_argument))
+	(use wove-file "../../json/reader.wove" (only (type JsonNode) json_decode_string))
+	(use wove-file "../bin/library.wove" (only valid_configured_path))
+	(use wove-file "../diagnostics.wove" (only report_source report_argv (value project_file) (value invalid_config) (value invalid_arguments)))
+	(use wove-file "./rows.wove" (only (type SourcePaths)))
 
-	(fn source_skip_paths
+	(fn source_skip_paths (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (human bool)) (returns SourcePaths)
 		(@doc "Append CLI skip paths to the inherited profile list unless a clear switch replaces that prefix.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode)
-			(settings &[]ProjectSetting) (human bool)) (returns SourcePaths)
 		(body
 			(let rule (call project_fmt_skip_rule))
 			(let selected (call command_config_row invocation &nodes &settings 7u32 rule))
 			(let-mut configured selected)
 			(let-mut first 0i32)
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row invocation/rows)
 				(@doc "Only values after the last reset survive, and a reset also clears inherited paths.")
-				(row.lt invocation/rows)
 				(body
 					(let argument arguments[row.to-u32])
+
 					(if
+						(:and?
+							(:eq? argument/rule rule)
+
+							(match argument/form
+								(@doc "Only a named option can reset its configured list.")
+								(case Option (let form) (:eq? form OptionForm:Reset))
+								(case _ false)))
 						(@doc "The last reset removes inherited paths and every earlier CLI exclusion.")
-						((argument/rule.eq rule).and (argument/form.eq 4u32))
-						(then (configured.set -1i32) (first.set row.inc)))
-					(row.set row.inc)))
+						(then
+							(:set configured -1i32)
+							(:set first row.inc)))
+
+					(:set row row.inc)))
+
 			(let-mut count 0i32)
 			(let-mut child -1i32)
-			(if configured.not-ltz (then (child.set nodes[configured.to-u32]/first_child)))
-			(row.set child)
-			(while
+			(if configured.not-ltz?
+				(then (:set child nodes[configured.to-u32]/first_child)))
+			(:set row child)
+
+			(while row.not-ltz?
 				(@doc "Reserve one owner for each inherited JSON string.")
-				row.not-ltz
-				(body (count.set count.inc) (row.set nodes[row.to-u32]/next_sibling)))
-			(row.set first)
-			(while
-				(@doc "CLI occurrences add one path each without replacing an inherited list.")
-				(row.lt invocation/rows)
 				(body
-					(if (i32:eq arguments[row.to-u32]/rule rule) (then (count.set count.inc)))
-					(row.set row.inc)))
-			(let-mut paths ([][]u8:alloc count.to-u32))
-			(let order ([]i32:alloc 0))
+					(:set count count.inc)
+					(:set row nodes[row.to-u32]/next_sibling)))
+
+			(:set row first)
+
+			(while (:lt? row invocation/rows)
+				(@doc "CLI occurrences add one path each without replacing an inherited list.")
+				(body
+					(if (:eq? arguments[row.to-u32]/rule rule)
+						(then (:set count count.inc)))
+					(:set row row.inc)))
+
+			(let-mut paths ([]([] u8):alloc count.to-u32))
+			(let order ([]i32:alloc 0u32))
 			(let-mut next 0i32)
 			(let-mut status 0i32)
-			(row.set child)
-			(while
+			(:set row child)
+
+			(while (:and? row.not-ltz? status.eqz?)
 				(@doc "Decode each configured exclusion and preserve the original JSON span on invalid paths.")
-				(row.not-ltz.and status.eqz)
 				(body
 					(let node nodes[row.to-u32])
-					(let-mut decoded ([]u8:alloc (node/end.sub node/start)))
-					(let result (call json_decode_string &config node/start node/end (&mut decoded)))
-					(let path &decoded[0..result/written])
-					(if
+					(let-mut decoded ([]u8:alloc (:sub node/end node/start)))
+					(let result
+						(call json_decode_string &config node/start node/end (&mut decoded)))
+					(let path &decoded[0u32..result/written])
+
+					(if (:not? (call valid_configured_path &path))
 						(@doc "An invalid configured path reports its original JSON span.")
-						((call valid_configured_path &path).not)
-						(then (status.set (call report_source &project_file 3u32 node/start node/end
-							&invalid_config &config human)))
-						(else (paths.set next.to-u32 (call copy_argument &path)) (next.set next.inc)))
-					(row.set node/next_sibling)))
-			(row.set first)
-			(while
+						(then
+							(:set
+								status
+								(call report_source
+									&project_file
+									3u32
+									node/start
+									node/end
+									&invalid_config
+									&config
+									human)))
+						(else
+							(:set paths next.to-u32 (call copy_argument &path))
+							(:set next next.inc)))
+
+					(:set row node/next_sibling)))
+
+			(:set row first)
+
+			(while (:and? (:lt? row invocation/rows) status.eqz?)
 				(@doc "Retain argv spellings and report an invalid path at its user argument index.")
-				((row.lt invocation/rows).and status.eqz)
 				(body
 					(let argument arguments[row.to-u32])
-					(if
+
+					(if (:eq? argument/rule rule)
 						(@doc "Only the surviving formatter exclusion occurrences contribute paths.")
-						(argument/rule.eq rule)
 						(then
 							(let path &bytes[argument/start..argument/end])
-							(if
+
+							(if (:not? (call valid_configured_path &path))
 								(@doc "A CLI path is validated before any filesystem lookup or source processing.")
-								((call valid_configured_path &path).not)
-								(then (status.set (call report_argv 3u32 argument/argv_index &invalid_arguments human)))
-								(else (paths.set next.to-u32 (call copy_argument &path)) (next.set next.inc)))))
-					(row.set row.inc)))
-			(return (SourcePaths:new (paths (move paths)) (order (move order)) (count next) (status status)))))
-)
+								(then
+									(:set
+										status
+										(call report_argv
+											3u32
+											argument/argv_index
+											&invalid_arguments
+											human)))
+								(else
+									(:set paths next.to-u32 (call copy_argument &path))
+									(:set next next.inc)))))
+
+					(:set row row.inc)))
+
+			(return
+				(SourcePaths:new
+					(paths (move paths))
+					(order (move order))
+					(count next)
+					(status status))))))

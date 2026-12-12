@@ -144,7 +144,7 @@ DIAGNOSTIC_RETURN_TYPES := $(STAGE2)/diagnostics/return_types
 DIAGNOSTIC_CONVERSION_WARNINGS := $(STAGE2)/diagnostics/conversion_warnings
 CLI_FIXTURES := tests/stage-2/cli
 CLI_CASES := $(CLI_FIXTURES)/cases.tsv
-CLI_PROGRAMS := $(addprefix $(STAGE2)/cli/,aliases argv argv_errors host_entry jobs options options_errors)
+CLI_PROGRAMS := $(addprefix $(STAGE2)/cli/,aliases forms argv argv_errors host_entry jobs options options_errors)
 SEED_CLI_ENTRY := $(STAGE1)/cli/host_entry
 CONFIG_FIXTURES := tests/stage-2/config
 CONFIG_COMMAND_SHARED_INPUTS := tests/support/driver/input.wove tests/support/driver/report.wove \
@@ -975,6 +975,12 @@ test-native-record-field-move: $(TEST_COMPILER)
 test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM) test-seed-cli-host-entry
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/cli" "$(CLI_CASES)"
 	$(PYTHON) "$(COMMAND_FIXTURES)/check.py" "$(COMMAND_PROGRAM)" "$(COMMAND_FIXTURES)/cases.tsv"
+
+# Close numeric and cross-domain calls at the actual option and argument storage types.
+.PHONY: test-native-option-form-types
+test-stage-2-cli: test-native-option-form-types
+test-native-option-form-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(CLI_FIXTURES)/option_form_refusals/cases.jsonc" --value source_root "$(CURDIR)"
 
 # Retain the original bootstrap-only status independently of the general native argv entry.
 .PHONY: test-seed-cli-host-entry

@@ -2661,3 +2661,24 @@ metadata, ownership and result-origin precedence remains unchanged.
   Before captures and delivery evidence live under
   `build/named-assignment-type-diagnostic-audit/` and
   `build/named-assignment-type-diagnostics/`.
+
+## Nominal command option forms (#2672)
+
+`OptionForm` carries unmatched, switch, single-value, repeatable-value and reset
+contracts directly through command descriptors, selected options/values and
+`ArgvOptionFacts`. Single-use and value-taking membership names its alternatives;
+there is no numeric form codec. Unmatched still cannot authorize a recognized
+option diagnostic, while out-of-domain integer/foreign-enum inputs are static
+type refusals. Original argv views, value presence, reasons, precedence and exact
+JSON/human text remain independent evidence.
+
+`CommandArgument` also carries materialized inputs, so its `ArgumentForm` sum
+retains the same `OptionForm` payload for named options, distinct unmatched and
+mapped-input states, and a project-entry JSON row as identity data. This removes
+the old marker/row-index overload without deriving a form from byte offsets.
+The generic `ArgSpec.form` flag/value/positional domain is separate.
+
+Existing alias, command-resolution, owned diagnostic packet and native option/
+profile/entry fixtures cover this transport. Added source refusals protect both
+nominal storage boundaries, and a standalone fixture distinguishes default
+absence, named reset, mapped input and project row zero.
