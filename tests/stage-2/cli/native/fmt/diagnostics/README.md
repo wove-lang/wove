@@ -19,6 +19,11 @@ parameter evidence under both selected-file orders, in JSON and human modes.
 The shared reporter always receives graph file zero's path, independently of
 the file that owns the primary failure.
 
+Nominal return and assignment mismatches retain their rich `check` packets.
+When the formatting plan has no matching owned nominal type pair, shared
+normalization clears the unavailable explanation and keeps the original
+canonical-availability message, Source24 and primary span.
+
 `clean.wove` is valid and deliberately unformatted. Selecting it before the
 rejected file must preserve every selected file, its inode/mode/mtime and
 previously open descriptors. Existing output bytes and temporary-publication
