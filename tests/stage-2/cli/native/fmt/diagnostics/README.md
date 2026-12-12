@@ -14,6 +14,11 @@ The condition mismatch also retains its expected/actual builtin types; the
 unknown operation protects the formatter's already-supported explanation.
 These exact diagnostic snapshots are public presentation contracts.
 
+Cross-file argument mismatch cases preserve the caller primary and provider
+parameter evidence under both selected-file orders, in JSON and human modes.
+The shared reporter always receives graph file zero's path, independently of
+the file that owns the primary failure.
+
 `clean.wove` is valid and deliberately unformatted. Selecting it before the
 rejected file must preserve every selected file, its inode/mode/mtime and
 previously open descriptors. Existing output bytes and temporary-publication
