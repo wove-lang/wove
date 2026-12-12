@@ -10,22 +10,19 @@
 	(use wove-file "../types.wove" (only outside_metadata))
 	(use wove-file "./access.wove" (only compact_field_path write_field_path compact_array_index write_array_index compact_array_range write_array_range))
 	(use wove-file "./borrows.wove" (only compact_shared_borrow write_shared_borrow))
-	(use wove-file "./compound.wove" (only compact_compound_receiver write_compound_receiver))
 	(use wove-file "./constructors.wove" (only compact_struct_constructor compact_array_constructor write_constructor constructor_field))
 	(use wove-file "./conversions.wove" (only compact_checked_conversion write_checked_conversion))
 	(use wove-file "./folds.wove" (only write_fold))
 	(use wove-file "./inferred.wove" (only inferred_candidate write_inferred_head))
 	(use wove-file "./integers.wove" (only compact_integer))
-	(use wove-file "./model.wove" (only (type CompactOptions)))
-	(use wove-file "./numeric.wove" (only compact_integer_receiver write_integer_receiver))
-	(use wove-file "./receivers.wove" (only compact_set_receiver write_set_receiver compact_array_length write_array_length))
+	(use wove-file "./model.wove" (only (type CompactOptions) (type CompactKind)))
 	(use wove-file "./unary.wove" (only compact_unary_receiver write_unary_receiver))
 
 	(let bool_word "bool")
 	(let true_word "true")
 	(let false_word "false")
 
-	(fn compact_candidate (params (source &[]u8) (nodes &[]SourceNode) (index i32) (options CompactOptions)) (returns u32)
+	(fn compact_candidate (params (source &[]u8) (nodes &[]SourceNode) (index i32) (options CompactOptions)) (returns CompactKind)
 		(@doc "Select metadata-free canonical literal forms while retaining field wrappers and opaque descriptive payloads.")
 		(body
 			(let node nodes[index.to-u32])
@@ -35,19 +32,19 @@
 					(:ne? node/kind SourceNodeKind:Form)
 					(:not? (call outside_metadata &source &nodes index)))
 				(@doc "Only executable forms outside metadata are eligible for expression shorthand.")
-				(then (return 0u32)))
+				(then (return CompactKind:None)))
 
 			(let parts (call form_parts &source &nodes node))
 
 			(if parts/operands.ltz?
 				(@doc "Shorthand selection requires at least one ordinary operand.")
-				(then (return 0u32)))
+				(then (return CompactKind:None)))
 
 			(let head nodes[parts/head.to-u32])
 			(let value nodes[parts/operands.to-u32])
 			(let conversion (call compact_checked_conversion &source &nodes index options))
 
-			(if conversion.gtz?
+			(if (:ne? conversion CompactKind:None)
 				(@doc "A checked conversion spelling takes precedence over generic expression candidates.")
 				(then (return conversion)))
 
@@ -56,39 +53,18 @@
 					options/struct_constructors
 					(call compact_struct_constructor &source &nodes index head value))
 				(@doc "A named record constructor can retain all metadata while moving its visible type into the head.")
-				(then (return 6u32)))
+				(then (return CompactKind:StructConstructor)))
 
 			(if
 				(:and?
 					options/array_constructors
 					(call compact_array_constructor &source &nodes index head value))
 				(@doc "The complete fixed-array descriptor can become the compound constructor head with its original metadata intact.")
-				(then (return 7u32)))
-
-			(if
-				(:and?
-					options/set_receivers
-					(call compact_set_receiver &source &nodes index head value))
-				(@doc "Variable assignment and indexed writes retain attached metadata while selecting the same receiver spelling.")
-				(then (return 9u32)))
-
-			(if
-				(:and?
-					options/integer_receivers
-					(call compact_integer_receiver &source &nodes index value))
-				(@doc "Integer operation receivers retain their metadata; only already atomic first operands can introduce a receiver chain.")
-				(then (return 11u32)))
-
-			(if
-				(:and?
-					options/compound_receivers
-					(call compact_compound_receiver &source &nodes index value))
-				(@doc "An operation containing a compound value can use receiver syntax when its receiver or every following value is already atomic.")
-				(then (return 12u32)))
+				(then (return CompactKind:ArrayConstructor)))
 
 			(if (:and? options/unary_receivers (call compact_unary_receiver &source &nodes index))
-				(@doc "A unary operand prefers an atomic suffix, then a fused colon head; binary receiver preferences stay independent.")
-				(then (return 16u32)))
+				(@doc "A unary operand prefers an atomic suffix, then a fused colon head; multioperand operations keep their inferred heads.")
+				(then (return CompactKind:UnaryReceiver)))
 
 			(if parts/metadata.not-ltz?
 				(@doc "Preserve operation-owned metadata by restricting the fallback to inferred-head rendering.")
@@ -96,35 +72,31 @@
 					(return
 						(call inferred_candidate &source &nodes index options/inferred_operations))))
 
-			(if (:and? options/array_lengths (call compact_array_length &source head value))
-				(@doc "Array length follows the same checked named-place spelling as selected field and index preferences.")
-				(then (return 10u32)))
-
 			(if (:and? options/field_paths (call compact_field_path &source &nodes head value))
 				(@doc "Field access composes only complete named receivers and member identities.")
-				(then (return 3u32)))
+				(then (return CompactKind:FieldPath)))
 
 			(if (:and? options/array_indexes (call compact_array_index &source &nodes head value))
 				(@doc "An index keeps its complete operand expression while joining a named array receiver.")
-				(then (return 4u32)))
+				(then (return CompactKind:ArrayIndex)))
 
 			(if (:and? options/array_ranges (call compact_array_range &source &nodes head value))
 				(@doc "A range joins only complete named receivers and visible scalar bounds.")
-				(then (return 5u32)))
+				(then (return CompactKind:ArrayRange)))
 
 			(if
 				(:and?
 					options/shared_borrows
 					(call compact_shared_borrow &source &nodes index head value))
 				(@doc "Shared value borrows join independently from compact type spellings and mutable access.")
-				(then (return 8u32)))
+				(then (return CompactKind:SharedBorrow)))
 
 			(if (:and? value/next_sibling.ltz? (:eq? value/kind SourceNodeKind:Atom))
 				(@doc "A literal has exactly one atomic payload, with no trailing operands or metadata.")
 				(then
 					(if (:and? options/compact_integers (call compact_integer &source head value))
 						(@doc "The ordinary integer token reader admits complete magnitudes only, excluding field wrappers and characters.")
-						(then (return 2u32)))
+						(then (return CompactKind:Integer)))
 
 					(if
 						(:and?
@@ -135,85 +107,70 @@
 								(call head_matches &source value &true_word)
 								(call head_matches &source value &false_word)))
 						(@doc "A bool-named record initializer remains a field even after its inner literal becomes bare.")
-						(then (return 1u32)))))
+						(then (return CompactKind:Boolean)))))
 
 			(return (call inferred_candidate &source &nodes index options/inferred_operations))))
 
-	(fn write_compact_candidate (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+	(fn write_compact_candidate (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind CompactKind) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Write one complete selected shorthand without evaluating it or touching neighboring source.")
 		(body
+			(if (:eq? kind CompactKind:None)
+				(@doc "An unselected node writes nothing and must not dereference an absent operand.")
+				(then (return start)))
+
 			(let node nodes[index.to-u32])
 			(let head nodes[node/first_child.to-u32])
 			(let parts (call form_parts &source &nodes node))
 			(let value nodes[parts/operands.to-u32])
 
-			(if (:eq? kind 17u32)
+			(if (:eq? kind CompactKind:Fold)
 				(@doc "The independent fold phase removes one redundant matching child group.")
 				(then (return (call write_fold &source &nodes index (&mut output) start))))
 
-			(if (:or? (:eq? kind 14u32) (:eq? kind 15u32))
+			(if
+				(:or?
+					(:eq? kind CompactKind:InferredConversion)
+					(:eq? kind CompactKind:UnaryConversion))
 				(@doc "Checked conversion candidates use the writer that preserves their destination facts.")
 				(then
 					(return
 						(call write_checked_conversion
-							&source
-							&nodes
-							index
-							kind
-							(&mut output)
-							start))))
+							&source &nodes index kind (&mut output) start))))
 
-			(if (:eq? kind 3u32)
+			(if (:eq? kind CompactKind:FieldPath)
 				(@doc "Field projections render through the path writer.")
 				(then (return (call write_field_path &source &nodes value (&mut output) start))))
 
-			(if (:eq? kind 4u32)
+			(if (:eq? kind CompactKind:ArrayIndex)
 				(@doc "Array access candidates render through the index writer.")
 				(then (return (call write_array_index &source &nodes value (&mut output) start))))
 
-			(if (:eq? kind 5u32)
+			(if (:eq? kind CompactKind:ArrayRange)
 				(@doc "Array slice candidates render through the range writer.")
 				(then (return (call write_array_range &source &nodes value (&mut output) start))))
 
-			(if (:or? (:eq? kind 6u32) (:eq? kind 7u32))
+			(if
+				(:or?
+					(:eq? kind CompactKind:StructConstructor)
+					(:eq? kind CompactKind:ArrayConstructor))
 				(@doc "Record and array constructors share the constructor qualifier writer.")
 				(then (return (call write_constructor &source node head value (&mut output) start))))
 
-			(if (:eq? kind 8u32)
+			(if (:eq? kind CompactKind:SharedBorrow)
 				(@doc "Shared-borrow candidates render through the value-borrow writer.")
 				(then (return (call write_shared_borrow &source value (&mut output) start))))
 
-			(if (:eq? kind 9u32)
-				(@doc "Assignment receivers retain their metadata and operand tail through the set writer.")
-				(then
-					(return
-						(call write_set_receiver &source &nodes node head value (&mut output) start))))
-
-			(if (:eq? kind 10u32)
-				(@doc "Array length candidates attach the length suffix to their complete receiver.")
-				(then (return (call write_array_length &source value (&mut output) start))))
-
-			(if (:eq? kind 11u32)
-				(@doc "Atomic integer candidates use the checked numeric suffix writer.")
-				(then
-					(return (call write_integer_receiver &source &nodes index (&mut output) start))))
-
-			(if (:eq? kind 12u32)
-				(@doc "Compound candidates retain their computed receiver through the compound writer.")
-				(then
-					(return (call write_compound_receiver &source &nodes index (&mut output) start))))
-
-			(if (:eq? kind 16u32)
+			(if (:eq? kind CompactKind:UnaryReceiver)
 				(@doc "Unary candidates use the single-argument receiver writer.")
 				(then (return (call write_unary_receiver &source &nodes index (&mut output) start))))
 
-			(if (:eq? kind 13u32)
+			(if (:eq? kind CompactKind:InferredOperation)
 				(@doc "Inferred candidates remove only their proved namespace prefix.")
 				(then (return (call write_inferred_head &source &nodes index (&mut output) start))))
 
 			(let payload (call write_fragment (&mut output) start &source[value/start..value/end]))
 
-			(if (:eq? kind 2u32)
+			(if (:eq? kind CompactKind:Integer)
 				(@doc "Integer literal candidates retain the original value bytes after the type prefix.")
 				(then
 					(return

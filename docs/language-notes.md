@@ -2304,24 +2304,6 @@ expressions retain their layout. It does not expand fields or parameters named
 Combine it with `--function-lines` to also separate the function signature fields
 from the body. `--no-body-lines` overrides a profile that enables this rule.
 
-`wovec format --constructor-lines` starts `struct:new` and `[]:new` parameters
-on the next line, including their qualified shorthand forms. Each struct field
-gets its own line; array elements share their following line. Each constructor
-is a standalone block beneath its containing binding, call or field header.
-Following sibling operands resume on a new line at their own indentation.
-Parameterless constructors stay single-line blocks; `:alloc` retains its existing
-layout. The profile field is `format.constructorLines`; this rule is off
-by default. Normally width wrapping decides whether
-a constructor and its fields fit inline. Enable `--constructor-lines` or the
-profile preference to force blocks regardless of width.
-
-`wovec format --call-lines` starts each executable `(call ...)` on its own
-indented line, including calls inside bindings, returns, conditions, constructor
-fields, array elements and other calls. Following operands resume on a new line
-at their containing level. Metadata payloads and fields named `call` retain their
-layout. The profile field is `format.callLines`; this rule is off by default.
-Enable it explicitly to force every call onto a new line, independently of width.
-
 `wovec format --struct-lines` puts direct struct and enum sections, each entry in
 `fields`, and each variant in `variants` on their own lines. It surrounds these
 declarations with blank lines between sibling sections. An enclosing closer stays
@@ -2358,33 +2340,6 @@ Named profiles inherit missing fields from the default profile, and
 argv overrides the selected profile. These layout rules apply to the canonical
 source of explicit files and discovered sources after their required semantic
 facts have been checked.
-
-### Numeric receiver formatting
-
-`wovec format --numeric-receivers preserve|short|explicit` selects numeric
-operation spelling. The corresponding profile field is
-`"format": {"numericReceivers": "preserve"}`. The default `preserve` leaves the independent integer-receiver preference in
-control. `explicit` suppresses that preference so numeric operations retain
-their explicit namespace. Caller refresh remains restricted
-to a complete discovered writable project.
-An argv value overrides the selected profile, which inherits missing fields
-from the default profile. There is no short option alias.
-
-`short` can rewrite `(u32:add width delta)` to `(width.add delta)`; `explicit`
-can expand it again. The checked first operand supplies the receiver type,
-including when a comparison returns bool or a conversion changes numeric type.
-Metadata, literal spellings, operand order and mutable places remain intact.
-Only bare numeric binding operands with a catalog-proved operation and full
-type identity are eligible after canonical expansion. Nonnumeric receivers,
-paths, constants and computed operands remain explicit. An eligible inner
-operation can shorten while its enclosing computed receiver stays explicit.
-
-These transformations require a complete checked discovered project. Explicit
-source selections, unavailable native facts and unproved authored generic
-operations report an unavailable rewrite and preserve source bytes. Numeric
-edits and caller refresh are staged in the same checked workspace before normal
-layout rendering and atomic file replacement; there is no whitespace fallback
-for an unavailable requested transformation.
 
 `format --branch-lines` (profile `format.branchLines`) puts each direct `then`
 and `else` arm of an `if` expression on a separate line. Nested expressions keep
@@ -2490,21 +2445,6 @@ shorthand. Mutable borrows, metadata-bearing borrows and computed places retain
 their forms. Type spelling remains controlled by `compactTypes`. Shared borrow
 compaction is enabled by default and can be selected independently.
 
-`wovec format --set-receivers` uses `(place.set value)` for `(set place value)`
-and `(array.set index value)` for `([]:set array index value)`. This single
-preference composes with field and index shorthand. Metadata may occur anywhere
-among the operands and stays attached to the same write; computed receivers
-remain explicit. The profile field is `format.setReceivers`;
-it is off by default, enabled by `--set-receivers` or a profile setting,
-and disabled by `--no-set-receivers` or `--no-defaults`.
-
-`wovec format --array-lengths` emits `bytes.len` for `([]:len bytes)`. It
-composes with field and index shorthand for complete array places; computed
-receivers and metadata-bearing expressions remain explicit. The profile field
-is `format.arrayLengths`; it is off by default, enabled by
-`--array-lengths` or a profile setting, and disabled by
-`--no-array-lengths` or `--no-defaults`.
-
 `format.unaryReceivers` is enabled by default. It uses receiver suffixes for
 single-argument operations on atomic values: `(:inc i)` becomes `i.inc`,
 `(:to-u32 byte)` becomes `byte.to-u32`, and `(:to-u64 (:len data))` becomes
@@ -2515,40 +2455,9 @@ unannotated unary wrapper may fold into that head:
 precedence, and this does not enable binary receiver syntax. Calls and control
 forms retain their existing spelling. Metadata stays attached to its operation;
 an annotated outer unary form remains separate. Disable this preference with
-`--no-unary-receivers`, `--no-defaults`, or `--numeric-receivers explicit`;
+`--no-unary-receivers` or `--no-defaults`;
 select it independently with `--unary-receivers` or the profile field.
 Destination-sensitive predicates such as `u32:fits` remain qualified.
-
-`wovec format --integer-receivers` uses the ordinary integer operation catalog
-for every signed/unsigned width from 8 through 256 bits. Named, field, indexed
-and suffixed-literal receivers can shorten. Metadata-free operations without
-remaining arguments become atoms, allowing `hash/used.inc.inc`; operations
-with arguments keep their parentheses, so a compound first operand stays
-explicit. Metadata keeps its owner and order. Float operations and byte-view
-decoders retain their explicit namespace. Range predicates such as
-`(u32:fits written)` also remain explicit: `u32` selects the destination range,
-independently of the type of `written`. The profile field is
-`format.integerReceivers`; it is disabled by default, enabled with
-`--integer-receivers` or a profile setting, disabled with
-`--no-integer-receivers` or `--no-defaults`, and suppressed by
-`--numeric-receivers explicit`.
-
-`format --compound-receivers` (profile `format.compoundReceivers`) shortens
-integer and boolean operations containing a compound operand when either side
-is atomic after the selected shorthand rules. An atomic left operand permits a
-compound right operand; a compound left operand requires every right operand
-to be atomic. Names, field paths, indexed accesses, literals and bare receiver
-chains qualify as atomic.
-For example, `(u64:xor (state[0u32].xor work/c0/a) work/c0/c)` becomes
-`((state[0u32].xor work/c0/a).xor work/c0/c)`, and
-`(u32:add 42u32 (call next))` becomes `(42u32.add (call next))`.
-An operation with compound values on both sides keeps its explicit outer head.
-Unary compound operations can also use receiver syntax, including
-`(u32:to-u64 (start.add extent))` as `(start.add extent).to-u64`.
-This preference is independent of
-`integerReceivers`, disabled by default, enabled by `--compound-receivers` or
-a profile setting, disabled by `--no-defaults`, and
-suppressed by the explicit numeric receiver policy.
 
 `format.booleanOperators` is enabled by default. The formatter writes numeric
 comparisons and logical Boolean operations with their preferred `?` spelling
