@@ -7,7 +7,7 @@
 	(use wove-file "../../text/utf8.wove" (only utf8_width))
 	(use wove-file "../node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child is_metadata_form inside_function_body inside_module_initializer (value case_head)))
-	(use wove-file "./calls.wove" (only call_line))
+	(use wove-file "./calls.wove" (only call_line call_parameters))
 	(use wove-file "./compact/constructors.wove" (only constructor_field))
 	(use wove-file "./constructors.wove" (only constructor_kind constructor_parameters constructor_line (type ConstructorKind)))
 	(use wove-file "./headers.wove" (only case_operand))
@@ -244,18 +244,23 @@
 
 					(:set cursor cursor.inc)))))
 
-	(fn array_element (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
-		(@doc "Recognize only direct array-new values after their explicit type or attached constructor suffix.")
+	(fn packed_parameters (params (source &[]u8) (nodes &[]SourceNode) (owner i32)) (returns i32)
+		(@doc "Select the first packable array element or call argument while preserving each form's opening identity slots.")
 		(body
-			(if node/parent.ltz?
-				(@doc "Roots have no array owner.")
-				(then (return false)))
+			(if owner.ltz?
+				(@doc "Roots have no enclosing argument or element list.")
+				(then (return -1i32)))
 
-			(if (:ne? (call constructor_kind &source &nodes node/parent) ConstructorKind:Array)
-				(@doc "Record fields, calls, metadata examples and allocations keep their own layout.")
-				(then (return false)))
+			(if (:eq? (call constructor_kind &source &nodes owner) ConstructorKind:Array)
+				(@doc "Array construction reserves its explicit type or attached constructor suffix before element values.")
+				(then (return (call constructor_parameters &source &nodes nodes[owner.to-u32]))))
 
-			(let first (call constructor_parameters &source &nodes nodes[node/parent.to-u32]))
+			(return (call call_parameters &source &nodes nodes[owner.to-u32]))))
+
+	(fn packed_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+		(@doc "Recognize direct call arguments and array elements while excluding metadata, record fields and opening identity slots.")
+		(body
+			(let first (call packed_parameters &source &nodes node/parent))
 			(return
 				(:and?
 					first.not-ltz?
@@ -263,27 +268,29 @@
 					(:not? (call is_metadata_form &source &nodes node))))))
 
 	(fn element_width (params (nodes &[]SourceNode) (flat &[]u64) (index i32)) (returns u64)
-		(@doc "Measure a whole element including adjacent prefixes or postfixes and any immediately trailing enclosing closers.")
+		(@doc "Measure a whole value and its trailing enclosing closers, including postfixes attached after any completed owner.")
 		(body
 			(let-mut last index)
 			(let-mut size flat[index.to-u32])
 
-			(while nodes[last.to-u32]/next_sibling.not-ltz?
-				(@doc "Adjacent raw siblings are one value and cannot be split at an array row boundary.")
+			(while last.gtz?
+				(@doc "Follow adjacency and completed owners until the next independent operand establishes a legal row boundary.")
 				(body
-					(let next nodes[last.to-u32]/next_sibling)
+					(let node nodes[last.to-u32])
+					(let next node/next_sibling)
 
-					(if (:ne? nodes[last.to-u32]/end nodes[next.to-u32]/start)
-						(@doc "Whitespace separates the next element from this value.")
-						(then (break)))
+					(if next.not-ltz?
+						(@doc "A postfix belongs to the same complete value even when it follows the enclosing call's final delimiter.")
+						(then
+							(if (:ne? node/end nodes[next.to-u32]/start)
+								(@doc "Whitespace separates the next operand and ends this value's width reservation.")
+								(then (break)))
 
-					(:set size (:add size flat[next.to-u32]))
-					(:set last next)))
+							(:set size (:add size flat[next.to-u32]))
+							(:set last next)
+							(continue)))
 
-			(while (:and? last.gtz? nodes[last.to-u32]/next_sibling.ltz?)
-				(@doc "Reserve closers on the last row rather than exceeding the width by the enclosing array and binding delimiters.")
-				(body
-					(:set last nodes[last.to-u32]/parent)
+					(:set last node/parent)
 
 					(if (:or? last.ltz? (:ne? nodes[last.to-u32]/kind SourceNodeKind:Form))
 						(@doc "The synthetic root contributes no printed closer.")
@@ -293,11 +300,11 @@
 
 			(return size)))
 
-	(fn packed_array_gap (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind SourceNodeKind) (depth i32) (width u32) (column u64) (base RenderGap) (flat &[]u64) (multiline &[]bool) (previous_index i32) (options RenderOptions)) (returns RenderGap)
-		(@doc "Fill expanded array rows with complete values while preserving metadata, explicit block preferences and actually multiline elements.")
+	(fn packed_gap (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind SourceNodeKind) (depth i32) (width u32) (column u64) (base RenderGap) (flat &[]u64) (multiline &[]bool) (previous_index i32) (options RenderOptions)) (returns RenderGap)
+		(@doc "Fill expanded call and array rows with complete values while preserving metadata, explicit block preferences and actually multiline elements.")
 		(body
 			(let node nodes[index.to-u32])
-			(let first (call constructor_parameters &source &nodes nodes[node/parent.to-u32]))
+			(let first (call packed_parameters &source &nodes node/parent))
 			(let previous nodes[previous_index.to-u32])
 			(let previous_multiline (:and? previous_index.gtz? multiline[previous_index.to-u32]))
 
@@ -311,7 +318,7 @@
 					(:and?
 						options/constructor_lines
 						(call constructor_line &source &nodes node kind)))
-				(@doc "The first row and mandatory boundaries stay indented beneath the array header.")
+				(@doc "The first row and mandatory boundaries stay indented beneath the call or array header.")
 				(then
 					(return
 						(RenderGap:new
@@ -351,37 +358,22 @@
 			(if
 				(:or?
 					(:and? gap/lines.eqz? gap/padding.gtz?)
-					(:and? gap/lines.gtz? (call array_element &source &nodes node)))
+					(:and? gap/lines.gtz? (call packed_operand &source &nodes node)))
 				(@doc "A zero-padding gap binds a complete prefix, head or postfix and cannot become a wrapping boundary.")
 				(then
 					(if
 						(call width_operand
-							&source
-							&nodes
-							node
-							kind
-							&expanded
-							options/condition_headers)
+							&source &nodes node kind &expanded options/condition_headers)
 						(@doc "An already expanded owner separates each ordinary direct operand at the current visual depth.")
 						(then
 							(:set
 								gap
-								(if (call array_element &source &nodes node)
-									(@doc "Expanded arrays fill rows instead of imposing one line on every scalar or flat value.")
+								(if (call packed_operand &source &nodes node)
+									(@doc "Expanded calls and arrays fill rows instead of imposing one line on every scalar or flat value.")
 									(then
-										(call packed_array_gap
-											&source
-											&nodes
-											index
-											kind
-											depth
-											width
-											column
-											gap
-											&flat
-											&multiline
-											previous_index
-											options))
+										(call packed_gap
+											&source &nodes index kind depth width column gap &flat
+											&multiline previous_index options))
 									(else (RenderGap:new (lines 1u32) (padding depth.to-u32)))))))))
 
 			(if (:and? (:eq? kind SourceNodeKind:Form) (call width_candidate &source &nodes index))

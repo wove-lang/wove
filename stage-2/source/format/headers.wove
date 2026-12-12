@@ -5,11 +5,13 @@
 
 	(use wove-file "../node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child inside_function_body inside_module_initializer is_metadata_form declaration_context is_wove_name (value fn_head) (value for_head) (value case_head)))
+	(use wove-file "./calls.wove" (only call_target))
 	(use wove-file "./model.wove" (only (type RenderOptions)))
 
 	(let if_word "if")
 	(let while_word "while")
 	(let match_word "match")
+	(let call_word "call")
 
 	(fn case_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode)) (returns i32)
 		(@doc "Select a case label only after the scrutinee of a real executable match, keeping record fields and metadata examples opaque.")
@@ -45,11 +47,24 @@
 
 			(return (call first_ordinary_child &source &nodes nodes[owner/first_child.to-u32]))))
 
-	(fn condition_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns i32)
-		(@doc "Find an executable condition, for binding, match value or case selector while excluding metadata examples and record fields.")
+	(fn opening_operand (params (source &[]u8) (nodes &[]SourceNode) (owner SourceNode) (options RenderOptions)) (returns i32)
+		(@doc "Find an executable call target or control selector while excluding metadata examples and record fields.")
 		(body
-			(if (:or? options/condition_headers.not? (:ne? owner/kind SourceNodeKind:Form))
-				(@doc "Condition promotion requires the enabled option and a complete control form.")
+			(if (:ne? owner/kind SourceNodeKind:Form)
+				(@doc "Only complete forms have an opening operand to promote.")
+				(then (return -1i32)))
+
+			(if options/line_width.gtz?
+				(@doc "Width-formatted calls retain their target beside call before any attached metadata or argument rows.")
+				(then
+					(let target (call call_target &source &nodes owner))
+
+					(if target.not-ltz?
+						(@doc "A real call target takes the opening slot without changing other form families.")
+						(then (return target)))))
+
+			(if options/condition_headers.not?
+				(@doc "Control selectors still require their independent header preference.")
 				(then (return -1i32)))
 
 			(let head nodes[owner/first_child.to-u32])
@@ -76,8 +91,7 @@
 			(if
 				(:ltz?
 					(call first_ordinary_child
-						&source
-						&nodes
+						&source &nodes
 						nodes[(:to-u32 (call condition_last &source &nodes operand))]))
 				(@doc "A one-value record initializer named after a control tag does not have a control arm.")
 				(then (return -1i32)))
@@ -160,9 +174,7 @@
 
 			(return
 				(call first_ordinary_child
-					&source
-					&nodes
-					nodes[(:to-u32 (call condition_last &source &nodes first))]))))
+					&source &nodes nodes[(:to-u32 (call condition_last &source &nodes first))]))))
 
 	(fn selected_control_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (first i32)) (returns bool)
 		(@doc "Match one selected control operand or its attached receiver suffixes by original span.")
@@ -221,9 +233,7 @@
 				(then
 					(if
 						(call head_matches
-							&source
-							nodes[nodes[first.to-u32]/first_child.to-u32]
-							&generic_word)
+							&source nodes[nodes[first.to-u32]/first_child.to-u32] &generic_word)
 						(@doc "Retain the function's generic parameter form beside its name.")
 						(then (:set generic first)))))
 
@@ -357,7 +367,7 @@
 
 					(return 1i32)))
 
-			(let condition (call condition_operand &source &nodes owner options))
+			(let condition (call opening_operand &source &nodes owner options))
 
 			(if condition.ltz?
 				(@doc "Without an admitted condition, retain the ordinary layout gap.")
@@ -384,8 +394,11 @@
 				(@doc "Do not emit promoted operands again at their original positions.")
 				(then (return 2i32)))
 
-			(if (call head_matches &source nodes[owner/first_child.to-u32] &case_head)
-				(@doc "Selecting a case label does not impose a new layout on its bindings or body statements.")
+			(if
+				(:or?
+					(call head_matches &source nodes[owner/first_child.to-u32] &case_head)
+					(call head_matches &source nodes[owner/first_child.to-u32] &call_word))
+				(@doc "Case bodies and call arguments retain their own layout after their opening selector.")
 				(then (return -1i32)))
 
 			(return 1i32)))
@@ -404,7 +417,7 @@
 				(@doc "Active function signatures use their own ordered header traversal.")
 				(then (return (call function_header_next &nodes owner node header))))
 
-			(let condition (call condition_operand &source &nodes owner options))
+			(let condition (call opening_operand &source &nodes owner options))
 
 			(if condition.ltz?
 				(@doc "A control form without a promoted condition keeps normal sibling traversal.")
@@ -447,8 +460,12 @@
 	(fn inside_header_operand (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (options RenderOptions)) (returns bool)
 		(@doc "Flatten authored whitespace inside a selected header operand while preserving nested metadata boundaries.")
 		(body
-			(if (:and? options/condition_headers.not? options/function_headers.not?)
-				(@doc "Skip header ancestry checks when both header preferences are disabled.")
+			(if
+				(:and?
+					options/condition_headers.not?
+					options/function_headers.not?
+					options/line_width.eqz?)
+				(@doc "Skip header ancestry checks when neither an explicit header preference nor width-formatted calls can promote an operand.")
 				(then (return false)))
 
 			(let-mut current node)
@@ -473,7 +490,7 @@
 						(@doc "Selected generic, parameter and return sections compact ordinary inner gaps while nested metadata remains independently formatted.")
 						(then (return true)))
 
-					(let condition (call condition_operand &source &nodes owner options))
+					(let condition (call opening_operand &source &nodes owner options))
 
 					(if
 						(:and?
@@ -481,9 +498,7 @@
 							(:or?
 								(call selected_control_operand &source &nodes current condition)
 								(call selected_control_operand
-									&source
-									&nodes
-									current
+									&source &nodes current
 									(call iteration_operand &source &nodes owner condition))))
 						(@doc "Original spans identify the condition or both selected for operands without absorbing intervening metadata.")
 						(then (return true)))
