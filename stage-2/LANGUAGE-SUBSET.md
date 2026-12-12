@@ -188,6 +188,12 @@ optional with `owner:is-null`. Use `(move (optional:unwrap name))` to
 check presence and transfer the exact payload type. An optional that still
 owns a payload drops it at scope exit.
 
+The seed accepts optional copyable Wove enums in record fields and ordinary
+parameters and results. `optional:none` and `optional:some` preserve the exact
+canonical enum type and its full payload; absence and presence require no backing
+allocation. Presence tests leave these copyable values available, and unwrap
+checks presence before copying the payload.
+
 The seed also accepts `(optional (mut []T))` function parameters for supported
 array elements. Construct absence with `(optional:none (mut []T))` or presence
 with `(optional:some (&mut owner))`. A named `capture.is-none` observes presence;

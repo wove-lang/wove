@@ -283,7 +283,7 @@ OWNERSHIP_TESTS := tests/stage-1
 OWNERSHIP_CASES := $(OWNERSHIP_TESTS)/cases.tsv
 
 # Build native programs for executable cases. The runner handles compile-only rejections.
-TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|range-span-trap|shift-trap|shift-span-trap|division-trap|division-span-trap|arithmetic-trap|byte-width-trap|truncate-span-trap|nonnull-byte-span-trap)$$/ { \
+TEST_PROGRAMS := $(shell awk '$$1 ~ /^(run|run-argv|tracked|bounds-trap|conversion-trap|range-trap|range-span-trap|shift-trap|shift-span-trap|division-trap|division-span-trap|arithmetic-trap|byte-width-trap|truncate-span-trap|nonnull-byte-span-trap|optional-span-trap)$$/ { \
 	name = $$2; sub(/\.wove$$/, "", name); print name; \
 	if ($$1 == "tracked") print name ".tracked" \
 	}' "$(OWNERSHIP_CASES)")
@@ -2311,6 +2311,18 @@ $(STAGE1)/%.tracked.o: $(STAGE1)/%.c $(RUNTIME_HEADER)
 
 # Relink tracked fixtures when the shared allocator probe changes.
 $(STAGE1)/%.tracked: $(OWNERSHIP_TESTS)/allocations.c $(STAGE1)/%.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Compare the seed's copyable optional contract with the shared final compiler and the same no-allocation ledger.
+.PHONY: test-native-optional-enums
+UTILITY_WORK += test-native-optional-enums
+test-native-optional-enums: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" "$(OWNERSHIP_TESTS)/optional_enums/native.tsv" "$(STAGE2)/optional-enums"
+
+# Copyable enum optionals use no allocation for absence, payload storage or ordinary transport.
+$(STAGE1)/optional_enums/main.tracked: $(OWNERSHIP_TESTS)/optional_enums/no_allocations.c \
+	$(STAGE1)/optional_enums/main.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
 # Borrowed optional callees preserve both backing allocations until the caller's reverse cleanup.

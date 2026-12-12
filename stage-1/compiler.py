@@ -236,13 +236,18 @@ class OptionalView:
 
 
 @dataclass(frozen=True)
+class OptionalEnum:
+	payload: Record
+
+
+@dataclass(frozen=True)
 class FixedArrayType:
 	element: str | Record
 	count: int
 
 
 Type = (str | NamedType | RecordRef | NativeRef | NativePointerOwner | NativeStorage | NativePlaceRef |
-	BufferType | OptionalOwner | OptionalView | FixedArrayType | WorkerType)
+	BufferType | OptionalOwner | OptionalView | OptionalEnum | FixedArrayType | WorkerType)
 
 
 _BYTE_VIEW = BufferType(SHARED, U8)
@@ -347,6 +352,9 @@ def owns(kind: Type) -> bool:
 
 # Scalars and records without owners can be read by value.
 def copyable(kind: Type) -> bool:
+	# A present optional enum copies only an already copyable canonical payload.
+	if isinstance(kind, OptionalEnum):
+		return copyable(kind.payload)
 	# A shared pool capability keeps the original owner pointer without acquiring ownership.
 	if kind == SUBMISSION:
 		return True
@@ -382,6 +390,9 @@ def c_type(kind: Type) -> str:
 	# A borrowed optional keeps presence separate from its non-owning mutable descriptor.
 	if isinstance(kind, OptionalView):
 		return "wvrt_optional_mut_slice"
+	# A copyable optional enum uses one wrapper derived from its canonical declaration.
+	if isinstance(kind, OptionalEnum):
+		return f"{kind.payload.c_name}_optional"
 	# A nullable owner uses the same pointer ABI as its payload.
 	if isinstance(kind, OptionalOwner):
 		return c_type(kind.payload)
@@ -662,7 +673,7 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		field = checked_form(field_node, arity=1)
 		kind_node, = field.operands
 		# An owned array field retains its element type form until imports bind.
-		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag == "[]" else identifier(kind_node)
+		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag in ("[]", "optional") else identifier(kind_node)
 		# A field name is an ordinary identifier and selects exactly one member.
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in fields:
 			raise SourceError(field.line)
@@ -795,6 +806,18 @@ def read_owned_element(node: Node, records: dict[str, NamedType]) -> str | Recor
 	raise SourceError(node.line)
 
 
+# Resolve only compiler-used optional copyable Wove enum payloads through the normal canonical type table.
+def read_optional_enum(payload: Node, records: dict[str, NamedType]) -> OptionalEnum | None:
+	kind = records.get(payload.text) if isinstance(payload, Atom) and not payload.quoted else None
+	# Arrays and views retain their existing separate optional readers.
+	if not isinstance(kind, Record) or (kind.tag_variants is None and kind.worker_variants is None):
+		return None
+	# An owning or native enum needs a different cleanup or ABI contract, outside this seed slice.
+	if kind.native or not copyable(kind):
+		raise SourceError(payload.line)
+	return OptionalEnum(kind)
+
+
 # Preserve the declared element type when an owned array may be absent.
 def read_optional_owner(payload: Node, records: dict[str, NamedType]) -> OptionalOwner:
 	element, = checked_form(payload, "[]", 1).operands
@@ -831,7 +854,8 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	# Optional borrowed formals carry no ownership of their caller-backed payload.
 	if isinstance(node, Form) and node.tag == "optional":
 		payload, = checked_form(node, "optional", 1).operands
-		return read_optional_view(payload, records)
+		kind = read_optional_enum(payload, records)
+		return kind if kind is not None else read_optional_view(payload, records)
 	# Copyable types are written as bare symbols.
 	if isinstance(node, Atom) and not node.quoted:
 		kind = records.get(node.text, node.text)
@@ -932,7 +956,7 @@ def read_function(
 	# Optional array owners return a pointer that may be null.
 	elif isinstance(result_node, Form) and result_node.tag == "optional":
 		payload, = checked_form(result_node, "optional", 1).operands
-		result = read_optional_owner(payload, records)
+		result = read_optional_enum(payload, records) or read_optional_owner(payload, records)
 	# Scalar results copy by value. Void has no return operand.
 	else:
 		result_name = identifier(result_node)
@@ -978,7 +1002,8 @@ class FunctionEmitter:
 	# Initialize the function scope, C names, and ownership state.
 	def __init__(
 		self, function: Function, module: Module, fixed_arrays: set[FixedArrayType],
-		owned_slots: set[Record], imports: dict[str, None] | None, workers: dict[str, Function] | None = None
+		owned_slots: set[Record], imports: dict[str, None] | None, workers: dict[str, Function] | None = None,
+		optional_enums: set[OptionalEnum] | None = None
 	):
 		self.function = function
 		self.functions = module.bindings
@@ -988,6 +1013,7 @@ class FunctionEmitter:
 		self.source = c_string(module.filename)
 		self.fixed_arrays = fixed_arrays
 		self.owned_slots = owned_slots
+		self.optional_enums = optional_enums if optional_enums is not None else set()
 		self.workers = workers if workers is not None else {}
 		self.imports = imports
 		self.lines = []
@@ -1012,6 +1038,9 @@ class FunctionEmitter:
 
 	# Reserve a unique slot for the next emitted value.
 	def value_slot(self, kind: Type) -> Value:
+		# Body-only None/Some temporaries need the same canonical wrapper as declared fields and signatures.
+		if isinstance(kind, OptionalEnum):
+			self.optional_enums.add(kind)
 		name = f"wv_value_{self.next_value}"
 		self.next_value += 1
 		return Value(kind, name)
@@ -1167,6 +1196,9 @@ class FunctionEmitter:
 			# An immediate native pointer result is observed without creating an owner.
 			if operation == "is-null" and isinstance(receiver, Form):
 				kind = self.receiver_probe().expression(receiver).kind
+			elif isinstance(receiver, Form) and receiver.tag == "struct:get":
+				_, value = self.receiver_probe().project(receiver)
+				kind = value.kind
 			else:
 				kind = self.binding(receiver, read=True).value.kind
 		# Projection can inspect an array owner or compute a copyable record without publishing effects.
@@ -1207,7 +1239,7 @@ class FunctionEmitter:
 		elif (isinstance(kind, (OptionalOwner, NativePointerOwner))
 			or isinstance(kind, NativeType) and kind.scoped_pointer) and f"owner:{operation}" == OWNER_NULL_OPERATION:
 			family = "owner"
-		elif isinstance(kind, (OptionalOwner, OptionalView)):
+		elif isinstance(kind, (OptionalOwner, OptionalView, OptionalEnum)):
 			family = "optional"
 		elif kind in SCALAR_TYPES and not operation.startswith("from-"):
 			family = kind
@@ -2078,6 +2110,10 @@ class FunctionEmitter:
 			if array_view_operand(payload) is not None:
 				kind = read_optional_view(payload, self.records)
 				return self.temporary(kind, f"({c_type(kind)}){{0}}")
+			kind = read_optional_enum(payload, self.records)
+			# Enum absence has no active payload, backing allocation or owner to release.
+			if kind is not None:
+				return self.temporary(kind, f"({c_type(kind)}){{0}}")
 			return self.temporary(read_optional_owner(payload, self.records), "NULL")
 
 		# Wrap an existing borrowed descriptor or transferred owner without allocating payload storage.
@@ -2089,6 +2125,10 @@ class FunctionEmitter:
 			if isinstance(value.kind, BufferType) and value.kind.access == MUT:
 				kind = OptionalView(value.kind)
 				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
+			# A copyable canonical enum retains its actual nominal payload without allocation or ownership transfer.
+			if isinstance(value.kind, Record) and (value.kind.tag_variants is not None or value.kind.worker_variants is not None) and copyable(value.kind):
+				kind = OptionalEnum(value.kind)
+				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
 			# Other slices or already optional values cannot supply an owned payload.
 			if not isinstance(value.kind, BufferType) or value.kind.access != OWNED:
 				raise SourceError(operand.line)
@@ -2097,6 +2137,10 @@ class FunctionEmitter:
 		# A presence query borrows only the optional slot and leaves the view unconsumed.
 		if expr.tag == "optional:is-none":
 			operand, = form(expr, arity=1).operands
+			_, value = self.project(operand)
+			# Copyable option fields and ordinary returned values share the same nonconsuming observation.
+			if isinstance(value.kind, OptionalEnum):
+				return self.temporary(BOOL, f"!{value.c}.wvrt_present")
 			binding = self.binding(operand)
 			# Presence is independent of every valid mutable view length and backing address.
 			if not isinstance(binding.value.kind, OptionalView):
@@ -2106,6 +2150,12 @@ class FunctionEmitter:
 		# Consuming a borrowed optional exposes one mutable view without transferring its backing owner.
 		if expr.tag == "optional:unwrap":
 			operand, = form(expr, arity=1).operands
+			_, optional = self.project(operand)
+			# A copyable enum unwrap checks presence and copies its exact payload; affine view consumption remains below.
+			if isinstance(optional.kind, OptionalEnum):
+				value = self.temporary(optional.kind, optional.c)
+				self.emit_line(f"wvrt_optional_require_present_at_span({value.c}.wvrt_present, -1, {node.line}, {node.line});")
+				return self.temporary(value.kind.payload, f"{value.c}.wvrt_value")
 			binding = self.binding(operand)
 			value = binding.value
 			# Owning optionals keep their explicit move-and-unwrap path.
@@ -2697,7 +2747,7 @@ class FunctionEmitter:
 			kind = destination.kind
 			replace_owner = (isinstance(kind, BufferType) and kind.access == OWNED
 				or isinstance(kind, Record) and owns(kind) and (not projected or detached_owner_field(kind)))
-			copy_value = kind in SCALAR_TYPES or isinstance(kind, Record) and copyable(kind) or binding.native
+			copy_value = kind in SCALAR_TYPES or isinstance(kind, (Record, OptionalEnum)) and copyable(kind) or binding.native
 			# Whole owning records reuse their existing slot and recursive cleanup.
 			if not binding.writable or not (copy_value or replace_owner):
 				raise SourceError(node.line)
@@ -3055,8 +3105,15 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 					continue
 				# An array field keeps its exact inline or owning representation.
 				if isinstance(member.kind, Form):
+					# An optional enum field keeps presence and its exact canonical payload together.
+					if member.kind.tag == "optional":
+						payload, = checked_form(member.kind, "optional", 1).operands
+						kind = read_optional_enum(payload, module.type_bindings)
+						# Other optional field categories retain their existing refusal.
+						if kind is None:
+							raise SourceError(member.line)
 					# Exact copyable fields use the same inline layout as local fixed values.
-					if len(member.kind.operands) == 2:
+					elif len(member.kind.operands) == 2:
 						kind = read_fixed_array_type(member.kind, module.type_bindings)
 					else:
 						element, = checked_form(member.kind, "[]", 1).operands
@@ -3801,6 +3858,9 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 		# A C field by value needs the complete type before the containing definition.
 		for member in record.fields.values():
 			dependency = member.kind
+			# An optional wrapper requires its complete canonical enum before the containing layout.
+			if isinstance(dependency, OptionalEnum):
+				dependency = dependency.payload
 			# An inline array requires its complete record element before the containing layout.
 			if isinstance(dependency, FixedArrayType):
 				dependency = dependency.element
@@ -3815,6 +3875,9 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 		for member in record.fields.values():
 			# An earlier unresolved field cannot smuggle an owning payload into inline copied storage.
 			if isinstance(member.kind, FixedArrayType) and not copyable(member.kind.element):
+				raise SourceError(member.line, sources[record])
+			# Forward enum fields cannot acquire an owning payload after their optional wrapper was first resolved.
+			if isinstance(member.kind, OptionalEnum) and not copyable(member.kind.payload):
 				raise SourceError(member.line, sources[record])
 		# The trusted source needs ordinary records with copyable or safely detachable owned fields.
 		if record.worker_variants is not None:
@@ -3869,6 +3932,9 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	fixed_arrays.update(value.binding.value.kind for value in values
 		if isinstance(value.binding.value.kind, FixedArrayType))
 
+	optional_enums = {kind for function in functions for _, kind in function.params if isinstance(kind, OptionalEnum)}
+	optional_enums.update(function.result for function in functions if isinstance(function.result, OptionalEnum))
+	optional_enums.update(member.kind for record in records for member in record.fields.values() if isinstance(member.kind, OptionalEnum))
 	bodies = []
 	owned_slots = set()
 	workers = {}
@@ -3879,7 +3945,7 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 			# Emit provider bodies only once, regardless of their local aliases.
 			for function in module.functions.values():
 				references = retained if function.is_entry else ()
-				emitter = FunctionEmitter(function, module, fixed_arrays, owned_slots, imports, workers)
+				emitter = FunctionEmitter(function, module, fixed_arrays, owned_slots, imports, workers, optional_enums)
 				bodies.extend(emitter.emit(references))
 				# Reuse the same borrowed host argument vector as the native compiler.
 				if function.is_entry:
@@ -3907,6 +3973,10 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	# Define nested layouts before emitting any functions that use them by value.
 	for record in records:
 		lines.extend(record_definition(record))
+		# Derive only used optional wrappers from the complete canonical enum, before containing records and functions.
+		if OptionalEnum(record) in optional_enums:
+			lines.extend(["typedef struct {", "    bool wvrt_present;", f"    {c_type(record)} wvrt_value;",
+				f"}} {c_type(OptionalEnum(record))};", ""])
 		# Emit each record-array layout immediately after its element and before dependent records.
 		for kind in shapes:
 			# Nominal record identity also distinguishes structurally equal imported element types.
