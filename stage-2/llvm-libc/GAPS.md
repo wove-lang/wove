@@ -453,10 +453,10 @@ obligation to be empty. Neither native flags nor the native count is rewritten.
 See the [Darwin regex contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/regex.3.html)
 and [Linux regex contract](https://man7.org/linux/man-pages/man3/regex.3.html).
 
-## Readonly vector I/O
+## Native vector I/O
 
 `<sys/uio.h>` exposes the actual `Iovec` layout, shared originating `IovecBase`
-byte cursors, and complete native `writev` and `pwritev` signatures, including
+byte cursors, and complete native `writev`, `pwritev`, `readv` and `preadv` signatures, including
 the caller's original count and positioned offset. Header/profile availability
 remains native selected. Explicit readonly gather access retains every actual
 initialized descriptor component and shared lender; overlapping shared backing
@@ -470,8 +470,11 @@ no numeric maximum or runtime sysconf fallback is synthesized.
 
 The caller remains responsible for native pointee/length validity and other
 native operation requirements. No per-vector byte-bound relation or sidecar is
-inferred. `readv` and `preadv` remain absent until generic exclusive scatter
-component and writable pointee authority is supported; there is no second,
+inferred. `readv` and `preadv` use explicit exclusive scatter access through the
+same canonical `Iovec` and `IovecBase`. Each actual pointed component needs a
+current genuine mutable cursor acquisition; complete occurrence multiplicity and
+all native arguments are checked together. Native field layout, descriptor
+metadata, count, offset, result and errno are unchanged. There is no second,
 narrowed Iovec declaration or replacement native call.
 
 ## Original wide-character memory

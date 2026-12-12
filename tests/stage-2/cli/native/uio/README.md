@@ -26,6 +26,17 @@ current file position protect the full positioned contract, and an independent
 native call checks invalid-count result and errno. Native alias imports retain
 their defining header identities, including the read and seek observation types.
 
-These declarations promise shared readonly access and lifetime only. Native
-pointee/length validity remains the caller's obligation. Mutable scatter APIs
-remain recorded gaps, without narrowed descriptors or replacement calls.
+The readv runtime case uses a growable native Iovec array pointing into two
+independent mutable buffers. One cursor comes from a genuine constructor helper;
+nonzero pointer offsets, both buffer contents and the changed file position prove
+the original scatter contract. Negative, excessive and zero counts retain direct
+native result/errno controls. The preadv case uses a fixed native array and a
+nonzero original offset, checks both independent buffers, and proves that the
+file position remains unchanged. Each runtime case is gated by Clang on its own
+complete native declarations and observation prerequisites under the original
+profile; unavailable contexts retain explicit skips.
+
+All four APIs share one canonical Iovec and IovecBase. Descriptor metadata stays
+shared; writable components require current genuine mutable acquisitions and a
+complete call-wide occurrence proof. Native pointee/length validity remains the
+caller's obligation, without sidecars, narrowed descriptors or replacement calls.
