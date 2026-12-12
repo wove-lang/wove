@@ -1565,6 +1565,44 @@ Every invocation requires the declared margin, including an empty prefix or a
 call that ultimately finds an existing element. Existing explicit zero-access
 promises and element-width obligations retain their separate meaning.
 
+A fixed native bridge can independently declare an inclusive count domain:
+
+```wove
+(@pragma
+  (c-ext-array buffer count)
+  (c-ext-count-domain count 0 IOV_MAX)
+  (c-ext-nullable-when-no-access buffer))
+```
+
+The domain names the original by-value integer count formal. Every explicit
+ordinary array relation using that count receives the same interval, regardless
+of metadata order. The interval decision precedes descriptor-sized count
+conversion and is captured once per original count. Native signedness and
+width are preserved, including integers wider than `uintmax_t`.
+
+Outside the interval, the bridge author promises that the native call accesses
+no array elements. Wove skips the corresponding capacity checks and forwards
+the original count and pointer. The native call still determines its result
+and errors; this declaration supplies no success or native-input-validity promise.
+Inside the interval, the original element, extent, permission and lifetime
+requirements remain in force.
+
+Endpoints are bare unsigned decimal literals in `0..=4294967295` or selected
+native integer `const` declarations in the defining bridge. Native constants
+retain their original identity and value in C. Their availability depends on
+the actual header, target and feature namespace: `IOV_MAX` must be available
+where this example is used. Missing or unresolved endpoints are failures and
+never evidence that a count lies outside the interval. Runtime expression
+macros and `sysconf` results have no interval-bound contract in this slice;
+an indeterminate runtime limit cannot suppress an access check.
+
+Null permission is independent. `c-ext-nullable-when-no-access` admits explicit
+null when the original count is zero or outside the interval. An existing
+`c-ext-nullable-when-zero` policy still requires exactly zero, even outside the
+interval; unconditional `c-ext-nullable` retains its existing promise.
+This first slice does not compose domains with capped, initializer-conditioned,
+spare-margin or referenced-count relations, macros or variadic signatures.
+
 A bridge can author a capped maximum access requirement with
 `(c-ext-array buffer count (cap N) (negative cap))`. This fixed-prototype
 contract requires an original by-value integer count formal and an unsigned

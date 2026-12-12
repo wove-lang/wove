@@ -253,6 +253,38 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 // Test the sign without converting unsigned values into a signed domain.
 #define WVRT_INTEGER_NEGATIVE(value) ((value) <= 0 && (value) != 0)
 
+// Compare native integers mathematically without applying mixed-sign promotion or narrowing.
+#define WVRT_INTEGER_LESS_EQUAL(left, right) \
+ __extension__ ({ \
+  __auto_type wvrt_order_left = (left); \
+  __auto_type wvrt_order_right = (right); \
+  const bool wvrt_order_left_negative = WVRT_INTEGER_NEGATIVE(wvrt_order_left); \
+  const bool wvrt_order_right_negative = WVRT_INTEGER_NEGATIVE(wvrt_order_right); \
+  __typeof__(wvrt_order_right) wvrt_order_converted; \
+  bool wvrt_order_result; \
+  /* Different signs determine mathematical order independently of native integer rank. */ \
+  if (wvrt_order_left_negative != wvrt_order_right_negative) { \
+   wvrt_order_result = wvrt_order_left_negative; \
+  /* Same-sign conversion overflow lies beyond the destination's corresponding endpoint. */ \
+  } else if (__builtin_add_overflow(wvrt_order_left, 0, &wvrt_order_converted)) { \
+   wvrt_order_result = wvrt_order_left_negative; \
+  /* A fitting conversion compares identical types without losing any original value bits. */ \
+  } else { \
+   wvrt_order_result = wvrt_order_converted <= wvrt_order_right; \
+  } \
+  wvrt_order_result; \
+ })
+
+// Capture the original count and both authored bounds once before any descriptor-domain reduction.
+#define WVRT_NATIVE_COUNT_IN_DOMAIN(count, minimum, maximum) \
+ __extension__ ({ \
+  __auto_type wvrt_domain_count = (count); \
+  __auto_type wvrt_domain_minimum = (minimum); \
+  __auto_type wvrt_domain_maximum = (maximum); \
+  WVRT_INTEGER_LESS_EQUAL(wvrt_domain_minimum, wvrt_domain_count) && \
+   WVRT_INTEGER_LESS_EQUAL(wvrt_domain_count, wvrt_domain_maximum); \
+ })
+
 // Reduce a native product to the slice's u32 domain while retaining failure priority.
 #define wvrt_check_c_bytes_native(view, size, count, file, start, end) \
 	__extension__ ({ \
