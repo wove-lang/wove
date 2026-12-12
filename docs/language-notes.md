@@ -1765,6 +1765,19 @@ type. Mutable loans require writable storage; overlapping loans retain the
 ordinary access rules. These call-scoped formals add no returned reference,
 stored-reference field, callable-signature or owning transport capability.
 
+Existing scalar and independent native value elements in fixed and owned arrays
+may lend their original initialized storage to immediate shared or exclusive
+reference formals. Indexed loans retain exact nominal identity, original backing,
+alignment, checked bounds and once-only receiver/index evaluation. An exclusive
+loan requires writable storage and keeps the containing array's conservative
+conflict/lifetime boundary through all later operands and the call.
+
+This does not add mutable reference-slot or retaining-payload write-through
+support. A returned scoped alias from an indexed mutable native-record address
+still needs its separate represented retention proof and is rejected when that
+proof is unavailable ([composition audit #1357](https://github.com/wove-lang/wove/issues/1357)).
+The equivalent already-supported named native-record source remains distinct.
+
 The bundled `memcpy`, `memmove` and `memset` declarations return an opaque
 `MemoryCursor (from destination)`, retaining the original mutable destination's
 exclusive restrictions. Their counts use native `Size`; `memset` takes the full
