@@ -1858,11 +1858,22 @@ test-stage-2-config: test-native-compiler-kind-types
 test-native-compiler-kind-types: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(CONFIG_FIXTURES)/compiler_kind_refusals/cases.jsonc" --value source_root "$(CURDIR)"
 
+# Reject raw or foreign failure causes at both real configuration storage boundaries.
+.PHONY: test-native-config-cause-types
+test-stage-2-config: test-native-config-cause-types
+test-native-config-cause-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(CONFIG_FIXTURES)/cause_refusals/cases.jsonc" --value source_root "$(CURDIR)"
+
 # Exercise the project loader with the checked-in config and standalone cases.
-test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths $(STAGE2)/config/compiler_kind
+test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths $(STAGE2)/config/compiler_kind $(STAGE2)/config/causes
 	$(PYTHON) "$(CONFIG_FIXTURES)/check.py" "$(CONFIG_PROGRAM)" "$(CONFIG_FIXTURES)/cases.tsv"
 	"$(STAGE2)/config/paths"
 	"$(STAGE2)/config/compiler_kind"
+	"$(STAGE2)/config/causes"
+
+# Preserve neutral and non-authoritative failures through the actual cause carriers.
+$(STAGE2)/config/causes: $(CONFIG_FIXTURES)/causes.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CONFIG_FIXTURE_INPUTS) Makefile
+	$(call build_unit_program)
 
 # Verify shared requirement storage through all compiler, argv, project and diagnostic consumers.
 $(STAGE2)/config/compiler_kind: $(CONFIG_FIXTURES)/compiler_kind.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CONFIG_FIXTURE_INPUTS) Makefile

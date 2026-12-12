@@ -2699,3 +2699,19 @@ indices, original byte spans and parsed value presence remain independent data.
 The terminal host-entry fixture still reports its actual unknown-option argv
 index, selected by the named outcome. Private parser assertions use named
 outcomes rather than decoding numbers.
+
+## Retained configuration causes (#2672)
+
+`ConfigFailureCause` is the actual closed authority domain throughout
+`ProjectValue`, `ConfigFailureFacts`, schema-failure helpers, result envelopes,
+expectation capture and diagnostic consumers. `None` carries no rejection
+authority; the original unknown-key, kind, value or syntax guard supplies its
+named alternative. No cause-number adapter or reconstruction from scope, rule,
+expected kind, actual kind or diagnostic code remains.
+
+The general configuration result/error family and the JSON reader's separate
+syntax-detail codes remain outside this migration. Syntax facts retain the
+actual upstream reader detail as separate data; authored rows, spans and
+requirements stay unchanged. Named fixture expectations preserve generic
+fallbacks, mismatched facts, exact JSON/human output and capacities. Raw and
+foreign cause values are rejected at the two real stored-field boundaries.
