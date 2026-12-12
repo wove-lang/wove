@@ -14,7 +14,17 @@ public subexpression counts and explicit plus automatic successful cleanup.
 Native availability selects additional original binary REG_PEND input and
 unattempted prepared REG_ATOI diagnostics. No native implementation is replaced,
 no flags are narrowed, and no diagnostic text or native object size is frozen.
-`regexec` remains documented in the provider capability gaps.
+The same native lifecycle control now executes matching and nonmatching inputs,
+checks public submatch offsets including unmatched sentinels, and passes an
+original maximum native count and null output under successful REG_NOSUB.
+
+When Clang reports REG_STARTEND, the execution control uses nonterminated and
+embedded-NUL original windows, zero output count, moved NOSUB ownership with a
+maximum count, empty one-past intervals, and surrounding record/input guards.
+Exact refusal runs protect the required first record independently of NOSUB and
+count, plus signed, ordered and original-window interval bounds. The native oracle
+aborts before invalid libc access if a Wove refusal regresses; every accepted
+call forwards the original pointer, count, record pointer and flags unchanged.
 
 The same lifecycle executable also rejects a positive-capacity null diagnostic
 output at its exact authored operand before native entry. A test-only forwarding
