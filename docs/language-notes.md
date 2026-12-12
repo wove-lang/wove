@@ -2236,9 +2236,11 @@ expression groups that exceed the remaining display columns. The default is
 on separate indented lines while retaining names, call targets and constructor
 types beside their tag. Expanded calls keep `call` and the target together on
 their own opening line, then fill indented argument rows up to the configured
-width. Expanded array `new` constructors fill element rows the same way. Complete
-values retain their adjacent prefixes and postfixes. Multiline values, metadata
-and explicit call or constructor line preferences retain their boundaries. Small nested expressions stay inline. Existing mandatory
+width. Expanded array and struct `new` constructors fill rows the same way,
+keeping each element or complete field together. Struct and enum definitions
+retain their separate field/variant lines. Complete values retain adjacent
+prefixes and postfixes; multiline values and metadata retain their boundaries.
+Small nested expressions stay inline. Existing mandatory
 layout rules still apply. Four-column tab stops and Unicode display cells count
 toward the target; metadata text, indivisible tokens and declaration headers are
 not split. `--no-defaults` suppresses the built-in width while explicit profile
