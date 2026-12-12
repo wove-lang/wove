@@ -1287,6 +1287,12 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/unary-receivers.jsonc"
 
 # Preserve native interior metadata and original-window projections through formatting.
+# Preserve explicit integer-pattern type comparisons without reinterpreting their magnitudes.
+.PHONY: test-native-integer-pattern-type-diagnostics
+NATIVE_CLI_WORK += test-native-integer-pattern-type-diagnostics
+test-native-integer-pattern-type-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/integer-pattern-types/cases.jsonc"
+
 # Preserve the original Character-pattern rejection through both public diagnostic renderers.
 .PHONY: test-native-character-pattern-diagnostics
 NATIVE_CLI_WORK += test-native-character-pattern-diagnostics
