@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Evaluate provisional canonical checked rows in language order before provenance acceptance. Replay calls the same transfer/query routines and never invokes the syntax planner or deferred finalizer.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value native_storage_field_read_kind) (value native_byte_cursor_kind) (value native_position_kind) (value c_null_argument_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value optional_none) (value optional_some) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind) (value indirect_call_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value native_storage_field_read_kind) (value native_byte_cursor_kind) (value native_position_kind) (value c_null_argument_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value array_remove_kind) (value array_truncate_kind) (value array_try_extend_kind) (value array_try_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value optional_none) (value optional_some) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind) (value indirect_call_kind)))
 	(use wove-file "../../source/array_growth.wove" (only is_array_growth))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../borrowed_places.wove" (only is_temporary_carrier_borrow))
@@ -49,7 +49,7 @@
 	(use wove-file "./optional/unwrap.wove" (only checked_exclusive_option_unwrap))
 	(use wove-file "./preparation.wove" (only checked_native_preparation_borrow checked_native_preparation_call native_preparation_value_participates))
 	(use wove-file "./reference.wove" (only checked_reference_payload))
-	(use wove-file "./store.wove" (only checked_heap_store_provenance checked_fixed_store_provenance take_current_local_place))
+	(use wove-file "./store.wove" (only (type HeapStoreEffect) checked_heap_store_provenance checked_fixed_store_provenance invalidate_array_occurrences take_current_local_place))
 	(use wove-file "./values.wove" (only provenance_value join_provenance_values))
 
 	(fn walk_checked_value (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (consumer i32) (remaining u32)) (returns EntryRead)
@@ -494,11 +494,26 @@
 									(let write
 										(call checked_heap_store_provenance
 											(&mut context) &nodes &statements function_body site
-											receiver incoming))
+											receiver incoming
+											(if (:eq? row/kind array_push_kind)
+												(@doc "The checked ordinary push has an append effect; every other array mutation keeps its original weak semantics.")
+												(then HeapStoreEffect:Append)
+												(else HeapStoreEffect:Weak))))
 
 									(if write/error.nez?
 										(@doc "A failed destination-write check stops planning with its original failure.")
 										(then (return write)))))))))
+
+			(if
+				(:or?
+					(:eq? row/kind array_remove_kind)
+					(:eq? row/kind array_truncate_kind)
+					(:eq? row/kind array_try_extend_kind)
+					(:eq? row/kind array_try_push_kind))
+				(@doc "Operations that change the initialized sequence without an exact unconditional append cannot leave a stale multiplicity proof. Existing current summaries and lender histories remain conservative.")
+				(then
+					(let receiver (call evaluated_provenance &context/evaluation row/projection))
+					(call invalidate_array_occurrences (&mut context) receiver)))
 
 			(if exchange.not?
 				(@doc "Ordinary operations complete after their effects; an exchange retains the immutable old-pointer snapshot captured before its store.")

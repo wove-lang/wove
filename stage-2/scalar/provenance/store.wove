@@ -11,12 +11,54 @@
 	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./effects.wove" (only heap_capture_lifetime replace_binding_provenance))
-	(use wove-file "./flow.wove" (only (value array_storage_kind) provenance_binding provenance_storage weak_store_provenance))
+	(use wove-file "./flow.wove" (only (value array_storage_kind) provenance_binding provenance_storage provenance_storage_count provenance_storage_at weak_store_provenance append_storage_provenance))
 	(use wove-file "./leaf.wove" (only known_origin_transfer))
 	(use wove-file "./lifetime.wove" (only loans_outlive_local))
+	(use wove-file "./occurrences.wove" (only (type ArrayOccurrences)))
 	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member))
 	(use wove-file "./types.wove" (only origin_free_value_type))
 	(use wove-file "./values.wove" (only (type LoanOrigins) provenance_value lookup_component_value replace_component_value put_record_component_value take_record_component_value weak_inline_array_value proven_leaf_value retain_checked_shape))
+
+	(enum HeapStoreEffect
+		(@doc "Only an actual unambiguous append extends exact occurrences. Ordinary replacements and other weak writes retain conservative captures and invalidate the extra proof.")
+		(variants
+			(Weak)
+			(Append)))
+
+	(fn invalidate_array_occurrences (params (context (mut ProvenanceContext)) (receiver u32)) (returns void)
+		(@doc "Removal, truncation and conditional writes retain every conservative capture but cannot retain an exact complete sequence. Unknown destination alternatives conservatively invalidate all live array sequences, never access permission.")
+		(body
+			(let fact (call provenance_value &context/values receiver))
+			(let known
+				(call known_origin_set &context/values/storage_sets fact/direct_storage/identity))
+			(let roots
+				(call origin_set_row &context/values/storage_sets fact/direct_storage/identity))
+
+			(for (let index) (range 0u32 (call provenance_storage_count &context/flow))
+				(@doc "Only actual affected array allocations lose the extra proof; native resources and all passive histories remain unchanged.")
+				(body
+					(let row (call provenance_storage_at &context/flow index))
+					(let-mut affected known.not?)
+
+					(for (let offset) (range 0u32 roots/count)
+						(@doc "Every possible genuine destination loses exactness, independently of whether a runtime conditional write succeeds.")
+						(body
+							(if
+								(:eq?
+									row/identity
+									(call origin_set_member
+										&context/values/storage_sets (:add roots/first offset)))
+								(@doc "Allocation identity selects invalidation without inventing a strong update for ambiguous backing.")
+								(then (set affected true)))))
+
+					(if (:and? affected (:eq? row/kind array_storage_kind))
+						(@doc "Dropping complete evidence never drops retained lenders or changes initialized element summaries.")
+						(then
+							(let-mut changed row)
+							(set changed/occurrences ArrayOccurrences:Unknown)
+							(:set context/flow/storage index changed)))))
+
+			(return)))
 
 	(fn current_local_place_value (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (place i32) (remaining u32)) (returns u32)
 		(@doc "Read current exact named/field contents at commit time, so a later operand's disjoint field update is preserved. The canonical path identity was captured earlier; no source or type lookup is replayed.")
@@ -170,7 +212,7 @@
 				(call replace_current_local_place
 					(&mut context) &records &expressions row/first updated expressions.len))))
 
-	(fn checked_heap_store_provenance (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (function_body i32) (site i32) (receiver u32) (incoming u32)) (returns EntryRead)
+	(fn checked_heap_store_provenance (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (function_body i32) (site i32) (receiver u32) (incoming u32) (effect HeapStoreEffect)) (returns EntryRead)
 		(@doc "After the checked exclusive receiver capture and all value/index effects, validate every possible destination backing and its holders before weakly recording the incoming immutable value.")
 		(body
 			(let node nodes[site.to-u32])
@@ -245,8 +287,16 @@
 						(call origin_set_member
 							&context/values/storage_sets (:add roots/first index)))
 					(let stored
-						(call weak_store_provenance
-							(&mut context/flow) (&mut context/values) identity incoming captured))
+						(if (:and? (:eq? effect HeapStoreEffect:Append) (:eq? roots/count 1u32))
+							(@doc "Only the actual ordinary append to one unambiguous allocation extends its exact sequence; ambiguous backing must not strengthen another possible object.")
+							(then
+								(call append_storage_provenance
+									(&mut context/flow) (&mut context/values) identity incoming
+									captured))
+							(else
+								(call weak_store_provenance
+									(&mut context/flow) (&mut context/values) identity incoming
+									captured))))
 
 					(if stored.not?
 						(@doc "Reject a heap write whose complete capture cannot be retained.")
