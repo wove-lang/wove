@@ -109,7 +109,8 @@ def main():
 			assert result.returncode == 1 and not result.stdout, result
 			diagnostic = json.loads(result.stderr)
 			assert diagnostic["code"] == 24, diagnostic
-			assert diagnostic["reason"] == "scalar.return_type_mismatch", diagnostic
+			assert diagnostic["reason"] == "return.type_mismatch", diagnostic
+			assert (diagnostic["expected_type"], diagnostic["actual_type"]) == ("i32", "bool"), diagnostic
 			assert diagnostic["location"] == {"kind": "source", "file": str(terminal),
 				"start": start, "end": start + 4}, diagnostic
 		assert not (root / ".wovec-cache/default/failed/bin/modules/modules.json").exists()
