@@ -1287,6 +1287,12 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/unary-receivers.jsonc"
 
 # Preserve native interior metadata and original-window projections through formatting.
+# Retain the explicit iteration source-form cause through check and format without changing iteration rules.
+.PHONY: test-native-iteration-source-diagnostics
+NATIVE_CLI_WORK += test-native-iteration-source-diagnostics
+test-native-iteration-source-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/iteration-source/diagnostics.jsonc"
+
 .PHONY: test-native-position-format
 NATIVE_CLI_WORK += test-native-position-format
 test-native-position-format: $(TEST_COMPILER)
