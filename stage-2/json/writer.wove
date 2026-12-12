@@ -4,7 +4,7 @@
 	(@doc `Write one compact JSON value into caller-owned bytes.
 
 	Start with json_writer and thread its returned state through each call
-	with the same output and nesting slices. The nesting slice uses one byte
+	with the same output and nesting slices. The nesting slice uses one JsonWriteFrame
 	per open container. Call json_finish before reading the output. On
 	success written is the byte length without a terminator. Discard the
 	output on failure.
@@ -17,6 +17,15 @@
 	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult)))
 	(use wove-file "./keywords.wove" (only (value true_keyword) (value false_keyword) (value null_keyword)))
 	(use wove-file "./text.wove" (only json_keyword json_quoted))
+
+	(enum JsonWriteFrame
+		(@doc "Each open container retains its exact sequencing state. Only slots below the current depth are read, after a successful opener publishes them.")
+		(variants
+			(ArrayEmpty)
+			(ArrayNonempty)
+			(ObjectEmpty)
+			(ObjectNonempty)
+			(ObjectNeedsValue)))
 
 	(struct JsonWriter
 		(@doc "Track the populated output prefix, container depth, and first error while writing JSON.")
@@ -48,7 +57,7 @@
 
 			(return (JsonWriter:new (written next/next) (depth writer/depth) (error 0u32)))))
 
-	(fn start_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+	(fn start_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "A root value needs no prefix. An array value may follow a comma, and an object value must follow a key.")
 		(body
 			(if writer/error.nez?
@@ -70,30 +79,26 @@
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
 
-			(if (:eq? frame 4u8)
-				(@doc "A value consumes the pending object key, which already emitted its colon.")
-				(then
-					(:set stack top.to-u32 3u8)
-					(return writer)))
-
-			(if frame.eqz?
-				(@doc "An empty array has no comma before its first value.")
-				(then
-					(:set stack top.to-u32 1u8)
-					(return writer)))
-
-			(if (:eq? frame 1u8)
-				(@doc "A nonempty array separates its values with a comma.")
-				(then
+			(match frame
+				(@doc "Consume a pending object key, publish the first array value, or emit a comma for later array values; objects awaiting a key reject values.")
+				(case ObjectNeedsValue
+					(:set stack top.to-u32 JsonWriteFrame:ObjectNonempty)
+					(return writer))
+				(case ArrayEmpty
+					(:set stack top.to-u32 JsonWriteFrame:ArrayNonempty)
+					(return writer))
+				(case ArrayNonempty
 					(return
 						(call writer_offset
 							writer
-							(call json_byte (&mut output) (call written_offset offset) 44u8)))))
+							(call json_byte (&mut output) (call written_offset offset) 44u8))))
+				(case ObjectEmpty)
+				(case ObjectNonempty))
 
 			(return (call writer_error writer 3u32))))
 
-	(fn begin_container (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (opener u8) (frame u8)) (returns JsonWriter)
-		(@doc "Open an object or array as the next value. Frames 0 and 1 are empty and nonempty arrays, 2 and 3 are empty and nonempty objects, and 4 awaits an object value.")
+	(fn begin_container (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (opener u8) (frame JsonWriteFrame)) (returns JsonWriter)
+		(@doc "Open an object or array as the next value, retaining its exact requested initial frame only after the delimiter is written.")
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
 
@@ -116,17 +121,29 @@
 			(:set stack depth.to-u32 frame)
 			(return (JsonWriter:new (written next/next) (depth depth.inc) (error 0u32)))))
 
-	(fn json_begin_object (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+	(fn json_begin_object (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "Start an object in the current value position.")
 		(body
-			(return (call begin_container writer (&mut output) (&mut stack) 123u8 2u8))))
+			(return
+				(call begin_container
+					writer
+					(&mut output)
+					(&mut stack)
+					123u8
+					JsonWriteFrame:ObjectEmpty))))
 
-	(fn json_begin_array (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+	(fn json_begin_array (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "Start an array in the current value position.")
 		(body
-			(return (call begin_container writer (&mut output) (&mut stack) 91u8 0u8))))
+			(return
+				(call begin_container
+					writer
+					(&mut output)
+					(&mut stack)
+					91u8
+					JsonWriteFrame:ArrayEmpty))))
 
-	(fn end_container (params (writer JsonWriter) (output (mut []u8)) (stack &[]u8) (closer u8) (empty u8) (nonempty u8)) (returns JsonWriter)
+	(fn end_container (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame) (closer u8) (empty JsonWriteFrame) (nonempty JsonWriteFrame)) (returns JsonWriter)
 		(@doc "Close the requested container only when its frame allows a closing delimiter.")
 		(body
 			(if writer/error.nez?
@@ -154,17 +171,31 @@
 
 			(return (JsonWriter:new (written next/next) (depth top) (error 0u32)))))
 
-	(fn json_end_object (params (writer JsonWriter) (output (mut []u8)) (stack &[]u8)) (returns JsonWriter)
+	(fn json_end_object (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame)) (returns JsonWriter)
 		(@doc "Close the current complete object.")
 		(body
-			(return (call end_container writer (&mut output) &stack 125u8 2u8 3u8))))
+			(return
+				(call end_container
+					writer
+					(&mut output)
+					&stack
+					125u8
+					JsonWriteFrame:ObjectEmpty
+					JsonWriteFrame:ObjectNonempty))))
 
-	(fn json_end_array (params (writer JsonWriter) (output (mut []u8)) (stack &[]u8)) (returns JsonWriter)
+	(fn json_end_array (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame)) (returns JsonWriter)
 		(@doc "Close the current array.")
 		(body
-			(return (call end_container writer (&mut output) &stack 93u8 0u8 1u8))))
+			(return
+				(call end_container
+					writer
+					(&mut output)
+					&stack
+					93u8
+					JsonWriteFrame:ArrayEmpty
+					JsonWriteFrame:ArrayNonempty))))
 
-	(fn json_key (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (text &[]u8)) (returns JsonWriter)
+	(fn json_key (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (text &[]u8)) (returns JsonWriter)
 		(@doc "Write a string key and colon in the current object and require its next value.")
 		(body
 			(if writer/error.nez?
@@ -180,13 +211,16 @@
 			(let top depth.dec)
 			(let frame stack[top.to-u32])
 
-			(if (:or?.not? (:eq? frame 2u8) (:eq? frame 3u8))
+			(if
+				(:or?.not?
+					(:eq? frame JsonWriteFrame:ObjectEmpty)
+					(:eq? frame JsonWriteFrame:ObjectNonempty))
 				(@doc "A key opens a member only before the first member or after a complete member.")
 				(then (return (call writer_error writer 3u32))))
 
 			(let-mut next (call written_offset writer/written))
 
-			(if (:eq? frame 3u8)
+			(if (:eq? frame JsonWriteFrame:ObjectNonempty)
 				(@doc "Only members after the first need a comma.")
 				(then (:set next (call json_byte (&mut output) next 44u8))))
 
@@ -200,11 +234,11 @@
 
 			(if next/complete
 				(@doc "A complete key includes the colon before its value.")
-				(then (:set stack top.to-u32 4u8)))
+				(then (:set stack top.to-u32 JsonWriteFrame:ObjectNeedsValue)))
 
 			(return (call writer_offset writer next))))
 
-	(fn json_string (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (text &[]u8)) (returns JsonWriter)
+	(fn json_string (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (text &[]u8)) (returns JsonWriter)
 		(@doc "Write a quoted UTF-8 string in the current value position.")
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
@@ -218,7 +252,7 @@
 					state
 					(call json_quoted (&mut output) (call written_offset state/written) &text)))))
 
-	(fn json_i32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value i32)) (returns JsonWriter)
+	(fn json_i32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (value i32)) (returns JsonWriter)
 		(@doc "Write a signed decimal integer in the current value position.")
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
@@ -232,7 +266,7 @@
 					state
 					(call write_decimal_i32 (&mut output) (call written_offset state/written) value)))))
 
-	(fn json_u32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value u32)) (returns JsonWriter)
+	(fn json_u32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (value u32)) (returns JsonWriter)
 		(@doc "Write an unsigned decimal integer in the current value position.")
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
@@ -246,7 +280,7 @@
 					state
 					(call write_decimal_u32 (&mut output) (call written_offset state/written) value)))))
 
-	(fn write_keyword_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (keyword &[]u8)) (returns JsonWriter)
+	(fn write_keyword_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (keyword &[]u8)) (returns JsonWriter)
 		(@doc "Emit the keyword after accepting its value position.")
 		(body
 			(let state (call start_value writer (&mut output) (&mut stack)))
@@ -260,7 +294,7 @@
 					state
 					(call json_keyword (&mut output) (call written_offset state/written) &keyword)))))
 
-	(fn json_bool (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8)) (value bool)) (returns JsonWriter)
+	(fn json_bool (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (value bool)) (returns JsonWriter)
 		(@doc "Write true or false in the current value position.")
 		(body
 			(if value
@@ -271,7 +305,7 @@
 
 			(return (call write_keyword_value writer (&mut output) (&mut stack) &false_keyword))))
 
-	(fn json_null (params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
+	(fn json_null (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "Write null in the current value position.")
 		(body
 			(return (call write_keyword_value writer (&mut output) (&mut stack) &null_keyword))))

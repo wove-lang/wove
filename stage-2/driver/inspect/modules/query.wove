@@ -3,86 +3,209 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Publish one graph-only module dependency response with shared provenance, scope and bounded inventories.")
 
-	(use wove-file "../presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
+	(use wove-file "../../../json/writer.wove" (only (type JsonWriteFrame) (type JsonWriter) json_key json_null json_begin_object json_end_object json_begin_array json_end_array json_finish))
+	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot)))
 	(use wove-file "../context/index.wove" (only (type InspectContext) prepare_inspect_context))
-
+	(use wove-file "../fields.wove" (only field_string field_u32 field_bool))
 	(use wove-file "../position.wove" (only inspect_byte_position))
+	(use wove-file "../presentation.wove" (only (type InspectPresentation) default_inspect_presentation))
+	(use wove-file "../render.wove" (only write_snapshot_response_prefix_with_presentation))
+	(use wove-file "../target/context.wove" (only (type InspectTarget)))
 	(use wove-file "./facts.wove" (only (type ModuleImports) selected_module_available))
 	(use wove-file "./render.wove" (only write_module_identity write_module_import))
-	(use wove-file "../render.wove" (only write_snapshot_response_prefix_with_presentation))
-	(use wove-file "../fields.wove" (only field_string field_u32 field_bool))
-	(use wove-file "../target/context.wove" (only (type InspectTarget)))
-	(use wove-file "../../project/snapshot.wove" (only (type ProjectSnapshot)))
-	(use wove-file "../../../json/writer.wove" (only (type JsonWriter) json_key json_null
-			json_begin_object json_end_object json_begin_array json_end_array json_finish))
 
-	(let module_key "module") (let incoming_key "incoming") (let outgoing_key "outgoing")
-	(let coverage_key "coverage") (let scope_key "scope") (let active_root_forest_word "active_root_forest")
-	(let provider_key "provider") (let wove_file_word "wove-file") (let graph_complete_key "graph_complete")
-	(let targets_complete_key "targets_complete") (let unavailable_key "unavailable_targets") (let excluded_key "excluded_operations")
+	(let module_key "module")
+	(let incoming_key "incoming")
+	(let outgoing_key "outgoing")
+	(let coverage_key "coverage")
+	(let scope_key "scope")
+	(let active_root_forest_word "active_root_forest")
+	(let provider_key "provider")
+	(let wove_file_word "wove-file")
+	(let graph_complete_key "graph_complete")
+	(let targets_complete_key "targets_complete")
+	(let unavailable_key "unavailable_targets")
+	(let excluded_key "excluded_operations")
 
-	(fn write_module_inventory
+	(fn write_module_inventory (params (initial JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (snapshot &ProjectSnapshot) (imports &ModuleImports) (file i32) (incoming bool) (available bool) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(@doc "Filter one immutable joined edge projection; incoming and outgoing share the same root forest and publication decision.")
-		(params (initial JsonWriter) (output (mut []u8)) (stack (mut []u8)) (snapshot &ProjectSnapshot)
-			(imports &ModuleImports) (file i32) (incoming bool) (available bool) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
-			(if available.not (then (return (call json_null initial (&mut output) (&mut stack)))))
-			(let rows &(imports.get rows))
+			(if available.not?
+				(then (return (call json_null initial (&mut output) (&mut stack)))))
+			(let rows &imports/rows)
 			(let-mut writer (call json_begin_array initial (&mut output) (&mut stack)))
-			(for
+
+			(for (let index) (range 0u32 imports/count)
 				(@doc "Duplicate authored uses stay distinct even when their canonical provider identity is shared.")
-				(let index) (range 0u32 imports/count)
 				(body
 					(let row rows[index])
-					(let include (if incoming (then (row/target.eq file)) (else (row/file.eq file))))
-					(if include (then (writer.set (call write_module_import writer (&mut output) (&mut stack) &snapshot row &context presentation))))))
+					(let include
+						(if incoming
+							(then (:eq? row/target file))
+							(else (:eq? row/file file))))
+					(if include
+						(then
+							(:set
+								writer
+								(call write_module_import
+									writer
+									(&mut output)
+									(&mut stack)
+									&snapshot
+									row
+									&context
+									presentation))))))
+
 			(return (call json_end_array writer (&mut output) &stack))))
 
-	(fn write_module_response_with_presentation
+	(fn write_module_response_with_presentation (params (output (mut []u8)) (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (file i32) (digest &[]u8) (current bool) (imports &ModuleImports) (target_info &InspectTarget) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(@doc "Describe graph completion separately from function semantics and suppress every linked module fact together when witnesses are stale.")
-		(params (output (mut []u8)) (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8)
-			(options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (file i32)
-			(digest &[]u8) (current bool) (imports &ModuleImports) (target_info &InspectTarget) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(body
-			(let-mut stack ([]u8:alloc 96))
-			(let arena &(snapshot/workspace.get arena))
+			(let-mut stack ([]JsonWriteFrame:alloc 96u32))
+			(let arena &snapshot/workspace/arena)
 			(let files &snapshot/files)
 			(let selected (call selected_module_available &snapshot file))
-			(let available (current.and selected))
-			(let-mut writer (call write_snapshot_response_prefix_with_presentation (&mut output) (&mut stack)
-					&arena[0..snapshot/length] &files &roots snapshot/resolved &config &options &profile &flags
-					&path (call inspect_byte_position 0u32) false file &digest (if selected (then 0u32) (else 27u32))
-					0u32 0u32 current &module_key false imports/complete &target_info presentation))
-			(writer.set (call json_key writer (&mut output) (&mut stack) &module_key))
-			(if
+			(let available (:and? current selected))
+			(let-mut writer
+				(call write_snapshot_response_prefix_with_presentation
+					(&mut output)
+					(&mut stack)
+					&arena[0u32..snapshot/length]
+					&files
+					&roots
+					snapshot/resolved
+					&config
+					&options
+					&profile
+					&flags
+					&path
+					(call inspect_byte_position 0u32)
+					false
+					file
+					&digest
+					(if selected
+						(then 0u32)
+						(else 27u32))
+					0u32
+					0u32
+					current
+					&module_key
+					false
+					imports/complete
+					&target_info
+					presentation))
+			(:set writer (call json_key writer (&mut output) (&mut stack) &module_key))
+
+			(if available
 				(@doc "The selected module and both edge arrays share the same saved-source publication gate.")
-				available (then (writer.set (call write_module_identity writer (&mut output) (&mut stack) &snapshot file)))
-				(else (writer.set (call json_null writer (&mut output) (&mut stack)))))
-			(writer.set (call json_key writer (&mut output) (&mut stack) &incoming_key))
-			(writer.set (call write_module_inventory writer (&mut output) (&mut stack) &snapshot &imports file true available &context presentation))
-			(writer.set (call json_key writer (&mut output) (&mut stack) &outgoing_key))
-			(writer.set (call write_module_inventory writer (&mut output) (&mut stack) &snapshot &imports file false available &context presentation))
-			(writer.set (call json_key writer (&mut output) (&mut stack) &coverage_key))
-			(writer.set (call json_begin_object writer (&mut output) (&mut stack)))
-			(writer.set (call field_string writer (&mut output) (&mut stack) &scope_key &active_root_forest_word))
-			(writer.set (call field_string writer (&mut output) (&mut stack) &provider_key &wove_file_word))
-			(writer.set (call field_bool writer (&mut output) (&mut stack) &graph_complete_key snapshot/resolved/error.eqz))
-			(writer.set (call field_bool writer (&mut output) (&mut stack) &targets_complete_key imports/complete))
-			(writer.set (call field_u32 writer (&mut output) (&mut stack) &unavailable_key imports/unavailable))
-			(writer.set (call field_u32 writer (&mut output) (&mut stack) &excluded_key imports/excluded_operations))
-			(writer.set (call json_end_object writer (&mut output) &stack))
-			(writer.set (call json_end_object writer (&mut output) &stack))
+				(then
+					(:set
+						writer
+						(call write_module_identity
+							writer
+							(&mut output)
+							(&mut stack)
+							&snapshot
+							file)))
+				(else (:set writer (call json_null writer (&mut output) (&mut stack)))))
+
+			(:set writer (call json_key writer (&mut output) (&mut stack) &incoming_key))
+			(:set
+				writer
+				(call write_module_inventory
+					writer
+					(&mut output)
+					(&mut stack)
+					&snapshot
+					&imports
+					file
+					true
+					available
+					&context
+					presentation))
+			(:set writer (call json_key writer (&mut output) (&mut stack) &outgoing_key))
+			(:set
+				writer
+				(call write_module_inventory
+					writer
+					(&mut output)
+					(&mut stack)
+					&snapshot
+					&imports
+					file
+					false
+					available
+					&context
+					presentation))
+			(:set writer (call json_key writer (&mut output) (&mut stack) &coverage_key))
+			(:set writer (call json_begin_object writer (&mut output) (&mut stack)))
+			(:set
+				writer
+				(call field_string
+					writer
+					(&mut output)
+					(&mut stack)
+					&scope_key
+					&active_root_forest_word))
+			(:set
+				writer
+				(call field_string writer (&mut output) (&mut stack) &provider_key &wove_file_word))
+			(:set
+				writer
+				(call field_bool
+					writer
+					(&mut output)
+					(&mut stack)
+					&graph_complete_key
+					snapshot/resolved/error.eqz?))
+			(:set
+				writer
+				(call field_bool
+					writer
+					(&mut output)
+					(&mut stack)
+					&targets_complete_key
+					imports/complete))
+			(:set
+				writer
+				(call field_u32
+					writer
+					(&mut output)
+					(&mut stack)
+					&unavailable_key
+					imports/unavailable))
+			(:set
+				writer
+				(call field_u32
+					writer
+					(&mut output)
+					(&mut stack)
+					&excluded_key
+					imports/excluded_operations))
+			(:set writer (call json_end_object writer (&mut output) &stack))
+			(:set writer (call json_end_object writer (&mut output) &stack))
 			(return (call json_finish writer))))
 
-	(fn write_module_response
+	(fn write_module_response (params (output (mut []u8)) (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8) (options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (file i32) (digest &[]u8) (current bool) (imports &ModuleImports) (target_info &InspectTarget)) (returns JsonWriter)
 		(@doc "Preserve the existing entry point with default presentation and no additional analysis.")
-		(params (output (mut []u8)) (snapshot &ProjectSnapshot) (roots &[][]u8) (config &[]u8)
-			(options &[]u8) (profile &[]u8) (flags &[]u8) (path &[]u8) (file i32)
-			(digest &[]u8) (current bool) (imports &ModuleImports) (target_info &InspectTarget)) (returns JsonWriter)
 		(body
-			(let arena &(snapshot/workspace.get arena)) (let files &snapshot/files)
+			(let arena &snapshot/workspace/arena)
+			(let files &snapshot/files)
 			(let context (call prepare_inspect_context &arena &files))
-			(return (call write_module_response_with_presentation (&mut output) &snapshot &roots &config &options &profile &flags &path file &digest current &imports &target_info &context
-					(call default_inspect_presentation)))))
-
-)
+			(return
+				(call write_module_response_with_presentation
+					(&mut output)
+					&snapshot
+					&roots
+					&config
+					&options
+					&profile
+					&flags
+					&path
+					file
+					&digest
+					current
+					&imports
+					&target_info
+					&context
+					(call default_inspect_presentation))))))

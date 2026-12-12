@@ -3,21 +3,20 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Render invariant findings and violations with their original source locations.")
 
-	(use wove-file "./check_reports.wove" (only remember_graph_report))
-	(use wove-file "./diagnostics.wove" (only (value invalid_source)))
-	(use wove-file "./files.wove" (only canonical_path))
-	(use wove-file "./graph_locations.wove" (only report_graph_location))
-	(use wove-file "./paths.wove" (only relative_provider_start))
 	(use wove-file "../diagnostics/json.wove" (only write_source_location))
 	(use wove-file "../io/stdio.wove" (only write_stdout))
-	(use wove-file "../json/writer.wove" (only json_writer writer_error json_begin_object json_end_object
-		json_begin_array json_end_array json_key json_i32 json_string json_finish (type JsonWriter)))
+	(use wove-file "../json/writer.wove" (only (type JsonWriteFrame) json_writer writer_error json_begin_object json_end_object json_begin_array json_end_array json_key json_i32 json_string json_finish (type JsonWriter)))
 	(use wove-file "../scalar/invariants.wove" (only (type InvariantFinding) (type InvariantViolation) (value verified_predicate)))
 	(use wove-file "../scalar/trees.wove" (only source_span_owner))
 	(use wove-file "../source/graph.wove" (only graph_result (type GraphResult)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "./check_reports.wove" (only remember_graph_report))
+	(use wove-file "./diagnostics.wove" (only (value invalid_source)))
+	(use wove-file "./files.wove" (only canonical_path))
+	(use wove-file "./graph_locations.wove" (only report_graph_location))
+	(use wove-file "./paths.wove" (only relative_provider_start))
 
 	(let current_directory ".")
 	(let invariants_name "invariants")
@@ -28,156 +27,223 @@
 	(let constraint_name "constraint")
 	(let value_name "value")
 
-	(fn report_invariant_violations
+	(fn report_invariant_violations (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (violations &[]InvariantViolation) (count i32) (human bool)) (returns i32)
 		(@doc "Emit the graph's collected invariant failures once at each distinct original span.")
-		(params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(nodes &[]SourceNode) (violations &[]InvariantViolation) (count i32) (human bool)) (returns i32)
 		(body
 			(let-mut reports ([]GraphResult:alloc count.to-u32))
 			(let-mut used 0i32)
-			(for
+
+			(for (let index violation) &violations
 				(@doc "Visit the packed source rows in graph order after all writes have been checked.")
-				(let index violation) &violations
 				(body
 					(let code violation/code)
-					(if
+
+					(if code.gtz?
 						(@doc "A recorded failure retains the original value or allocation node.")
-						code.gtz
 						(then
 							(let node nodes[index])
 							(let file (call source_span_owner &files node/start 0i32))
 							(let base files[file.to-u32]/source_start)
-							(let diagnostic (call graph_result SelectionContext:alloc 0i32 0i32 file
-								(node/start.sub base) (node/end.sub base) code))
+							(let diagnostic
+								(call graph_result
+									(struct:alloc SelectionContext)
+									0i32
+									0i32
+									file
+									(:sub node/start base)
+									(:sub node/end base)
+									code))
 							(let next (call remember_graph_report (&mut reports) used diagnostic))
-							(if
+
+							(if (:gt? next used)
 								(@doc "Generic instances can share the same original write and diagnostic.")
-								(next.gt used)
 								(then
-									(used.set next)
-									(let status (call report_graph_location &path &arena
-										&files file code diagnostic/start diagnostic/end
-										&invalid_source human))
-									(if (status.gt 1i32) (then (return status)))))))))
+									(:set used next)
+									(let status
+										(call report_graph_location
+											&path
+											&arena
+											&files
+											file
+											code
+											diagnostic/start
+											diagnostic/end
+											&invalid_source
+											human))
+									(if (:gt? status 1i32)
+										(then (return status)))))))))
+
 			(return 1i32)))
 
-	(fn report_location
+	(fn report_location (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (path &[]u8) (cwd &[]u8) (arena &[]u8) (input SuppliedFile) (file i32) (node SourceNode)) (returns JsonWriter)
 		(@doc "Use the entry spelling and the same provider path convention as graph diagnostics.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))
-			(path &[]u8) (cwd &[]u8) (arena &[]u8)
-			(input SuppliedFile) (file i32) (node SourceNode)) (returns JsonWriter)
 		(body
-			(let start (node/start.sub input/source_start))
-			(let end (node/end.sub input/source_start))
-			(if
-				(@doc "The root location uses the spelling supplied by the caller.")
-				file.eqz
-				(then (return (call write_source_location writer &path start end
-					(&mut output) (&mut stack)))))
-			(let-mut offset 0u32)
-			(if
-				(@doc "An absolute entry keeps every provider path absolute.")
-				(path.len.gtz.and (path[0].not-eq 47u8))
-				(then (offset.set (call relative_provider_start
-					&arena[input/path_start..input/path_end] &cwd))))
-			(return (call write_source_location writer
-				&arena[(input/path_start.add offset)..input/path_end] start end
-				(&mut output) (&mut stack)))))
+			(let start (:sub node/start input/source_start))
+			(let end (:sub node/end input/source_start))
 
-	(fn write_finding
+			(if file.eqz?
+				(@doc "The root location uses the spelling supplied by the caller.")
+				(then
+					(return
+						(call write_source_location
+							writer
+							&path
+							start
+							end
+							(&mut output)
+							(&mut stack)))))
+
+			(let-mut offset 0u32)
+
+			(if (:and? path.len.gtz? (:ne? path[0u32] 47u8))
+				(@doc "An absolute entry keeps every provider path absolute.")
+				(then
+					(:set
+						offset
+						(call relative_provider_start &arena[input/path_start..input/path_end] &cwd))))
+
+			(return
+				(call write_source_location
+					writer
+					&arena[(:add input/path_start offset)..input/path_end]
+					start
+					end
+					(&mut output)
+					(&mut stack)))))
+
+	(fn write_finding (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (path &[]u8) (cwd &[]u8) (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (declaration SourceNode) (finding InvariantFinding)) (returns JsonWriter)
 		(@doc "Serialize one constraint and the representative value location for its reported status.")
-		(params (writer JsonWriter) (output (mut []u8)) (stack (mut []u8))
-			(path &[]u8) (cwd &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(nodes &[]SourceNode) (declaration SourceNode) (finding InvariantFinding)) (returns JsonWriter)
 		(body
 			(let file (call source_span_owner &files declaration/start -1i32))
-			(if file.ltz (then (return (call writer_error writer 3u32))))
+			(if file.ltz?
+				(then (return (call writer_error writer 3u32))))
 			(let opened (call json_begin_object writer (&mut output) (&mut stack)))
 			(let status (call json_key opened (&mut output) (&mut stack) &status_name))
-			(let label (if
-				(@doc "An unseen declaration and an unproved write both count as unchecked.")
-				(finding/state.eq verified_predicate)
-				(then (call json_string status (&mut output) (&mut stack) &verified_name))
-				(else (call json_string status (&mut output) (&mut stack) &unchecked_name))))
+			(let label
+				(if (:eq? finding/state verified_predicate)
+					(@doc "An unseen declaration and an unproved write both count as unchecked.")
+					(then (call json_string status (&mut output) (&mut stack) &verified_name))
+					(else (call json_string status (&mut output) (&mut stack) &unchecked_name))))
 			(let constraint (call json_key label (&mut output) (&mut stack) &constraint_name))
-			(let-mut fields (call report_location constraint (&mut output) (&mut stack)
-				&path &cwd &arena files[file.to-u32] file declaration))
-			(if
+			(let-mut fields
+				(call report_location
+					constraint
+					(&mut output)
+					(&mut stack)
+					&path
+					&cwd
+					&arena
+					files[file.to-u32]
+					file
+					declaration))
+
+			(if finding/value.not-ltz?
 				(@doc "Unused and type-level declarations have no value site.")
-				finding/value.not-ltz
 				(then
 					(let site nodes[finding/value.to-u32])
 					(let owner (call source_span_owner &files site/start -1i32))
-					(if
+
+					(if owner.not-ltz?
 						(@doc "An original source file must own the value span before publication.")
-						owner.not-ltz
 						(then
-							(let value (call json_key fields (&mut output) (&mut stack) &value_name))
-							(fields.set (call report_location value (&mut output) (&mut stack)
-								&path &cwd &arena files[owner.to-u32] owner site))))))
+							(let value
+								(call json_key fields (&mut output) (&mut stack) &value_name))
+							(:set
+								fields
+								(call report_location
+									value
+									(&mut output)
+									(&mut stack)
+									&path
+									&cwd
+									&arena
+									files[owner.to-u32]
+									owner
+									site))))))
+
 			(return (call json_end_object fields (&mut output) &stack))))
 
-	(fn write_invariant_report
+	(fn write_invariant_report (params (path &[]u8) (cwd &[]u8) (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (findings &[]InvariantFinding) (verified i32) (unchecked i32) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
 		(@doc "Emit counts and the corresponding constraints in packed source order.")
-		(params (path &[]u8) (cwd &[]u8) (arena &[]u8)
-			(files &[]SuppliedFile) (nodes &[]SourceNode) (findings &[]InvariantFinding)
-			(verified i32) (unchecked i32) (output (mut []u8)) (stack (mut []u8))) (returns JsonWriter)
 		(body
 			(let root (call json_begin_object (call json_writer) (&mut output) (&mut stack)))
 			(let invariants (call json_key root (&mut output) (&mut stack) &invariants_name))
 			(let summary (call json_begin_object invariants (&mut output) (&mut stack)))
 			(let verified_key (call json_key summary (&mut output) (&mut stack) &verified_name))
 			(let verified_total (call json_i32 verified_key (&mut output) (&mut stack) verified))
-			(let unchecked_key (call json_key verified_total (&mut output) (&mut stack) &unchecked_name))
+			(let unchecked_key
+				(call json_key verified_total (&mut output) (&mut stack) &unchecked_name))
 			(let unchecked_total (call json_i32 unchecked_key (&mut output) (&mut stack) unchecked))
-			(let constraints (call json_key unchecked_total (&mut output) (&mut stack) &constraints_name))
+			(let constraints
+				(call json_key unchecked_total (&mut output) (&mut stack) &constraints_name))
 			(let-mut writer (call json_begin_array constraints (&mut output) (&mut stack)))
-			(for
+
+			(for (let index finding) &findings
 				(@doc "A single source row represents each declaration, even when several instantiations share it.")
-				(let index finding) &findings
 				(body
-					(if
+					(if finding/state.gtz?
 						(@doc "Only rows that name predicates have findings.")
-						finding/state.gtz
 						(then
-							(writer.set (call write_finding writer (&mut output) (&mut stack)
-								&path &cwd &arena &files
-								&nodes nodes[index] finding))
-							(if writer/error.gtz (then (return writer)))))))
+							(:set
+								writer
+								(call write_finding
+									writer
+									(&mut output)
+									(&mut stack)
+									&path
+									&cwd
+									&arena
+									&files
+									&nodes
+									nodes[index]
+									finding))
+							(if writer/error.gtz?
+								(then (return writer)))))))
+
 			(let closed (call json_end_array writer (&mut output) &stack))
 			(let inner (call json_end_object closed (&mut output) &stack))
 			(return (call json_finish (call json_end_object inner (&mut output) &stack)))))
 
-	(fn report_invariants
+	(fn report_invariants (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (findings &[]InvariantFinding) (verified i32) (unchecked i32)) (returns i32)
 		(@doc "Publish a complete report only after its JSON fits and all source locations serialize.")
-		(params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile)
-			(nodes &[]SourceNode) (findings &[]InvariantFinding)
-			(verified i32) (unchecked i32)) (returns i32)
 		(body
-			(if (verified.eqz.and unchecked.eqz) (then (return 0i32)))
+			(if (:and? verified.eqz? unchecked.eqz?)
+				(then (return 0i32)))
 			(let cwd (call canonical_path &current_directory))
-			(let-mut stack ([]u8:alloc 5))
+			(let-mut stack ([]JsonWriteFrame:alloc 5u32))
 			(let-mut capacity 1024u32)
-			(while
+
+			(while true
 				(@doc "Grow only for output capacity errors and reserve the last byte for a newline.")
-				true
 				(body
 					(let-mut line ([]u8:alloc capacity))
-					(let result (call write_invariant_report &path &cwd
-						&arena &files &nodes &findings
-						verified unchecked (&mut line[0..capacity.dec]) (&mut stack)))
-					(if
+					(let result
+						(call write_invariant_report
+							&path
+							&cwd
+							&arena
+							&files
+							&nodes
+							&findings
+							verified
+							unchecked
+							(&mut line[0u32..capacity.dec])
+							(&mut stack)))
+
+					(if result/error.eqz?
 						(@doc "Expose a single complete stdout line and preserve the status for a stream error.")
-						result/error.eqz
 						(then
-							(line.set result/written 10u8)
-							(if (call write_stdout &line[0..result/written.inc]) (then (return 0i32)))
+							(:set line result/written 10u8)
+							(if (call write_stdout &line[0u32..result/written.inc])
+								(then (return 0i32)))
 							(return 2i32)))
-					(if (result/error.not-eq 1u32) (then (return 2i32)))
-					(if (capacity.eq u32:MAX) (then (return 2i32)))
-					(if
+
+					(if (:ne? result/error 1u32)
+						(then (return 2i32)))
+					(if (:eq? capacity u32:MAX)
+						(then (return 2i32)))
+
+					(if (:lt? capacity 2147483648u32)
 						(@doc "The final attempt spans the entire unsigned output range without overflow.")
-						(capacity.lt 2147483648u32)
-						(then (capacity.set (capacity.add capacity)))
-						(else (capacity.set u32:MAX)))))))
-)
+						(then (:set capacity (:add capacity capacity)))
+						(else (:set capacity u32:MAX))))))))
