@@ -1872,6 +1872,12 @@ test-stage-2-version: $(NATIVE_COMPILER) $(BUILD_VERSION)
 	+sh "$(VERSION_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(NATIVE_COMPILER)" "$(BUILD_VERSION)" \
 		"$(VERSION_FIXTURES)/cases.tsv" "$(PYTHON)"
 
+# Retain shared JSON syntax authority in reader and diagnostic storage, closing raw and foreign tags.
+.PHONY: test-native-json-syntax-types
+test-stage-2-json: test-native-json-syntax-types
+test-native-json-syntax-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(JSON_FIXTURES)/syntax_refusals/cases.jsonc" --value source_root "$(CURDIR)"
+
 # Reject raw or foreign kinds at the compiler descriptor and its real consumer boundaries.
 .PHONY: test-native-compiler-kind-types
 test-stage-2-config: test-native-compiler-kind-types
