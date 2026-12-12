@@ -357,8 +357,11 @@ The following boundaries remain relevant to future native API work:
   borrows require their corresponding generic language support.
 - Runtime-sized records, flexible storage, native unions and nested mutable
   buffer loans must preserve the target layout and real storage extent.
-- Restartable multibyte conversions with caller-supplied `mbstate_t` still need
-  native conversion-state ownership and exact nullable input/output contracts.
+- Original `mbsinit`, `mbrlen` and `mbrtowc` retain opaque caller-supplied
+  `mbstate_t`, native zero initialization and exact nullable operands.
+  `wcrtomb` still needs imported live `MB_CUR_MAX` call-bound composition
+  ([#3108](https://github.com/wove-lang/wove/issues/3108)); restartable string
+  conversions retain their separate pointer-output and termination gaps.
   The active `mblen`, `mbtowc` and `wctomb` APIs retain libc's anonymous state;
   callers must serialize their calls and locale changes. Wide formatted I/O
   also needs `va_list`.
@@ -506,5 +509,9 @@ both provider origins, with native sanitizer execution. See the native
 [wmemcpy](https://man7.org/linux/man-pages/man3/wmemcpy.3.html),
 [wmemmove](https://man7.org/linux/man-pages/man3/wmemmove.3.html) and
 [wmemset](https://man7.org/linux/man-pages/man3/wmemset.3.html) contracts.
-Restartable conversions and mutable terminated wide-string writers retain their
-separate state, termination and result-validation gaps.
+Restartable string conversions and mutable terminated wide-string writers retain
+their separate pointer-output, termination and result-validation gaps. Original
+`mbsinit`, `mbrlen` and `mbrtowc` use the existing opaque native record value,
+zero construction and shared/exclusive native loans. The `wchar-restartable`
+group compares real native results, errno, state continuation, independent states
+and output guards, including explicit null state and nonzero-count null reset.
