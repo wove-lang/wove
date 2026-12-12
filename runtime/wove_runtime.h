@@ -385,6 +385,10 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_c_storage_invalidate_init_bit(wvrt_c_storage *wvrt_storage);
+void wvrt_c_storage_stage_init_bit(wvrt_c_storage *wvrt_storage, const unsigned char *wvrt_key, bool wvrt_set);
+bool wvrt_c_storage_init_bit_set(wvrt_c_storage *wvrt_storage, const unsigned char *wvrt_key,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_c_storage_init_check(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage);

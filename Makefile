@@ -1076,6 +1076,12 @@ $(STAGE_COMPARISON_TESTS): $(BOOTSTRAP_COMPILER) $(NATIVE_COMPILER)
 $(NATIVE_CLI_TESTS) $(NATIVE_INTEROP_TESTS): test-native/%: $(NATIVE_CLI_FIXTURES)/%
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/$*" $(NATIVE_QUERY_VALUES)
 
+# Predicate contract edits must invalidate cached generated consumers and retain the prior executable after rejection.
+.PHONY: test-native-init-bit-identity
+test-native/init-bit/cases.tsv: test-native-init-bit-identity
+test-native-init-bit-identity: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(NATIVE_CLI_FIXTURES)/init-bit/identity-cases.jsonc"
+
 # Project checked emission decisions using the ordinary final compiler and shared CLI runner.
 EMISSION_FACTS := $(STAGE2)/emit/facts
 

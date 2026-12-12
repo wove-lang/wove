@@ -18,8 +18,40 @@ static int preparation_preserves_state(void) {
  return 42;
 }
 
+// Distinct published predicate objects cannot share evidence; invalidation preserves native backing and lifecycle.
+static int init_bit_contract_identity(void) {
+ static const unsigned char selected = 0;
+ static const unsigned char unrelated = 0;
+ wvrt_c_storage *storage = wvrt_c_storage_new(sizeof(uint64_t), _Alignof(uint64_t), 7, 11, 19);
+ void *original = wvrt_c_storage_data(storage);
+ wvrt_c_storage_init_check(storage, 7, 11, 19);
+ wvrt_c_storage_init_prepare(storage);
+ wvrt_c_storage_stage_init_bit(storage, &selected, true);
+ wvrt_c_storage_finish_init(storage, 0);
+ // Matching and unrelated object addresses must select different evidence.
+ if (!wvrt_c_storage_init_bit_set(storage, &selected, 7, 11, 19) ||
+  wvrt_c_storage_init_bit_set(storage, &unrelated, 7, 11, 19)) {
+  return 1;
+ }
+ wvrt_c_storage_invalidate_init_bit(storage);
+ // Invalidation changes evidence alone, preserving active original native backing.
+ if (!wvrt_c_storage_active(storage) || wvrt_c_storage_data(storage) != original ||
+  wvrt_c_storage_init_bit_set(storage, &selected, 7, 11, 19)) {
+  return 2;
+ }
+ wvrt_c_storage_free(storage);
+ storage = wvrt_c_storage_new(sizeof(uint64_t), _Alignof(uint64_t), 7, 11, 19);
+ wvrt_c_storage_init_prepare(storage);
+ wvrt_c_storage_finish_init(storage, 0);
+ if (wvrt_c_storage_init_bit_set(storage, &selected, 7, 11, 19)) { return 3; }
+ wvrt_c_storage_free(storage);
+ return 42;
+}
+
 // Exercise actual native faults with ordinary and maximum byte coordinates.
 int main(int argc, char **argv) {
+ // The exact predicate object identity is independent of activation and raw object backing.
+ if (argc > 1 && strcmp(argv[1], "init-bit") == 0) return init_bit_contract_identity();
  // The same ABI guard must not reset tail counts or failed initialization evidence.
  if (argc > 1 && strcmp(argv[1], "prepare") == 0) return preparation_preserves_state();
  // A separate child exercises the full unsigned source endpoint without allocating source bytes.

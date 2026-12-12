@@ -869,11 +869,22 @@ _Noreturn void wvrt_c_terminated_array_embedded_zero(void *wvrtcopy,
 	wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "embedded zero in C terminated array");
 }
 
+// One authored predicate owns actual unavailable, staged and successfully initialized evidence states.
+typedef enum {
+ WVRT_INIT_BIT_UNAVAILABLE,
+ WVRT_INIT_BIT_PENDING_CLEAR,
+ WVRT_INIT_BIT_PENDING_SET,
+ WVRT_INIT_BIT_READY_CLEAR,
+ WVRT_INIT_BIT_READY_SET
+} wvrt_init_bit_evidence;
+
 // Keep native object storage stable until the Wove owner is released.
 struct wvrt_c_storage {
 	void *wvrt_data;
 	_Bool wvrt_active;
 	_Bool wvrt_init_completed;
+ wvrt_init_bit_evidence wvrt_init_bit;
+ const unsigned char *wvrt_init_bit_key;
 	size_t wvrt_tail_capacity;
 	size_t wvrt_tail_offset;
 	size_t wvrt_count_offset;
@@ -896,6 +907,8 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	}
 	wvrt_storage->wvrt_active = 0;
 	wvrt_storage->wvrt_init_completed = 0;
+ wvrt_storage->wvrt_init_bit = WVRT_INIT_BIT_UNAVAILABLE;
+ wvrt_storage->wvrt_init_bit_key = NULL;
 	wvrt_storage->wvrt_tail_capacity = 0;
 	wvrt_storage->wvrt_tail_offset = 0;
 	wvrt_storage->wvrt_count_offset = SIZE_MAX;
@@ -954,6 +967,7 @@ static void wvrt_c_storage_require_state(const wvrt_c_storage *wvrt_storage, _Bo
 void *wvrt_c_storage_prepare_data(wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
 	wvrt_c_storage_require_state(wvrt_storage, 1, wvrt_file, wvrt_start, wvrt_end);
+ wvrt_c_storage_invalidate_init_bit(wvrt_storage);
 	return wvrt_storage->wvrt_data;
 }
 
@@ -968,6 +982,30 @@ static uint32_t wvrt_c_storage_checked_tail_count(const wvrt_c_storage *wvrt_sto
 	return wvrt_count;
 }
 
+// Invalidate predicate evidence at a supported mutation frontier without allocating, failing or changing errno.
+void wvrt_c_storage_invalidate_init_bit(wvrt_c_storage *wvrt_storage) {
+ // Missing nullable storage has no predicate evidence to invalidate.
+ if (wvrt_storage != NULL) {
+  wvrt_storage->wvrt_init_bit = WVRT_INIT_BIT_UNAVAILABLE;
+  wvrt_storage->wvrt_init_bit_key = NULL;
+ }
+}
+
+// Stage the once-evaluated native predicate only after every fallible initializer precondition completed.
+void wvrt_c_storage_stage_init_bit(wvrt_c_storage *wvrt_storage, const unsigned char *wvrt_key, bool wvrt_set) {
+ wvrt_storage->wvrt_init_bit_key = wvrt_key;
+ wvrt_storage->wvrt_init_bit = wvrt_set ? WVRT_INIT_BIT_PENDING_SET : WVRT_INIT_BIT_PENDING_CLEAR;
+}
+
+// Only the matching predicate of this active original resource may suppress a selected access obligation.
+bool wvrt_c_storage_init_bit_set(wvrt_c_storage *wvrt_storage, const unsigned char *wvrt_key,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+ wvrt_c_storage_access(wvrt_storage, 0, wvrt_file, wvrt_start, wvrt_end);
+ return wvrt_storage->wvrt_init_bit == WVRT_INIT_BIT_READY_SET &&
+  wvrt_storage->wvrt_init_bit_key != NULL && wvrt_key != NULL &&
+  wvrt_storage->wvrt_init_bit_key == wvrt_key;
+}
+
 // Validate an original initializer capture without changing native contents or lifecycle state.
 void wvrt_c_storage_init_check(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
@@ -976,6 +1014,8 @@ void wvrt_c_storage_init_check(const wvrt_c_storage *wvrt_storage,
 
 // Prepare an already validated initializer immediately before native entry; this phase cannot fail.
 void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage) {
+ // An unmarked or retried initializer cannot inherit any previous predicate evidence.
+ wvrt_c_storage_invalidate_init_bit(wvrt_storage);
 	// Restore only the declared byte-tail count, including after a failed sizing attempt.
 	if (wvrt_storage->wvrt_count_offset != SIZE_MAX) {
 		uint32_t wvrt_count = (uint32_t)wvrt_storage->wvrt_tail_capacity;
@@ -1071,6 +1111,18 @@ _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage) {
 void wvrt_c_storage_finish_init(wvrt_c_storage *wvrt_storage, int32_t wvrt_status) {
 	wvrt_storage->wvrt_init_completed = 1;
 	wvrt_storage->wvrt_active = wvrt_status == 0;
+ // Existing successful activation alone may publish the already staged authored predicate.
+ if (wvrt_status == 0) {
+  // Only an actual pending predicate can become ready under the original success rule.
+  switch (wvrt_storage->wvrt_init_bit) {
+  case WVRT_INIT_BIT_PENDING_CLEAR: wvrt_storage->wvrt_init_bit = WVRT_INIT_BIT_READY_CLEAR; break;
+  case WVRT_INIT_BIT_PENDING_SET: wvrt_storage->wvrt_init_bit = WVRT_INIT_BIT_READY_SET; break;
+  default: wvrt_c_storage_invalidate_init_bit(wvrt_storage); break;
+  }
+ } else {
+  wvrt_c_storage_invalidate_init_bit(wvrt_storage);
+ }
+
 }
 
 // Release the wrapper and its backing allocation after any required C destructor.

@@ -1367,6 +1367,55 @@ view still fails. Without that declaration, null is rejected. All operands retai
 existing single-evaluation, element-identity, lender and loan rules. An original
 mutable view grants only its already declared call-scoped exclusive permission.
 
+A managed native storage type may declare one initializer predicate:
+
+```wove
+(type Object
+ (@pragma (c-ext-owned (drop destroy) storage)
+          (c-ext-init-bit ignored Flags NATIVE_IGNORE))
+ (c-type "native_object"))
+(fn initialize
+ (@pragma (c-ext-init object)
+          (c-ext-capture-init-bit object ignored flags))
+ (params (object (mut Object)) (flags Flags))
+ (returns i32))
+(fn consume
+ (@pragma (c-ext-array output count (unless-init-bit object ignored))
+          (c-ext-nullable-when-no-access output))
+ (params (object &Object) (count Size) (output (mut []Record)))
+ (returns i32))
+```
+
+The declared selector is an exact builtin or native integer type. The initializer
+binds its ordinary by-value flags formal to that same type and native constant;
+Wove does not inspect private native fields or interpret constant values. After
+all actual argument effects and successful validation, the original typed
+`(flags & NATIVE_IGNORE) != 0` result is staged without allocation or failure.
+Only the existing successful initializer status rule publishes its evidence.
+Failure, unmarked reinitialization, public preparation writes and other native
+operations that may mutate the represented state invalidate it. Local moves
+retain the same resource and evidence; replacement adopts the incoming resource;
+existing supported ownership, lender, lifecycle and cleanup rules remain in force.
+
+A consumer requires an ordinary nonnullable active readonly storage loan and the
+same declared predicate. Matching successful set evidence suppresses the original
+array count before narrowing or overflow checks. Missing, invalidated, clear or
+mismatched evidence keeps the ordinary original-count obligation. Native pointers,
+counts, flags, results and backing remain unchanged. Other selected obligations
+remain independent: a first-record input interval still requires one present,
+initialized native record even when output access is suppressed or count is zero.
+
+The new explicit `c-ext-nullable-when-no-access` policy permits null only when
+all selected obligations access zero elements. It composes with the conditioned
+ordinary by-value array form above; it cannot replace an existing unconditional
+or original-zero absence promise. `c-ext-nullable-when-zero` continues to require
+the original count to be zero, even when initializer evidence suppresses output.
+The initial slice accepts one predicate per storage type, success-selected
+storage initialization and ordinary fixed-prototype counted arrays. Reference,
+literal, canonical-constant, capped and spare count contracts, independent element
+widths, always-active initialization and macro/variadic calls require separate
+composition support. Duplicate or malformed declarations are rejected.
+
 A fixed native function may read an original byte interval from the first
 record of an ordinary native array:
 
