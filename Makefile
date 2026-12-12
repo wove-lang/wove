@@ -971,6 +971,12 @@ test-native-record-field-move: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS=$(call shell_quote,$(CFLAGS) -Wall -Wextra -Wpedantic -Werror) \
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" tests/stage-1/field_move/native.tsv "$(STAGE2)/record-field-move"
 
+# Keep the generic flag/value/positional specification nominal across compiler descriptors and parser rows.
+.PHONY: test-native-spec-form-types
+test-stage-2-cli: test-native-spec-form-types
+test-native-spec-form-types: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(CLI_FIXTURES)/spec_form_refusals/cases.jsonc" --value source_root "$(CURDIR)"
+
 # Run general argv fixtures through the final compiler and keep the seed subject explicit.
 test-stage-2-cli: $(CLI_PROGRAMS) $(COMMAND_PROGRAM) test-seed-cli-host-entry
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/cli" "$(CLI_CASES)"
