@@ -50,7 +50,7 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_16bit_integer is_64bit_integer is_128bit_integer is_256bit_integer is_builtin_integer is_signed_builtin_integer is_signed_integer_value (value i64_type) (value worker_receipt_type) (value worker_queue_type) (value worker_pool_type) (value worker_permit_type)))
 	(use wove-file "../text/position.wove" (only (type BytePosition)))
-	(use wove-file "../text/write_result.wove" (only written_offset write_failed (type WriteResult)))
+	(use wove-file "../text/write_result.wove" (only written_offset (type WriteResult) (type WriteFailure)))
 	(use wove-file "../values/kinds.wove" (only is_static_bytes))
 	(use wove-file "./array_growth.wove" (only write_array_growth write_indexed_row_owner))
 	(use wove-file "./array_replace.wove" (only write_array_replacement write_inline_owner_replacement))
@@ -100,13 +100,19 @@
 	(use wove-file "./worker_context.wove" (only write_worker_map))
 	(use wove-file "./workers.wove" (only write_worker_adapters (value static_worker_adapters) open_record_worker_call write_worker_adapter_name worker_job_index open_worker_pack write_worker_drop_argument open_worker_unpack is_record_worker_launch write_worker_record_collection write_worker_try_spawn write_pooled_record_worker write_worker_queue_access))
 
+	(enum EmissionOutcome
+		(@doc "C bytes and collected embed requests are distinct success products; failures carry the shared writer failure payload unchanged.")
+		(variants
+			(Emitted u32)
+			(Collected u32)
+			(Failed WriteFailure)))
+
 	(struct EmitResult
 		(@doc "Report emitted bytes or preserve the primary and related source spans of a scalar emission failure.")
 		(fields
-			(written u32)
+			(result EmissionOutcome)
 			(start u32)
 			(end u32)
-			(error u32)
 			(context DiagnosticContext)))
 
 	(let static_byte_view "(wvrt_slice){")
@@ -4405,9 +4411,8 @@
 			(if (:eq? kind field_assignment)
 				(@doc "The authoritative destination enum selects the once-captured native preparation store; ordinary places continue through their existing emitter.")
 				(then
-					(match
+					(match statement/field_destination
 						(@doc "Native preparation never enters general readable value or field-address emission.")
-						statement/field_destination
 						(case NativePreparation
 							(let destination)
 							(let owner destination/receiver)
@@ -4879,11 +4884,12 @@
 			(if (:eq? kind field_assignment)
 				(@doc "Only the Ordinary payload supplies the checked expression index used by ordinary field emission.")
 				(then
-					(match
+					(match statement/field_destination
 						(@doc "Preparation has already emitted and returned; it cannot fall through as a place-expression index.")
-						statement/field_destination
 						(case Ordinary (let place) (set target place))
-						(case NativePreparation (let _) (return (call write_failed))))))
+						(case NativePreparation
+							(let _)
+							(return (WriteResult:Failed WriteFailure:Unavailable))))))
 
 			(let declaring (:or? (:eq? kind 15u32) (:eq? kind 16u32)))
 			(let conditional (:or? loop (:eq? kind 22u32)))
@@ -5373,7 +5379,7 @@
 		(@doc "Write a checked function definition and its statements in source order.")
 		(body
 			(if members/complete.not?
-				(then (return (call write_failed))))
+				(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 			(let-mut cursor
 				(call write_signature
 					&source
@@ -5480,7 +5486,7 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 		(@doc "Retain the full native preamble while an internal context build links ordinary storage and slot callbacks once.")
 		(body
 			(if (:or? members/complete.not? helpers/forwards/complete.not?)
-				(then (return (call write_failed))))
+				(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 			(let-mut cursor offset)
 			(let count (call checked_function_count &functions))
 			(let has_records (:and? records.len.gtz? records[0u32]/name.nez?))
@@ -5670,10 +5676,20 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					(if recording
 						(@doc "The row index stays the original checked identity, including empty ranges for foreign prototypes.")
 						(then
-							(:set
-								definition_offsets
-								index.to-u32
-								(BytePosition:new (known cursor/complete) (value cursor/next)))))
+							(match cursor
+								(@doc "Publish a recorded definition boundary only from a completed cursor; the enclosing write result retains any actual failure.")
+								(case Written
+									(let position)
+									(:set
+										definition_offsets
+										index.to-u32
+										(BytePosition:new (known true) (value position))))
+								(case Failed
+									(let _)
+									(:set
+										definition_offsets
+										index.to-u32
+										(struct:alloc BytePosition))))))
 
 					(let function functions[index.to-u32])
 
@@ -5703,10 +5719,17 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(if recording
 				(@doc "The terminal boundary also represents an empty definition set without inventing a function row.")
 				(then
-					(:set
-						definition_offsets
-						stop.to-u32
-						(BytePosition:new (known cursor/complete) (value cursor/next)))))
+					(match cursor
+						(@doc "Publish a recorded definition boundary only from a completed cursor; the enclosing write result retains any actual failure.")
+						(case Written
+							(let position)
+							(:set
+								definition_offsets
+								stop.to-u32
+								(BytePosition:new (known true) (value position))))
+						(case Failed
+							(let _)
+							(:set definition_offsets stop.to-u32 (struct:alloc BytePosition))))))
 
 			(return cursor)))
 
@@ -5776,13 +5799,12 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					writing
 					(&mut definition_offsets)))))
 
-	(fn emit_result (params (written u32) (start u32) (end u32) (error u32)) (returns EmitResult)
+	(fn emit_result (params (result EmissionOutcome) (start u32) (end u32)) (returns EmitResult)
 		(@doc "Return a count and originating byte span from C emission.")
 		(body
 			(return
 				(EmitResult:new
-					(written written)
-					(error error)
+					(result result)
 					(start start)
 					(end end)
 					(context (call no_diagnostic_context))))))
@@ -5790,7 +5812,8 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 	(fn emit_name_failure (params (plan &NamePlan) (start u32) (end u32)) (returns EmitResult)
 		(@doc "Keep typed naming failures and actual single-file spans in the existing emission diagnostic packet before any output is touched.")
 		(body
-			(let-mut rejected (call emit_result 0u32 start end 16u32))
+			(let-mut rejected
+				(call emit_result (EmissionOutcome:Failed WriteFailure:Unavailable) start end))
 
 			(if
 				(:or?
@@ -5798,7 +5821,10 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					(:eq? plan/error declaration_name_collision))
 				(@doc "Only reserved typed collision failures select the source namespace and owned reason.")
 				(then
-					(:set rejected/error generated_name_error)
+					(:set
+						rejected/result
+						(EmissionOutcome:Failed
+							(WriteFailure:SourceDiagnostic generated_name_error)))
 					(:set rejected/context/reason DiagnosticReason:GeneratedNameCollision)
 					(if (:eq? plan/error module_token_collision)
 						(then
@@ -5829,13 +5855,23 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 
 			(if error.gtz?
 				(@doc "Forward earlier tree or module errors unchanged.")
-				(then (return (call emit_result 0u32 start end error))))
+				(then
+					(return
+						(call emit_result
+							(EmissionOutcome:Failed (WriteFailure:SourceDiagnostic error))
+							start
+							end))))
 
 			(let count module/count)
 
 			(if (:or? module/active.not? count.eqz?)
 				(@doc "An active module needs an ABI entry.")
-				(then (return (call emit_result 0u32 start end 22u32))))
+				(then
+					(return
+						(call emit_result
+							(EmissionOutcome:Failed (WriteFailure:SourceDiagnostic 22u32))
+							start
+							end))))
 
 			(let function_count (call count_declarations &source &nodes &declarations count 1u32))
 			(let-mut records ([]ScalarRecord:alloc (call optional_record_capacity nodes.len)))
@@ -5854,7 +5890,11 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 			(if names/error.gtz?
 				(@doc "Keep the defining span if a selected local name cannot enter the namespace.")
 				(then
-					(let-mut rejected (call emit_result 0u32 names/start names/end names/error))
+					(let-mut rejected
+						(call emit_result
+							(EmissionOutcome:Failed (WriteFailure:SourceDiagnostic names/error))
+							names/start
+							names/end))
 					(:set rejected/context (call declaration_conflict_context names/conflict))
 					(return rejected)))
 
@@ -5863,7 +5903,12 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 
 			(if bindings/complete.not?
 				(@doc "Index only the actual standalone publication prefix after collection succeeds.")
-				(then (return (call emit_result 0u32 0u32 0u32 16u32))))
+				(then
+					(return
+						(call emit_result
+							(EmissionOutcome:Failed WriteFailure:OutputCapacity)
+							0u32
+							0u32))))
 
 			(let-mut statements ([]ScalarStatement:alloc nodes.len))
 			(let-mut expressions ([]ScalarExpression:alloc nodes.len))
@@ -5896,10 +5941,11 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 						(then (:set context sections)))
 					(return
 						(EmitResult:new
-							(written 0u32)
+							(result
+								(EmissionOutcome:Failed
+									(WriteFailure:SourceDiagnostic signatures/error)))
 							(start signatures/start)
 							(end signatures/end)
-							(error signatures/error)
 							(context context)))))
 
 			(let-mut sites ([]CallSite:alloc nodes.len))
@@ -5928,10 +5974,11 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 				(then
 					(return
 						(EmitResult:new
-							(written 0u32)
+							(result
+								(EmissionOutcome:Failed
+									(WriteFailure:SourceDiagnostic checked/error)))
 							(start checked/start)
 							(end checked/end)
-							(error checked/error)
 							(context checked/context)))))
 
 			(if collect
@@ -5939,20 +5986,30 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 				(then
 					(if (:lt? assets.len nodes.len)
 						(@doc "The request table is indexed by expression row and needs the same extent.")
-						(then (return (call emit_result 0u32 start end 16u32))))
+						(then
+							(return
+								(call emit_result
+									(EmissionOutcome:Failed WriteFailure:OutputCapacity)
+									start
+									end))))
 
 					(return
 						(call emit_result
-							(:to-u32 (call request_module_embeds &expressions (&mut assets)))
+							(EmissionOutcome:Collected
+								(:to-u32 (call request_module_embeds &expressions (&mut assets))))
 							start
-							end
-							0u32))))
+							end))))
 
 			(let embedded (call bind_module_embeds source.len &assets (&mut expressions)))
 
 			(if embedded/error.gtz?
 				(@doc "Keep an unavailable asset at its literal operand.")
-				(then (return (call emit_result 0u32 embedded/start embedded/end embedded/error))))
+				(then
+					(return
+						(call emit_result
+							(EmissionOutcome:Failed (WriteFailure:SourceDiagnostic embedded/error))
+							embedded/start
+							embedded/end))))
 
 			(call assign_global_ordinals (&mut functions) function_count (&mut records))
 			(call assign_local_ordinals (&mut nodes) &functions)
@@ -6035,11 +6092,25 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					&name_plan
 					false))
 
-			(if (:or? measured/complete.not? (:lt? output.len measured/next))
-				(@doc "A short destination reports the entry span and keeps every output byte intact.")
-				(then
+			(match measured
+				(@doc "A failed measurement preserves its actual failure at the entry span; a complete width must fit before writing any destination byte.")
+				(case Written
+					(let required)
+
+					(if (:lt? output.len required)
+						(@doc "The full output reservation precedes every writing pass.")
+						(then
+							(let entry nodes[signatures/operand.to-u32])
+							(return
+								(call emit_result
+									(EmissionOutcome:Failed WriteFailure:OutputCapacity)
+									entry/start
+									entry/end)))))
+				(case Failed
+					(let failure)
 					(let entry nodes[signatures/operand.to-u32])
-					(return (call emit_result 0u32 entry/start entry/end 16u32))))
+					(return
+						(call emit_result (EmissionOutcome:Failed failure) entry/start entry/end))))
 
 			(let written
 				(call write_translation_unit
@@ -6059,6 +6130,12 @@ _Static_assert(sizeof(wvrt_i256) == 32 && sizeof(wvrt_u256) == 32, "Wove require
 					&helpers
 					&name_plan
 					true))
-			(if written/complete.not?
-				(then (return (call emit_result 0u32 start end 16u32))))
-			(return (call emit_result written/next start end 0u32)))))
+
+			(match written
+				(@doc "Publish the emitted C endpoint or forward the exact shared failure payload without a numeric category.")
+				(case Written
+					(let position)
+					(return (call emit_result (EmissionOutcome:Emitted position) start end)))
+				(case Failed
+					(let failure)
+					(return (call emit_result (EmissionOutcome:Failed failure) start end)))))))

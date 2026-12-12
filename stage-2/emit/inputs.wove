@@ -4,21 +4,34 @@
 	(@doc "Expose checked compile-time input requests so host loaders never interpret Wove binding values.")
 
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
-	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
-	(use wove-file "../text/write_result.wove" (only written_offset))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "./embeds.wove" (only embed_request embed_failure))
-	(use wove-file "./text.wove" (only c_byte c_literal_text))
-	(use wove-file "./runtime.wove" (only write_c_number))
+	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../source/assets.wove" (only decode_asset_value))
 	(use wove-file "../source/environment.wove" (only environment_directive))
-	(use wove-file "../source/strings.wove" (only decode_string))
-	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
 	(use wove-file "../source/graph.wove" (only (type GraphModule)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
-	(use wove-file "../source/assets.wove" (only decode_asset_value embed_check (type EmbedCheck)))
-	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
+	(use wove-file "../source/strings.wove" (only decode_string))
+	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
+	(use wove-file "./embeds.wove" (only embed_request embed_failure))
+	(use wove-file "./runtime.wove" (only write_c_number))
+	(use wove-file "./text.wove" (only c_byte c_literal_text))
 
-	(fn write_compile_input_pass (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (output (mut []u8)) (writing bool)) (returns EmbedCheck)
+	(struct CompileInputResult
+		(@doc "Keep the actual packed-input writer result and its originating source coordinates together, without a numeric writer error or failed endpoint.")
+		(fields
+			(result WriteResult)
+			(file i32)
+			(start u32)
+			(end u32)))
+
+	(fn compile_input_result (params (result WriteResult) (file i32) (start u32) (end u32)) (returns CompileInputResult)
+		(@doc "Attach original source coordinates to the unchanged write result.")
+		(body
+			(return (CompileInputResult:new (result result) (file file) (start start) (end end)))))
+
+	(fn write_compile_input_pass (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (output (mut []u8)) (writing bool)) (returns CompileInputResult)
 		(@doc "Frame environment names as E/name/NUL and files as F/owner/NUL/path/NUL using exact checked bytes.")
 		(body
 			(let-mut cursor (call written_offset 0u32))
@@ -79,10 +92,17 @@
 							(if width/known.not?
 								(@doc "Invalid values keep the authored operand diagnostic before the loader receives a path.")
 								(then
-									(return
+									(let failure
 										(call embed_failure
 											expression
-											files[expression/target.to-u32]/source_start))))
+											files[expression/target.to-u32]/source_start))
+									(return
+										(call compile_input_result
+											(WriteResult:Failed
+												(WriteFailure:SourceDiagnostic failure/error))
+											failure/file
+											failure/start
+											failure/end))))
 
 							(:set cursor (call c_byte (&mut output) cursor 70u8 writing))
 							(:set
@@ -104,13 +124,9 @@
 
 					(:set row row.inc)))
 
-			(if cursor/complete.not?
-				(@doc "A failed cursor never publishes a partial request protocol.")
-				(then (return (call embed_check 0u32 0i32 0u32 0u32 16u32))))
+			(return (call compile_input_result cursor 0i32 0u32 0u32))))
 
-			(return (call embed_check cursor/next 0i32 0u32 0u32 0u32))))
-
-	(fn write_compile_inputs (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (output (mut []u8))) (returns EmbedCheck)
+	(fn write_compile_inputs (params (arena &[]u8) (files &[]SuppliedFile) (modules &[]GraphModule) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (output (mut []u8))) (returns CompileInputResult)
 		(@doc "Measure every checked request before writing, preserving short destinations unchanged.")
 		(body
 			(let measured
@@ -123,20 +139,30 @@
 					&expressions
 					(&mut output)
 					false))
-			(if measured/error.gtz?
-				(then (return measured)))
 
-			(if (:lt? output.len measured/count)
-				(@doc "A short sink cannot contain a complete framed request sequence.")
-				(then (return (call embed_check 0u32 0i32 0u32 0u32 16u32))))
+			(match measured/result
+				(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+				(case Written
+					(let required)
 
-			(return
-				(call write_compile_input_pass
-					&arena
-					&files
-					&modules
-					&nodes
-					&statements
-					&expressions
-					(&mut output)
-					true)))))
+					(if (:lt? output.len required)
+						(@doc "A short sink cannot contain a complete framed request sequence.")
+						(then
+							(return
+								(call compile_input_result
+									(WriteResult:Failed WriteFailure:OutputCapacity)
+									0i32
+									0u32
+									0u32))))
+
+					(return
+						(call write_compile_input_pass
+							&arena
+							&files
+							&modules
+							&nodes
+							&statements
+							&expressions
+							(&mut output)
+							true)))
+				(case _ (return measured))))))

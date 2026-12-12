@@ -3,88 +3,99 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Copy raw C-safe identifiers and cached tokens once during name preparation.")
 
-	(use wove-file "./types.wove" (only (value invalid_name_input) (value name_capacity_failure)))
-
 	(use wove-file "../../text/decimal_write.wove" (only write_decimal_u32))
-
 	(use wove-file "../../text/write_result.wove" (only written_offset))
+	(use wove-file "./types.wove" (only (value invalid_name_input) (value name_capacity_failure)))
 
 	(struct NameBuffer
 		(@doc "Own the canonical spelling under construction; the first failure prevents further appends.")
-		(fields (bytes ([] u8)) (error u32)))
+		(fields
+			(bytes []u8)
+			(error u32)))
 
-	(fn new_name_buffer
+	(fn new_name_buffer (params) (returns NameBuffer)
 		(@doc "Start an empty spelling without allocating a speculative source-sized scratch buffer.")
-		(params) (returns NameBuffer)
-		(body (return (NameBuffer:new (bytes ([]u8:alloc 0)) (error 0u32)))))
-
-	(fn name_width
-		(@doc "End the byte field's shared loan before its owning buffer may grow.")
-		(params (buffer &NameBuffer)) (returns u32)
-		(body (let bytes &buffer/bytes) (return bytes.len)))
-
-	(fn reserve_name_width
-		(@doc "Check the complete component width in a wider domain before publishing any component bytes.")
-		(params (buffer (mut NameBuffer)) (width u64)) (returns bool)
 		(body
-			(if buffer/error.not-eqz (then (return false)))
-			(let end ((call name_width &buffer).to-u64.add width))
-			(if
+			(return (NameBuffer:new (bytes ([]u8:alloc 0u32)) (error 0u32)))))
+
+	(fn name_width (params (buffer &NameBuffer)) (returns u32)
+		(@doc "End the byte field's shared loan before its owning buffer may grow.")
+		(body
+			(let bytes &buffer/bytes)
+			(return bytes.len)))
+
+	(fn reserve_name_width (params (buffer (mut NameBuffer)) (width u64)) (returns bool)
+		(@doc "Check the complete component width in a wider domain before publishing any component bytes.")
+		(body
+			(if buffer/error.nez?
+				(then (return false)))
+			(let end (:add (:to-u64 (call name_width &buffer)) width))
+
+			(if (:gt? end u64:MAX-U32)
 				(@doc "An unrepresentable key fails before owner growth or wrapped cursor arithmetic.")
-				(end.gt u64:MAX-U32)
-				(then (buffer/error.set name_capacity_failure) (return false)))
+				(then
+					(:set buffer/error name_capacity_failure)
+					(return false)))
+
 			(return true)))
 
-	(fn name_byte
+	(fn name_byte (params (buffer (mut NameBuffer)) (byte u8)) (returns void)
 		(@doc "Append one fixed alphabet byte after capacity preflight.")
-		(params (buffer (mut NameBuffer)) (byte u8)) (returns void)
 		(body
-			(if
+			(if (call reserve_name_width (&mut buffer) 1u64)
 				(@doc "Only a complete one-byte append may grow the owner.")
-				(call reserve_name_width (&mut buffer) 1u64)
-				(then (buffer/bytes.push byte)))))
+				(then (:push buffer/bytes byte)))))
 
-	(fn name_span
+	(fn name_span (params (buffer (mut NameBuffer)) (source &[]u8) (start u32) (end u32)) (returns void)
 		(@doc "Copy a validated raw identifier or cached module token; source and destination owners remain distinct.")
-		(params (buffer (mut NameBuffer)) (source &([] u8)) (start u32) (end u32)) (returns void)
 		(body
-			(if
+			(if (:or? (:gt? start end) (:gt? end source.len))
 				(@doc "Reject invalid internal spans before subtraction or reading the source view.")
-				((start.gt end).or (end.gt source.len))
-				(then (buffer/error.set invalid_name_input) (return)))
-			(if ((call reserve_name_width (&mut buffer) (end.sub start).to-u64).not) (then (return)))
-			(for
+				(then
+					(:set buffer/error invalid_name_input)
+					(return)))
+
+			(if (:not? (call reserve_name_width (&mut buffer) (:sub.to-u64 end start)))
+				(then (return)))
+
+			(for (let index) (range start end)
 				(@doc "This copies existing canonical bytes and performs no additional key encoding.")
-				(let index) (range start end)
-				(body (buffer/bytes.push source[index])))))
+				(body
+					(:push buffer/bytes source[index])))))
 
-	(fn name_at
+	(fn name_at (params (buffer &NameBuffer) (index u32)) (returns u8)
 		(@doc "End a saved-prefix byte read before appending may reallocate the same owning buffer.")
-		(params (buffer &NameBuffer) (index u32)) (returns u8)
-		(body (let bytes &buffer/bytes) (return bytes[index])))
-
-	(fn repeat_name_span
-		(@doc "Reuse an existing cached key by indices, never retaining a pointer or view across owner growth.")
-		(params (buffer (mut NameBuffer)) (start u32) (end u32)) (returns void)
 		(body
-			(if
+			(let bytes &buffer/bytes)
+			(return bytes[index])))
+
+	(fn repeat_name_span (params (buffer (mut NameBuffer)) (start u32) (end u32)) (returns void)
+		(@doc "Reuse an existing cached key by indices, never retaining a pointer or view across owner growth.")
+		(body
+			(if (:or? (:gt? start end) (:gt? end (call name_width &buffer)))
 				(@doc "The copied range must belong entirely to the already committed prefix.")
-				((start.gt end).or (end.gt (call name_width &buffer)))
-				(then (buffer/error.set invalid_name_input) (return)))
-			(if ((call reserve_name_width (&mut buffer) (end.sub start).to-u64).not) (then (return)))
-			(for
+				(then
+					(:set buffer/error invalid_name_input)
+					(return)))
+
+			(if (:not? (call reserve_name_width (&mut buffer) (:sub.to-u64 end start)))
+				(then (return)))
+
+			(for (let index) (range start end)
 				(@doc "Each original byte is read into a scalar before extending the owner's storage.")
-				(let index) (range start end)
 				(body
 					(let byte (call name_at &buffer index))
-					(buffer/bytes.push byte)))))
+					(:push buffer/bytes byte)))))
 
-	(fn name_ordinal
+	(fn name_ordinal (params (buffer (mut NameBuffer)) (value u32)) (returns void)
 		(@doc "Append a compact decimal disambiguator using the existing integer writer; raw names never enter a numeric encoder.")
-		(params (buffer (mut NameBuffer)) (value u32)) (returns void)
 		(body
-			(let-mut digits (([]u8 10):repeat 0u8))
+			(let-mut digits ([]u8{10}:repeat 0u8))
 			(let written (call write_decimal_u32 (&mut digits) (call written_offset 0u32) value))
-			(if written/complete.not (then (buffer/error.set name_capacity_failure) (return)))
-			(call name_span (&mut buffer) &digits 0u32 written/next)))
-)
+
+			(match written
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_written)
+					(call name_span (&mut buffer) &digits 0u32 write_position_written))
+				(case Failed (let _) (:set buffer/error name_capacity_failure) (return))))))

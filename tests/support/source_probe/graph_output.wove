@@ -6,13 +6,15 @@
 	(use wove-file "../../../stage-2/source/graph.wove" (only (type GraphModule) (type GraphBinding) (type GraphResult)))
 	(use wove-file "../../../stage-2/source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../../stage-2/scalar/plan.wove" (only (type CallSite)))
-	(use wove-file "../../../stage-2/emit/graph.wove" (only run_scalar_graph run_graph_compile_inputs))
+	(use wove-file "../../../stage-2/emit/graph.wove" (only (type GraphOutput) run_scalar_graph run_graph_compile_inputs))
 	(use wove-file "../../../stage-2/emit/units.wove" (only write_unit_name (type UnitBoundary)))
 	(use wove-file "../../../stage-2/io/stdio.wove" (only write_stdout))
 	(use wove-file "./tree.wove" (only fill_output output_intact))
 	(use wove-file "./callers.wove" (only fill_sites sites_intact write_callers))
 	(use wove-file "./report.wove" (only write_fields))
-	(use wove-file "./graph_report.wove" (only write_graph_error write_context))
+	(use wove-file "./graph_report.wove" (only write_graph_failure write_context))
+
+ (use wove-file "../../../stage-2/emit/foreign.wove" (only (type ForeignReason)))
 
 	(let ok_word "ok ")
 	(let unit_word "unit ")
@@ -39,15 +41,19 @@
 			(while (count.to-u32.lt ends.len)
 				(body
 					(let boundary ends[count.to-u32])
-					(if boundary/written.not (then (break)))
-					(let end boundary/end)
+					(match boundary
+ (case Unwritten (break))
+ (case Result (let result)
+  (match result
+   (case Failed (let _) (return -1i32))
+   (case Written (let end)
 					(if (bool:or (end.le start) (end.gt written)) (then (break)))
-					(set start end) (set count count.inc)))
+					(set start end) (set count count.inc)))))))
 			(if (bool:and ends.len.not-eqz (start.not-eq written)) (then (return -1i32)))
 			(let-mut index count.to-u32)
 			(while (index.lt ends.len)
 				(body
-					(if (bool:or ends[index]/written ends[index]/end.not-eqz) (then (return -1i32)))
+					(match ends[index] (case Unwritten) (case Result (let _) (return -1i32)))
 					(set index index.inc)))
 			(return count)))
 
@@ -61,7 +67,12 @@
 			(let-mut part 0i32)
 			(while (part.lt count)
 				(body
-					(let end ends[part.to-u32]/end)
+					(match ends[part.to-u32]
+ (@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+ (case Result (let part_result)
+(match part_result
+ (@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+ (case Written (let end)
 					(if (bool:and (count.gt 1i32) part.eqz)
 						(then (if (bool:not (call write_stdout (& header_word))) (then (return (bool false)))))
 						(else
@@ -70,26 +81,32 @@
 								(else
 									(let ordinal (if (count.gt 1i32) (then part.dec) (else part)))
 									(let width (call write_unit_name ordinal (&mut name)))
-									(if (bool:or width/complete.not (bool:or width/next.eqz (width/next.gt name.len))) (then (return (bool false))))
+									(match width
+ (@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+ (case Written (let name_width)
+(if (:or? name_width.eqz? (:gt? name_width name.len)) (then (return false)))
 									(if (bool:not (call write_stdout (& unit_word))) (then (return (bool false))))
-									(if (bool:not (call write_stdout (& ([]:range name 0u32 width/next)))) (then (return (bool false))))
-									(if (bool:not (call write_stdout (& space_word))) (then (return (bool false))))))))
+									(if (bool:not (call write_stdout (& ([]:range name 0u32 name_width)))) (then (return (bool false))))
+									(if (bool:not (call write_stdout (& space_word))) (then (return (bool false)))))
+ (case _ (return false)))))))
 					(let fields ([]:new ([] i64 1) (int:convert i64 (end.sub start))))
 					(if (bool:not (call write_fields (&mut line) (& empty_word) (& fields) 10u8)) (then (return (bool false))))
-					(set start end) (set part part.inc)))
+					(set start end) (set part part.inc))
+ (case _ (return false))))
+ (case _ (return false)))))
 			(return (call write_stdout (& newline)))))
 
-	(fn write_reason_word
-		(params (reason i32)) (returns bool)
-		(body
-			(if (reason.eq -3i32) (then (return (call write_stdout (& variadic_word)))))
-			(if (reason.eq -4i32) (then (return (call write_stdout (& macro_word)))))
-			(if (reason.eq -5i32) (then (return (call write_stdout (& scalar_word)))))
-			(if (reason.eq -6i32) (then (return (call write_stdout (& binding_word)))))
-			(return (call write_stdout (& address_word)))))
+ (fn write_reason_word (params (reason ForeignReason)) (returns bool)
+ (body
+  (match reason
+   (case VariadicCall (return (call write_stdout &variadic_word)))
+   (case MacroCall (return (call write_stdout &macro_word)))
+   (case ScalarAbi (return (call write_stdout &scalar_word)))
+   (case NativeBinding (return (call write_stdout &binding_word)))
+   (case NativeAddress (return (call write_stdout &address_word))))))
 
 	(fn write_foreign_reason
-		(params (reason i32) (file i32) (start u32) (end u32)) (returns bool)
+		(params (reason ForeignReason) (file i32) (start u32) (end u32)) (returns bool)
 		(body
 			(if (bool:not (call write_stdout (& context_word))) (then (return (bool false))))
 			(let reported (call write_reason_word reason))
@@ -118,43 +135,63 @@
 			(let-mut ends ([]:alloc UnitBoundary end_capacity.to-u32))
 			(let-mut index 0u32)
 			(while (index.lt ends.len)
-				(body (ends.set index (UnitBoundary:new (end 0u32) (written (bool false)))) (set index index.inc)))
+				(body (ends.set index UnitBoundary:Unwritten) (set index index.inc)))
 			(let result (if input_requests
 				(then (call run_graph_compile_inputs (& arena) (& files) (& modules) (& bindings)
 					resolved root (&mut ([]:range storage 1u32 byte_capacity.inc)) (& environment)))
 				(else (call run_scalar_graph (& arena) (& files) (& modules) (& bindings)
 					resolved root query (& name) (& assets) private_helpers foreign
 					(&mut ([]:range storage 1u32 byte_capacity.inc)) (&mut sites) (&mut ends) (& environment)))))
-			(let written (if emit (then result/count) (else 0u32)))
-			(let count (if emit (then 0u32) (else result/count)))
-			(if (count.gt 2147483647u32) (then (return 1i32)))
-			(let parts (call part_count (& ends) written))
-			(if (bool:or (bool:not (call output_intact (& storage) byte_capacity written))
-				(bool:or parts.ltz (bool:not (call sites_intact (& sites) count.to-i32)))) (then (return 1i32)))
-			(if (bool:and unit_limit.not-eqz (result/declaration.eq -2i32))
-				(then (let reported (call write_stdout (& unsupported_word))) (return 1i32)))
-			(if (bool:and foreign (bool:and (result/declaration.le -3i32) (result/declaration.ge -7i32)))
-				(then
-					(let reported (call write_foreign_reason result/declaration result/file result/start result/end))
-					(return 1i32)))
-			(if result/error.not-eqz
-				(then
-					(let reported (call write_graph_error (& arena) (& files) result/error result/file result/start result/end result/context))
-					(let context (call write_context result/context (& environment)))
-					(return 1i32)))
-			(let-mut line ([]:alloc u8 160u32))
-			(let fields ([]:new ([] i64 4) (int:convert i64 result/count) (int:convert i64 result/file) (int:convert i64 result/start) (int:convert i64 result/end)))
-			(let header (call write_fields (&mut line) (& ok_word) (& fields) 10u8))
-			(if header.not (then (return 1i32)))
-			(if emit
-				(then
-					(if unit_limit.not-eqz
-						(then (if (bool:not (call write_parts (& ends) parts foreign)) (then (return 1i32)))))
-					(let emitted (call write_stdout (& ([]:range storage 1u32 written.inc))))
-					(if emitted.not (then (return 1i32))))
-				(else
-					(let nodes ([]:alloc SourceNode 0u32))
-					(let callers (call write_callers (& arena) (& nodes) (& files) result/file result/declaration (& sites) count.to-i32))
-					(if callers.not (then (return 1i32)))))
-			(return 0i32)))
+ (match result/result
+  (case Emitted (let written)
+   (if (:not? emit) (then (return 1i32)))
+   (return (call publish_graph_bytes &arena &files &storage byte_capacity &sites &ends result written unit_limit foreign)))
+  (case CompileInputs (let written)
+   (if (:not? input_requests) (then (return 1i32)))
+   (return (call publish_graph_bytes &arena &files &storage byte_capacity &sites &ends result written unit_limit foreign)))
+  (case Inspected (let inspection)
+   (if emit (then (return 1i32)))
+   (if (:not? (call graph_sinks_intact &storage byte_capacity &ends &sites 0u32 inspection/callers)) (then (return 1i32)))
+   (let-mut line ([]u8:alloc 160u32))
+   (let header (call graph_header (&mut line) result inspection/callers))
+   (if (:not? header) (then (return 1i32)))
+   (let nodes ([]SourceNode:alloc 0u32))
+   (if (:not? (call write_callers &arena &nodes &files result/file inspection/declaration &sites inspection/callers.to-i32)) (then (return 1i32)))
+   (return 0i32))
+  (case _))
+ (if (:not? (call graph_sinks_intact &storage byte_capacity &ends &sites 0u32 0u32)) (then (return 1i32)))
+ (match result/result
+  (case Unsupported
+   (if unit_limit.nez? (then (let reported (call write_stdout &unsupported_word))))
+   (return 1i32))
+  (case OriginalContext (let reason)
+   (if foreign (then (let reported (call write_foreign_reason reason result/file result/start result/end))))
+   (return 1i32))
+  (case Failed (let failure)
+   (let reported (call write_graph_failure &arena &files failure result/file result/start result/end result/context))
+   (let context (call write_context result/context &environment))
+   (return 1i32))
+  (case _ (return 1i32)))))
+
+ (fn graph_sinks_intact (params (storage &[]u8) (capacity u32) (ends &[]UnitBoundary) (sites &[]CallSite) (written u32) (callers u32)) (returns bool)
+  (body
+   (if (:gt? callers 2147483647u32) (then (return false)))
+   (let parts (call part_count &ends written))
+   (return (:and? (call output_intact &storage capacity written) parts.gez? (call sites_intact &sites callers.to-i32)))))
+
+ (fn graph_header (params (line (mut []u8)) (result GraphOutput) (count u32)) (returns bool)
+  (body
+   (let fields (([]i64 4):new count.to-i64 result/file.to-i64 result/start.to-i64 result/end.to-i64))
+   (return (call write_fields (&mut line) &ok_word &fields 10u8))))
+
+ (fn publish_graph_bytes (params (arena &[]u8) (files &[]SuppliedFile) (storage &[]u8) (capacity u32) (sites &[]CallSite) (ends &[]UnitBoundary) (result GraphOutput) (written u32) (unit_limit i32) (foreign bool)) (returns i32)
+  (body
+   (if (:not? (call graph_sinks_intact &storage capacity &ends &sites written 0u32)) (then (return 1i32)))
+   (let-mut line ([]u8:alloc 160u32))
+   (if (:not? (call graph_header (&mut line) result written)) (then (return 1i32)))
+   (if unit_limit.nez?
+    (then (if (:not? (call write_parts &ends (call part_count &ends written) foreign)) (then (return 1i32)))))
+   (if (:not? (call write_stdout &storage[1u32..written.inc])) (then (return 1i32)))
+   (return 0i32)))
+
 )

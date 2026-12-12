@@ -3,13 +3,13 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Report unavailable selected-tool facts with their original owned process evidence.")
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
-	(use wove-file "../text/bytes.wove" (only write_byte))
-	(use wove-file "./target.wove" (only (type TargetObservation)))
-	(use wove-file "./diagnostics.wove" (only report_argv))
 	(use wove-file "../source/target.wove" (only (value unresolved_target)))
+	(use wove-file "../text/bytes.wove" (only write_byte))
 	(use wove-file "../text/copy.wove" (only write_bytes))
 	(use wove-file "../text/decimal_write.wove" (only write_decimal_i32))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
+	(use wove-file "./diagnostics.wove" (only report_argv))
+	(use wove-file "./target.wove" (only (type TargetObservation)))
 
 	(let prefix "could not establish selected Clang target: ")
 	(let packing "invalid argument packing")
@@ -29,98 +29,128 @@
 	(let output_label "\noutput: ")
 	(let hexadecimal "0123456789abcdef")
 
-	(fn append_evidence
+	(fn append_evidence (params (bytes &[]u8) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Keep arbitrary tool bytes lossless and JSON-renderable by hex-escaping controls, non-ASCII and backslashes.")
-		(params (bytes &[]u8) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
 			(let-mut end offset)
-			(for
+
+			(for (let byte) &bytes
 				(@doc "Four reserved bytes suffice for each escaped byte, including the NUL separators between argv words.")
-				(let byte) &bytes
 				(body
 					(if
+						(:or?
+							(:and? (:not-lt? byte 32u8) (:lt? byte 127u8) (:ne? byte 92u8))
+							(:eq? byte 10u8))
 						(@doc "Readable ASCII and line breaks retain their original display; escapes preserve every other byte.")
-						(((byte.not-lt 32u8).and ((byte.lt 127u8).and (byte.not-eq 92u8))).or (byte.eq 10u8))
-						(then (end.set (call write_byte (&mut output) end byte)))
+						(then (:set end (call write_byte (&mut output) end byte)))
 						(else
-							(end.set (call write_byte (&mut output) end 92u8))
-							(end.set (call write_byte (&mut output) end 120u8))
+							(:set end (call write_byte (&mut output) end 92u8))
+							(:set end (call write_byte (&mut output) end 120u8))
 							(let number byte.to-i32)
-							(let high (number.div 16i32))
-							(let low (number.rem 16i32))
-							(end.set (call write_byte (&mut output) end hexadecimal[high.to-u32]))
-							(end.set (call write_byte (&mut output) end hexadecimal[low.to-u32]))))))
+							(let high (:div number 16i32))
+							(let low (:rem number 16i32))
+							(:set end (call write_byte (&mut output) end hexadecimal[high.to-u32]))
+							(:set end (call write_byte (&mut output) end hexadecimal[low.to-u32]))))))
+
 			(return end)))
 
-	(fn append_observation_reason
+	(fn append_observation_reason (params (observation &TargetObservation) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(@doc "Distinguish transport phase, native failure, overflow and unusable successful output without inferring from text.")
-		(params (observation &TargetObservation) (output (mut []u8)) (offset WriteResult)) (returns WriteResult)
 		(body
 			(let error observation/error)
-			(if (error.eq 1u8) (then (return (call write_bytes &packing (&mut output) offset))))
-			(if
+			(if (:eq? error 1u8)
+				(then (return (call write_bytes &packing (&mut output) offset))))
+
+			(if (:eq? error 2u8)
 				(@doc "The process capture owns the exact host failure phase independently of its child status.")
-				(error.eq 2u8)
 				(then
 					(let host observation/capture/error)
-					(if (host.eq 1u8) (then (return (call write_bytes &packing (&mut output) offset))))
-					(if (host.eq 2u8) (then (return (call write_bytes &setup (&mut output) offset))))
-					(if (host.eq 3u8) (then (return (call write_bytes &launch (&mut output) offset))))
-					(if (host.eq 4u8) (then (return (call write_bytes &capture_io (&mut output) offset))))
+					(if (:eq? host 1u8)
+						(then (return (call write_bytes &packing (&mut output) offset))))
+					(if (:eq? host 2u8)
+						(then (return (call write_bytes &setup (&mut output) offset))))
+					(if (:eq? host 3u8)
+						(then (return (call write_bytes &launch (&mut output) offset))))
+					(if (:eq? host 4u8)
+						(then (return (call write_bytes &capture_io (&mut output) offset))))
 					(return (call write_bytes &reap (&mut output) offset))))
-			(if (error.eq 3u8) (then (return (call write_bytes &child (&mut output) offset))))
-			(if (error.eq 4u8) (then (return (call write_bytes &overflow (&mut output) offset))))
+
+			(if (:eq? error 3u8)
+				(then (return (call write_bytes &child (&mut output) offset))))
+			(if (:eq? error 4u8)
+				(then (return (call write_bytes &overflow (&mut output) offset))))
 			(return (call write_bytes &unusable (&mut output) offset))))
 
-	(fn report_selection_failure
+	(fn report_selection_failure (params (observation &TargetObservation) (human bool)) (returns i32)
 		(@doc "Attach the effective executable, distinct argv words, retained output and process outcome to an unresolved selection.")
-		(params (observation &TargetObservation) (human bool)) (returns i32)
 		(body
 			(let program &observation/program)
 			(let arguments &observation/arguments)
 			(let capture observation/capture)
 			(let captured &observation/output)
-			(let output &captured[0..capture/length])
-			(let bytes ((program.len.to-u64.add arguments.len.to-u64).add output.len.to-u64))
-			(let capacity (512u64.add (bytes.mul 4u64)))
-			(if
+			(let output &captured[0u32..capture/length])
+			(let bytes (:add program.len.to-u64 arguments.len.to-u64 output.len.to-u64))
+			(let capacity (:add 512u64 (:mul bytes 4u64)))
+
+			(if (:gt? capacity u64:MAX-U32)
 				(@doc "An unrepresentable evidence message still reports an unresolved target through the normal renderer.")
-				(capacity.gt u64:MAX-U32)
 				(then
 					(let reported (call report_argv unresolved_target 0i32 &prefix human))
-					(if (capture/child_status_valid.and capture/child_status.gtz) (then (return capture/child_status)))
+					(if (:and? capture/child_status_valid capture/child_status.gtz?)
+						(then (return capture/child_status)))
 					(return reported)))
+
 			(let-mut message ([]u8:alloc capacity.to-u32))
 			(let-mut end (call write_bytes &prefix (&mut message) (call written_offset 0u32)))
-			(end.set (call append_observation_reason &observation (&mut message) end))
-			(end.set (call write_bytes &child_label (&mut message) end))
-			(if
+			(:set end (call append_observation_reason &observation (&mut message) end))
+			(:set end (call write_bytes &child_label (&mut message) end))
+
+			(if capture/child_status_valid
 				(@doc "Only an explicitly valid reaped status is a native process outcome.")
-				capture/child_status_valid
-				(then (end.set (call write_decimal_i32 (&mut message) end capture/child_status)))
-				(else (end.set (call write_bytes &unavailable (&mut message) end))))
-			(end.set (call write_bytes &host_label (&mut message) end))
-			(end.set (call write_decimal_i32 (&mut message) end capture/error.to-i32))
-			(end.set (call write_bytes &overflow_label (&mut message) end))
-			(end.set (call write_decimal_i32 (&mut message) end (if capture/overflow (then 1i32) (else 0i32))))
-			(end.set (call write_bytes &program_label (&mut message) end))
-			(end.set (call append_evidence &program (&mut message) end))
-			(end.set (call write_bytes &argv_label (&mut message) end))
-			(end.set (call append_evidence &arguments (&mut message) end))
-			(end.set (call write_bytes &output_label (&mut message) end))
-			(end.set (call append_evidence &output (&mut message) end))
+				(then (:set end (call write_decimal_i32 (&mut message) end capture/child_status)))
+				(else (:set end (call write_bytes &unavailable (&mut message) end))))
+
+			(:set end (call write_bytes &host_label (&mut message) end))
+			(:set end (call write_decimal_i32 (&mut message) end capture/error.to-i32))
+			(:set end (call write_bytes &overflow_label (&mut message) end))
+			(:set
+				end
+				(call write_decimal_i32
+					(&mut message)
+					end
+					(if capture/overflow
+						(then 1i32)
+						(else 0i32))))
+			(:set end (call write_bytes &program_label (&mut message) end))
+			(:set end (call append_evidence &program (&mut message) end))
+			(:set end (call write_bytes &argv_label (&mut message) end))
+			(:set end (call append_evidence &arguments (&mut message) end))
+			(:set end (call write_bytes &output_label (&mut message) end))
+			(:set end (call append_evidence &output (&mut message) end))
 			(let-mut reported 0i32)
-			(if
-				(@doc "A failed evidence writer reports the stable unresolved-target prefix without a partial message slice.")
-				end/complete
-				(then (reported.set (call report_argv unresolved_target 0i32 &message[0..end/next] human)))
-				(else (reported.set (call report_argv unresolved_target 0i32 &prefix human))))
-			(if (capture/child_status_valid.and capture/child_status.gtz) (then (return capture/child_status)))
+
+			(match end
+				(@doc "Publish the existing consumer's complete output only from the successful endpoint, preserving its original failure fallback.")
+				(case Written
+					(let write_position_end)
+					(:set
+						reported
+						(call report_argv
+							unresolved_target
+							0i32
+							&message[0u32..write_position_end]
+							human)))
+				(case Failed
+					(let _)
+					(:set reported (call report_argv unresolved_target 0i32 &prefix human))))
+
+			(if (:and? capture/child_status_valid capture/child_status.gtz?)
+				(then (return capture/child_status)))
 			(return reported)))
 
-	(fn complete_selection
+	(fn complete_selection (params (observation &TargetObservation) (unresolved bool) (status i32) (human bool)) (returns i32)
 		(@doc "A genuinely target-independent check keeps its own result; unavailable required facts report their associated observation.")
-		(params (observation &TargetObservation) (unresolved bool) (status i32) (human bool)) (returns i32)
 		(body
-			(if unresolved (then (return (call report_selection_failure &observation human))))
+			(if unresolved
+				(then (return (call report_selection_failure &observation human))))
 			(return status))))

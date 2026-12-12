@@ -3,12 +3,12 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Write opt-in checked native dependency records without changing the build result.")
 
-	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset))
-	(use wove-file "../../text/bytes.wove" (only write_byte))
 	(use wove-file "../../io/write.wove" (only write_all))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../text/bytes.wove" (only write_byte))
 	(use wove-file "../../text/copy.wove" (only write_bytes))
 	(use wove-file "../../text/decimal_write.wove" (only write_decimal_i32 write_decimal_u32))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) written_offset))
 
 	(let prefix "native-plan ")
 	(let empty "")
@@ -17,59 +17,63 @@
 
 	(struct PlanSpan
 		(@doc "Locate an original source span in its supplied file, or use -1 for a missing location.")
-		(fields (file i32) (start u32) (end u32)))
+		(fields
+			(file i32)
+			(start u32)
+			(end u32)))
 
-	(fn plan_span
+	(fn plan_span (params (file i32) (base u32) (node SourceNode)) (returns PlanSpan)
 		(@doc "Convert a flattened node's offsets to its original source file.")
-		(params (file i32) (base u32) (node SourceNode)) (returns PlanSpan)
-		(body (return (PlanSpan:new (file file) (start (node/start.sub base)) (end (node/end.sub base))))))
+		(body
+			(return
+				(PlanSpan:new (file file) (start (:sub node/start base)) (end (:sub node/end base))))))
 
-	(fn append_number
+	(fn append_number (params (value i32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Append one decimal column and its separator.")
-		(params (value i32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let end (call write_decimal_i32 (&mut output) start value))
 			(return (call write_byte (&mut output) end 32u8))))
 
-	(fn append_position
+	(fn append_position (params (value u32) (known bool) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Serialize an available byte coordinate as unsigned, retaining minus one for a missing file location.")
-		(params (value u32) (known bool) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
-			(if known.not (then (return (call append_number -1i32 (&mut output) start))))
+			(if known.not?
+				(then (return (call append_number -1i32 (&mut output) start))))
 			(let end (call write_decimal_u32 (&mut output) start value))
 			(return (call write_byte (&mut output) end 32u8))))
 
-	(fn write_spelling
+	(fn write_spelling (params (spelling &[]u8) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Escape line breaks and backslashes so a source spelling occupies exactly one report row.")
-		(params (spelling &[]u8) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(body
 			(let-mut cursor start)
-			(for
+
+			(for (let byte) &spelling
 				(@doc "Keep the original UTF-8 bytes except for the report's three escape sequences.")
-				(let byte) &spelling
 				(body
 					(let-mut escaped byte)
-					(if (byte.eq 10u8) (then (escaped.set 110u8)))
-					(if (byte.eq 13u8) (then (escaped.set 114u8)))
-					(if
+					(if (:eq? byte 10u8)
+						(then (:set escaped 110u8)))
+					(if (:eq? byte 13u8)
+						(then (:set escaped 114u8)))
+
+					(if (:or? (:ne? escaped byte) (:eq? byte 92u8))
 						(@doc "Write a second backslash for a literal source backslash.")
-						((escaped.not-eq byte).or (byte.eq 92u8))
-						(then
-							(cursor.set (call write_byte (&mut output) cursor 92u8))))
-					(cursor.set (call write_byte (&mut output) cursor escaped))))
+						(then (:set cursor (call write_byte (&mut output) cursor 92u8))))
+
+					(:set cursor (call write_byte (&mut output) cursor escaped))))
+
 			(return cursor)))
 
-	(fn report_scoped_native_row
+	(fn report_scoped_native_row (params (scope &[]u8) (kind &[]u8) (body_row i32) (use_site PlanSpan) (declaration PlanSpan) (spelling &[]u8)) (returns void)
 		(@doc "Write one row with use and declaration spans, followed by the untouched source spelling.")
-		(params (scope &[]u8) (kind &[]u8) (body_row i32) (use_site PlanSpan) (declaration PlanSpan)
-			(spelling &[]u8)) (returns void)
 		(body
-			(let fixed (u64:add prefix.len.to-u64 (u64:add scope.len.to-u64 (kind.len.to-u64.add 88u64))))
-			(let capacity (fixed.add (spelling.len.to-u64.mul 2u64)))
-			(if
+			(let fixed (:add prefix.len.to-u64 scope.len.to-u64 kind.len.to-u64 88u64))
+			(let capacity (:add fixed (:mul spelling.len.to-u64 2u64)))
+
+			(if (:gt? capacity u64:MAX-U32)
 				(@doc "Bound the complete escaped record in the unsigned byte domain before allocation.")
-				(capacity.gt u64:MAX-U32)
 				(then (return)))
+
 			(let-mut output ([]u8:alloc capacity.to-u32))
 			(let tag (call write_bytes &prefix (&mut output) (call written_offset 0u32)))
 			(let scoped (call write_bytes &scope (&mut output) tag))
@@ -77,34 +81,40 @@
 			(let separated (call write_byte (&mut output) first 32u8))
 			(let index (call append_number body_row (&mut output) separated))
 			(let use_file (call append_number use_site/file (&mut output) index))
-			(let use_start (call append_position use_site/start (use_site/file.not-ltz) (&mut output) use_file))
-			(let use_end (call append_position use_site/end (use_site/file.not-ltz) (&mut output) use_start))
+			(let use_start
+				(call append_position use_site/start use_site/file.not-ltz? (&mut output) use_file))
+			(let use_end
+				(call append_position use_site/end use_site/file.not-ltz? (&mut output) use_start))
 			(let file (call append_number declaration/file (&mut output) use_end))
-			(let start (call append_position declaration/start (declaration/file.not-ltz) (&mut output) file))
-			(let end (call append_position declaration/end (declaration/file.not-ltz) (&mut output) start))
+			(let start
+				(call append_position
+					declaration/start
+					declaration/file.not-ltz?
+					(&mut output)
+					file))
+			(let end
+				(call append_position declaration/end declaration/file.not-ltz? (&mut output) start))
 			(let stop (call write_spelling &spelling (&mut output) end))
 			(let complete (call write_byte (&mut output) stop 10u8))
-			(if
-				(@doc "A failed cursor never reaches a native output slice.")
-				complete/complete
-				(then (let written (call write_all 2i32 &output[0..complete/next]))))))
 
-	(fn report_native_row
+			(match complete
+				(@doc "Publish the existing consumer's complete output only from the successful endpoint, preserving its original failure fallback.")
+				(case Written
+					(let write_position_complete)
+					(let written (call write_all 2i32 &output[0u32..write_position_complete])))
+				(case Failed (let _)))))
+
+	(fn report_native_row (params (kind &[]u8) (body_row i32) (use_site PlanSpan) (declaration PlanSpan) (spelling &[]u8)) (returns void)
 		(@doc "Keep the original unscoped diagnostic format for body uses and disposition rows.")
-		(params (kind &[]u8) (body_row i32) (use_site PlanSpan) (declaration PlanSpan)
-			(spelling &[]u8)) (returns void)
 		(body
-			(call report_scoped_native_row &empty &kind
-				body_row use_site declaration &spelling)))
+			(call report_scoped_native_row &empty &kind body_row use_site declaration &spelling)))
 
-	(fn report_native_context
+	(fn report_native_context (params (native_source &[]u8)) (returns void)
 		(@doc "Retain the original serial Clang input spelling; a check-only graph explicitly has no staged native root yet.")
-		(params (native_source &[]u8)) (returns void)
 		(body
 			(let absent (PlanSpan:new (file -1i32) (start 0u32) (end 0u32)))
-			(if
+
+			(if native_source.len.eqz?
 				(@doc "Any later native compilation must use the original root rather than silently substituting a numbered unit.")
-				native_source.len.eqz
 				(then (call report_native_row &pending_context -1i32 absent absent &empty))
-				(else (call report_native_row &original_context -1i32 absent absent &native_source)))))
-)
+				(else (call report_native_row &original_context -1i32 absent absent &native_source))))))

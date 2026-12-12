@@ -3,86 +3,104 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check the inline owner slots in an aggregate before transferring it to a Wove call.")
 
-	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "../scalar/array/types.wove" (only is_optional_owner))
-
-	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
-
-	(use wove-file "./linkage.wove" (only write_void_helper_linkage
-		(value private_definition) (value external_declaration) (value declaration_end)))
-
-	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-
-	(use wove-file "../scalar/optional/types.wove" (only optional_record_payload is_optional_record_layout optional_record_layout_payload))
+	(use wove-file "../scalar/array/types.wove" (only is_optional_owner is_array_owner))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../scalar/array/types.wove" (only is_array_owner))
 	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner))
-	(use wove-file "../scalar/records.wove" (only fixed_array_element is_fixed_array is_owning_array_element
-		record_index member_value_type (type ScalarRecord)))
+	(use wove-file "../scalar/optional/types.wove" (only optional_record_payload is_optional_record_layout optional_record_layout_payload))
+	(use wove-file "../scalar/records.wove" (only fixed_array_element is_fixed_array is_owning_array_element record_index member_value_type (type ScalarRecord)))
+	(use wove-file "../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./linkage.wove" (only write_void_helper_linkage (value private_definition) (value external_declaration) (value declaration_end)))
 	(use wove-file "./members.wove" (only write_member named_member (type CMember)))
 	(use wove-file "./names.wove" (only (value owner_check_role)))
+	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
 	(use wove-file "./records.wove" (only write_layout_role_name write_record_name))
 	(use wove-file "./runtime.wove" (only close_runtime_call write_c_count))
 	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name))
 
 	(let owner_check_flag 2u32)
 
-	(fn has_owner_check
+	(fn has_owner_check (params (flags u8)) (returns bool)
 		(@doc "The validation bit shares the layout usage table with the heap slot bit.")
-		(params (flags u8)) (returns bool)
-		(body (return ((flags.to-u32.and owner_check_flag).not-eqz))))
-
-	(fn mark_owner_check
-		(@doc "Mark each inline dependency once. Heap descriptors end the walk because their slots may be vacant.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (type u32) (used (mut []u8))) (returns void)
 		(body
-			(if (call is_optional_owner type) (then (return)))
-			(if
+			(return (:and.nez? flags.to-u32 owner_check_flag))))
+
+	(fn mark_owner_check (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (type u32) (used (mut []u8))) (returns void)
+		(@doc "Mark each inline dependency once. Heap descriptors end the walk because their slots may be vacant.")
+		(body
+			(if (call is_optional_owner type)
+				(then (return)))
+
+			(if (call is_native_owner type)
 				(@doc "A nullable native owner has no inline child occupancy to validate; its existing use-site check owns null handling.")
-				(call is_native_owner type) (then (return)))
+				(then (return)))
+
 			(if
+				(:or?.not?
+					(call is_owning_array_element &records type)
+					(:gtz? (call optional_record_payload &records type)))
 				(@doc "Limit recursive validator marking to owning aggregate elements and explicit-presence record options.")
-				(((call is_owning_array_element &records type).or
-				((call optional_record_payload &records type).gtz)).not) (then (return)))
+				(then (return)))
+
 			(let index (call record_index type))
 			(let flags used[index.to-u32])
-			(if (call has_owner_check flags) (then (return)))
-			(used.set index.to-u32 (flags.to-u32.or owner_check_flag).to-u8)
+			(if (call has_owner_check flags)
+				(then (return)))
+			(:set used index.to-u32 (:or.to-u8 flags.to-u32 owner_check_flag))
 			(let layout records[index.to-u32])
-			(if
+
+			(if (call is_optional_record_layout layout)
 				(@doc "An option has one typed dependency and no source member chain.")
-				(call is_optional_record_layout layout)
 				(then
-					(call mark_owner_check &source &nodes &records (&mut bindings) (call optional_record_layout_payload layout) (&mut used))
+					(call mark_owner_check
+						&source
+						&nodes
+						&records
+						(&mut bindings)
+						(call optional_record_layout_payload layout)
+						(&mut used))
 					(return)))
-			(if
+
+			(if (call is_fixed_array layout)
 				(@doc "The exact fixed element has one common validator regardless of extent.")
-				(call is_fixed_array layout)
 				(then
-					(if
+					(if layout/fixed_extent.gtz?
 						(@doc "A zero-length array has no inline elements to visit.")
-						layout/fixed_extent.gtz
-						(then (call mark_owner_check &source &nodes
-							&records (&mut bindings)
-							(call fixed_array_element &records layout) (&mut used))))
+						(then
+							(call mark_owner_check
+								&source
+								&nodes
+								&records
+								(&mut bindings)
+								(call fixed_array_element &records layout)
+								(&mut used))))
+
 					(return)))
+
 			(let-mut field layout/first)
-			(while
+
+			(while field.not-ltz?
 				(@doc "Ordinary owned record fields can themselves contain inline owner slots.")
-				field.not-ltz
 				(body
 					(let member nodes[field.to-u32])
-					(let child (call member_value_type &source &nodes
-						&records (&mut bindings) layout member))
-					(call mark_owner_check &source &nodes
-						&records (&mut bindings) child (&mut used))
-					(field.set member/next_sibling)))))
+					(let child
+						(call member_value_type
+							&source
+							&nodes
+							&records
+							(&mut bindings)
+							layout
+							member))
+					(call mark_owner_check
+						&source
+						&nodes
+						&records
+						(&mut bindings)
+						child
+						(&mut used))
+					(:set field member/next_sibling)))))
 
 	(let open_address "(&")
 	(let close_statement ");")
@@ -97,152 +115,256 @@
 	(let ignore_arguments "(void)wvrt_value;(void)wvrt_file;(void)wvrt_start;(void)wvrt_end;")
 	(let close_definition "}\n")
 
-	(fn write_check_address
+	(fn write_check_address (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Open a check call with the address of its already evaluated storage.")
-		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(let name (call write_layout_role_name &source &nodes layout owner_check_role
-				(&mut output) offset &name_plan writing))
+			(let name
+				(call write_layout_role_name
+					&source
+					&nodes
+					layout
+					owner_check_role
+					(&mut output)
+					offset
+					&name_plan
+					writing))
 			(return (call c_literal_text &open_address (&mut output) name writing))))
 
-	(fn write_inline_owner_argument_check
+	(fn write_inline_owner_argument_check (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (argument ScalarExpression) (index i32) (file i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Check the captured argument once at its original span before evaluating the next argument.")
-		(params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (argument ScalarExpression)
-			(index i32) (file i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(let open (call write_check_address &source &nodes layout
-				(&mut output) offset &name_plan writing))
-			(let value (call write_temporary_name &nodes index
-				(&mut output) open &name_plan writing))
-			(let close (call close_runtime_call (&mut output) value file
-				argument/start argument/end writing))
+			(let open
+				(call write_check_address
+					&source
+					&nodes
+					layout
+					(&mut output)
+					offset
+					&name_plan
+					writing))
+			(let value
+				(call write_temporary_name &nodes index (&mut output) open &name_plan writing))
+			(let close
+				(call close_runtime_call
+					(&mut output)
+					value
+					file
+					argument/start
+					argument/end
+					writing))
 			(return (call c_byte (&mut output) close 59u8 writing))))
 
-	(fn write_fixed_check_body
+	(fn write_fixed_check_body (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Require a live slot before looking at its child, so an empty slot is never inspected.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord)
-			(output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let extent layout/fixed_extent)
-			(if extent.eqz (then (return offset)))
+			(if extent.eqz?
+				(then (return offset)))
 			(let loop (call c_literal_text &check_fixed_begin (&mut output) offset writing))
 			(let limit (call write_c_count (&mut output) loop extent writing))
 			(let-mut cursor (call c_literal_text &check_fixed_slot (&mut output) limit writing))
 			(let type (call fixed_array_element &records layout))
+
 			(if
+				(:and?
+					(:or?.not? (call is_optional_owner type) (call is_native_owner type))
+					(call is_owning_array_element &records type))
 				(@doc "Recurse through inline children only. A live descriptor can own a heap array with vacant elements.")
-				((((call is_optional_owner type).or (call is_native_owner type)).not).and (call is_owning_array_element &records type))
 				(then
-					(let open (call write_check_address &source &nodes
-						records[(call record_index type).to-u32]
-						(&mut output) cursor &name_plan writing))
+					(let open
+						(call write_check_address
+							&source
+							&nodes
+							records[(:to-u32 (call record_index type))]
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
 					(let child (call c_literal_text &inline_item (&mut output) open writing))
-					(cursor.set (call c_literal_text &forwarded_site (&mut output) child writing))))
+					(:set cursor (call c_literal_text &forwarded_site (&mut output) child writing))))
+
 			(return (call c_byte (&mut output) cursor 125u8 writing))))
 
-	(fn write_owner_field_check
+	(fn write_owner_field_check (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32) (name CMember) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Check a nested inline owner or a nonnullable owned array member, skipping copyable and native fields.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(type u32) (name CMember) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(if ((call is_optional_owner type).or (call is_native_owner type)) (then (return offset)))
+			(if (:or? (call is_optional_owner type) (call is_native_owner type))
+				(then (return offset)))
 			(let array (call is_array_owner type))
 			(let-mut open offset)
-			(if
+
+			(if array
 				(@doc "Named fields hold their descriptor directly. Zero means ownership was taken from the member.")
-				array
-				(then (open.set (call c_literal_text &require_slot
-					(&mut output) offset writing)))
+				(then (:set open (call c_literal_text &require_slot (&mut output) offset writing)))
 				(else
-					(if ((call is_owning_array_element &records type).not)
+					(if (:not? (call is_owning_array_element &records type))
 						(then (return offset)))
-					(open.set (call write_check_address &source &nodes
-						records[(call record_index type).to-u32]
-						(&mut output) offset &name_plan writing))))
+					(:set
+						open
+						(call write_check_address
+							&source
+							&nodes
+							records[(:to-u32 (call record_index type))]
+							(&mut output)
+							offset
+							&name_plan
+							writing))))
+
 			(let object (call c_literal_text &field_access (&mut output) open writing))
-			(let field (call write_member &source name
-				(&mut output) object &name_plan writing))
+			(let field (call write_member &source name (&mut output) object &name_plan writing))
 			(return (call c_literal_text &forwarded_site (&mut output) field writing))))
 
-	(fn write_record_check_body
+	(fn write_record_check_body (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Check each owning member inside the fixed array's record element.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(members &PreparedMemberTypes) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
 			(let-mut field layout/first)
-			(while
+
+			(while field.not-ltz?
 				(@doc "Visit the exact substituted field types in declaration order.")
-				field.not-ltz
 				(body
 					(let member nodes[field.to-u32])
 					(let type (call prepared_member_type &members layout member))
-					(cursor.set (call write_owner_field_check &source &nodes
-						&records type
-						(call named_member layout nodes[member/first_child.to-u32])
-						(&mut output)
-						cursor &name_plan writing))
-					(field.set member/next_sibling)))
+					(:set
+						cursor
+						(call write_owner_field_check
+							&source
+							&nodes
+							&records
+							type
+							(call named_member layout nodes[member/first_child.to-u32])
+							(&mut output)
+							cursor
+							&name_plan
+							writing))
+					(:set field member/next_sibling)))
+
 			(return cursor)))
 
 	(let optional_check_open "if(wvrt_value->wvrt_present){")
 	(let optional_check_payload "wvrt_value->wvrt_value")
 
-	(fn write_optional_check_body
+	(fn write_optional_check_body (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "An absent option has no inline occupancy obligation; a present option uses its exact payload's existing completeness check.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let test (call c_literal_text &optional_check_open (&mut output) offset writing))
-			(let check (call write_check_address &source &nodes records[(call record_index (call optional_record_layout_payload layout)).to-u32]
-				(&mut output) test &name_plan writing))
+			(let check
+				(call write_check_address
+					&source
+					&nodes
+					records[(:to-u32 (call record_index (call optional_record_layout_payload layout)))]
+					(&mut output)
+					test
+					&name_plan
+					writing))
 			(let value (call c_literal_text &optional_check_payload (&mut output) check writing))
 			(let close (call c_literal_text &forwarded_site (&mut output) value writing))
 			(return (call c_byte (&mut output) close 125u8 writing))))
 
-	(fn write_owner_check
+	(fn write_owner_check (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Emit one completeness helper after its owning inline dependencies have been defined.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(members &PreparedMemberTypes) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
-			(return (call write_owner_check_mode &source &nodes &records &members layout private_definition
-				(&mut output) offset &name_plan writing))))
+			(return
+				(call write_owner_check_mode
+					&source
+					&nodes
+					&records
+					&members
+					layout
+					private_definition
+					(&mut output)
+					offset
+					&name_plan
+					writing))))
 
-	(fn write_owner_check_mode
+	(fn write_owner_check_mode (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (layout ScalarRecord) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Use the same checked validation signature in a selective internal header and its defining module.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(members &PreparedMemberTypes) (layout ScalarRecord) (mode u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(body
 			(let prefix (call write_void_helper_linkage mode (&mut output) offset writing))
-			(let name (call write_layout_role_name &source &nodes layout owner_check_role
-				(&mut output) prefix &name_plan writing))
+			(let name
+				(call write_layout_role_name
+					&source
+					&nodes
+					layout
+					owner_check_role
+					(&mut output)
+					prefix
+					&name_plan
+					writing))
 			(let param (call c_literal_text &require_parameter (&mut output) name writing))
-			(let type (call write_record_name &source &nodes layout
-				(&mut output) param &name_plan writing))
+			(let type
+				(call write_record_name
+					&source
+					&nodes
+					layout
+					(&mut output)
+					param
+					&name_plan
+					writing))
 			(let signature (call c_literal_text &require_body (&mut output) type writing))
-			(if (mode.eq external_declaration) (then (return (call c_literal_text &declaration_end (&mut output) signature writing))))
+			(if (:eq? mode external_declaration)
+				(then
+					(return (call c_literal_text &declaration_end (&mut output) signature writing))))
 			(let body (call c_byte (&mut output) signature 123u8 writing))
 			(let-mut cursor body)
-			(if
+
+			(if (call is_optional_record_layout layout)
 				(@doc "Record options preserve absence independently of a payload's inline slot occupancy.")
-				(call is_optional_record_layout layout)
 				(then
-					(let checked (call write_optional_check_body &source &nodes &records
-						layout (&mut output) body &name_plan writing))
+					(let checked
+						(call write_optional_check_body
+							&source
+							&nodes
+							&records
+							layout
+							(&mut output)
+							body
+							&name_plan
+							writing))
 					(return (call c_literal_text &close_definition (&mut output) checked writing))))
-			(if
+
+			(if (call is_fixed_array layout)
 				(@doc "Fixed arrays check occupancy and named records visit their inline fields.")
-				(call is_fixed_array layout)
-				(then (cursor.set (call write_fixed_check_body &source &nodes
-					&records layout (&mut output) body &name_plan writing)))
-				(else (cursor.set (call write_record_check_body &source &nodes
-					&records &members layout (&mut output)
-					body &name_plan writing))))
-			(if
+				(then
+					(:set
+						cursor
+						(call write_fixed_check_body
+							&source
+							&nodes
+							&records
+							layout
+							(&mut output)
+							body
+							&name_plan
+							writing)))
+				(else
+					(:set
+						cursor
+						(call write_record_check_body
+							&source
+							&nodes
+							&records
+							&members
+							layout
+							(&mut output)
+							body
+							&name_plan
+							writing))))
+
+			(if (match cursor
+				(@doc "Only two successful cursors can establish that the generated owner-check body is empty.")
+				(case Written
+					(let cursor_end)
+
+					(match body
+						(@doc "Compare the successful body boundary without inventing a failed endpoint.")
+						(case Written (let body_end) (:eq? cursor_end body_end))
+						(case Failed (let _) false)))
+				(case Failed (let _) false))
 				(@doc "A zero extent or a record with only nullable native owners has no inline checks.")
-				(cursor/complete.and (bool:and body/complete (cursor/next.eq body/next)))
-				(then (cursor.set (call c_literal_text &ignore_arguments
-					(&mut output) cursor writing))))
-			(return (call c_literal_text &close_definition (&mut output) cursor writing))))
-)
+				(then
+					(:set
+						cursor
+						(call c_literal_text &ignore_arguments (&mut output) cursor writing))))
+
+			(return (call c_literal_text &close_definition (&mut output) cursor writing)))))

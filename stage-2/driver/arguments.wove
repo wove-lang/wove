@@ -6,7 +6,6 @@
 	Keep each decoded option as one argument. The process launcher takes
 	NUL-terminated rows and adds the executable name as argv[0].`)
 
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset write_failed))
 	(use wove-file "../cli/command/args.wove" (only first_command_argument (type CommandArgument)))
 	(use wove-file "../cli/command/resolve.wove" (only command_setting (type CommandInvocation) (type CommandSetting)))
 	(use wove-file "../cli/command/schema.wove" (only builds_executable))
@@ -14,10 +13,16 @@
 	(use wove-file "../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../json/reader.wove" (only json_decode_string (type JsonNode)))
 	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
 
 	(struct FrontendOptions
 		(@doc "The definition offsets delimit only the effective explicit -D arguments.")
-		(fields (common_end u32) (probe_end u32) (defines_start u32) (defines_end u32) (valid bool)))
+		(fields
+			(common_end u32)
+			(probe_end u32)
+			(defines_start u32)
+			(defines_end u32)
+			(valid bool)))
 
 	(let no_prefix "")
 	(let define_prefix "-D")
@@ -44,331 +49,459 @@
 	(let darwin_identity_flag "-install_name")
 	(let rpath_prefix "@rpath/")
 	(let math_library "-lm")
-	(let link_rules (([]i32 3):new 15i32 17i32 16i32))
+	(let link_rules ([]i32{3}:new 15i32 17i32 16i32))
 
-	(fn write_argument
-		(@doc `Append one argument and one terminator, rejecting unrepresentable bytes or capacity.`)
-		(params (value &[]u8) (prefix &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+	(fn write_argument (params (value &[]u8) (prefix &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Append one argument and one terminator, rejecting unrepresentable bytes or capacity.")
 		(body
-			(if
-				(@doc `A failed cursor stays failed. Leave room for both byte views and the terminator.`)
-				(cursor/complete.not.or
-					(output.len.to-u64.lt
-						(value.len.to-u64.add
-							(prefix.len.to-u64.add
-								cursor/next.to-u64.inc))))
-				(then (return (call write_failed))))
-			(let-mut index 0u32)
-			(while
-				(@doc `An escaped JSON NUL must never split one configured flag into additional arguments.`)
-				(index.lt value.len)
-				(body
-					(if value[index].eqz (then (return (call write_failed))))
-					(index.set index.inc)))
-			(let start (call append_bytes &prefix (&mut output) cursor/next))
-			(let end (call append_bytes &value (&mut output) start))
-			(output.set end 0u8)
-			(return (call written_offset end.inc))))
+			(match cursor
+				(@doc "Preserve a failed cursor before checking argument bytes or destination capacity.")
+				(case Written
+					(let position)
 
-	(fn write_plain_argument
-		(@doc `Forward one argument without adding a prefix.`)
-		(params (value &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
-		(body (return (call write_argument &value &no_prefix
-			(&mut output) cursor))))
+					(if
+						(:lt?
+							output.len.to-u64
+							(:add value.len.to-u64 prefix.len.to-u64 position.to-u64 1u64))
+						(@doc "Leave room for both byte views and the terminator before validating or writing the argument.")
+						(then (return (WriteResult:Failed WriteFailure:OutputCapacity))))
 
-	(fn write_option
-		(@doc `Apply the argument spelling for definitions, named libraries, and relative link files.`)
-		(params (rule i32) (value &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+					(let-mut index 0u32)
+
+					(while (:lt? index value.len)
+						(@doc "An escaped JSON NUL must never split one configured flag into additional arguments.")
+						(body
+							(if value[index].eqz?
+								(@doc "An embedded terminator is unavailable argument syntax, not output exhaustion.")
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
+
+							(:set index index.inc)))
+
+					(let start (call append_bytes &prefix (&mut output) position))
+					(let end (call append_bytes &value (&mut output) start))
+					(:set output end 0u8)
+					(return (WriteResult:Written end.inc)))
+				(case _ (return cursor)))))
+
+	(fn write_plain_argument (params (value &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Forward one argument without adding a prefix.")
 		(body
+			(return (call write_argument &value &no_prefix (&mut output) cursor))))
+
+	(fn write_option (params (rule i32) (value &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Apply the argument spelling for definitions, named libraries, and relative link files.")
+		(body
+			(if (:eq? rule 14i32)
+				(@doc "Definitions must be one joined -D argument even when their value contains spaces.")
+				(then (return (call write_argument &value &define_prefix (&mut output) cursor))))
+
+			(if (:eq? rule 16i32)
+				(@doc "Turn a configured library name into a linker search argument.")
+				(then (return (call write_argument &value &library_prefix (&mut output) cursor))))
+
 			(if
-				(@doc `Definitions must be one joined -D argument even when their value contains spaces.`)
-				(rule.eq 14i32)
-				(then (return (call write_argument &value &define_prefix
-					(&mut output) cursor))))
-			(if
-				(@doc `Turn a configured library name into a linker search argument.`)
-				(rule.eq 16i32)
-				(then (return (call write_argument &value &library_prefix
-					(&mut output) cursor))))
-			(if
-				(@doc `Disambiguate link filenames from command options and Clang response files.`)
-				((rule.eq 17i32).and
-					(value.len.gtz.and
-						((value[0].eq 45u8).or
-							(value[0].eq 64u8))))
-				(then (return (call write_argument &value &relative_prefix
-					(&mut output) cursor))))
+				(:and?
+					(:eq? rule 17i32)
+					value.len.gtz?
+					(:or? (:eq? value[0u32] 45u8) (:eq? value[0u32] 64u8)))
+				(@doc "Disambiguate link filenames from command options and Clang response files.")
+				(then (return (call write_argument &value &relative_prefix (&mut output) cursor))))
+
 			(return (call write_plain_argument &value (&mut output) cursor))))
 
-	(fn write_argv_options
-		(@doc `Walk surviving CLI values in order, including when other rules occur between them.`)
-		(params (bytes &[]u8) (arguments &[]CommandArgument) (rows i32) (setting CommandSetting)
-			(rule i32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+	(fn write_argv_options (params (bytes &[]u8) (arguments &[]CommandArgument) (rows i32) (setting CommandSetting) (rule i32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Walk surviving CLI values in order, including when other rules occur between them.")
 		(body
 			(let-mut end cursor)
 			(let-mut row setting/row)
 			(let-mut remaining setting/count)
-			(while
-				(@doc `The resolver gives the first effective row and the exact number of values after the last clear.`)
-				remaining.gtz
+
+			(while remaining.gtz?
+				(@doc "The resolver gives the first effective row and the exact number of values after the last clear.")
 				(body
 					(let found (call first_command_argument &arguments row rows rule))
 					(let item arguments[found.to-u32])
-					(end.set (call write_option rule
-						&bytes[item/start..item/end]
-						(&mut output) end))
-					(row.set found.inc)
-					(remaining.set remaining.dec)))
+					(:set
+						end
+						(call write_option rule &bytes[item/start..item/end] (&mut output) end))
+					(:set row found.inc)
+					(:set remaining remaining.dec)))
+
 			(return end)))
 
-	(fn write_config_options
-		(@doc `Decode the selected JSONC list directly from its validated source nodes.`)
-		(params (config &[]u8) (nodes &[]JsonNode) (array_node i32)
-			(rule i32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+	(fn write_config_options (params (config &[]u8) (nodes &[]JsonNode) (array_node i32) (rule i32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Decode the selected JSONC list directly from its validated source nodes.")
 		(body
 			(let-mut end cursor)
 			(let-mut row nodes[array_node.to-u32]/first_child)
+
 			(while
-				(@doc `Every list child is one string, and decoded bytes fit within the raw quoted token's width.`)
-				(bool:and row.not-ltz end/complete)
+				(:and?
+					row.not-ltz?
+					(match end
+						(@doc "Stop decoding options after a failed write without storing a second success flag.")
+						(case Written (let _) true)
+						(case Failed (let _) false)))
+				(@doc "Every list child is one string, and decoded bytes fit within the raw quoted token's width.")
 				(body
 					(let item nodes[row.to-u32])
 					(let start item/start)
 					(let finish item/end)
-					(let-mut scratch ([]u8:alloc (finish.sub start)))
-					(let decoded (call json_decode_string &config start finish
-						(&mut scratch)))
-					(if decoded/error.gtz (then (return (call write_failed))))
-					(end.set (call write_option rule
-						&scratch[0..decoded/written]
-						(&mut output) end))
-					(row.set item/next_sibling)))
+					(let-mut scratch ([]u8:alloc (:sub finish start)))
+					(let decoded (call json_decode_string &config start finish (&mut scratch)))
+					(if decoded/error.gtz?
+						(then (return (WriteResult:Failed WriteFailure:Unavailable))))
+					(:set
+						end
+						(call write_option rule &scratch[0u32..decoded/written] (&mut output) end))
+					(:set row item/next_sibling)))
+
 			(return end)))
 
-	(fn write_default_options
-		(@doc `Copy the built-in optimization and debugging arguments for the resolved mode.`)
-		(params (mode u32) (count i32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+	(fn write_default_options (params (mode u32) (count i32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Copy the built-in optimization and debugging arguments for the resolved mode.")
 		(body
 			(let-mut end cursor)
 			(let-mut row 0i32)
-			(while
-				(@doc `Only cflags has a nonempty built-in list.`)
-				(row.lt count)
+
+			(while (:lt? row count)
+				(@doc "Only cflags has a nonempty built-in list.")
 				(body
-					(end.set (call append_default_cflag
-						mode row (&mut output) end true))
-					(row.set row.inc)))
+					(:set end (call append_default_cflag mode row (&mut output) end true))
+					(:set row row.inc)))
+
 			(return end)))
 
-	(fn write_lto
-		(@doc `Add the resolved Clang link-time optimization mode when it is enabled.`)
-		(params (mode u32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+	(fn write_lto (params (mode u32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Add the resolved Clang link-time optimization mode when it is enabled.")
 		(body
-			(if
-				(@doc `Thin LTO is distinct from full-module LTO.`)
-				(mode.eq 1u32)
+			(if (:eq? mode 1u32)
+				(@doc "Thin LTO is distinct from full-module LTO.")
 				(then (return (call write_plain_argument &thin_lto (&mut output) cursor))))
-			(if
-				(@doc `An explicit full mode reaches both compilation and linking.`)
-				(mode.eq 2u32)
+
+			(if (:eq? mode 2u32)
+				(@doc "An explicit full mode reaches both compilation and linking.")
 				(then (return (call write_plain_argument &full_lto (&mut output) cursor))))
+
 			(return cursor)))
 
-	(fn write_effective_options
+	(fn write_effective_options (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (rule i32) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(@doc "Append the one effective list selected for a compiler or linker rule.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(rule i32) (output (mut []u8)) (cursor WriteResult))
-		(returns WriteResult)
 		(body
 			(let setting (call command_setting invocation &arguments &nodes &settings 3u32 rule))
 			(let origin setting/origin)
-			(if
-				(@doc "An explicit list, including an empty clear, wins over the project and built-in lists.")
-				(origin.eq 2u32)
-				(then (return (call write_argv_options &bytes &arguments
-					invocation/rows setting rule (&mut output) cursor))))
-			(if
-				(@doc "Use the selected project list when one was supplied.")
-				(origin.eq 1u32)
-				(then (return (call write_config_options &config
-					&nodes setting/row rule (&mut output) cursor))))
-			(return (call write_default_options invocation/mode
-				setting/count (&mut output) cursor))))
 
-	(fn write_feature_flags
+			(if (:eq? origin 2u32)
+				(@doc "An explicit list, including an empty clear, wins over the project and built-in lists.")
+				(then
+					(return
+						(call write_argv_options
+							&bytes
+							&arguments
+							invocation/rows
+							setting
+							rule
+							(&mut output)
+							cursor))))
+
+			(if (:eq? origin 1u32)
+				(@doc "Use the selected project list when one was supplied.")
+				(then
+					(return
+						(call write_config_options
+							&config
+							&nodes
+							setting/row
+							rule
+							(&mut output)
+							cursor))))
+
+			(return (call write_default_options invocation/mode setting/count (&mut output) cursor))))
+
+	(fn write_feature_flags (params (output (mut []u8))) (returns WriteResult)
 		(@doc "Apply the same feature definitions before generated code and header probes.")
-		(params (output (mut []u8)))
-		(returns WriteResult)
 		(body
-			(let posix (call write_plain_argument &gnu_features (&mut output) (call written_offset 0u32)))
+			(let posix
+				(call write_plain_argument &gnu_features (&mut output) (call written_offset 0u32)))
 			(return (call write_plain_argument &darwin_features (&mut output) posix))))
 
-	(fn frontend_capacity
+	(fn frontend_capacity (params (bytes u32) (config u32) (arguments u32) (paths u64)) (returns u32)
 		(@doc "Bound the buffer for decoded flags, terminators, and caller-supplied native paths.")
-		(params (bytes u32) (config u32) (arguments u32) (paths u64)) (returns u32)
 		(body
-			(let extent (bytes.to-u64.add
-				(config.to-u64.add arguments.to-u64)))
-			(let width (256u64.add
-				(paths.add (extent.shl 2i32))))
-			(if
+			(let extent (:add bytes.to-u64 config.to-u64 arguments.to-u64))
+			(let width (:add 256u64 paths (:shl extent 2i32)))
+
+			(if (:lt? u64:MAX-U32 width)
 				(@doc "An unrepresentable capacity uses a one-byte error buffer for ordinary packing failure.")
-				(u64:MAX-U32.lt width)
 				(then (return 1u32)))
+
 			(return width.to-u32)))
 
-	(fn write_frontend_search
+	(fn write_frontend_search (params (directory &[]u8) (output (mut []u8))) (returns WriteResult)
 		(@doc "Start the frontend argv with platform definitions and the private include directory.")
-		(params (directory &[]u8) (output (mut []u8))) (returns WriteResult)
 		(body
 			(let start (call write_feature_flags (&mut output)))
-			(if
+
+			(if directory.len.gtz?
 				(@doc "Binary compilation searches the private build directory containing the runtime assets.")
-				directory.len.gtz
 				(then
 					(let include (call write_plain_argument &include_flag (&mut output) start))
 					(return (call write_plain_argument &directory (&mut output) include))))
+
 			(return start)))
 
-	(fn write_probe_options
+	(fn write_probe_options (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (directory &[]u8) (library bool) (output (mut []u8))) (returns FrontendOptions)
 		(@doc "Use the effective Clang option order for selection and header probing.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(directory &[]u8) (library bool) (output (mut []u8))) (returns FrontendOptions)
 		(body
 			(let start (call write_frontend_search &directory (&mut output)))
-			(let defines_start (call write_effective_options &bytes &config invocation
-				&arguments &nodes &settings 13i32
-				(&mut output) start))
+			(let defines_start
+				(call write_effective_options
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					13i32
+					(&mut output)
+					start))
 			(let native (call builds_executable invocation/command))
-			(let defines_end (call write_effective_options &bytes &config invocation
-				&arguments &nodes &settings 14i32
-				(&mut output) defines_start))
+			(let defines_end
+				(call write_effective_options
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					14i32
+					(&mut output)
+					defines_start))
 			(let-mut common_end defines_end)
-			(if
+
+			(if native
 				(@doc "Executable compilation also uses the selected link-time optimization mode.")
-				native
 				(then
-					(let lto (call command_setting invocation &arguments
-						&nodes &settings 3u32 18i32))
-					(common_end.set (call write_lto lto/scalar (&mut output) defines_end))))
+					(let lto
+						(call command_setting invocation &arguments &nodes &settings 3u32 18i32))
+					(:set common_end (call write_lto lto/scalar (&mut output) defines_end))))
+
 			(let-mut probe_prefix common_end)
-			(if
+
+			(if native
 				(@doc "Binary link flags are passed to the same Clang driver and can change its frontend target.")
-				native
-				(then (probe_prefix.set (call write_effective_options
-					&bytes &config invocation
-					&arguments &nodes &settings 15i32
-					(&mut output) common_end))))
+				(then
+					(:set
+						probe_prefix
+						(call write_effective_options
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							15i32
+							(&mut output)
+							common_end))))
+
 			(let-mut probe_end probe_prefix)
-			(if
+
+			(if library
 				(@doc "Library frontend-only probes see link flags for target selection. Ignore warnings about unused link inputs while probing.")
-				library
-				(then (probe_end.set (call write_plain_argument &quiet_unused_probe_inputs
-					(&mut output) probe_end))))
-			(if
-				(@doc "An unterminated byte signals an invalid prefix if a header needs a live probe.")
-				probe_end/complete.not
 				(then
-					(if output.len.gtz (then (output.set 0 1u8)))
-					(return (FrontendOptions:new (common_end 0u32) (probe_end (if output.len.gtz (then 1u32) (else 0u32)))
-						(defines_start 0u32) (defines_end 0u32) (valid false)))))
-			(return (FrontendOptions:new (common_end common_end/next) (probe_end probe_end/next)
-				(defines_start defines_start/next) (defines_end defines_end/next) (valid true)))))
+					(:set
+						probe_end
+						(call write_plain_argument
+							&quiet_unused_probe_inputs
+							(&mut output)
+							probe_end))))
 
-	(fn write_probe_libraries
+			(match probe_end
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_probe_end)
+
+					(match common_end
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let common_end_position)
+
+							(match defines_start
+								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+								(case Written
+									(let defines_start_position)
+
+									(match defines_end
+										(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+										(case Written
+											(let defines_end_position)
+											(return
+												(FrontendOptions:new
+													(common_end common_end_position)
+													(probe_end write_position_probe_end)
+													(defines_start defines_start_position)
+													(defines_end defines_end_position)
+													(valid true))))
+										(case _
+											(if output.len.gtz?
+												(@doc "Retain the existing invalid packed-prefix signal without exposing a partial argument sequence.")
+												(then (:set output 0u32 1u8)))
+
+											(return
+												(FrontendOptions:new
+													(common_end 0u32)
+													(probe_end (if output.len.gtz?
+														(then 1u32)
+														(else 0u32)))
+													(defines_start 0u32)
+													(defines_end 0u32)
+													(valid false))))))
+								(case _
+									(if output.len.gtz?
+										(@doc "Retain the existing invalid packed-prefix signal without exposing a partial argument sequence.")
+										(then (:set output 0u32 1u8)))
+
+									(return
+										(FrontendOptions:new
+											(common_end 0u32)
+											(probe_end (if output.len.gtz?
+												(then 1u32)
+												(else 0u32)))
+											(defines_start 0u32)
+											(defines_end 0u32)
+											(valid false))))))
+						(case _
+							(if output.len.gtz?
+								(@doc "Retain the existing invalid packed-prefix signal without exposing a partial argument sequence.")
+								(then (:set output 0u32 1u8)))
+
+							(return
+								(FrontendOptions:new
+									(common_end 0u32)
+									(probe_end (if output.len.gtz?
+										(then 1u32)
+										(else 0u32)))
+									(defines_start 0u32)
+									(defines_end 0u32)
+									(valid false))))))
+				(case Failed
+					(let _)
+					(if output.len.gtz?
+						(then (:set output 0u32 1u8)))
+					(return
+						(FrontendOptions:new
+							(common_end 0u32)
+							(probe_end (if output.len.gtz?
+								(then 1u32)
+								(else 0u32)))
+							(defines_start 0u32)
+							(defines_end 0u32)
+							(valid false)))))))
+
+	(fn write_probe_libraries (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (output (mut []u8)) (start u32)) (returns u32)
 		(@doc "Append named native libraries for the capability link after the frontend arguments.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(output (mut []u8)) (start u32)) (returns u32)
 		(body
-			(if (start.not-lt output.len) (then (return start)))
-			(let end (call write_effective_options &bytes &config
-				invocation &arguments &nodes
-				&settings 16i32 (&mut output) (call written_offset start)))
-			(if
-				(@doc "An incomplete library list must fail the capability check before launching Clang.")
-				end/complete.not
-				(then
-					(output.set start 1u8)
-					(return start.inc)))
-			(return end/next)))
+			(if (:not-lt? start output.len)
+				(then (return start)))
+			(let end
+				(call write_effective_options
+					&bytes
+					&config
+					invocation
+					&arguments
+					&nodes
+					&settings
+					16i32
+					(&mut output)
+					(call written_offset start)))
 
-	(fn write_include_trace
-		(@doc `Stream all frontend include graphs to private stdout independently of make depfile settings.`)
-		(params (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+			(match end
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written (let write_position_end) (return write_position_end))
+				(case Failed (let _) (:set output start 1u8) (return start.inc)))))
+
+	(fn write_include_trace (params (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
+		(@doc "Stream all frontend include graphs to private stdout independently of make depfile settings.")
 		(body
 			(let trace (call write_plain_argument &clang_frontend_flag (&mut output) cursor))
 			(let name (call write_plain_argument &include_trace_flag (&mut output) trace))
 			(let file (call write_plain_argument &clang_frontend_flag (&mut output) name))
 			(return (call write_plain_argument &stdout_path (&mut output) file))))
 
-	(fn write_linker_value
+	(fn write_linker_value (params (flag &[]u8) (prefix &[]u8) (value &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(@doc "Forward a linker option and value as separate arguments, preserving spaces and commas.")
-		(params (flag &[]u8) (prefix &[]u8) (value &[]u8)
-			(output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(body
 			(let first (call write_plain_argument &linker_flag (&mut output) cursor))
 			(let key (call write_plain_argument &flag (&mut output) first))
 			(let next (call write_plain_argument &linker_flag (&mut output) key))
 			(return (call write_argument &value &prefix (&mut output) next))))
 
-	(fn write_library_compile_options
+	(fn write_library_compile_options (params (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(@doc "Build position-independent code and hide definitions unless explicitly exported.")
-		(params (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(body
 			(let relocation (call write_plain_argument &pic (&mut output) cursor))
 			(return (call write_plain_argument &hidden_visibility (&mut output) relocation))))
 
-	(fn write_library_link_options
+	(fn write_library_link_options (params (os u8) (exports &[]u8) (name &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(@doc "Link a shared image with an exact export list and the final library identity.")
-		(params (os u8) (exports &[]u8) (name &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(body
-			(if
+			(if (:eq? os 2u8)
 				(@doc "Mach-O advertises the final basename relative to the consumer's runtime search paths.")
-				(os.eq 2u8)
 				(then
 					(let kind (call write_plain_argument &dylib_flag (&mut output) cursor))
-					(let list (call write_linker_value &darwin_export_flag &no_prefix
-						&exports (&mut output) kind))
-					(return (call write_linker_value &darwin_identity_flag &rpath_prefix
-						&name (&mut output) list))))
-			(let kind (call write_plain_argument &shared_flag (&mut output) cursor))
-			(let list (call write_linker_value &elf_export_flag &no_prefix
-				&exports (&mut output) kind))
-			(return (call write_linker_value &elf_identity_flag &no_prefix
-				&name (&mut output) list))))
+					(let list
+						(call write_linker_value
+							&darwin_export_flag
+							&no_prefix
+							&exports
+							(&mut output)
+							kind))
+					(return
+						(call write_linker_value
+							&darwin_identity_flag
+							&rpath_prefix
+							&name
+							(&mut output)
+							list))))
 
-	(fn write_link_inputs
+			(let kind (call write_plain_argument &shared_flag (&mut output) cursor))
+			(let list
+				(call write_linker_value &elf_export_flag &no_prefix &exports (&mut output) kind))
+			(return
+				(call write_linker_value &elf_identity_flag &no_prefix &name (&mut output) list))))
+
+	(fn write_link_inputs (params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (os u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(@doc "Append the selected linker flags, files and library names after the native objects or sources.")
-		(params (bytes &[]u8) (config &[]u8) (invocation CommandInvocation)
-			(arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting)
-			(os u8) (output (mut []u8)) (cursor WriteResult))
-		(returns WriteResult)
 		(body
 			(let-mut end cursor)
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index link_rules.len.to-i32)
 				(@doc "Link requests follow the source unit, with named libraries last.")
-				(index.lt link_rules.len.to-i32)
 				(body
 					(let rule link_rules[index.to-u32])
-					(end.set (call write_effective_options &bytes &config
-						invocation &arguments &nodes &settings
-						rule (&mut output) end))
-					(index.set index.inc)))
-			(if
+					(:set
+						end
+						(call write_effective_options
+							&bytes
+							&config
+							invocation
+							&arguments
+							&nodes
+							&settings
+							rule
+							(&mut output)
+							end))
+					(:set index index.inc)))
+
+			(if (:eq? os 1u8)
 				(@doc "Linux keeps the system math library as a separate link dependency.")
-				(os.eq 1u8)
 				(then (return (call write_plain_argument &math_library (&mut output) end))))
+
 			(return end)))
 
-	(fn write_native_output
+	(fn write_native_output (params (path &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(@doc "Select the private output path for the native tool.")
-		(params (path &[]u8) (output (mut []u8)) (cursor WriteResult)) (returns WriteResult)
 		(body
 			(let prefix (call write_plain_argument &output_flag (&mut output) cursor))
-			(return (call write_plain_argument &path (&mut output) prefix))))
-
-)
+			(return (call write_plain_argument &path (&mut output) prefix)))))

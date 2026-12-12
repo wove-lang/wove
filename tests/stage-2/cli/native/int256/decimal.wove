@@ -8,13 +8,13 @@
 		(fn varying_signed (params (word i256)) (returns i256))
 		(fn varying_unsigned (params (word u256)) (returns u256)))
 
-	(use wove-file "./write_result.wove" (only (type WriteResult) written_offset write_failed))
+	(use wove-file "./write_result.wove" (only (type WriteResult) written_offset (type WriteFailure)))
 
 	(let guard 165u8)
 	(let view_start 3u32)
 	(let capacities 86u32)
 	(let offsets ([]:new ([] u32 9) 0u32 1u32 5u32 77u32 85u32 86u32 2147483647u32 2147483648u32 4294967295u32))
-	(let rejected_offsets ([]:new ([] i32 2) -2147483648i32 -1i32))
+	(let prior_failures (([]WriteFailure 2):new (WriteFailure:SourceDiagnostic 70000u32) WriteFailure:InvalidUtf8))
 
 	(fn verify_bytes (params (buffer (& ([] u8))) (capacity u32) (offset WriteResult)
 		(next WriteResult) (expected (& ([] u8)))) (returns bool)
@@ -22,15 +22,31 @@
 			(let needed expected.len)
 			(let-mut first 0u32)
 			(let-mut fitting 0u32)
-			(if (offset/complete.and (offset/next.lt capacity))
-				(then
-					(let available (capacity.sub offset/next))
-					(set first (view_start.add offset/next))
-					(set fitting (if (needed.lt available) (then needed) (else available)))))
-			(let complete (fitting.eq needed))
-			(if (if next/complete (then complete.not) (else complete)) (then (return (bool false))))
-			(if (complete.and (next/next.not-eq (offset/next.add needed)))
-				(then (return (bool false))))
+			(match offset
+ (case Written (let start)
+  (if (:lt? start capacity)
+   (then
+    (let available (:sub capacity start))
+    (set first (:add view_start start))
+    (set fitting (if (:lt? needed available) (then needed) (else available))))))
+ (case Failed (let _)))
+ (match next
+  (case Written (let end)
+   (if (:ne? fitting needed) (then (return false)))
+   (match offset
+    (case Written (let start) (if (:ne? end (:add start needed)) (then (return false))))
+    (case Failed (let _) (return false))))
+  (case Failed (let failure)
+   (if (:eq? fitting needed) (then (return false)))
+   (match offset
+    (case Written (let _) (match failure (case OutputCapacity) (case _ (return false))))
+    (case Failed (let original)
+     (match original
+      (case SourceDiagnostic (let diagnostic)
+       (match failure (case SourceDiagnostic (let actual) (if (:ne? actual diagnostic) (then (return false)))) (case _ (return false))))
+      (case InvalidUtf8 (match failure (case InvalidUtf8) (case _ (return false))))
+      (case _ (return false)))))))
+
 			(let end (first.add fitting))
 			(let-mut index 0u32)
 			(while (index.lt buffer.len)
@@ -72,11 +88,9 @@
 								(then (return (bool false))))
 							(set index index.inc)))
 					(set index 0u32)
-					(while (index.lt rejected_offsets.len)
+					(while (index.lt prior_failures.len)
 						(body
-							(let offset rejected_offsets[index])
-							(let rejected (if offset.ltz (then (call write_failed))
-								(else (call written_offset offset.to-u32))))
+							(let rejected (WriteResult:Failed prior_failures[index]))
 							(if (bool:not (call verify_sample capacity rejected
 								signed negative_or_positive nonnegative (& expected)))
 								(then (return (bool false))))

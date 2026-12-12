@@ -5,14 +5,13 @@
 
 	(use c-header "<time.h>" (only (type Clock) (type Stamp) (type Time) (type Long) (value CLOCK_MONOTONIC) clock_gettime))
 	(use wove-file "../io/stdio.wove" (only write_stderr_line))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
 	(use wove-file "../text/bytes.wove" (only write_byte))
 	(use wove-file "../text/copy.wove" (only write_bytes))
 	(use wove-file "../text/decimal_wide.wove" (only write_decimal_u64))
-	(use wove-file "./probe/model.wove" (only (type ProbeAttribution) (type ProbeReading)))
-	(use wove-file "./probe/account.wove" (only initialize_probe_attribution arm_probe_attribution
-		leave_probe_window_at finish_probe_attribution_at))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) written_offset))
+	(use wove-file "./probe/account.wove" (only initialize_probe_attribution arm_probe_attribution leave_probe_window_at finish_probe_attribution_at))
 	(use wove-file "./probe/clock.wove" (only read_probe_clock))
+	(use wove-file "./probe/model.wove" (only (type ProbeAttribution) (type ProbeReading)))
 
 	(let no_phase -1i32)
 	(let load_phase 0i32)
@@ -26,7 +25,6 @@
 	(let discovery_phase 8i32)
 	(let testing_phase 9i32)
 	(let phase_count 10i32)
-
 	(let phase_names "load\0probe\0check\0emit-c\0compile\0link\0format\0write\0discovery\0testing\0")
 	(let json_header "{\"kind\":\"timing\",\"phases\":[")
 	(let json_phase "{\"phase\":\"")
@@ -38,283 +36,374 @@
 
 	(struct CommandTiming
 		(@doc "The first row stores invocation start, enablement and the active interval. Each following row stores one phase's accumulated duration.")
-		(fields (start u64) (since u64) (phase i32) (human bool) (enabled bool) (seen bool) (elapsed u64)))
+		(fields
+			(start u64)
+			(since u64)
+			(phase i32)
+			(human bool)
+			(enabled bool)
+			(seen bool)
+			(elapsed u64)))
 
 	(struct InvocationTelemetry
 		(@doc "One lexical invocation owns the phase array and one inline collector; later helpers borrow these fields without copying the owner.")
-		(fields (phases []CommandTiming) (probe ProbeAttribution)))
+		(fields
+			(phases []CommandTiming)
+			(probe ProbeAttribution)))
 
 	(struct CommandTimingSnapshot
 		(@doc "A small terminal summary retains report validity, style and total while phase storage remains in its original owner.")
-		(fields (total u64) (human bool) (valid bool)))
+		(fields
+			(total u64)
+			(human bool)
+			(valid bool)))
 
-	(fn monotonic_milliseconds
+	(fn monotonic_milliseconds (params) (returns u64)
 		(@doc "Read the POSIX monotonic clock and use zero for an unavailable or unrepresentable reading.")
-		(params) (returns u64)
 		(body
-			(let-mut stamp (Stamp:new (tv_sec (int:convert Time 0i32)) (tv_nsec (int:convert Long 0i32))))
-			(if ((call clock_gettime (int:convert Clock CLOCK_MONOTONIC) (&mut stamp)).not-eqz) (then (return 0u64)))
+			(let-mut stamp
+				(Stamp:new (tv_sec (int:convert Time 0i32)) (tv_nsec (int:convert Long 0i32))))
+			(if (:nez? (call clock_gettime (int:convert Clock CLOCK_MONOTONIC) (&mut stamp)))
+				(then (return 0u64)))
 			(let seconds stamp/tv_sec.to-i64)
 			(let nanos stamp/tv_nsec.to-i64)
-			(if
-				(@doc "Bound the native time values before unsigned millisecond arithmetic.")
-				((seconds.ltz.or (seconds.gt 18446744073709550i64)).or
-					(nanos.ltz.or (nanos.gt 999999999i64)))
-				(then (return 0u64)))
-			(let fraction (u32:div nanos.to-u32 1000000u32))
-			(return ((u64:mul seconds.to-u64 1000u64).add fraction.to-u64))))
 
-	(fn begin_command_timing_at
+			(if
+				(:or?
+					seconds.ltz?
+					(:gt? seconds 18446744073709550i64)
+					nanos.ltz?
+					(:gt? nanos 999999999i64))
+				(@doc "Bound the native time values before unsigned millisecond arithmetic.")
+				(then (return 0u64)))
+
+			(let fraction (:div nanos.to-u32 1000000u32))
+			(return (:add (:mul seconds.to-u64 1000u64) fraction.to-u64))))
+
+	(fn begin_command_timing_at (params (enabled bool) (start u64)) (returns []CommandTiming)
 		(@doc "Retain an injected invocation start before profile resolution; unavailable clocks leave no phase storage.")
-		(params (enabled bool) (start u64)) (returns []CommandTiming)
 		(body
-			(if start.eqz (then (return ([]CommandTiming:alloc 0))))
+			(if start.eqz?
+				(then (return ([]CommandTiming:alloc 0u32))))
 			(let-mut timer ([]CommandTiming:alloc phase_count.inc.to-u32))
-			(timer.set 0 (CommandTiming:new (start start) (since start) (phase no_phase)
-				(human false) (enabled enabled) (seen false) (elapsed 0u64)))
+			(:set
+				timer
+				0u32
+				(CommandTiming:new
+					(start start)
+					(since start)
+					(phase no_phase)
+					(human false)
+					(enabled enabled)
+					(seen false)
+					(elapsed 0u64)))
 			(return (move timer))))
 
-	(fn begin_command_timing
+	(fn begin_command_timing (params (enabled bool)) (returns []CommandTiming)
 		(@doc "Retain invocation start before profile resolution; inactive timers collect no phase readings or reports.")
-		(params (enabled bool)) (returns []CommandTiming)
-		(body (return (call begin_command_timing_at enabled (call monotonic_milliseconds)))))
+		(body
+			(return (call begin_command_timing_at enabled (call monotonic_milliseconds)))))
 
-	(fn begin_invocation_telemetry_at
+	(fn begin_invocation_telemetry_at (params (enabled bool) (start u64)) (returns InvocationTelemetry)
 		(@doc "Form one owning root with a zero collector; prepare and arm the actual field only after the caller owns this result.")
-		(params (enabled bool) (start u64)) (returns InvocationTelemetry)
 		(body
 			(let-mut phases (call begin_command_timing_at enabled start))
-			(return (InvocationTelemetry:new (phases (move phases)) (probe ProbeAttribution:alloc)))))
+			(return
+				(InvocationTelemetry:new
+					(phases (move phases))
+					(probe (struct:alloc ProbeAttribution))))))
 
-	(fn begin_invocation_telemetry
+	(fn begin_invocation_telemetry (params (enabled bool)) (returns InvocationTelemetry)
 		(@doc "Read the ordinary invocation clock once while forming the root, without initializing a live collector in a returned aggregate.")
-		(params (enabled bool)) (returns InvocationTelemetry)
-		(body (return (call begin_invocation_telemetry_at enabled (call monotonic_milliseconds)))))
-
-	(fn command_timing_enabled
-		(@doc "Read only the scalar enablement state when deciding whether the inline collector may be armed.")
-		(params (timer &[]CommandTiming)) (returns bool)
 		(body
-			(if timer.len.eqz (then (return false)))
-			(let current timer[0])
+			(return (call begin_invocation_telemetry_at enabled (call monotonic_milliseconds)))))
+
+	(fn command_timing_enabled (params (timer &[]CommandTiming)) (returns bool)
+		(@doc "Read only the scalar enablement state when deciding whether the inline collector may be armed.")
+		(body
+			(if timer.len.eqz?
+				(then (return false)))
+			(let current timer[0u32])
 			(return current/enabled)))
 
-	(fn arm_invocation_telemetry
+	(fn arm_invocation_telemetry (params (telemetry (mut InvocationTelemetry))) (returns void)
 		(@doc "Arm attribution only when effective timing is enabled, without reading or assigning either inline table.")
-		(params (telemetry (mut InvocationTelemetry))) (returns void)
 		(body
-			(if
+			(if (call command_timing_enabled &telemetry/phases)
 				(@doc "Late profile resolution may enable the existing phase owner; disabled timing skips all row work.")
-				(call command_timing_enabled &telemetry/phases)
 				(then (call arm_probe_attribution (&mut telemetry/probe))))))
 
-	(fn initialize_invocation_telemetry
+	(fn initialize_invocation_telemetry (params (telemetry (mut InvocationTelemetry)) (requested bool)) (returns void)
 		(@doc "Prepare explicit attribution intent in place after root formation, then arm only if ordinary timing is already effective.")
-		(params (telemetry (mut InvocationTelemetry)) (requested bool)) (returns void)
 		(body
 			(call initialize_probe_attribution (&mut telemetry/probe) requested)
 			(call arm_invocation_telemetry (&mut telemetry))))
 
-	(fn enable_command_timing
+	(fn enable_command_timing (params (timer (mut []CommandTiming)) (enabled bool)) (returns void)
 		(@doc "Enable configured timing without disabling an explicit CLI request or losing configuration-resolution time.")
-		(params (timer (mut []CommandTiming)) (enabled bool)) (returns void)
 		(body
-			(if (timer.len.eqz.or enabled.not) (then (return)))
-			(let current timer[0])
-			(timer.set 0 (CommandTiming:new (start current/start) (since current/since) (phase current/phase)
-				(human current/human) (enabled true) (seen false) (elapsed 0u64)))))
+			(if (:or? timer.len.eqz? enabled.not?)
+				(then (return)))
+			(let current timer[0u32])
+			(:set
+				timer
+				0u32
+				(CommandTiming:new
+					(start current/start)
+					(since current/since)
+					(phase current/phase)
+					(human current/human)
+					(enabled true)
+					(seen false)
+					(elapsed 0u64)))))
 
-	(fn enable_invocation_telemetry
+	(fn enable_invocation_telemetry (params (telemetry (mut InvocationTelemetry)) (enabled bool)) (returns void)
 		(@doc "Retain explicit timing and attribution intent while enabling configured timing and arming the existing collector field once.")
-		(params (telemetry (mut InvocationTelemetry)) (enabled bool)) (returns void)
 		(body
 			(call enable_command_timing (&mut telemetry/phases) enabled)
 			(call arm_invocation_telemetry (&mut telemetry))))
 
-	(fn timing_human
+	(fn timing_human (params (timer (mut []CommandTiming)) (human bool)) (returns void)
 		(@doc "Keep the report in the same output style as the current invocation's diagnostics.")
-		(params (timer (mut []CommandTiming)) (human bool)) (returns void)
 		(body
-			(if timer.len.eqz (then (return)))
-			(let current timer[0])
-			(timer.set 0 (CommandTiming:new (start current/start) (since current/since) (phase current/phase)
-				(human human) (enabled current/enabled) (seen false) (elapsed 0u64)))))
+			(if timer.len.eqz?
+				(then (return)))
+			(let current timer[0u32])
+			(:set
+				timer
+				0u32
+				(CommandTiming:new
+					(start current/start)
+					(since current/since)
+					(phase current/phase)
+					(human human)
+					(enabled current/enabled)
+					(seen false)
+					(elapsed 0u64)))))
 
-	(fn accrue_phase
+	(fn accrue_phase (params (timer (mut []CommandTiming)) (current CommandTiming) (now u64)) (returns void)
 		(@doc "Finish the current interval and record it even when less than a millisecond elapsed.")
-		(params (timer (mut []CommandTiming)) (current CommandTiming) (now u64)) (returns void)
 		(body
-			(if
+			(if (:and? current/phase.not-ltz? current/since.nez? (:not-lt? now current/since))
 				(@doc "A valid reading can close a phase in the same clock tick.")
-				(current/phase.not-ltz.and (current/since.not-eqz.and (now.not-lt current/since)))
 				(then
 					(let index current/phase.inc)
 					(let prior timer[index.to-u32])
-					(timer.set index.to-u32 (CommandTiming:new (start 0u64) (since 0u64) (phase no_phase)
-						(human false) (enabled false) (seen true)
-						(elapsed (prior/elapsed.add (now.sub current/since)))))))))
+					(:set
+						timer
+						index.to-u32
+						(CommandTiming:new
+							(start 0u64)
+							(since 0u64)
+							(phase no_phase)
+							(human false)
+							(enabled false)
+							(seen true)
+							(elapsed (:add prior/elapsed (:sub now current/since)))))))))
 
-	(fn time_phase_at
+	(fn time_phase_at (params (timer (mut []CommandTiming)) (phase i32) (now u64)) (returns void)
 		(@doc "Finish the previous phase and enter the next one at an injected ordinary clock reading.")
-		(params (timer (mut []CommandTiming)) (phase i32) (now u64)) (returns void)
 		(body
-			(if timer.len.eqz (then (return)))
-			(let current timer[0])
-			(if current/enabled.not (then (return)))
-			(if (current/phase.eq phase) (then (return)))
+			(if timer.len.eqz?
+				(then (return)))
+			(let current timer[0u32])
+			(if current/enabled.not?
+				(then (return)))
+			(if (:eq? current/phase phase)
+				(then (return)))
 			(call accrue_phase (&mut timer) current now)
-			(timer.set 0 (CommandTiming:new (start current/start) (since now) (phase phase)
-				(human current/human) (enabled current/enabled) (seen false) (elapsed 0u64)))))
+			(:set
+				timer
+				0u32
+				(CommandTiming:new
+					(start current/start)
+					(since now)
+					(phase phase)
+					(human current/human)
+					(enabled current/enabled)
+					(seen false)
+					(elapsed 0u64)))))
 
-	(fn time_phase
+	(fn time_phase (params (timer (mut []CommandTiming)) (phase i32)) (returns void)
 		(@doc "Preserve the ordinary disabled and same-phase guards before sampling one phase-transition clock.")
-		(params (timer (mut []CommandTiming)) (phase i32)) (returns void)
 		(body
-			(if timer.len.eqz (then (return)))
-			(let current timer[0])
-			(if (current/enabled.not.or (current/phase.eq phase)) (then (return)))
+			(if timer.len.eqz?
+				(then (return)))
+			(let current timer[0u32])
+			(if (:or? current/enabled.not? (:eq? current/phase phase))
+				(then (return)))
 			(call time_phase_at (&mut timer) phase (call monotonic_milliseconds))))
 
-	(fn write_timing_phase
+	(fn write_timing_phase (params (name &[]u8) (elapsed u64) (output (mut []u8)) (offset WriteResult) (human bool) (first bool)) (returns WriteResult)
 		(@doc "Append one phase in the selected report format, with a separator after the first phase.")
-		(params (name &[]u8) (elapsed u64) (output (mut []u8)) (offset WriteResult)
-			(human bool) (first bool)) (returns WriteResult)
 		(body
 			(let-mut cursor offset)
-			(if
+
+			(if first.not?
 				(@doc "Human phases occupy separate lines and JSON phases occupy separate array entries.")
-				first.not
-				(then (cursor.set (call write_byte (&mut output) cursor
-					(if human (then 10u8) (else 44u8))))))
-			(if
-				(@doc "Use the stable phase names in both reports.")
-				human
 				(then
-					(cursor.set (call write_bytes &human_time (&mut output) cursor))
-					(cursor.set (call write_bytes &name (&mut output) cursor))
-					(cursor.set (call write_byte (&mut output) cursor 32u8))
-					(cursor.set (call write_decimal_u64 (&mut output) cursor elapsed))
+					(:set
+						cursor
+						(call write_byte (&mut output) cursor (if human
+							(then 10u8)
+							(else 44u8))))))
+
+			(if human
+				(@doc "Use the stable phase names in both reports.")
+				(then
+					(:set cursor (call write_bytes &human_time (&mut output) cursor))
+					(:set cursor (call write_bytes &name (&mut output) cursor))
+					(:set cursor (call write_byte (&mut output) cursor 32u8))
+					(:set cursor (call write_decimal_u64 (&mut output) cursor elapsed))
 					(return (call write_bytes &milliseconds (&mut output) cursor))))
-			(cursor.set (call write_bytes &json_phase (&mut output) cursor))
-			(cursor.set (call write_bytes &name (&mut output) cursor))
-			(cursor.set (call write_bytes &json_elapsed (&mut output) cursor))
-			(cursor.set (call write_decimal_u64 (&mut output) cursor elapsed))
+
+			(:set cursor (call write_bytes &json_phase (&mut output) cursor))
+			(:set cursor (call write_bytes &name (&mut output) cursor))
+			(:set cursor (call write_bytes &json_elapsed (&mut output) cursor))
+			(:set cursor (call write_decimal_u64 (&mut output) cursor elapsed))
 			(return (call write_byte (&mut output) cursor 125u8))))
 
-	(fn finish_command_timing_at
+	(fn finish_command_timing_at (params (timer (mut []CommandTiming)) (now u64)) (returns CommandTimingSnapshot)
 		(@doc "Close the last ordinary phase at the terminal boundary and return a small summary before any serialization begins.")
-		(params (timer (mut []CommandTiming)) (now u64)) (returns CommandTimingSnapshot)
 		(body
-			(if timer.len.eqz (then (return CommandTimingSnapshot:alloc)))
-			(let current timer[0])
-			(if current/enabled.not (then (return CommandTimingSnapshot:alloc)))
-			(if (now.lt current/start) (then (return CommandTimingSnapshot:alloc)))
+			(if timer.len.eqz?
+				(then (return (struct:alloc CommandTimingSnapshot))))
+			(let current timer[0u32])
+			(if current/enabled.not?
+				(then (return (struct:alloc CommandTimingSnapshot))))
+			(if (:lt? now current/start)
+				(then (return (struct:alloc CommandTimingSnapshot))))
 			(call accrue_phase (&mut timer) current now)
-			(timer.set 0 (CommandTiming:new (start current/start) (since 0u64) (phase no_phase)
-				(human current/human) (enabled false) (seen false) (elapsed 0u64)))
-			(return (CommandTimingSnapshot:new (total (now.sub current/start))
-				(human current/human) (valid true)))))
+			(:set
+				timer
+				0u32
+				(CommandTiming:new
+					(start current/start)
+					(since 0u64)
+					(phase no_phase)
+					(human current/human)
+					(enabled false)
+					(seen false)
+					(elapsed 0u64)))
+			(return
+				(CommandTimingSnapshot:new
+					(total (:sub now current/start))
+					(human current/human)
+					(valid true)))))
 
-	(fn finish_command_timing
+	(fn finish_command_timing (params (timer (mut []CommandTiming))) (returns CommandTimingSnapshot)
 		(@doc "Sample the existing terminal clock only for enabled ordinary timing and finish before either reporter runs.")
-		(params (timer (mut []CommandTiming))) (returns CommandTimingSnapshot)
 		(body
-			(if ((call command_timing_enabled &timer).not) (then (return CommandTimingSnapshot:alloc)))
+			(if (:not? (call command_timing_enabled &timer))
+				(then (return (struct:alloc CommandTimingSnapshot))))
 			(return (call finish_command_timing_at (&mut timer) (call monotonic_milliseconds)))))
 
-	(fn finish_invocation_probe_at
+	(fn finish_invocation_probe_at (params (telemetry (mut InvocationTelemetry)) (reading ProbeReading)) (returns void)
 		(@doc "Explicitly close a final open probe window and finish the collector at the same reading, without inventing phase transitions.")
-		(params (telemetry (mut InvocationTelemetry)) (reading ProbeReading)) (returns void)
 		(body
-			(if (telemetry/probe/state/ready.not.or telemetry/probe/state/finished) (then (return)))
-			(if
+			(if (:or? telemetry/probe/state/ready.not? telemetry/probe/state/finished)
+				(then (return)))
+
+			(if telemetry/probe/state/in_probe
 				(@doc "The accounting core treats an unmatched window as incomplete, so terminal closure must precede finalization.")
-				telemetry/probe/state/in_probe
 				(then (call leave_probe_window_at (&mut telemetry/probe) reading)))
+
 			(call finish_probe_attribution_at (&mut telemetry/probe) reading)))
 
-	(fn finish_invocation_telemetry_at
+	(fn finish_invocation_telemetry_at (params (telemetry (mut InvocationTelemetry)) (now u64) (reading ProbeReading)) (returns CommandTimingSnapshot)
 		(@doc "Finalize ordinary timing first and attribution second under injected readings before either read-only reporter runs.")
-		(params (telemetry (mut InvocationTelemetry)) (now u64) (reading ProbeReading)) (returns CommandTimingSnapshot)
 		(body
 			(let snapshot (call finish_command_timing_at (&mut telemetry/phases) now))
 			(call finish_invocation_probe_at (&mut telemetry) reading)
 			(return snapshot)))
 
-	(fn finish_invocation_telemetry
+	(fn finish_invocation_telemetry (params (telemetry (mut InvocationTelemetry))) (returns CommandTimingSnapshot)
 		(@doc "Retain the ordinary terminal boundary and take one final enabled probe reading; disabled attribution never samples either extra clock.")
-		(params (telemetry (mut InvocationTelemetry))) (returns CommandTimingSnapshot)
 		(body
 			(let snapshot (call finish_command_timing (&mut telemetry/phases)))
-			(if
+
+			(if (:and? telemetry/probe/state/ready telemetry/probe/state/finished.not?)
 				(@doc "The scalar guard precedes both probe clocks and all final collector work.")
-				(telemetry/probe/state/ready.and telemetry/probe/state/finished.not)
 				(then (call finish_invocation_probe_at (&mut telemetry) (call read_probe_clock))))
+
 			(return snapshot)))
 
-	(fn format_timing_snapshot
+	(fn format_timing_snapshot (params (timer &[]CommandTiming) (snapshot CommandTimingSnapshot) (output (mut []u8))) (returns WriteResult)
 		(@doc "Serialize only retained phase rows and the terminal summary, without sampling clocks or changing phase storage.")
-		(params (timer &[]CommandTiming) (snapshot CommandTimingSnapshot) (output (mut []u8))) (returns WriteResult)
 		(body
-			(if snapshot/valid.not (then (return (call written_offset 0u32))))
+			(if snapshot/valid.not?
+				(then (return (call written_offset 0u32))))
 			(let total snapshot/total)
 			(let human snapshot/human)
 			(let-mut cursor (call written_offset 0u32))
-			(if
+
+			(if human.not?
 				(@doc "One JSON object contains all phase records and the independent total.")
-				human.not
-				(then (cursor.set (call write_bytes &json_header (&mut output) cursor))))
+				(then (:set cursor (call write_bytes &json_header (&mut output) cursor))))
+
 			(let-mut first true)
 			(let-mut name_start 0u32)
-			(for
+
+			(for (let phase) (range 0i32 phase_count)
 				(@doc "Walk the packed names in stable phase order and omit phases without work.")
-				(let phase) (range 0i32 phase_count)
 				(body
 					(let-mut name_end name_start)
-					(while
+
+					(while phase_names[name_end].nez?
 						(@doc "Each fixed phase name ends at its own NUL separator.")
-						phase_names[name_end].not-eqz
-						(body (name_end.set name_end.inc)))
+						(body
+							(:set name_end name_end.inc)))
+
 					(let reading timer[phase.inc.to-u32])
-					(if
+
+					(if reading/seen
 						(@doc "A completed phase can have zero elapsed milliseconds.")
-						reading/seen
 						(then
-							(cursor.set (call write_timing_phase
-								&phase_names[name_start..name_end]
-								reading/elapsed (&mut output) cursor human first))
-							(first.set false)))
-					(name_start.set name_end.inc)))
-			(if
+							(:set
+								cursor
+								(call write_timing_phase
+									&phase_names[name_start..name_end]
+									reading/elapsed
+									(&mut output)
+									cursor
+									human
+									first))
+							(:set first false)))
+
+					(:set name_start name_end.inc)))
+
+			(if human
 				(@doc "The total comes last and includes work outside all named phases.")
-				human
 				(then
-					(if first.not (then (cursor.set (call write_byte (&mut output) cursor 10u8))))
-					(cursor.set (call write_bytes &human_total (&mut output) cursor))
-					(cursor.set (call write_decimal_u64 (&mut output) cursor total))
-					(cursor.set (call write_bytes &milliseconds (&mut output) cursor)))
+					(if first.not?
+						(then (:set cursor (call write_byte (&mut output) cursor 10u8))))
+					(:set cursor (call write_bytes &human_total (&mut output) cursor))
+					(:set cursor (call write_decimal_u64 (&mut output) cursor total))
+					(:set cursor (call write_bytes &milliseconds (&mut output) cursor)))
 				(else
-					(cursor.set (call write_bytes &json_total (&mut output) cursor))
-					(cursor.set (call write_decimal_u64 (&mut output) cursor total))
-					(cursor.set (call write_byte (&mut output) cursor 125u8))))
+					(:set cursor (call write_bytes &json_total (&mut output) cursor))
+					(:set cursor (call write_decimal_u64 (&mut output) cursor total))
+					(:set cursor (call write_byte (&mut output) cursor 125u8))))
+
 			(return cursor)))
 
-	(fn write_timing_snapshot
+	(fn write_timing_snapshot (params (timer &[]CommandTiming) (snapshot CommandTimingSnapshot)) (returns void)
 		(@doc "Write the unchanged ordinary timing record from a read-only snapshot after all measured work has finished.")
-		(params (timer &[]CommandTiming) (snapshot CommandTimingSnapshot)) (returns void)
 		(body
-			(if snapshot/valid.not (then (return)))
-			(let-mut output ([]u8:alloc 1024))
+			(if snapshot/valid.not?
+				(then (return)))
+			(let-mut output ([]u8:alloc 1024u32))
 			(let cursor (call format_timing_snapshot &timer snapshot (&mut output)))
-			(if
-				(@doc "Publish only a complete timing record; bounded writer failure leaves no partial report.")
-				cursor/complete
-				(then (let written (call write_stderr_line &output[0..cursor/next]))))))
 
-	(fn report_timing
+			(match cursor
+				(@doc "Publish the existing consumer's complete output only from the successful endpoint, preserving its original failure fallback.")
+				(case Written
+					(let write_position_cursor)
+					(let written (call write_stderr_line &output[0u32..write_position_cursor])))
+				(case Failed (let _)))))
+
+	(fn report_timing (params (timer (mut []CommandTiming))) (returns void)
 		(@doc "Keep existing callers compatible while separating terminal measurement from read-only ordinary reporting.")
-		(params (timer (mut []CommandTiming))) (returns void)
 		(body
 			(let snapshot (call finish_command_timing (&mut timer)))
-			(call write_timing_snapshot &timer snapshot)))
-)
+			(call write_timing_snapshot &timer snapshot))))

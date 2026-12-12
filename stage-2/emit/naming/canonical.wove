@@ -3,75 +3,78 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Copy cached module tokens and raw identifiers, adding compact per-owner ranks only where retained generic, scope or helper facts require them.")
 
-	(use wove-file "./encoding.wove" (only name_byte name_ordinal name_span (type NameBuffer)))
-
-	(use wove-file "./types.wove" (only (type ModuleNames) (value invalid_name_input)))
-
-	(use wove-file "./facts.wove" (only record_name_fact))
-
-	(use wove-file "./owners.wove" (only fact_name_owner (type NameOwner)))
-
-	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../../source/module.wove" (only form_parts))
-
-	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
-
-	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
-
-	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
-
-	(use wove-file "../../scalar/calls/type_names.wove" (only builtin_name_key))
-
 	(use wove-file "../../diagnostics/scalars.wove" (only write_scalar_name))
-
+	(use wove-file "../../scalar/calls/type_names.wove" (only builtin_name_key))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../text/write_result.wove" (only written_offset))
+	(use wove-file "./encoding.wove" (only name_byte name_ordinal name_span (type NameBuffer)))
+	(use wove-file "./facts.wove" (only record_name_fact))
+	(use wove-file "./owners.wove" (only fact_name_owner (type NameOwner)))
+	(use wove-file "./types.wove" (only (type ModuleNames) (value invalid_name_input)))
 
 	(let builtin_word "builtin")
 
-	(fn append_module_token
+	(fn append_module_token (params (modules &ModuleNames) (file i32) (output (mut NameBuffer))) (returns void)
 		(@doc "Copy the once-prepared token of the canonical defining file; alias table positions are never serialized.")
-		(params (modules &ModuleNames) (file i32) (output (mut NameBuffer))) (returns void)
 		(body
 			(let files &modules/files)
-			(if
+
+			(if (:or? file.ltz? (:not-lt? file.to-u32 files.len))
 				(@doc "Only reached canonical or alias rows have an initialized naming slot.")
-				(bool:or file.ltz (file.to-u32.not-lt files.len))
-				(then (output/error.set invalid_name_input) (return)))
+				(then
+					(:set output/error invalid_name_input)
+					(return)))
+
 			(let slot files[file.to-u32])
-			(if
+
+			(if (:or? slot.ltz? (:not-lt? slot.to-u32 modules/count))
 				(@doc "An absent or invalid slot cannot identify a prepared canonical module.")
-				(bool:or slot.ltz (slot.to-u32.not-lt modules/count))
-				(then (output/error.set invalid_name_input) (return)))
+				(then
+					(:set output/error invalid_name_input)
+					(return)))
+
 			(let rows &modules/rows)
 			(let row rows[slot.to-u32])
 			(call name_span (&mut output) &modules/bytes row/token_start row/token_end)))
 
-	(fn append_raw_owner
+	(fn append_raw_owner (params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames) (file i32) (declaration i32) (rank u32) (output (mut NameBuffer))) (returns void)
 		(@doc "Copy the original admitted identifier without encoding it; an optional rank precedes the name so no authored C identifier can imitate it.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames)
-			(file i32) (declaration i32) (rank u32) (output (mut NameBuffer))) (returns void)
 		(body
 			(let parts (call form_parts &arena &nodes nodes[declaration.to-u32]))
-			(if parts/name.ltz (then (output/error.set invalid_name_input) (return)))
+			(if parts/name.ltz?
+				(then
+					(:set output/error invalid_name_input)
+					(return)))
 			(let name nodes[parts/name.to-u32])
 			(call append_module_token &modules file (&mut output))
 			(call name_byte (&mut output) 95u8)
-			(if
+
+			(if rank.gtz?
 				(@doc "Only actual generic or scoped distinctions use a leading decimal rank; valid original identifiers cannot begin with a digit.")
-				rank.gtz
-				(then (call name_ordinal (&mut output) rank) (call name_byte (&mut output) 95u8)))
+				(then
+					(call name_ordinal (&mut output) rank)
+					(call name_byte (&mut output) 95u8)))
+
 			(call name_span (&mut output) &arena name/start name/end)))
 
-	(fn append_function_key
+	(fn append_function_key (params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames) (function ScalarFunction) (rank u32) (output (mut NameBuffer))) (returns void)
 		(@doc "Copy the original function identifier with its once-prepared compact owner-local discriminator.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames) (function ScalarFunction)
-			(rank u32) (output (mut NameBuffer))) (returns void)
-		(body (call append_raw_owner &arena &nodes &modules function/file function/origin rank (&mut output))))
+		(body
+			(call append_raw_owner
+				&arena
+				&nodes
+				&modules
+				function/file
+				function/origin
+				rank
+				(&mut output))))
 
-	(fn append_builtin_owner
+	(fn append_builtin_owner (params (owner NameOwner) (rank u32) (output (mut NameBuffer))) (returns void)
 		(@doc "Keep ownerless structural helpers in a separate underscore namespace with their fixed builtin category and compact local rank.")
-		(params (owner NameOwner) (rank u32) (output (mut NameBuffer))) (returns void)
 		(body
 			(call name_byte (&mut output) 95u8)
 			(call name_ordinal (&mut output) owner/builtin)
@@ -79,25 +82,40 @@
 			(call name_ordinal (&mut output) rank)
 			(call name_byte (&mut output) 95u8)
 			(let key (call builtin_name_key owner/builtin))
-			(if
+
+			(if key.gtz?
 				(@doc "Reuse the existing canonical scalar spelling; closed internal builtin categories retain their fixed numeric language tag above.")
-				key.gtz
 				(then
-					(let-mut text (([]u8 5):repeat 0u8))
-					(let written (call write_scalar_name key (&mut text) (call written_offset 0u32)))
-					(if written/complete.not (then (output/error.set invalid_name_input) (return)))
-					(call name_span (&mut output) &text 0u32 written/next))
+					(let-mut text ([]u8{5}:repeat 0u8))
+					(let written
+						(call write_scalar_name key (&mut text) (call written_offset 0u32)))
+
+					(match written
+						(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+						(case Written
+							(let write_position_written)
+							(call name_span (&mut output) &text 0u32 write_position_written))
+						(case Failed (let _) (:set output/error invalid_name_input) (return))))
 				(else (call name_span (&mut output) &builtin_word 0u32 builtin_word.len)))))
 
-	(fn append_record_key
+	(fn append_record_key (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames) (row i32) (rank u32) (output (mut NameBuffer))) (returns void)
 		(@doc "Copy a checked layout's readable owner with the exact rank already shared by its canonical aliases.")
-		(params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree)
-			(records &[]ScalarRecord) (modules &ModuleNames) (row i32) (rank u32)
-			(output (mut NameBuffer))) (returns void)
 		(body
 			(let fact (call record_name_fact &records row nodes.len))
 			(let owner (call fact_name_owner &arena &nodes &trees &records fact nodes.len))
-			(if (owner/file.eq -2i32) (then (output/error.set invalid_name_input) (return)))
-			(if owner/file.ltz (then (call append_builtin_owner owner rank (&mut output)) (return)))
-			(call append_raw_owner &arena &nodes &modules owner/file owner/declaration rank (&mut output))))
-)
+			(if (:eq? owner/file -2i32)
+				(then
+					(:set output/error invalid_name_input)
+					(return)))
+			(if owner/file.ltz?
+				(then
+					(call append_builtin_owner owner rank (&mut output))
+					(return)))
+			(call append_raw_owner
+				&arena
+				&nodes
+				&modules
+				owner/file
+				owner/declaration
+				rank
+				(&mut output)))))

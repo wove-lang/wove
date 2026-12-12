@@ -3,298 +3,429 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Observe native scalar categories before assigning nominal types to signatures and bodies.")
 
-	(use wove-file "../text/write_result.wove" (only written_offset))
-	(use wove-file "./native_facts.wove" (only (type NativeFactResult) native_fact_error))
-	(use wove-file "../text/equal.wove" (only equal_bytes))
-	(use wove-file "./clang.wove" (only clang_program))
-	(use wove-file "./timing.wove" (only time_phase (value probe_phase) (value check_phase) (type CommandTiming)))
-	(use wove-file "./output.wove" (only (value native_runtime_header)))
-	(use wove-file "./probe_context.wove" (only fallback_search_options))
-
-	(use wove-file "../clang/source_result.wove" (only (type SourceObservation) failed_source_observation source_observation_error))
-	(use wove-file "./scalars/result.wove" (only (type ScalarTypeObservation) scalar_type_result observed_scalar_types))
-	(use wove-file "../clang/source_observation.wove" (only observe_source_prefix_retained observe_source_prefix_retained_in))
-
-	(use wove-file "./paths.wove" (only directory_width))
-	(use wove-file "../clang/trace.wove" (only relay_trace_diagnostics))
-	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
-	(use wove-file "../text/copy.wove" (only append_bytes))
-	(use wove-file "../c/scalars.wove" (only write_scalar_probe_name))
-	(use wove-file "../emit/text.wove" (only c_literal_text))
 	(use c-header "<unistd.h>" (only rmdir))
+	(use wove-file "../c/scalars.wove" (only write_scalar_probe_name))
 	(use wove-file "../clang/scalars.wove" (only read_scalar_kinds_at))
+	(use wove-file "../clang/source_observation.wove" (only observe_source_prefix_retained observe_source_prefix_retained_in))
+	(use wove-file "../clang/source_result.wove" (only (type SourceObservation) failed_source_observation source_observation_error))
+	(use wove-file "../clang/trace.wove" (only relay_trace_diagnostics))
 	(use wove-file "../emit/c_scalar_types.wove" (only write_native_scalar_probe))
 	(use wove-file "../emit/headers.wove" (only include_capacity prepare_includes append_includes (type CInclude)))
+	(use wove-file "../emit/text.wove" (only c_literal_text))
+	(use wove-file "../hashing/blake2b.wove" (only blake2b blake2b_field blake2b_finish))
+	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
 	(use wove-file "../scalar/records.wove" (only pending_native_scalar record_with_scalar_category (type ScalarRecord)))
 	(use wove-file "../source/graph.wove" (only (type GraphBinding)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../hashing/blake2b.wove" (only blake2b blake2b_field blake2b_finish))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "../text/equal.wove" (only equal_bytes))
+	(use wove-file "../text/write_result.wove" (only written_offset))
+	(use wove-file "./clang.wove" (only clang_program))
+	(use wove-file "./native_facts.wove" (only (type NativeFactResult) native_fact_error))
+	(use wove-file "./output.wove" (only (value native_runtime_header)))
+	(use wove-file "./paths.wove" (only directory_width))
+	(use wove-file "./probe_context.wove" (only fallback_search_options))
+	(use wove-file "./scalars/result.wove" (only (type ScalarTypeObservation) scalar_type_result observed_scalar_types))
+	(use wove-file "./timing.wove" (only time_phase (value probe_phase) (value check_phase) (type CommandTiming)))
 
 	(struct ScalarTypeFacts
 		(@doc "Reuse exact probe source and its row categories across workspace retries in one fixed frontend context.")
-		(fields (nonce []u8) (source []u8) (kinds []u8)))
+		(fields
+			(nonce []u8)
+			(source []u8)
+			(kinds []u8)))
 
 	(let scalar_flags_prefix "-Wno-everything\0-Xclang\0-ast-dump=json\0-Xclang\0-ast-dump-filter=")
 	(let scalar_flags_suffix "\0-fsyntax-only\0-x\0c\0--\0")
 	(let nonce_directory "/wove-scalar-id.XXXXXX")
 
-	(fn fresh_scalar_nonce
+	(fn fresh_scalar_nonce (params) (returns []u8)
 		(@doc "Reserve an unpredictable identifier suffix without launching another native tool.")
-		(params) (returns []u8)
 		(body
 			(let directory (call create_temporary_directory &nonce_directory))
-			(if (directory.len.to-i32.lt 6i32) (then (return ([]u8:alloc 0))))
-			(let-mut nonce ([]u8:alloc 6))
-			(let end (call append_bytes &directory[(directory.len.to-i32.sub 6i32).to-u32..directory.len]
-				(&mut nonce) 0u32))
+			(if (:lt? directory.len.to-i32 6i32)
+				(then (return ([]u8:alloc 0u32))))
+			(let-mut nonce ([]u8:alloc 6u32))
+			(let end
+				(call append_bytes
+					&directory[(:sub.to-u32 directory.len.to-i32 6i32)..directory.len]
+					(&mut nonce)
+					0u32))
 			(let removed (call rmdir &directory))
-			(if removed.not-eqz (then (return ([]u8:alloc 0))))
+			(if removed.nez?
+				(then (return ([]u8:alloc 0u32))))
 			(return (move nonce))))
 
-	(fn scalar_nonce_copy
+	(fn scalar_nonce_copy (params (cached &ScalarTypeFacts)) (returns []u8)
 		(@doc "Copy the entry's short identifier suffix without moving cached source facts.")
-		(params (cached &ScalarTypeFacts)) (returns []u8)
 		(body
-			(let value &(struct:get cached nonce))
+			(let value &cached/nonce)
 			(let-mut copied ([]u8:alloc value.len))
 			(let end (call append_bytes &value (&mut copied) 0u32))
 			(return (move copied))))
 
-	(fn scalar_probe_flags
+	(fn scalar_probe_flags (params (nonce &[]u8)) (returns []u8)
 		(@doc "Filter by the complete fresh enum tag so fixed user prefixes cannot produce adjacent JSON roots.")
-		(params (nonce &[]u8)) (returns []u8)
 		(body
-			(let-mut name ([]u8:alloc 64))
+			(let-mut name ([]u8:alloc 64u32))
 			(let end (call write_scalar_probe_name &nonce (&mut name)))
-			(if end/complete.not (then (return ([]u8:alloc 0))))
-			(let-mut packed ([]u8:alloc (scalar_flags_prefix.len.add (end/next.add scalar_flags_suffix.len))))
-			(let start (call append_bytes &scalar_flags_prefix (&mut packed) 0u32))
-			(let next (call append_bytes &name[0..end/next] (&mut packed) start))
-			(let finish (call append_bytes &scalar_flags_suffix (&mut packed) next))
-			(return (move packed))))
 
-	(fn scalar_type_failure
+			(match end
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_end)
+					(let-mut packed
+						([]u8:alloc
+							(:add
+								scalar_flags_prefix.len
+								write_position_end
+								scalar_flags_suffix.len)))
+					(let start (call append_bytes &scalar_flags_prefix (&mut packed) 0u32))
+					(let next
+						(call append_bytes &name[0u32..write_position_end] (&mut packed) start))
+					(let finish (call append_bytes &scalar_flags_suffix (&mut packed) next))
+					(return (move packed)))
+				(case Failed (let _) (return ([]u8:alloc 0u32))))))
+
+	(fn scalar_type_failure (params (records &[]ScalarRecord) (nodes &[]SourceNode) (bindings &[]GraphBinding) (row i32) (error u32)) (returns NativeFactResult)
 		(@doc "Prefer the requesting selector and otherwise retain the native type's defining span.")
-		(params (records &[]ScalarRecord) (nodes &[]SourceNode)
-			(bindings &[]GraphBinding) (row i32) (error u32)) (returns NativeFactResult)
 		(body
 			(let record records[row.to-u32])
-			(for
+
+			(for (let binding) &bindings
 				(@doc "A direct type selection or a function result can expose the same canonical native definition.")
-				(let binding) &bindings
 				(body
 					(if
+						(:and?
+							(:eq? binding/native_file record/file)
+							(:eq? binding/native_type record/declaration)
+							binding/requested_known)
 						(@doc "Keep aliases and inherited types at the caller's original requested name.")
-						((binding/native_file.eq record/file).and
-							((binding/native_type.eq record/declaration).and binding/requested_known))
-						(then (return (NativeFactResult:new (error error) (file binding/owner)
-							(start binding/requested_start) (end binding/requested_end)))))))
-			(let site nodes[record/native.to-u32])
-			(return (NativeFactResult:new (error error) (file record/file)
-				(start (site/start.sub record/source_base)) (end (site/end.sub record/source_base))))))
+						(then
+							(return
+								(NativeFactResult:new
+									(error error)
+									(file binding/owner)
+									(start binding/requested_start)
+									(end binding/requested_end)))))))
 
-	(fn scalar_probe_source
+			(let site nodes[record/native.to-u32])
+			(return
+				(NativeFactResult:new
+					(error error)
+					(file record/file)
+					(start (:sub site/start record/source_base))
+					(end (:sub site/end record/source_base))))))
+
+	(fn scalar_probe_source (params (source &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding) (nodes &[]SourceNode) (records &[]ScalarRecord) (count i32) (nonce &[]u8)) (returns []u8)
 		(@doc "Render the same ordered includes as the final unit followed by unevaluated scalar witnesses.")
-		(params (source &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(nodes &[]SourceNode) (records &[]ScalarRecord) (count i32) (nonce &[]u8)) (returns []u8)
 		(body
 			(let capacity (call include_capacity &bindings 0i32 bindings.len.to-i32))
-			(if capacity/valid.not (then (return ([]u8:alloc 0))))
+			(if capacity/valid.not?
+				(then (return ([]u8:alloc 0u32))))
 			(let-mut bytes ([]u8:alloc capacity/bytes))
 			(let-mut headers ([]CInclude:alloc capacity/rows.to-u32))
-			(let includes (call prepare_includes &source &files
-				&bindings 0i32 bindings.len.to-i32 (&mut bytes) (&mut headers)))
-			(if (includes/error.gtz) (then (return ([]u8:alloc 0))))
-			(let-mut measure ([]u8:alloc 0))
-			(let headers_end (call append_includes &bytes &headers includes/count
-				(&mut measure) (call written_offset 0u32) false))
-			(let prefix (call c_literal_text &native_runtime_header (&mut measure) headers_end false))
-			(let width (call write_native_scalar_probe &source &nodes
-				&records count &nonce (&mut measure) prefix false))
-			(if width/complete.not (then (return ([]u8:alloc 0))))
-			(let-mut output ([]u8:alloc width/next))
-			(let ready (call append_includes &bytes &headers includes/count
-				(&mut output) (call written_offset 0u32) true))
-			(let start (call c_literal_text &native_runtime_header (&mut output) ready true))
-			(let end (call write_native_scalar_probe &source &nodes
-				&records count &nonce (&mut output) start true))
-			(if (end/complete.not.or (end/next.not-eq width/next)) (then (return ([]u8:alloc 0))))
-			(return (move output))))
+			(let includes
+				(call prepare_includes
+					&source
+					&files
+					&bindings
+					0i32
+					bindings.len.to-i32
+					(&mut bytes)
+					(&mut headers)))
+			(if includes/error.gtz?
+				(then (return ([]u8:alloc 0u32))))
+			(let-mut measure ([]u8:alloc 0u32))
+			(let headers_end
+				(call append_includes
+					&bytes
+					&headers
+					includes/count
+					(&mut measure)
+					(call written_offset 0u32)
+					false))
+			(let prefix
+				(call c_literal_text &native_runtime_header (&mut measure) headers_end false))
+			(let width
+				(call write_native_scalar_probe
+					&source
+					&nodes
+					&records
+					count
+					&nonce
+					(&mut measure)
+					prefix
+					false))
 
-	(fn apply_scalar_kinds
+			(match width
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_width)
+					(let-mut output ([]u8:alloc write_position_width))
+					(let ready
+						(call append_includes
+							&bytes
+							&headers
+							includes/count
+							(&mut output)
+							(call written_offset 0u32)
+							true))
+					(let start
+						(call c_literal_text &native_runtime_header (&mut output) ready true))
+					(let end
+						(call write_native_scalar_probe
+							&source
+							&nodes
+							&records
+							count
+							&nonce
+							(&mut output)
+							start
+							true))
+
+					(match end
+						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+						(case Written
+							(let probe_end)
+
+							(if (:ne? probe_end write_position_width)
+								(@doc "Successful sizing and writing must retain their exact existing capacity and boundary agreement.")
+								(then (return ([]u8:alloc 0u32))))
+
+							(return (move output)))
+						(case _ (return ([]u8:alloc 0u32)))))
+				(case Failed (let _) (return ([]u8:alloc 0u32))))))
+
+	(fn apply_scalar_kinds (params (records (mut []ScalarRecord)) (count i32) (kinds &[]u8)) (returns bool)
 		(@doc "Change nominal categories before any signature or body stores a type code derived from these rows.")
-		(params (records (mut []ScalarRecord)) (count i32) (kinds &[]u8)) (returns bool)
 		(body
-			(if (count.not-eq kinds.len.to-i32) (then (return false)))
-			(for
+			(if (:ne? count kinds.len.to-i32)
+				(then (return false)))
+
+			(for (let row) (range 0i32 count)
 				(@doc "Each pending row requires one complete fact from the exact source observation.")
-				(let row) (range 0i32 count)
 				(body
 					(let record records[row.to-u32])
-					(if
+
+					(if (call pending_native_scalar record)
 						(@doc "Already exact types and native records preserve their existing checked layouts.")
-						(call pending_native_scalar record)
 						(then
 							(let category kinds[row.to-u32])
-							(if (bool:or category.eqz (4u8.lt category)) (then (return false)))
+							(if (:or? category.eqz? (:lt? 4u8 category))
+								(then (return false)))
+							(:set
+								records
+								row.to-u32
+								(call record_with_scalar_category record kinds[row.to-u32]))))))
 
-							(records.set row.to-u32 (call record_with_scalar_category record kinds[row.to-u32]))))))
 			(return true)))
 
-	(fn apply_cached_scalar_kinds
+	(fn apply_cached_scalar_kinds (params (records (mut []ScalarRecord)) (count i32) (cached &ScalarTypeFacts) (source &[]u8)) (returns bool)
 		(@doc "Borrow an owning cache row only for the exact-source comparison and category application.")
-		(params (records (mut []ScalarRecord)) (count i32) (cached &ScalarTypeFacts)
-			(source &[]u8)) (returns bool)
 		(body
-			(if
+			(if (:not? (call equal_bytes &source &cached/source))
 				(@doc "A different native row set or include prefix requires a fresh observation.")
-				((call equal_bytes &source &(struct:get cached source)).not)
 				(then (return false)))
-			(return (call apply_scalar_kinds (&mut records) count &(struct:get cached kinds)))))
+
+			(return (call apply_scalar_kinds (&mut records) count &cached/kinds))))
 
 	(let inherited_directory "")
-
 	(let temporary_suffix "/wove-scalars.XXXXXX")
 	(let unit_suffix "/main.c")
 
-	(fn observe_scalar_source
+	(fn observe_scalar_source (params (program &[]u8) (options &[]u8) (path &[]u8) (source &[]u8) (nonce &[]u8)) (returns SourceObservation)
 		(@doc "Use the planned native C path, or a private check-only main.c with the same basename.")
-		(params (program &[]u8) (options &[]u8) (path &[]u8)
-			(source &[]u8) (nonce &[]u8)) (returns SourceObservation)
 		(body
 			(let scalar_flags (call scalar_probe_flags &nonce))
-			(if
+
+			(if path.len.gtz?
 				(@doc "Keep the exact staged filename for filename-sensitive typedefs while relative native options retain the caller cwd.")
-				path.len.gtz
 				(then
 					(let width (call directory_width &path))
-					(if width.eqz (then (return (call failed_source_observation &program 3u32))))
-					(return (call observe_source_prefix_retained_in &program &options
-						&scalar_flags &path &source &inherited_directory))))
+					(if width.eqz?
+						(then (return (call failed_source_observation &program 3u32))))
+					(return
+						(call observe_source_prefix_retained_in
+							&program
+							&options
+							&scalar_flags
+							&path
+							&source
+							&inherited_directory))))
+
 			(let directory (call create_temporary_directory &temporary_suffix))
-			(if directory.len.eqz (then (return (call failed_source_observation &program 3u32))))
-			(let-mut filename ([]u8:alloc (directory.len.add unit_suffix.len)))
+			(if directory.len.eqz?
+				(then (return (call failed_source_observation &program 3u32))))
+			(let-mut filename ([]u8:alloc (:add directory.len unit_suffix.len)))
 			(let next (call append_bytes &directory (&mut filename) 0u32))
 			(let end (call append_bytes &unit_suffix (&mut filename) next))
-			(let-mut observed (call observe_source_prefix_retained &program &options
-				&scalar_flags &filename &source))
+			(let-mut observed
+				(call observe_source_prefix_retained
+					&program
+					&options
+					&scalar_flags
+					&filename
+					&source))
 			(let removed (call rmdir &directory))
-			(if
+
+			(if removed.nez?
 				(@doc "Retain directory cleanup separately from the original capture and source-file cleanup outcome.")
-				removed.not-eqz
-				(then (observed/cleanup_error.set true)))
+				(then (:set observed/cleanup_error true)))
+
 			(return (move observed))))
 
-	(fn observe_scalar_context
+	(fn observe_scalar_context (params (program &[]u8) (options &[]u8) (canonical &[]u8) (path &[]u8) (source &[]u8) (nonce &[]u8)) (returns SourceObservation)
 		(@doc "Preserve staged native include precedence and a final source-directory fallback for check-only sources.")
-		(params (program &[]u8) (options &[]u8) (canonical &[]u8)
-			(path &[]u8) (source &[]u8) (nonce &[]u8)) (returns SourceObservation)
 		(body
-			(if
+			(if path.len.gtz?
 				(@doc "A native build already supplies its precise staging and user include paths.")
-				path.len.gtz
-				(then (return (call observe_scalar_source &program &options
-					&path &source &nonce))))
-			(let context (call fallback_search_options &options &canonical))
-			(if context.len.eqz (then (return (call failed_source_observation &program 2u32))))
-			(return (call observe_scalar_source &program &context
-				&path &source &nonce))))
+				(then (return (call observe_scalar_source &program &options &path &source &nonce))))
 
-	(fn classify_graph_scalars_retained
+			(let context (call fallback_search_options &options &canonical))
+			(if context.len.eqz?
+				(then (return (call failed_source_observation &program 2u32))))
+			(return (call observe_scalar_source &program &context &path &source &nonce))))
+
+	(fn classify_graph_scalars_retained (params (source &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding) (nodes &[]SourceNode) (records (mut []ScalarRecord)) (count i32) (canonical &[]u8) (options &[]u8) (path &[]u8) (cache (mut []ScalarTypeFacts)) (timer (mut []CommandTiming))) (returns ScalarTypeObservation)
 		(@doc "Acquire one filtered Clang observation for pending native scalars and reuse it across graph workspace growth.")
-		(params (source &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(nodes &[]SourceNode) (records (mut []ScalarRecord)) (count i32)
-			(canonical &[]u8) (options &[]u8) (path &[]u8) (cache (mut []ScalarTypeFacts))
-			(timer (mut []CommandTiming))) (returns ScalarTypeObservation)
 		(body
 			(let-mut first -1i32)
 			(let-mut requested ([]u8:alloc count.to-u32))
-			(for
+
+			(for (let row) (range 0i32 count)
 				(@doc "Ordinary scalar aliases and borrowed carriers share the existing filtered observation.")
-				(let row) (range 0i32 count)
 				(body
-					(if
+					(if (call pending_native_scalar records[row.to-u32])
 						(@doc "The first pending row supplies the fallback diagnostic site.")
-						(call pending_native_scalar records[row.to-u32])
 						(then
 							(let request 1u8)
-							(requested.set row.to-u32 request)
-							(if first.ltz (then (first.set row)))))))
-			(if first.ltz (then (return (call scalar_type_result (NativeFactResult:new (error 0u32) (file -1i32) (start 0u32) (end 0u32)) false))))
-			(if cache.len.eqz (then (return (call scalar_type_result (call scalar_type_failure &records
-				&nodes &bindings first 75u32) false))))
-			(let-mut nonce (call scalar_nonce_copy &cache[0]))
-			(if
+							(:set requested row.to-u32 request)
+							(if first.ltz?
+								(then (:set first row)))))))
+
+			(if first.ltz?
+				(then
+					(return
+						(call scalar_type_result
+							(NativeFactResult:new (error 0u32) (file -1i32) (start 0u32) (end 0u32))
+							false))))
+			(if cache.len.eqz?
+				(then
+					(return
+						(call scalar_type_result
+							(call scalar_type_failure &records &nodes &bindings first 75u32)
+							false))))
+			(let-mut nonce (call scalar_nonce_copy &cache[0u32]))
+
+			(if nonce.len.eqz?
 				(@doc "Only the first observation in this entry reserves a new identifier suffix.")
-				nonce.len.eqz
-				(then (nonce.set (call fresh_scalar_nonce))))
-			(if (nonce.len.to-i32.not-eq 6i32) (then (return (call scalar_type_result (call scalar_type_failure &records
-				&nodes &bindings first 75u32) false))))
-			(let probe (call scalar_probe_source &source &files &bindings
-				&nodes &records count &nonce))
-			(if
+				(then (:set nonce (call fresh_scalar_nonce))))
+
+			(if (:ne? nonce.len.to-i32 6i32)
+				(then
+					(return
+						(call scalar_type_result
+							(call scalar_type_failure &records &nodes &bindings first 75u32)
+							false))))
+			(let probe
+				(call scalar_probe_source &source &files &bindings &nodes &records count &nonce))
+
+			(if (:or? probe.len.eqz? cache.len.eqz?)
 				(@doc "A missing include plan or incomplete rendering cannot establish a category.")
-				(probe.len.eqz.or cache.len.eqz)
-				(then (return (call scalar_type_result (call scalar_type_failure &records &nodes
-					&bindings first 75u32) false))))
-			(if
+				(then
+					(return
+						(call scalar_type_result
+							(call scalar_type_failure &records &nodes &bindings first 75u32)
+							false))))
+
+			(if (call apply_cached_scalar_kinds (&mut records) count &cache[0u32] &probe)
 				(@doc "The entry's frontend options and source directory are fixed throughout workspace retries.")
-				(call apply_cached_scalar_kinds (&mut records) count
-					&cache[0] &probe)
-				(then (return (call scalar_type_result (NativeFactResult:new (error 0u32) (file -1i32) (start 0u32) (end 0u32)) true))))
+				(then
+					(return
+						(call scalar_type_result
+							(NativeFactResult:new (error 0u32) (file -1i32) (start 0u32) (end 0u32))
+							true))))
+
 			(let-mut witness_hash (call blake2b))
 			(call blake2b_field (&mut witness_hash) &probe)
 			(let witness (call blake2b_finish witness_hash))
 			(call time_phase (&mut timer) probe_phase)
 			(let program (call clang_program))
-			(let observed (call observe_scalar_context &program &options
-				&canonical &path &probe &nonce))
+			(let observed
+				(call observe_scalar_context &program &options &canonical &path &probe &nonce))
 			(call time_phase (&mut timer) check_phase)
 			(let observed_error (call source_observation_error &observed))
-			(if
+
+			(if observed_error.gtz?
 				(@doc "The retained core leaves native diagnostics owned by the consumer instead of mixing them into its protocol.")
-				observed_error.gtz
 				(then
-					(let failure (call scalar_type_failure &records &nodes &bindings
-						first (call native_fact_error observed_error)))
+					(let failure
+						(call scalar_type_failure
+							&records
+							&nodes
+							&bindings
+							first
+							(call native_fact_error observed_error)))
 					(return (call observed_scalar_types failure (move observed) (move witness)))))
+
 			(let-mut kinds ([]u8:alloc count.to-u32))
-			(let facts (call read_scalar_kinds_at &(observed/capture.get output) &nonce
-				&requested (&mut kinds)))
+			(let facts
+				(call read_scalar_kinds_at &observed/capture/output &nonce &requested (&mut kinds)))
 			(let error facts/error)
-			(if
+
+			(if error.gtz?
 				(@doc "A malformed or mismatched witness is never substituted with an assumed integer fact.")
-				error.gtz
 				(then
 					(let code 73u32)
-					(let row (if
+					(let row (if facts/row.not-ltz?
 						(@doc "A member-level failure belongs to its own canonical type; envelope errors retain the existing first-request fallback.")
-						facts/row.not-ltz (then facts/row) (else first)))
+						(then facts/row)
+						(else first)))
 					(let failure (call scalar_type_failure &records &nodes &bindings row code))
 					(return (call observed_scalar_types failure (move observed) (move witness)))))
-			(let applied (call apply_scalar_kinds (&mut records) count &kinds))
-			(if
-				(@doc "The successful reader supplied exactly the pending native row set.")
-				applied.not
-				(then (let failure (call scalar_type_failure &records &nodes &bindings first 73u32))
-					(return (call observed_scalar_types failure (move observed) (move witness)))))
-			(cache.set 0 (ScalarTypeFacts:new (nonce (move nonce)) (source (move probe)) (kinds (move kinds))))
-			(return (call observed_scalar_types (NativeFactResult:new (error 0u32) (file -1i32) (start 0u32) (end 0u32)) (move observed) (move witness)))))
 
-	(fn classify_graph_scalars
+			(let applied (call apply_scalar_kinds (&mut records) count &kinds))
+
+			(if applied.not?
+				(@doc "The successful reader supplied exactly the pending native row set.")
+				(then
+					(let failure (call scalar_type_failure &records &nodes &bindings first 73u32))
+					(return (call observed_scalar_types failure (move observed) (move witness)))))
+
+			(:set
+				cache
+				0u32
+				(ScalarTypeFacts:new
+					(nonce (move nonce))
+					(source (move probe))
+					(kinds (move kinds))))
+			(return
+				(call observed_scalar_types
+					(NativeFactResult:new (error 0u32) (file -1i32) (start 0u32) (end 0u32))
+					(move observed)
+					(move witness)))))
+
+	(fn classify_graph_scalars (params (source &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding) (nodes &[]SourceNode) (records (mut []ScalarRecord)) (count i32) (canonical &[]u8) (options &[]u8) (path &[]u8) (cache (mut []ScalarTypeFacts)) (timer (mut []CommandTiming))) (returns NativeFactResult)
 		(@doc "Acquire one filtered Clang observation for pending native scalars and reuse it across graph workspace growth.")
-		(params (source &[]u8) (files &[]SuppliedFile) (bindings &[]GraphBinding)
-			(nodes &[]SourceNode) (records (mut []ScalarRecord)) (count i32)
-			(canonical &[]u8) (options &[]u8) (path &[]u8) (cache (mut []ScalarTypeFacts))
-			(timer (mut []CommandTiming))) (returns NativeFactResult)
 		(body
-			(let retained (call classify_graph_scalars_retained &source &files &bindings
-				&nodes (&mut records) count &canonical &options &path (&mut cache) (&mut timer)))
-			(if
+			(let retained
+				(call classify_graph_scalars_retained
+					&source
+					&files
+					&bindings
+					&nodes
+					(&mut records)
+					count
+					&canonical
+					&options
+					&path
+					(&mut cache)
+					(&mut timer)))
+
+			(if retained/source/capture/error.gtz?
 				(@doc "Only the ordinary compiler wrapper forwards original native failure diagnostics; cleanup-only failures retain their former silent preparation error.")
-				retained/source/capture/error.gtz
-				(then (call relay_trace_diagnostics &(retained/source/capture.get trace))))
-			(return retained/result)))
-)
+				(then (call relay_trace_diagnostics &retained/source/capture/trace)))
+
+			(return retained/result))))

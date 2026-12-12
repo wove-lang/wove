@@ -3,21 +3,21 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select explicit project library entries and publish their native C interface after a successful link.")
 
-	(use wove-file "../../text/write_result.wove" (only written_offset))
-	(use c-header "<sys/stat.h>" (only lstat S_ISREG (type Stat)))
-	(use c-header "<stdio.h>" (only fopen fgetc rename))
-	(use c-header "<unistd.h>" (only linkat unlink close))
-	(use c-header "<fcntl.h>" (only open O_RDONLY O_CLOEXEC O_DIRECTORY AT_FDCWD (type Mode)))
-	(use c-header "<sys/file.h>" (only flock LOCK_EX))
 	(use c-header "<errno.h>" (only errno ENOENT EINTR))
-	(use wove-file "../paths.wove" (only directory_width join_file_path))
-	(use wove-file "../publication.wove" (only stage_file))
+	(use c-header "<fcntl.h>" (only open O_RDONLY O_CLOEXEC O_DIRECTORY AT_FDCWD (type Mode)))
+	(use c-header "<stdio.h>" (only fopen fgetc rename))
+	(use c-header "<sys/file.h>" (only flock LOCK_EX))
+	(use c-header "<sys/stat.h>" (only lstat S_ISREG (type Stat)))
+	(use c-header "<unistd.h>" (only linkat unlink close))
 	(use wove-file "../../emit/library.wove" (only write_library_abi (value library_header_marker)))
 	(use wove-file "../../emit/naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../../text/write_result.wove" (only written_offset))
+	(use wove-file "../paths.wove" (only directory_width join_file_path))
+	(use wove-file "../publication.wove" (only stage_file))
 
 	(let library_stage_header "library.h")
 	(let library_stage_exports "library.exports")
@@ -32,282 +32,330 @@
 	(let read_binary "rb")
 	(let current_directory ".")
 
-	(fn valid_configured_path
+	(fn valid_configured_path (params (path &[]u8)) (returns bool)
 		(@doc "Screen decoded paths before exposing them to a C string parameter.")
-		(params (path &[]u8)) (returns bool)
 		(body
 			(let-mut index 0u32)
-			(while
-				(@doc "An escaped JSON terminator cannot name a filesystem path.")
-				(index.lt path.len)
-				(body
-					(if path[index].eqz (then (return false)))
-					(index.set index.inc)))
-			(return index.gtz)))
 
-	(fn suffix_start
+			(while (:lt? index path.len)
+				(@doc "An escaped JSON terminator cannot name a filesystem path.")
+				(body
+					(if path[index].eqz?
+						(then (return false)))
+					(:set index index.inc)))
+
+			(return index.gtz?)))
+
+	(fn suffix_start (params (path &[]u8) (suffix &[]u8)) (returns u32)
 		(@doc "Strip the exact suffix only when it leaves a nonempty final path component.")
-		(params (path &[]u8) (suffix &[]u8)) (returns u32)
 		(body
 			(let width path.len)
-			(if
+
+			(if (:gt? suffix.len width)
 				(@doc "A longer suffix cannot match; compare lengths before unsigned subtraction.")
-				(suffix.len.gt width)
 				(then (return width)))
-			(let start (width.sub suffix.len))
+
+			(let start (:sub width suffix.len))
+
 			(if
+				(:and?
+					(:lt? (call directory_width &path) start)
+					(call same_bytes &path start width &suffix 0u32 suffix.len))
 				(@doc "A suffix may not consume the entire basename.")
-				(((call directory_width &path).lt start).and
-					(call same_bytes &path start width
-						&suffix 0u32 suffix.len))
 				(then (return start)))
+
 			(return width)))
 
-	(fn library_path
+	(fn library_path (params (path &[]u8) (suffix &[]u8)) (returns []u8)
 		(@doc "Derive the target's libNAME sibling from the explicit Wove input spelling.")
-		(params (path &[]u8) (suffix &[]u8)) (returns []u8)
 		(body
 			(let directory (call directory_width &path))
 			(let stem (call suffix_start &path &wove_suffix))
-			(let extra (library_prefix.len.add suffix.len))
-			(if
+			(let extra (:add library_prefix.len suffix.len))
+
+			(if (:lt? (:sub u32:MAX extra) stem)
 				(@doc "The prefix and extension must fit the unsigned path length.")
-				((u32:MAX.sub extra).lt stem)
-				(then (return ([]u8:alloc 0))))
-			(let-mut result ([]u8:alloc (stem.add extra)))
-			(let dir (call append_bytes &path[0..directory] (&mut result) 0u32))
+				(then (return ([]u8:alloc 0u32))))
+
+			(let-mut result ([]u8:alloc (:add stem extra)))
+			(let dir (call append_bytes &path[0u32..directory] (&mut result) 0u32))
 			(let prefix (call append_bytes &library_prefix (&mut result) dir))
 			(let name (call append_bytes &path[directory..stem] (&mut result) prefix))
 			(let end (call append_bytes &suffix (&mut result) name))
 			(return (move result))))
 
-	(fn default_library_path
+	(fn default_library_path (params (path &[]u8) (os u8)) (returns []u8)
 		(@doc "Default to the explicitly selected target's shared library extension.")
-		(params (path &[]u8) (os u8)) (returns []u8)
 		(body
-			(if
+			(if (:eq? os 2u8)
 				(@doc "Darwin and Linux use different shared-library extensions.")
-				(os.eq 2u8)
 				(then (return (call library_path &path &macos_library_suffix))))
+
 			(return (call library_path &path &linux_library_suffix))))
 
-	(fn public_header_path
+	(fn public_header_path (params (target &[]u8) (os u8)) (returns []u8)
 		(@doc "Replace the selected platform suffix, or append .h to a custom library basename.")
-		(params (target &[]u8) (os u8)) (returns []u8)
 		(body
 			(let-mut stem (call suffix_start &target &linux_library_suffix))
-			(if
+
+			(if (:eq? os 2u8)
 				(@doc "Darwin uses the complete .dylib extension.")
-				(os.eq 2u8)
-				(then (stem.set (call suffix_start &target &macos_library_suffix))))
-			(if
+				(then (:set stem (call suffix_start &target &macos_library_suffix))))
+
+			(if (:lt? 4294967293u32 stem)
 				(@doc "The sibling name must leave room for its C header suffix.")
-				(4294967293u32.lt stem)
-				(then (return ([]u8:alloc 0))))
-			(let-mut header ([]u8:alloc (stem.add 2u32)))
-			(let start (call append_bytes &target[0..stem] (&mut header) 0u32))
+				(then (return ([]u8:alloc 0u32))))
+
+			(let-mut header ([]u8:alloc (:add stem 2u32)))
+			(let start (call append_bytes &target[0u32..stem] (&mut header) 0u32))
 			(let end (call append_bytes &c_header_suffix (&mut header) start))
 			(return (move header))))
 
-	(fn generated_header
+	(fn generated_header (params (path &[]u8)) (returns bool)
 		(@doc "Check the generator marker with a bounded read of a proven regular header.")
-		(params (path &[]u8)) (returns bool)
 		(body
 			(let file (call fopen &path &read_binary))
-			(if file.is-null (then (return false)))
+			(if file.is-null
+				(then (return false)))
 			(let-mut offset 0i32)
-			(while
+
+			(while (:lt? offset library_header_marker.len.to-i32)
 				(@doc "Read only the fixed marker and let the stream owner close at scope exit.")
-				(offset.lt library_header_marker.len.to-i32)
 				(body
-					(if
+					(if (:ne? (call fgetc &file) library_header_marker[offset.to-u32].to-i32)
 						(@doc "Short or user-written content cannot be replaced.")
-						((call fgetc &file).not-eq library_header_marker[offset.to-u32].to-i32)
 						(then (return false)))
-					(offset.set offset.inc)))
+
+					(:set offset offset.inc)))
+
 			(return true)))
 
-	(fn public_header_state
+	(fn public_header_state (params (path &[]u8)) (returns i32)
 		(@doc "Classify an absent header, an owned generated header, or an entry the compiler cannot replace.")
-		(params (path &[]u8)) (returns i32)
 		(body
-			(let-mut info Stat:new)
+			(let-mut info (Stat:new))
 			(let status (call lstat &path (&mut info)))
-			(if
+
+			(if status.nez?
 				(@doc "A genuinely absent basename is available. Dangling symlinks are inspected as entries.")
-				status.not-eqz
 				(then
-					(if (errno.eq ENOENT) (then (return 0i32)))
+					(if (:eq? errno ENOENT)
+						(then (return 0i32)))
 					(return -1i32)))
-			(if
+
+			(if (:and? (call S_ISREG info/st_mode) (call generated_header &path))
 				(@doc "Read the marker only on the original regular directory entry.")
-				((call S_ISREG info/st_mode).and (call generated_header &path))
 				(then (return 1i32)))
+
 			(return -1i32)))
 
-	(fn stage_abi_file
+	(fn stage_abi_file (params (path &[]u8) (arena &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (name_plan &NamePlan) (form u32)) (returns bool)
 		(@doc "Measure the exact interface file before staging it beside the private C unit.")
-		(params (path &[]u8) (arena &[]u8) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (name_plan &NamePlan) (form u32))
-		(returns bool)
 		(body
-			(let-mut empty ([]u8:alloc 0))
-			(let width (call write_library_abi &arena &nodes &functions
-				&parameters (&mut empty) (call written_offset 0u32) &name_plan form false))
-			(if
-				(@doc "A failed size cannot authorize interface allocation or staging.")
-				width/complete.not
-				(then (return false)))
-			(let-mut bytes ([]u8:alloc width/next))
-			(let written (call write_library_abi &arena &nodes &functions
-				&parameters (&mut bytes) (call written_offset 0u32) &name_plan form true))
-			(return ((written/complete.and (width/next.eq written/next)).and
-				(call stage_file &path &bytes)))))
+			(let-mut empty ([]u8:alloc 0u32))
+			(let width
+				(call write_library_abi
+					&arena
+					&nodes
+					&functions
+					&parameters
+					(&mut empty)
+					(call written_offset 0u32)
+					&name_plan
+					form
+					false))
 
-	(fn stage_library_exports
+			(match width
+				(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
+				(case Written
+					(let write_position_width)
+					(let-mut bytes ([]u8:alloc write_position_width))
+					(let written
+						(call write_library_abi
+							&arena
+							&nodes
+							&functions
+							&parameters
+							(&mut bytes)
+							(call written_offset 0u32)
+							&name_plan
+							form
+							true))
+					(return
+						(:and?
+							(match written
+								(@doc "Only a complete writer can agree with the measured public ABI byte width.")
+								(case Written (let position) (:eq? write_position_width position))
+								(case Failed (let _) false))
+
+							(call stage_file &path &bytes))))
+				(case Failed (let _) (return false)))))
+
+	(fn stage_library_exports (params (unit &[]u8) (arena &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (name_plan &NamePlan) (os u8)) (returns bool)
 		(@doc "Stage the native link allowlist in the private parent stage, outside the completed module set and its public header.")
-		(params (unit &[]u8) (arena &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction)
-			(parameters &[]ScalarParameter) (name_plan &NamePlan) (os u8)) (returns bool)
 		(body
 			(let width (call directory_width &unit))
-			(if
-				(@doc "The module anchor must name a file inside its owned modules directory.")
-				width.eqz (then (return false)))
-			(let module_directory &unit[0..width.dec])
-			(let exports (call join_file_path &module_directory &library_stage_exports))
-			(let form (if (os.eq 2u8) (then 3u32) (else 2u32)))
-			(return (call stage_abi_file &exports &arena &nodes &functions &parameters &name_plan form))))
 
-	(fn stage_library_abi
+			(if width.eqz?
+				(@doc "The module anchor must name a file inside its owned modules directory.")
+				(then (return false)))
+
+			(let module_directory &unit[0u32..width.dec])
+			(let exports (call join_file_path &module_directory &library_stage_exports))
+			(let form (if (:eq? os 2u8)
+				(then 3u32)
+				(else 2u32)))
+			(return
+				(call stage_abi_file &exports &arena &nodes &functions &parameters &name_plan form))))
+
+	(fn stage_library_abi (params (unit &[]u8) (arena &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (name_plan &NamePlan) (os u8)) (returns bool)
 		(@doc "Stage the header and native linker allowlist from the checked graph.")
-		(params (unit &[]u8) (arena &[]u8) (nodes &[]SourceNode)
-			(functions &[]ScalarFunction) (parameters &[]ScalarParameter) (name_plan &NamePlan) (os u8))
-		(returns bool)
 		(body
 			(let header (call join_file_path &unit &library_stage_header))
 			(let exports (call join_file_path &unit &library_stage_exports))
 			(let-mut form 2u32)
-			(if (os.eq 2u8) (then (form.set 3u32)))
-			(return ((call stage_abi_file &header &arena &nodes
-					&functions &parameters &name_plan 1u32).and
-				(call stage_abi_file &exports &arena &nodes
-					&functions &parameters &name_plan form)))))
+			(if (:eq? os 2u8)
+				(then (:set form 3u32)))
+			(return
+				(:and?
+					(call stage_abi_file
+						&header
+						&arena
+						&nodes
+						&functions
+						&parameters
+						&name_plan
+						1u32)
+					(call stage_abi_file
+						&exports
+						&arena
+						&nodes
+						&functions
+						&parameters
+						&name_plan
+						form)))))
 
-	(fn open_library_directory
+	(fn open_library_directory (params (path &[]u8)) (returns i32)
 		(@doc "Open the publication directory itself so locking needs no extra file in the project.")
-		(params (path &[]u8)) (returns i32)
 		(body
-			(let flags (O_RDONLY.to-u32.or
-				(O_CLOEXEC.to-u32.or O_DIRECTORY.to-u32)).to-i32)
+			(let flags (:or.to-i32 O_RDONLY.to-u32 O_CLOEXEC.to-u32 O_DIRECTORY.to-u32))
 			(return (call open &path flags (int:convert Mode 0i32)))))
 
-	(fn lock_library_directory
+	(fn lock_library_directory (params (target &[]u8)) (returns i32)
 		(@doc "Serialize publication of adjacent headers and libraries even through directory aliases.")
-		(params (target &[]u8)) (returns i32)
 		(body
 			(let width (call directory_width &target))
 			(let-mut descriptor -1i32)
-			(if
+
+			(if width.eqz?
 				(@doc "A bare output name and its header live in the current directory.")
-				width.eqz
-				(then (descriptor.set (call open_library_directory &current_directory)))
-				(else (descriptor.set (call open_library_directory &target[0..width]))))
-			(if descriptor.ltz (then (return -1i32)))
-			(while
+				(then (:set descriptor (call open_library_directory &current_directory)))
+				(else (:set descriptor (call open_library_directory &target[0u32..width]))))
+
+			(if descriptor.ltz?
+				(then (return -1i32)))
+
+			(while true
 				(@doc "The open description owns the lock until the caller closes it. Retry only interrupted acquisition.")
-				true
 				(body
-					(if ((call flock descriptor LOCK_EX).eqz) (then (return descriptor)))
-					(if
+					(if (:eqz? (call flock descriptor LOCK_EX))
+						(then (return descriptor)))
+
+					(if (:ne? errno EINTR)
 						(@doc "A permanent lock failure cannot publish either artifact.")
-						(errno.not-eq EINTR)
 						(then
 							(let closed (call close descriptor))
 							(return -1i32)))))))
 
-	(fn link_entry
+	(fn link_entry (params (source &[]u8) (target &[]u8)) (returns bool)
 		(@doc "Create a hard link to the entry itself, preserving a symlink's identity if it is the old binary.")
-		(params (source &[]u8) (target &[]u8)) (returns bool)
-		(body (return ((call linkat AT_FDCWD &source
-			AT_FDCWD &target 0i32).eqz))))
-
-	(fn save_library_entry
-		(@doc "Keep an extant entry under a private name. Only a genuinely absent destination needs no backup.")
-		(params (path &[]u8) (backup &[]u8)) (returns i32)
 		(body
-			(if (call link_entry &path &backup) (then (return 1i32)))
-			(if (errno.eq ENOENT) (then (return 0i32)))
+			(return (:eqz? (call linkat AT_FDCWD &source AT_FDCWD &target 0i32)))))
+
+	(fn save_library_entry (params (path &[]u8) (backup &[]u8)) (returns i32)
+		(@doc "Keep an extant entry under a private name. Only a genuinely absent destination needs no backup.")
+		(body
+			(if (call link_entry &path &backup)
+				(then (return 1i32)))
+			(if (:eq? errno ENOENT)
+				(then (return 0i32)))
 			(return -1i32)))
 
-	(fn place_library_entry
+	(fn place_library_entry (params (staged &[]u8) (path &[]u8) (saved i32)) (returns bool)
 		(@doc "Replace a backed-up entry or publish without overwriting an unexpectedly occupied new name.")
-		(params (staged &[]u8) (path &[]u8) (saved i32)) (returns bool)
 		(body
-			(if
+			(if saved.gtz?
 				(@doc "Existing files are ready for an atomic replacement after the backup succeeds.")
-				saved.gtz
-				(then (return ((call rename &staged &path).eqz))))
+				(then (return (:eqz? (call rename &staged &path)))))
+
 			(return (call link_entry &staged &path))))
 
-	(fn restore_library_entry
+	(fn restore_library_entry (params (backup &[]u8) (path &[]u8) (saved i32)) (returns void)
 		(@doc "Restore the previous inode or remove an entry created by the current publication.")
-		(params (backup &[]u8) (path &[]u8) (saved i32)) (returns void)
 		(body
-			(if
+			(if saved.gtz?
 				(@doc "A previous entry has a hard link under the private staging directory.")
-				saved.gtz
 				(then (let restored (call rename &backup &path)))
 				(else (let removed (call unlink &path))))))
 
-	(fn publish_library_entries
+	(fn publish_library_entries (params (path &[]u8) (retained &[]u8) (unit &[]u8) (binary &[]u8) (target &[]u8) (saved_image &[]u8) (image_state i32) (staged_header &[]u8) (header &[]u8) (saved_header &[]u8) (header_state i32) (target_index i32) (human bool)) (returns i32)
 		(@doc "Install the public pair while the caller retains rollback ownership of the complete module tree.")
-		(params (path &[]u8) (retained &[]u8) (unit &[]u8)
-			(binary &[]u8) (target &[]u8) (saved_image &[]u8) (image_state i32)
-			(staged_header &[]u8) (header &[]u8) (saved_header &[]u8) (header_state i32)
-			(target_index i32) (human bool)) (returns i32)
 		(body
-			(if
+			(if (:not? (call place_library_entry &staged_header &header header_state))
 				(@doc "A failed header install leaves the image and retained C untouched.")
-				((call place_library_entry &staged_header &header header_state).not)
 				(then (return -1i32)))
-			(if
+
+			(if (:not? (call place_library_entry &binary &target image_state))
 				(@doc "An image install failure restores the header before opening the retained destination.")
-				((call place_library_entry &binary &target image_state).not)
 				(then
 					(call restore_library_entry &saved_header &header header_state)
 					(return -1i32)))
+
 			(return 0i32)))
 
-	(fn install_library
+	(fn install_library (params (path &[]u8) (target &[]u8) (retained &[]u8) (unit &[]u8) (binary &[]u8) (header &[]u8) (target_index i32) (human bool)) (returns i32)
 		(@doc "Hold rollback links in the private stage and commit all three artifacts under the caller's directory lock.")
-		(params (path &[]u8) (target &[]u8) (retained &[]u8)
-			(unit &[]u8) (binary &[]u8) (header &[]u8) (target_index i32) (human bool))
-		(returns i32)
 		(body
 			(let header_state (call public_header_state &header))
-			(if header_state.ltz (then (return -1i32)))
+			(if header_state.ltz?
+				(then (return -1i32)))
 			(let staged_header (call join_file_path &unit &library_stage_header))
 			(let installing_header (call join_file_path &unit &library_header_install))
 			(let saved_header (call join_file_path &unit &library_header_backup))
 			(let saved_image (call join_file_path &unit &library_image_backup))
 			(let image_state (call save_library_entry &target &saved_image))
-			(if
+
+			(if image_state.ltz?
 				(@doc "A directory or an inaccessible image destination must fail before modifying any artifacts.")
-				image_state.ltz
 				(then (return -1i32)))
+
 			(let actual_header (call save_library_entry &header &saved_header))
 			(let-mut status -1i32)
+
 			(if
+				(:and?
+					(:eq? actual_header header_state)
+					(call link_entry &staged_header &installing_header))
 				(@doc "Keep the manifest-owned header in place by publishing through one temporary hard link after both rollback links are ready.")
-				(bool:and (actual_header.eq header_state) (call link_entry &staged_header &installing_header))
 				(then
-					(status.set (call publish_library_entries &path &retained
-						&unit &binary &target
-						&saved_image image_state &installing_header
-						&header &saved_header header_state
-						target_index human))))
+					(:set
+						status
+						(call publish_library_entries
+							&path
+							&retained
+							&unit
+							&binary
+							&target
+							&saved_image
+							image_state
+							&installing_header
+							&header
+							&saved_header
+							header_state
+							target_index
+							human))))
+
 			(let removed_install (call unlink &installing_header))
 			(let removed_image (call unlink &saved_image))
 			(let removed_header (call unlink &saved_header))
-			(return status)))
-)
+			(return status))))

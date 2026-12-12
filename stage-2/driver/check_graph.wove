@@ -6,171 +6,189 @@
 	File rows and byte ranges keep their defining identities in every attempt.
 	Failed modules and files that depend on them never enter another plan.`)
 
+	(use wove-file "../source/graph.wove" (only append_graph_binding fail_graph_file (type GraphModule) (type GraphBinding) (type DiskEdge) (type GraphResult)))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/prepared.wove" (only (type SourceFacts)))
-
-	(use wove-file "./timing.wove" (only (type CommandTiming)))
 	(use wove-file "./graph.wove" (only report_entry_emission))
 	(use wove-file "./graph_emit.wove" (only emit_entry_graph))
 	(use wove-file "./protection.wove" (only (type BuildProtection)))
-	(use wove-file "../source/graph.wove" (only append_graph_binding fail_graph_file (type GraphModule) (type GraphBinding) (type DiskEdge) (type GraphResult)))
-	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "./timing.wove" (only (type CommandTiming)))
 
-	(fn failed_file
+	(fn failed_file (params (modules &[]GraphModule) (file i32)) (returns bool)
 		(@doc "Negative sentinels represent no defining file.")
-		(params (modules &[]GraphModule) (file i32))
-		(returns bool)
 		(body
-			(return ((-1i32.lt file).and
-				modules[file.to-u32]/failed))))
+			(return (:and? (:lt? -1i32 file) modules[file.to-u32]/failed))))
 
-	(fn fail_if_needed
+	(fn fail_if_needed (params (modules (mut []GraphModule)) (file i32)) (returns bool)
 		(@doc "Block one importer after a failed dependency, returning whether its state changed.")
-		(params (modules (mut []GraphModule)) (file i32))
-		(returns bool)
 		(body
 			(let module modules[file.to-u32])
-			(if module/failed (then (return false)))
+			(if module/failed
+				(then (return false)))
 			(call fail_graph_file (&mut modules) file module/next_use)
 			(return true)))
 
-	(fn failed_binding_target
+	(fn failed_binding_target (params (modules &[]GraphModule) (row GraphBinding)) (returns bool)
 		(@doc "A native binding can depend on multiple physical provider files through overlays.")
-		(params (modules &[]GraphModule) (row GraphBinding))
-		(returns bool)
 		(body
-			(return ((call failed_file &modules row/file).or
-				((row/provider.eq 8u32).and
-					((call failed_file &modules row/header_file).or
-						((call failed_file &modules row/native_file).or
-							(call failed_file &modules row/default_file))))))))
+			(return
+				(:or?
+					(call failed_file &modules row/file)
+					(:and?
+						(:eq? row/provider 8u32)
+						(:or?
+							(call failed_file &modules row/header_file)
+							(call failed_file &modules row/native_file)
+							(call failed_file &modules row/default_file)))))))
 
-	(fn propagate_failed_inputs
+	(fn propagate_failed_inputs (params (modules (mut []GraphModule)) (edges &[]DiskEdge) (bindings &[]GraphBinding)) (returns void)
 		(@doc "Remove all transitive dependents of a failed file before retrying the graph plan.")
-		(params (modules (mut []GraphModule)) (edges &[]DiskEdge) (bindings &[]GraphBinding))
-		(returns void)
 		(body
 			(let-mut changed true)
-			(while
+
+			(while changed
 				(@doc "Only newly blocked files can make the next pass find another dependent.")
-				changed
 				(body
-					(changed.set false)
+					(:set changed false)
 					(let-mut edge 0i32)
-					(while
+
+					(while (:lt? edge edges.len.to-i32)
 						(@doc "Even an import with an empty selection depends on the provider.")
-						(edge.lt edges.len.to-i32)
 						(body
 							(let item edges[edge.to-u32])
-							(if
+
+							(if (call failed_file &modules item/target)
 								(@doc "Keep an unrelated sibling eligible even if its importer failed.")
-								(call failed_file &modules item/target)
-								(then (changed.set ((call fail_if_needed (&mut modules)
-									item/file).or changed))))
-							(edge.set edge.inc)))
+								(then
+									(:set
+										changed
+										(:or?
+											(call fail_if_needed (&mut modules) item/file)
+											changed))))
+
+							(:set edge edge.inc)))
+
 					(let-mut binding 0i32)
-					(while
+
+					(while (:lt? binding bindings.len.to-i32)
 						(@doc "Follow defining-file dependencies that do not have a Wove-file edge.")
-						(binding.lt bindings.len.to-i32)
 						(body
 							(let row bindings[binding.to-u32])
-							(if
-								(@doc "A dependent C binding also needs its original providers.")
-								(call failed_binding_target &modules row)
-								(then (changed.set ((call fail_if_needed (&mut modules)
-									row/owner).or changed))))
-							(binding.set binding.inc)))))))
 
-	(fn select_check_modules
+							(if (call failed_binding_target &modules row)
+								(@doc "A dependent C binding also needs its original providers.")
+								(then
+									(:set
+										changed
+										(:or?
+											(call fail_if_needed (&mut modules) row/owner)
+											changed))))
+
+							(:set binding binding.inc)))))))
+
+	(fn select_check_modules (params (modules &[]GraphModule) (selected (mut []GraphModule))) (returns void)
 		(@doc "Leave a zeroed slot for each failed file so the planner does not parse or check it again.")
-		(params (modules &[]GraphModule) (selected (mut []GraphModule)))
-		(returns void)
 		(body
 			(let-mut file 0i32)
-			(while
+
+			(while (:lt? file selected.len.to-i32)
 				(@doc "The selected view retains the canonical file indices.")
-				(file.lt selected.len.to-i32)
 				(body
 					(let module modules[file.to-u32])
-					(if
-						(@doc "Only valid reached modules contribute declaration trees.")
-						module/failed.not
-						(then (selected.set file.to-u32 module)))
-					(file.set file.inc)))))
 
-	(fn select_check_bindings
+					(if module/failed.not?
+						(@doc "Only valid reached modules contribute declaration trees.")
+						(then (:set selected file.to-u32 module)))
+
+					(:set file file.inc)))))
+
+	(fn select_check_bindings (params (modules &[]GraphModule) (bindings &[]GraphBinding) (selected (mut []GraphBinding))) (returns i32)
 		(@doc "Copy surviving bindings in their original order and rebuild their block masks.")
-		(params (modules &[]GraphModule) (bindings &[]GraphBinding) (selected (mut []GraphBinding)))
-		(returns i32)
 		(body
 			(let-mut index 0i32)
 			(let-mut count 0i32)
-			(while
+
+			(while (:lt? index bindings.len.to-i32)
 				(@doc "Every binding owned by a failed file has already lost its semantic context.")
-				(index.lt bindings.len.to-i32)
 				(body
 					(let row bindings[index.to-u32])
-					(if
+
+					(if (:not? (call failed_file &modules row/owner))
 						(@doc "Only names from surviving owners are visible to this plan.")
-						((call failed_file &modules row/owner).not)
 						(then
 							(call append_graph_binding (&mut selected) count row)
-							(count.set count.inc)))
-					(index.set index.inc)))
+							(:set count count.inc)))
+
+					(:set index index.inc)))
+
 			(return count)))
 
-	(fn check_resolved_disk_graph
+	(fn check_resolved_disk_graph (params (path &[]u8) (canonical &[]u8) (planned &[]u8) (probe_options &[]u8) (protection BuildProtection) (target_index i32) (resolved GraphResult) (arena &[]u8) (files &[]SuppliedFile) (edges &[]DiskEdge) (modules (mut []GraphModule)) (scratch &[]GraphBinding) (human bool) (flags &[]u8) (timer (mut []CommandTiming)) (environment &[]u8) (syntax (mut SourceFacts))) (returns i32)
 		(@doc "Borrow the immutable published resolver prefix while reporting semantic failures and retrying only after excluding a new file.")
-		(@expect (tests "stage-2/cli/native/check.tsv") (issues "gh:wove-lang/wove:364"))
-		(params (path &[]u8) (canonical &[]u8) (planned &[]u8) (probe_options &[]u8)
-			(protection BuildProtection) (target_index i32) (resolved GraphResult) (arena &[]u8)
-			(files &[]SuppliedFile) (edges &[]DiskEdge) (modules (mut []GraphModule))
-			(scratch &[]GraphBinding) (human bool) (flags &[]u8)
-			(timer (mut []CommandTiming)) (environment &[]u8) (syntax (mut SourceFacts)))
-		(returns i32)
+		(@expect
+			(tests "stage-2/cli/native/check.tsv")
+			(issues "gh:wove-lang/wove:364"))
 		(body
 			(let prefix resolved/bindings)
 			(let originals &scratch[0u32..prefix.to-u32])
-			(let empty ([]u8:alloc 0))
+			(let empty ([]u8:alloc 0u32))
 			(let-mut status 0i32)
-			(if
+
+			(if (call failed_file &modules 0i32)
 				(@doc "Resolve transitive dependencies before the first plan if import resolution already reported a failure.")
-				(call failed_file &modules 0i32)
 				(then
-					(status.set 1i32)
-					(call propagate_failed_inputs (&mut modules) &edges
-						&originals)))
-			(while
+					(:set status 1i32)
+					(call propagate_failed_inputs (&mut modules) &edges &originals)))
+
+			(while true
 				(@doc "Each retry owns its selected binding rows; a healthy graph needs only one check plan.")
-				true
 				(body
 					(let-mut selected ([]GraphModule:alloc files.len))
 					(let-mut bindings ([]GraphBinding:alloc prefix.to-u32))
-					(let uses (call select_check_bindings &modules &originals
-						(&mut bindings)))
-					([]:truncate bindings uses.to-u32)
+					(let uses (call select_check_bindings &modules &originals (&mut bindings)))
+					(:truncate bindings uses.to-u32)
 					(call select_check_modules &modules (&mut selected))
-					(let checked (call emit_entry_graph &path &canonical
-						&empty &planned &empty &probe_options &empty
-						protection target_index true status.eqz 0i32 &arena
-						&files &selected &bindings
-						resolved human &flags (&mut timer) &environment (&mut syntax)))
-					(if
+					(let checked
+						(call emit_entry_graph
+							&path
+							&canonical
+							&empty
+							&planned
+							&empty
+							&probe_options
+							&empty
+							protection
+							target_index
+							true
+							status.eqz?
+							0i32
+							&arena
+							&files
+							&selected
+							&bindings
+							resolved
+							human
+							&flags
+							(&mut timer)
+							&environment
+							(&mut syntax)))
+
+					(if checked/failure.is-none
 						(@doc "A finished graph preserves an earlier failure or a later diagnostic stream error.")
-						checked/error.eqz
 						(then
-							(if (status.lt checked/status) (then (return checked/status)))
+							(if (:lt? status checked/status)
+								(then (return checked/status)))
 							(return status)))
-					(status.set (call report_entry_emission &path &arena
-						&files checked human))
+
+					(:set status (call report_entry_emission &path &arena &files checked human))
 					(let failed checked/file)
-					(if
+
+					(if (:or? failed.ltz? (:not-lt? failed files.len.to-i32))
 						(@doc "Capacity or global host errors may have no removable defining file.")
-						(failed.ltz.or (failed.not-lt files.len.to-i32))
 						(then (return status)))
-					(if
+
+					(if (:not? (call fail_if_needed (&mut modules) failed))
 						(@doc "A retry must remove at least one new file.")
-						((call fail_if_needed (&mut modules) failed).not)
 						(then (return status)))
-					(call propagate_failed_inputs (&mut modules) &edges
-						&originals)))))
-)
+
+					(call propagate_failed_inputs (&mut modules) &edges &originals))))))
