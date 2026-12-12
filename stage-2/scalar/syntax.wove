@@ -41,10 +41,30 @@
 	(use wove-file "./flow.wove" (only is_loop_exit (value break_statement) (value continue_statement) (value for_statement)))
 	(use wove-file "./matches/pattern_types.wove" (only capture_integer_pattern_type_context))
 
-	(struct EntryKeywordTypeFacts
-		(@doc "Retain a canonical builtin name only when the original head classifier selected its builtin-type branch; operation tags carry no type authority.")
+	(enum EntryHeadProof
+		(@doc "Retain only original head classifications needed by diagnostics; numeric operation tags supply no namespace or statement proof.")
+		(variants
+			(Unavailable)
+			(BuiltinType BuiltinName)
+			(ContinueStatement)))
+
+	(struct EntryKeywordFacts
+		(@doc "Carry one closed original head proof beside the existing opcode interface without a parallel boolean or numeric discriminator.")
 		(fields
-			(builtin_type (optional BuiltinName))))
+			(head EntryHeadProof)))
+
+	(fn no_entry_keyword_facts (params) (returns EntryKeywordFacts)
+		(@doc "A fresh or unclassified head supplies no diagnostic proof.")
+		(body
+			(return (EntryKeywordFacts:new (head EntryHeadProof:Unavailable)))))
+
+	(fn head_is_continue (params (proof EntryHeadProof)) (returns bool)
+		(@doc "Recognize only the original complete continue-keyword classification, never a generic numeric operation tag.")
+		(body
+			(match proof
+				(@doc "Only the retained statement-head alternative proves the source selected continue.")
+				(case ContinueStatement (return true))
+				(case _ (return false)))))
 
 	(struct BuiltinMismatchRead
 		(@doc "Retain the exact failing scalar check without classifying its surrounding expression. The explicit non-callable and unknown builtin operation reasons use only actual as a closed name, with no mismatch node or expected type.")
@@ -894,13 +914,12 @@
 	(fn entry_keyword_with_operation_failure (params (source &[]u8) (nodes &[]SourceNode) (index i32) (failure (mut OperationLookupFailure))) (returns u32)
 		(@doc "Preserve every existing opcode-only caller while the original classifier independently records its typed builtin-head evidence.")
 		(body
-			(let-mut type_facts
-				(EntryKeywordTypeFacts:new (builtin_type (optional:none BuiltinName))))
+			(let-mut head_facts (call no_entry_keyword_facts))
 			(return
-				(call entry_keyword_with_type_facts
-					&source &nodes index (&mut failure) (&mut type_facts)))))
+				(call entry_keyword_with_head_facts
+					&source &nodes index (&mut failure) (&mut head_facts)))))
 
-	(fn entry_keyword_with_type_facts (params (source &[]u8) (nodes &[]SourceNode) (index i32) (failure (mut OperationLookupFailure)) (type_facts (mut EntryKeywordTypeFacts))) (returns u32)
+	(fn entry_keyword_with_head_facts (params (source &[]u8) (nodes &[]SourceNode) (index i32) (failure (mut OperationLookupFailure)) (head_facts (mut EntryKeywordFacts))) (returns u32)
 		(@doc `Read a keyword or canonical operation at an admitted source row.
 
 		Synthetic source heads, declaration tags and primitive type codes keep
@@ -908,7 +927,7 @@
 		ir/expression/kinds.wove; their constructors and decoders retain the
 		existing meaning. An absent or unrecognized node returns zero.`)
 		(body
-			(:set type_facts/builtin_type (optional:none BuiltinName))
+			(:set head_facts/head EntryHeadProof:Unavailable)
 			(:set failure/type 0u32)
 			(:set failure/array false)
 			(:set failure/start 0u32)
@@ -1099,7 +1118,12 @@
 			(if type.gtz?
 				(@doc "Only this original builtin-type classification owns a canonical type name. Preserve the existing tag without recovering types from any operation's numeric allocation.")
 				(then
-					(:set type_facts/builtin_type (call builtin_diagnostic_name type))
+					(let name (call builtin_diagnostic_name type))
+
+					(if name.some?
+						(@doc "Only an available canonical builtin name becomes the typed payload of this original classifier branch.")
+						(then (:set head_facts/head (EntryHeadProof:BuiltinType name.unwrap))))
+
 					(return type)))
 
 			(if
@@ -1324,8 +1348,10 @@
 				(then (return break_statement)))
 
 			(if (call keyword_matches &source start node/end &continue_head)
-				(@doc "Only the complete continue spelling names a loop restart.")
-				(then (return continue_statement)))
+				(@doc "Only the complete continue spelling names a loop restart; retain that original statement proof without asserting a loop exists.")
+				(then
+					(:set head_facts/head EntryHeadProof:ContinueStatement)
+					(return continue_statement)))
 
 			(if (call keyword_matches &source start node/end &worker_spawn_join_head)
 				(@doc "A joined worker names its handler before its owned job.")
@@ -1414,10 +1440,19 @@
 					&source &nodes node parts (call entry_keyword &source &nodes parts/head)))))
 
 	(fn value_keyword_with_operation_failure (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (failure (mut OperationLookupFailure))) (returns u32)
-		(@doc "Retain the original catalog's builtin or array proof before applying the same existing colon/enum fallback; no second lookup is added.")
+		(@doc "Keep existing opcode/failure consumers unchanged while discarding independently retained head evidence.")
+		(body
+			(let-mut facts (call no_entry_keyword_facts))
+			(return
+				(call value_keyword_with_head_facts
+					&source &nodes node parts (&mut failure) (&mut facts)))))
+
+	(fn value_keyword_with_head_facts (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (failure (mut OperationLookupFailure)) (facts (mut EntryKeywordFacts))) (returns u32)
+		(@doc "Retain original namespace and statement proof through the value reader's one existing head classification; fallback performs no failed-path lookup.")
 		(body
 			(let tag
-				(call entry_keyword_with_operation_failure &source &nodes parts/head (&mut failure)))
+				(call entry_keyword_with_head_facts
+					&source &nodes parts/head (&mut failure) (&mut facts)))
 			(return (call value_keyword_after_entry &source &nodes node parts tag))))
 
 	(fn value_keyword_after_entry (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (tag u32)) (returns u32)
@@ -1574,12 +1609,11 @@
 	(fn entry_form_from_parts_with_reason (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (tag u32) (error u32) (mismatch_reason DiagnosticReason)) (returns EntryRead)
 		(@doc "Keep canonical operation and metadata validation while reusing this exact form opening.")
 		(body
-			(let-mut type_facts
-				(EntryKeywordTypeFacts:new (builtin_type (optional:none BuiltinName))))
+			(let-mut head_facts (call no_entry_keyword_facts))
 			(let-mut failure (struct:alloc OperationLookupFailure))
 			(let actual
-				(call entry_keyword_with_type_facts
-					&source &nodes parts/head (&mut failure) (&mut type_facts)))
+				(call entry_keyword_with_head_facts
+					&source &nodes parts/head (&mut failure) (&mut head_facts)))
 			(let-mut matching (:eq? actual tag))
 
 			(if (:eq? actual receiver_operation_kind)
@@ -1618,9 +1652,14 @@
 							(call reason_is_match_integer_pattern_type_mismatch mismatch_reason))
 						(@doc "Only the integer-pattern caller consumes the original builtin-head classification. Operations, unavailable names and unrelated callers keep their original generic form failures without another lookup.")
 						(then
-							(return
-								(call integer_pattern_type_mismatch_at
-									node tag type_facts/builtin_type))))
+							(match head_facts/head
+								(@doc "Only the original builtin payload may describe an explicit type; other head proofs retain the generic pattern failure.")
+								(case BuiltinType
+									(let name)
+									(return
+										(call integer_pattern_type_mismatch_at
+											node tag (optional:some name))))
+								(case _ (return (call entry_at node -1i32 error))))))
 
 					(let-mut problem (call entry_at node -1i32 error))
 					(:set problem/reason mismatch_reason)
