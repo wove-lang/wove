@@ -1160,20 +1160,23 @@
 
 					(if
 						(:and?
-							(match
+							(match token_mode
 								(@doc "Only the actual Value contract selects this native argument policy.")
-								token_mode (case Value false) (case _ true))
+								(case Value false)
+								(case _ true))
 
 							(:or?
 								macro_marker/present.not?
 								(:and?
-									(match
+									(match token_mode
 										(@doc "Only the actual MacroMember contract selects this native argument policy.")
-										token_mode (case MacroMember true) (case _ false))
+										(case MacroMember true)
+										(case _ false))
 
-									(match
+									(match previous_token
 										(@doc "Only the actual MacroType contract selects this native argument policy.")
-										previous_token (case MacroType false) (case _ true)))))
+										(case MacroType false)
+										(case _ true)))))
 						(@doc "A member token follows a type token in an explicitly marked C macro.")
 						(then (return (call c_member_error item/start item/end 23u32))))
 
@@ -1222,9 +1225,10 @@
 								(:or?.not?
 									dependent
 									literal/present
-									(match
+									(match token_mode
 										(@doc "Only the actual Value contract selects this native argument policy.")
-										token_mode (case Value false) (case _ true))
+										(case Value false)
+										(case _ true))
 
 									(call is_c_scalar &source type_node)
 									(:gtz? (call c_byte_slice_type &source &nodes type_node false))
@@ -2317,8 +2321,8 @@
 					(drop_known drop_known)
 					(type_known true)))))
 
-	(fn read_c_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
-		(@doc "Resolve a native integer constant in its defining selected bridge without inventing or narrowing its C value.")
+	(fn resolve_c_integer_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(@doc "Resolve a selected native integer value and canonical declaration without deciding whether its use requires a constant expression.")
 		(body
 			(let node nodes[extent.to-u32])
 			(let-mut constant
@@ -2370,20 +2374,85 @@
 
 			(if
 				(:or?
-					(:ne? (call import_keyword &source nodes[parts/head.to-u32]) 14u32)
 					constant/null_value
 					(:and?
 						constant/native_type.not-gtz?
 						(:not?
 							(call is_builtin_integer
 								(call source_builtin_type &source nodes[parts/operands.to-u32])))))
-				(@doc "Storage bindings and string or null constants cannot describe an integer constant extent.")
+				(@doc "String and null values cannot describe a native integer extent.")
+				(then (return (call c_member_error node/start node/end 23u32))))
+
+			(let integer_type
+				(call read_c_value_type
+					&source
+					&nodes
+					nodes[parts/operands.to-u32]
+					14u32
+					(call declaring_c_bridge &source &nodes nodes[constant/declaration.to-u32])
+					context
+					false
+					false
+					&flags))
+
+			(if integer_type/error.gtz?
+				(@doc "The existing integral constant type policy also excludes exact native floats, records and unsupported wide representations from runtime call bounds.")
 				(then (return (call c_member_error node/start node/end 23u32))))
 
 			(return constant)))
 
+	(fn read_c_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(@doc "Inline layouts and native bit selectors retain the selected native integer constant contract; runtime expressions supply neither.")
+		(body
+			(let constant
+				(call resolve_c_integer_extent &source &nodes extent bridge context &flags))
+
+			(if constant/error.gtz?
+				(@doc "Keep the common resolver's authored diagnostic before reading its declaration.")
+				(then (return constant)))
+
+			(let parts (call form_parts &source &nodes nodes[constant/declaration.to-u32]))
+
+			(if (:ne? (call import_keyword &source nodes[parts/head.to-u32]) 14u32)
+				(@doc "Only an actual const declaration supplies a layout or selector constant.")
+				(then
+					(return
+						(call c_member_error
+							nodes[extent.to-u32]/start
+							nodes[extent.to-u32]/end
+							23u32))))
+
+			(return constant)))
+
+	(fn read_c_call_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(@doc "A native call may check a selected integer constant or an authored exact readonly integer expression macro at its actual runtime value.")
+		(body
+			(let value (call resolve_c_integer_extent &source &nodes extent bridge context &flags))
+
+			(if value/error.gtz?
+				(@doc "The common canonical declaration and integer policy own all type and selection errors.")
+				(then (return value)))
+
+			(let parts (call form_parts &source &nodes nodes[value/declaration.to-u32]))
+
+			(if
+				(:or?
+					value/value_lossless
+					(:and?
+						(:ne? (call import_keyword &source nodes[parts/head.to-u32]) 14u32)
+						value/value_macro.not?))
+				(@doc "Only exact expression macros opt in. Converted value bindings keep their own checked conversion; plain readonly and mutable storage globals remain excluded.")
+				(then
+					(return
+						(call c_member_error
+							nodes[extent.to-u32]/start
+							nodes[extent.to-u32]/end
+							23u32))))
+
+			(return value)))
+
 	(fn read_c_array_constants (params (source &[]u8) (nodes &[]SourceNode) (arguments (mut []CArgument)) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
-		(@doc "Replace each non-formal array extent atom with the shared resolver's canonical native constant declaration.")
+		(@doc "Replace each non-formal call extent atom with its canonical native integer constant or readonly expression declaration.")
 		(body
 			(let-mut index 0u32)
 
@@ -2396,7 +2465,7 @@
 						(@doc "Only the symbolic array sentinel requests canonical native constant resolution.")
 						(then
 							(let constant
-								(call read_c_extent
+								(call read_c_call_extent
 									&source
 									&nodes
 									argument/size
