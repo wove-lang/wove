@@ -3,73 +3,120 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select shared address slots from checked cross-owner native uses without inspecting headers or changing bridge contracts.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only
-		(value fn_ref_kind)
-		(value c_retained_callback_argument)))
-
-	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
-	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) checked_function_count))
-
+	(use wove-file "../../ir/expression/kinds.wove" (only (value fn_ref_kind) (value c_retained_callback_argument)))
 	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
-
-	(use wove-file "../../scalar/syntax.wove" (only is_direct_call ))
-
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) checked_function_count))
+	(use wove-file "../../scalar/syntax.wove" (only is_direct_call))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 
 	(struct NativeTargets
 		(@doc "Sites select pointer values only outside the authored bridge owner; targets select the single owned address slot. Empty arrays preserve existing combined-unit lowering.")
-		(fields (sites []u8) (targets []u8) (complete bool)))
+		(fields
+			(sites []u8)
+			(targets []u8)
+			(complete bool)))
 
-	(fn empty_native_targets
+	(fn empty_native_targets (params) (returns NativeTargets)
 		(@doc "Represent a complete combined-unit plan with no shared native slots or site overrides.")
-		(params) (returns NativeTargets)
-		(body (return (NativeTargets:new (sites ([]u8:alloc 0)) (targets ([]u8:alloc 0)) (complete true)))))
-
-	(fn invalid_native_targets
-		(@doc "Reject missing checked scope/target facts without publishing partial native lowering.")
-		(params) (returns NativeTargets)
-		(body (return (NativeTargets:new (sites ([]u8:alloc 0)) (targets ([]u8:alloc 0)) (complete false)))))
-
-	(fn prepare_native_targets
-		(@doc "Index checked function declarations once, then use existing declaration-relative body ordinals and exact call/ref targets to select cross-owner ordinary native declarations.")
-		(params (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression)) (returns NativeTargets)
 		(body
-			(if (expressions.len.not-eq nodes.len) (then (return (call invalid_native_targets))))
+			(return
+				(NativeTargets:new
+					(sites ([]u8:alloc 0u32)) (targets ([]u8:alloc 0u32)) (complete true)))))
+
+	(fn invalid_native_targets (params) (returns NativeTargets)
+		(@doc "Reject missing checked scope/target facts without publishing partial native lowering.")
+		(body
+			(return
+				(NativeTargets:new
+					(sites ([]u8:alloc 0u32)) (targets ([]u8:alloc 0u32)) (complete false)))))
+
+	(fn prepare_native_targets (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression)) (returns NativeTargets)
+		(@doc "Index checked function declarations once, then use existing declaration-relative body ordinals and exact call/ref targets to select cross-owner ordinary native declarations.")
+		(body
+			(if (:ne? expressions.len nodes.len)
+				(@doc "Native-target preparation requires aligned source and expression inventories.")
+				(then (return (call invalid_native_targets))))
+
 			(let-mut by_declaration ([]i32:alloc nodes.len))
-			(for
+
+			(for (let row) (range 0u32 by_declaration.len)
 				(@doc "An absent declaration must not accidentally name function zero.")
-				(let row) (range 0u32 by_declaration.len)
-				(body (by_declaration.set row -1i32)))
-			(for
+				(body
+					(:set by_declaration row -1i32)))
+
+			(for (let row) (range 0i32 (call checked_function_count &functions))
 				(@doc "Concrete generic clones already have distinct checked declarations and original defining-file identities.")
-				(let row) (range 0i32 (call checked_function_count &functions))
 				(body
 					(let function functions[row.to-u32])
-					(if function/body.ltz (then (continue)))
-					(if (bool:or function/declaration.ltz (function/declaration.to-u32.not-lt by_declaration.len)) (then (return (call invalid_native_targets))))
-					(by_declaration.set function/declaration.to-u32 row)))
-			(let-mut sites ([]u8:alloc expressions.len)) (let-mut targets ([]u8:alloc functions.len))
-			(for
-				(@doc "Only actual checked calls and addressable native references can need a shared address slot; macro declarations retain their existing lowering.")
-				(let index expression) &expressions
-				(body
-					(if (bool:not (bool:or (call is_direct_call expression/kind)
-						(bool:or (expression/kind.eq fn_ref_kind) (expression/kind.eq c_retained_callback_argument)))) (then (continue)))
-					(if (bool:or expression/target.ltz (expression/target.to-u32.not-lt functions.len)) (then (return (call invalid_native_targets))))
-					(let target functions[expression/target.to-u32])
-					(if (bool:or target/body.not-ltz (target/c_macro.or target/c_snapshot_source)) (then (continue)))
-					(let ordinal nodes[index]/c_ordinal)
-					(if (bool:or ordinal.ltz (ordinal.to-u32.gt index)) (then (return (call invalid_native_targets))))
-					(let declaration (index.sub ordinal.to-u32)) (let caller by_declaration[declaration])
-					(if (bool:or caller.ltz (caller.to-u32.not-lt functions.len)) (then (return (call invalid_native_targets))))
-					(if (functions[caller.to-u32]/file.eq target/file) (then (continue)))
-					(sites.set index 1u8) (targets.set expression/target.to-u32 1u8)))
-			(return (NativeTargets:new (sites (move sites)) (targets (move targets)) (complete true)))))
 
-	(fn prepare_native_targets_for_mode
+					(if function/body.ltz?
+						(@doc "Bodyless declarations contribute no body-local use sites.")
+						(then (continue)))
+
+					(if
+						(:or?
+							function/declaration.ltz?
+							(:not-lt? function/declaration.to-u32 by_declaration.len))
+						(@doc "Every body-owning function requires a bounded original declaration anchor.")
+						(then (return (call invalid_native_targets))))
+
+					(:set by_declaration function/declaration.to-u32 row)))
+
+			(let-mut sites ([]u8:alloc expressions.len))
+			(let-mut targets ([]u8:alloc functions.len))
+
+			(for (let index expression) &expressions
+				(@doc "Only actual checked calls and addressable native references can need a shared address slot; macro declarations retain their existing lowering.")
+				(body
+					(if
+						(:or?.not?
+							(call is_direct_call expression/kind)
+							(:eq? expression/kind fn_ref_kind)
+							(:eq? expression/kind c_retained_callback_argument))
+						(@doc "Only checked direct calls, function references and retained callbacks can select native slots.")
+						(then (continue)))
+
+					(if
+						(:or?
+							expression/target.ltz?
+							(:not-lt? expression/target.to-u32 functions.len))
+						(@doc "Every selected native use requires a bounded original function target.")
+						(then (return (call invalid_native_targets))))
+
+					(let target functions[expression/target.to-u32])
+
+					(if (:or? target/body.not-ltz? target/c_macro target/c_snapshot_source)
+						(@doc "Defined functions, macros and snapshots retain their existing non-slot routes.")
+						(then (continue)))
+
+					(let ordinal nodes[index]/c_ordinal)
+
+					(if (:or? ordinal.ltz? (:gt? ordinal.to-u32 index))
+						(@doc "A body-local ordinal must resolve within its original checked prefix.")
+						(then (return (call invalid_native_targets))))
+
+					(let declaration (:sub index ordinal.to-u32))
+					(let caller by_declaration[declaration])
+
+					(if (:or? caller.ltz? (:not-lt? caller.to-u32 functions.len))
+						(@doc "Every native use must resolve to its actual checked caller.")
+						(then (return (call invalid_native_targets))))
+
+					(if (:eq? functions[caller.to-u32]/file target/file)
+						(@doc "Owner-local native uses keep their raw native target.")
+						(then (continue)))
+
+					(:set sites index 1u8)
+					(:set targets expression/target.to-u32 1u8)))
+
+			(return
+				(NativeTargets:new (sites (move sites)) (targets (move targets)) (complete true)))))
+
+	(fn prepare_native_targets_for_mode (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (module_mode bool)) (returns NativeTargets)
 		(@doc "Select module address ownership at construction time; combined-unit users need no body-scope or target workspace.")
-		(params (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (module_mode bool)) (returns NativeTargets)
 		(body
-			(if module_mode (then (return (call prepare_native_targets &nodes &functions &expressions))))
-			(return (call empty_native_targets))))
-)
+			(if module_mode
+				(@doc "Independent module emission requires the prepared cross-owner native target table.")
+				(then (return (call prepare_native_targets &nodes &functions &expressions))))
+
+			(return (call empty_native_targets)))))
