@@ -7,9 +7,11 @@
 	(use wove-file "../../text/utf8.wove" (only utf8_width))
 	(use wove-file "../node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../scan.wove" (only (type SourceNode) head_matches first_ordinary_child is_metadata_form inside_function_body inside_module_initializer (value case_head)))
+	(use wove-file "./calls.wove" (only call_line))
 	(use wove-file "./compact/constructors.wove" (only constructor_field))
+	(use wove-file "./constructors.wove" (only constructor_kind constructor_parameters constructor_line (type ConstructorKind)))
 	(use wove-file "./headers.wove" (only case_operand))
-	(use wove-file "./model.wove" (only (type RenderGap)))
+	(use wove-file "./model.wove" (only (type RenderGap) (type RenderOptions)))
 	(use wove-file "./types.wove" (only outside_metadata compact_type_context))
 
 	(let let_word "let")
@@ -215,7 +217,117 @@
 
 			(return false)))
 
-	(fn width_gap (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind SourceNodeKind) (depth i32) (width u32) (column u64) (base RenderGap) (flat &[]u64) (expanded (mut []bool)) (case_headers bool)) (returns RenderGap)
+	(fn mark_multiline (params (output &[]u8) (start u32) (end u32) (nodes &[]SourceNode) (parent i32) (multiline (mut []bool))) (returns void)
+		(@doc "Record actual emitted line breaks in enclosing forms so packed rows never follow a multiline element's final child indentation.")
+		(body
+			(let-mut cursor start)
+
+			(while (:lt? cursor end)
+				(@doc "Most fragments contain no newline; stop scanning as soon as one proves the enclosing forms multiline.")
+				(body
+					(if (:eq? output[cursor] 10u8)
+						(@doc "Mark each ancestor only once, keeping propagation linear over the rendered tree.")
+						(then
+							(let-mut owner parent)
+
+							(while owner.gtz?
+								(@doc "An already marked owner has already propagated its line break to all ancestors.")
+								(body
+									(if multiline[owner.to-u32]
+										(@doc "Avoid repeated ancestor walks for later array rows.")
+										(then (break)))
+
+									(:set multiline owner.to-u32 true)
+									(:set owner nodes[owner.to-u32]/parent)))
+
+							(return)))
+
+					(:set cursor cursor.inc)))))
+
+	(fn array_element (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+		(@doc "Recognize only direct array-new values after their explicit type or attached constructor suffix.")
+		(body
+			(if node/parent.ltz?
+				(@doc "Roots have no array owner.")
+				(then (return false)))
+
+			(if (:ne? (call constructor_kind &source &nodes node/parent) ConstructorKind:Array)
+				(@doc "Record fields, calls, metadata examples and allocations keep their own layout.")
+				(then (return false)))
+
+			(let first (call constructor_parameters &source &nodes nodes[node/parent.to-u32]))
+			(return
+				(:and?
+					first.not-ltz?
+					(:not-lt? node/start nodes[first.to-u32]/start)
+					(:not? (call is_metadata_form &source &nodes node))))))
+
+	(fn element_width (params (nodes &[]SourceNode) (flat &[]u64) (index i32)) (returns u64)
+		(@doc "Measure a whole element including adjacent prefixes or postfixes and any immediately trailing enclosing closers.")
+		(body
+			(let-mut last index)
+			(let-mut size flat[index.to-u32])
+
+			(while nodes[last.to-u32]/next_sibling.not-ltz?
+				(@doc "Adjacent raw siblings are one value and cannot be split at an array row boundary.")
+				(body
+					(let next nodes[last.to-u32]/next_sibling)
+
+					(if (:ne? nodes[last.to-u32]/end nodes[next.to-u32]/start)
+						(@doc "Whitespace separates the next element from this value.")
+						(then (break)))
+
+					(:set size (:add size flat[next.to-u32]))
+					(:set last next)))
+
+			(while (:and? last.gtz? nodes[last.to-u32]/next_sibling.ltz?)
+				(@doc "Reserve closers on the last row rather than exceeding the width by the enclosing array and binding delimiters.")
+				(body
+					(:set last nodes[last.to-u32]/parent)
+
+					(if (:or? last.ltz? (:ne? nodes[last.to-u32]/kind SourceNodeKind:Form))
+						(@doc "The synthetic root contributes no printed closer.")
+						(then (break)))
+
+					(:set size size.inc)))
+
+			(return size)))
+
+	(fn packed_array_gap (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind SourceNodeKind) (depth i32) (width u32) (column u64) (base RenderGap) (flat &[]u64) (multiline &[]bool) (previous_index i32) (options RenderOptions)) (returns RenderGap)
+		(@doc "Fill expanded array rows with complete values while preserving metadata, explicit block preferences and actually multiline elements.")
+		(body
+			(let node nodes[index.to-u32])
+			(let first (call constructor_parameters &source &nodes nodes[node/parent.to-u32]))
+			(let previous nodes[previous_index.to-u32])
+			(let previous_multiline (:and? previous_index.gtz? multiline[previous_index.to-u32]))
+
+			(if
+				(:or?
+					(:eq? node/start nodes[first.to-u32]/start)
+					(:gt? base/lines 1u32)
+					previous_multiline
+					(call is_metadata_form &source &nodes previous)
+					(:and? options/call_lines (call call_line &source &nodes node kind))
+					(:and?
+						options/constructor_lines
+						(call constructor_line &source &nodes node kind)))
+				(@doc "The first row and mandatory boundaries stay indented beneath the array header.")
+				(then
+					(return
+						(RenderGap:new
+							(lines (if base/lines.eqz?
+								(@doc "A mandatory boundary creates at least one line while retaining an existing blank line.")
+								(then 1u32)
+								(else base/lines)))
+							(padding depth.to-u32)))))
+
+			(if (:gt? (:add column 1u64 (call element_width &nodes &flat index)) width.to-u64)
+				(@doc "Start another row before the next complete element would cross the configured width.")
+				(then (return (RenderGap:new (lines 1u32) (padding depth.to-u32)))))
+
+			(return (RenderGap:new (lines 0u32) (padding 1u32)))))
+
+	(fn width_gap (params (source &[]u8) (nodes &[]SourceNode) (index i32) (kind SourceNodeKind) (depth i32) (width u32) (column u64) (base RenderGap) (flat &[]u64) (expanded (mut []bool)) (multiline (mut []bool)) (previous_index i32) (options RenderOptions)) (returns RenderGap)
 		(@doc "Expand a group that exceeds the remaining columns and put its ordinary operands on individual indented lines.")
 		(body
 			(if width.eqz?
@@ -223,14 +335,54 @@
 				(then (return base)))
 
 			(let node nodes[index.to-u32])
+
+			(if
+				(:and?
+					previous_index.gtz?
+					(:ne? kind SourceNodeKind:CloseForm)
+					(:eq? nodes[previous_index.to-u32]/parent node/parent)
+					(:eq? nodes[previous_index.to-u32]/end node/start)
+					multiline[previous_index.to-u32])
+				(@doc "Adjacent prefix and postfix siblings carry the complete value's multiline state to its final token.")
+				(then (:set multiline index.to-u32 true)))
+
 			(let-mut gap base)
 
-			(if (:and? gap/lines.eqz? gap/padding.gtz?)
+			(if
+				(:or?
+					(:and? gap/lines.eqz? gap/padding.gtz?)
+					(:and? gap/lines.gtz? (call array_element &source &nodes node)))
 				(@doc "A zero-padding gap binds a complete prefix, head or postfix and cannot become a wrapping boundary.")
 				(then
-					(if (call width_operand &source &nodes node kind &expanded case_headers)
+					(if
+						(call width_operand
+							&source
+							&nodes
+							node
+							kind
+							&expanded
+							options/condition_headers)
 						(@doc "An already expanded owner separates each ordinary direct operand at the current visual depth.")
-						(then (:set gap (RenderGap:new (lines 1u32) (padding depth.to-u32)))))))
+						(then
+							(:set
+								gap
+								(if (call array_element &source &nodes node)
+									(@doc "Expanded arrays fill rows instead of imposing one line on every scalar or flat value.")
+									(then
+										(call packed_array_gap
+											&source
+											&nodes
+											index
+											kind
+											depth
+											width
+											column
+											gap
+											&flat
+											&multiline
+											previous_index
+											options))
+									(else (RenderGap:new (lines 1u32) (padding depth.to-u32)))))))))
 
 			(if (:and? (:eq? kind SourceNodeKind:Form) (call width_candidate &source &nodes index))
 				(@doc "Fit complete expression groups from their actual rendered column rather than raw nesting depth.")
