@@ -140,6 +140,10 @@ while read -r mode source expected origin extra <&3 || [ -n "${mode:-}" ]; do
 		reject)
 			check_rejected "$fixtures/$source" "$expected" "$location"
 			;;
+		# Copyable option extraction keeps the shared runtime presence check before reading its payload.
+		optional-span-trap)
+			check_span_trap "$expected" "$program" "optional value is absent"
+			;;
 		# Require the named native pointer fact at its original argument line, even at zero count.
 		nonnull-byte-span-trap)
 			check_span_trap "$expected" "$program" "null C byte pointer"
