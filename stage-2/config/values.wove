@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Validate and interpret leaf values declared in the project configuration schema.")
 
-	(use wove-file "../diagnostics/config_facts.wove" (only (value config_kind_cause) (value config_value_cause)))
+	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureCause)))
 	(use wove-file "../json/kind.wove" (only (type JsonKind)))
 	(use wove-file "../json/reader.wove" (only (type JsonNode) json_decode_string))
 	(use wove-file "../source/numeric_receiver_edits.wove" (only numeric_receiver_mode (value invalid_numeric_receiver_mode) (value preserve_word) (value short_word) (value explicit_word)))
@@ -26,15 +26,14 @@
 		(fields
 			(invalid i32)
 			(scalar u32)
-			(cause u32)
+			(cause ConfigFailureCause)
 			(expected RequiredValueKind)))
 
 	(fn project_word (params (kind RequiredValueKind) (bytes &[]u8) (width u32)) (returns i32)
 		(@doc "Return the enum member of a decoded spelling, or -1 when it is unsupported.")
 		(body
-			(match
+			(match kind
 				(@doc "Dispatch on the declared value requirement without a numeric tag.")
-				kind
 				(case NumericReceiverPolicy
 					(let mode (call numeric_receiver_mode &bytes[0u32..width]))
 					(if (:eq? mode invalid_numeric_receiver_mode)
@@ -42,9 +41,8 @@
 					(return mode.to-i32))
 				(case _))
 
-			(match
+			(match kind
 				(@doc "Only the LTO requirement admits the three LTO words.")
-				kind
 				(case LtoMode
 					(if (:eq? width 3u32)
 						(@doc "Decode the off choice.")
@@ -118,16 +116,14 @@
 	(fn project_word_expectation_width (params (kind RequiredValueKind)) (returns u32)
 		(@doc "Expose exact failure-text storage only for the two real enum kinds, using their validator-owned words.")
 		(body
-			(match
+			(match kind
 				(@doc "Dispatch on the declared value requirement without a numeric tag.")
-				kind
 				(case LtoMode
 					(return (call value_choices_width &lto_off_word &lto_thin_word &lto_full_word)))
 				(case _))
 
-			(match
+			(match kind
 				(@doc "Dispatch on the declared value requirement without a numeric tag.")
-				kind
 				(case NumericReceiverPolicy
 					(return (call value_choices_width &preserve_word &short_word &explicit_word)))
 				(case _))
@@ -137,9 +133,8 @@
 	(fn write_project_word_expectation (params (kind RequiredValueKind) (output (mut []u8))) (returns WriteResult)
 		(@doc "Capture the selected enum's real alternatives once at an argv failure, without changing successful parsing or searching for replacements.")
 		(body
-			(match
+			(match kind
 				(@doc "Dispatch on the declared value requirement without a numeric tag.")
-				kind
 				(case LtoMode
 					(return
 						(call write_value_choices
@@ -149,9 +144,8 @@
 							(&mut output))))
 				(case _))
 
-			(match
+			(match kind
 				(@doc "Dispatch on the declared value requirement without a numeric tag.")
-				kind
 				(case NumericReceiverPolicy
 					(return
 						(call write_value_choices
@@ -163,7 +157,7 @@
 
 			(return (call written_offset 0u32))))
 
-	(fn project_value_failure (params (row i32) (cause u32) (expected RequiredValueKind)) (returns ProjectValue)
+	(fn project_value_failure (params (row i32) (cause ConfigFailureCause) (expected RequiredValueKind)) (returns ProjectValue)
 		(@doc "Record a failure at its original value row, before kind and domain causes can collapse to generic config code 16.")
 		(body
 			(return
@@ -172,35 +166,37 @@
 	(fn read_project_word_value (params (source &[]u8) (value JsonNode) (row i32) (kind RequiredValueKind)) (returns ProjectValue)
 		(@doc "Retain the original string-kind and enum-domain guards while preserving their decoding, vocabulary and order.")
 		(body
-			(match
+			(match kind
 				(@doc "Only actual word validators publish grammar rejection facts.")
-				kind
 				(case LtoMode)
 				(case NumericReceiverPolicy)
-				(case _ (return (call project_value_failure row 0u32 kind))))
+				(case _ (return (call project_value_failure row ConfigFailureCause:None kind))))
 
 			(if (:ne? value/kind JsonKind:String)
 				(@doc "Only the original string-kind guard distinguishes a wrong JSON kind from an unsupported enum spelling.")
-				(then (return (call project_value_failure row config_kind_cause kind))))
+				(then
+					(return (call project_value_failure row ConfigFailureCause:KindMismatch kind))))
 
 			(let-mut text ([]u8:alloc 8u32))
 			(let decoded (call json_decode_string &source value/start value/end (&mut text)))
 
 			(if decoded/error.gtz?
 				(@doc "The existing fixed enum vocabulary still rejects a decoded string that exceeds its scratch width.")
-				(then (return (call project_value_failure row config_value_cause kind))))
+				(then
+					(return (call project_value_failure row ConfigFailureCause:InvalidValue kind))))
 
 			(let member (call project_word kind &text decoded/written))
 
 			(if member.ltz?
 				(@doc "The actual enum matcher, rather than a diagnostic reconstruction, proves an unsupported spelling.")
-				(then (return (call project_value_failure row config_value_cause kind))))
+				(then
+					(return (call project_value_failure row ConfigFailureCause:InvalidValue kind))))
 
 			(return
 				(ProjectValue:new
 					(invalid -1i32)
 					(scalar member.to-u32)
-					(cause 0u32)
+					(cause ConfigFailureCause:None)
 					(expected RequiredValueKind:Unspecified)))))
 
 	(fn read_project_word (params (source &[]u8) (value JsonNode) (kind RequiredValueKind)) (returns i32)
@@ -215,7 +211,10 @@
 		(@doc "Return -1 for a valid unsigned integer or the failing value row for an invalid one.")
 		(body
 			(let invalid
-				(call project_value_failure row config_kind_cause RequiredValueKind:UnsignedInteger))
+				(call project_value_failure
+					row
+					ConfigFailureCause:KindMismatch
+					RequiredValueKind:UnsignedInteger))
 
 			(if (:ne? value/kind JsonKind:Number)
 				(@doc "Numeric settings require a JSON number lexeme.")
@@ -230,12 +229,12 @@
 					(return
 						(call project_value_failure
 							row
-							config_value_cause
+							ConfigFailureCause:InvalidValue
 							RequiredValueKind:UnsignedInteger))))
 
 			(return
 				(ProjectValue:new
-					(cause 0u32)
+					(cause ConfigFailureCause:None)
 					(expected RequiredValueKind:Unspecified)
 					(invalid -1i32)
 					(scalar number)))))
@@ -251,7 +250,7 @@
 					(return
 						(call project_value_failure
 							row
-							config_kind_cause
+							ConfigFailureCause:KindMismatch
 							RequiredValueKind:StringArray))))
 
 			(let-mut child value/first_child)
@@ -267,14 +266,14 @@
 							(return
 								(call project_value_failure
 									child
-									config_kind_cause
+									ConfigFailureCause:KindMismatch
 									(RequiredValueKind:JsonShape JsonKind:String)))))
 
 					(:set child item/next_sibling)))
 
 			(return
 				(ProjectValue:new
-					(cause 0u32)
+					(cause ConfigFailureCause:None)
 					(expected RequiredValueKind:Unspecified)
 					(invalid -1i32)
 					(scalar 0u32)))))
@@ -286,15 +285,14 @@
 			(let json_kind value/kind)
 			(let zero
 				(ProjectValue:new
-					(cause 0u32)
+					(cause ConfigFailureCause:None)
 					(expected RequiredValueKind:Unspecified)
 					(invalid -1i32)
 					(scalar 0u32)))
-			(let invalid (call project_value_failure row config_kind_cause kind))
+			(let invalid (call project_value_failure row ConfigFailureCause:KindMismatch kind))
 
-			(match
+			(match kind
 				(@doc "Semantic grammars and direct JSON shapes have distinct alternatives.")
-				kind
 				(case EntryMap
 					(if (:eq? json_kind JsonKind:Object)
 						(@doc "Entry maps retain arbitrary authored source keys.")
@@ -321,7 +319,7 @@
 						(then
 							(return
 								(ProjectValue:new
-									(cause 0u32)
+									(cause ConfigFailureCause:None)
 									(expected RequiredValueKind:Unspecified)
 									(invalid -1i32)
 									(scalar 1u32)))))
