@@ -3,67 +3,94 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Execute explicit whole-carrier moves against actual ordered value/owner facts, without classifying borrowed values as runtime cleanup resources.")
 
-	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
-
 	(use wove-file "../../../ir/expression/kinds.wove" (only (value borrowed_carrier_move_kind)))
-
+	(use wove-file "../../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../context.wove" (only (type ProvenanceContext)))
-
-	(use wove-file "../flow.wove" (only provenance_binding))
-
-	(use wove-file "../values.wove" (only provenance_value))
-
-	(use wove-file "../leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
-
 	(use wove-file "../effects.wove" (only move_binding_provenance))
-
+	(use wove-file "../flow.wove" (only provenance_binding))
+	(use wove-file "../leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "../values.wove" (only provenance_value))
+	(use wove-file "./bundles.wove" (only transfer_carrier_value))
+	(use wove-file "./schema.wove" (only formal_carrier (value consuming_carrier_formal)))
 	(use wove-file "./types.wove" (only (type GrantOwner) (value binding_grant_owner) (value formal_grant_owner) (value temporary_grant_owner)))
 
-	(use wove-file "./schema.wove" (only formal_carrier (value consuming_carrier_formal)))
-
-	(use wove-file "./bundles.wove" (only transfer_carrier_value))
-
-	(fn checked_carrier_move
+	(fn checked_carrier_move (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
 		(@doc "Validate the current complete value and exact whole bundle before vacating its actual local or consuming formal. A borrowed formal cannot move the caller's value, and old histories cannot revive an unavailable source.")
-		(params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
 		(body
-			(if (site.ltz.or (site.to-u32.not-lt expressions.len)) (then (return (call unknown_provenance_transfer))))
+			(if (:or? site.ltz? (:not-lt? site.to-u32 expressions.len))
+				(@doc "A carrier move requires its bounded original checked site.")
+				(then (return (call unknown_provenance_transfer))))
+
 			(let row expressions[site.to-u32])
+
 			(if
+				(:or?
+					(:ne? row/kind borrowed_carrier_move_kind)
+					row/first.ltz?
+					(:not-lt? row/first.to-u32 expressions.len))
 				(@doc "Only the finalized explicit whole move and its bounded original source edge supply this operation.")
-				((row/kind.not-eq borrowed_carrier_move_kind).or (row/first.ltz.or (row/first.to-u32.not-lt expressions.len)))
 				(then (return (call unknown_provenance_transfer))))
+
 			(let source expressions[row/first.to-u32])
+
 			(if
+				(:or?
+					(:ne? source/type row/type)
+					source/target.ltz?
+					(:and? (:ne? source/kind 6u32) (:ne? source/kind 2u32)))
 				(@doc "The original source must be an exact local or formal value, never a partial field, global or pointer payload.")
-				((source/type.not-eq row/type).or (source/target.ltz.or ((source/kind.not-eq 6u32).and (source/kind.not-eq 2u32))))
 				(then (return (call unknown_provenance_transfer))))
+
 			(let-mut name source/target)
 			(let-mut kind binding_grant_owner)
-			(if
+
+			(if (:eq? source/kind 2u32)
 				(@doc "Only an actual bare consuming carrier formal owns its incoming bundle; borrowed carrier references have a distinct nonconsuming role.")
-				(source/kind.eq 2u32)
 				(then
 					(let formal (call formal_carrier &context/formal_grants source/target))
+
 					(if
+						(:or?
+							(:ne? formal/role consuming_carrier_formal)
+							(:ne? formal/type row/type))
 						(@doc "Original signature authority distinguishes consuming values from borrowed caller storage.")
-						((formal/role.not-eq consuming_carrier_formal).or (formal/type.not-eq row/type))
 						(then (return (call unknown_provenance_transfer))))
+
 					(set name formal/binding)
 					(set kind formal_grant_owner)))
-			(if name.ltz (then (return (call unknown_provenance_transfer))))
+
+			(if name.ltz?
+				(@doc "A whole move requires the original binding name.")
+				(then (return (call unknown_provenance_transfer))))
+
 			(let binding (call provenance_binding &context/flow name.to-u32.inc))
-			(if (binding/has_value.not.or (binding/type.not-eq row/type)) (then (return (call unknown_provenance_transfer))))
+
+			(if (:or? binding/has_value.not? (:ne? binding/type row/type))
+				(@doc "The binding must still hold a value of the exact moved type.")
+				(then (return (call unknown_provenance_transfer))))
+
 			(let fact (call provenance_value &context/values binding/value))
 			(let snapshot (call known_origin_transfer &context binding/value))
-			(if ((fact/checked_shape.not.or (fact/type.not-eq row/type)).or snapshot/known.not) (then (return (call unknown_provenance_transfer))))
+
+			(if (:or? fact/checked_shape.not? (:ne? fact/type row/type) snapshot/known.not?)
+				(@doc "The actual source requires a complete checked shape and snapshot.")
+				(then (return (call unknown_provenance_transfer))))
+
 			(let owner (GrantOwner:new (kind kind) (site source/target) (field 0u32)))
 			(let temporary (GrantOwner:new (kind temporary_grant_owner) (site site) (field 0u32)))
+
 			(if
+				(:not?
+					(call transfer_carrier_value
+						(&mut context/flow/grants) &context/carrier_values &context/carrier_shapes
+						owner temporary row/type site false))
 				(@doc "The complete occurrence batch must succeed before freezing the old binding's history and vacating its current contents.")
-				((call transfer_carrier_value (&mut context/flow/grants) &context/carrier_values &context/carrier_shapes owner temporary row/type site false).not)
 				(then (return (call unknown_provenance_transfer))))
+
 			(let moved (call move_binding_provenance (&mut context) name.to-u32.inc))
-			(if moved.not (then (return (call unknown_provenance_transfer))))
-			(return snapshot)))
-)
+
+			(if moved.not?
+				(@doc "A failed complete bundle transfer cannot publish a moved result.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(return snapshot))))
