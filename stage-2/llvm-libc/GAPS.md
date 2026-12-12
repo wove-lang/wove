@@ -473,3 +473,26 @@ native operation requirements. No per-vector byte-bound relation or sidecar is
 inferred. `readv` and `preadv` remain absent until generic exclusive scatter
 component and writable pointee authority is supported; there is no second,
 narrowed Iovec declaration or replacement native call.
+
+## Original wide-character memory
+
+`wmemchr(source, character, count)`, `wmemcpy(destination, source, count)`,
+`wmemmove(destination, source, count)` and `wmemset(destination, character, count)`
+retain every native operand and exact opaque `WCharCursor` result. Bounds count
+original `WChar` elements, including NUL, rather than bytes or terminated text.
+Search results retain only the original shared source; writable results retain
+only the original exclusive destination. Copy-source loans end with the call.
+Native pointer validity remains the caller's obligation, including at zero count;
+there is no declared NULL+0 exception or synthesized backing.
+
+Ordinary Wove loans continue to restrict overlapping exclusive/shared views,
+including for `wmemmove`. Cursors allow null tests without pointer access,
+position recovery or independent ownership. The registered `wchar-memory` group
+compares native pointer identity, complete element values, guards and errno for
+both provider origins, with native sanitizer execution. See the native
+[wmemchr](https://man7.org/linux/man-pages/man3/wmemchr.3.html),
+[wmemcpy](https://man7.org/linux/man-pages/man3/wmemcpy.3.html),
+[wmemmove](https://man7.org/linux/man-pages/man3/wmemmove.3.html) and
+[wmemset](https://man7.org/linux/man-pages/man3/wmemset.3.html) contracts.
+Restartable conversions and mutable terminated wide-string writers retain their
+separate state, termination and result-validation gaps.
