@@ -3,18 +3,12 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select complete layouts and forward references from checked types and retained member facts, preserving the existing layout dependency order.")
 
-	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../../scalar/records.wove" (only layout_count record_index record_type is_record_type
-		is_place_reference place_reference_target is_typed_slice slice_element_type array_owner_element
-		is_callable_type callable_index is_callable_layout callable_layout_shape is_fixed_array shared_native_owner_borrow_owner
-		is_native_integer native_integer_index is_enum_layout owning_element_index decode_place_type is_owned_row_layout (type ScalarRecord)))
-	(use wove-file "../../scalar/native_owner_types.wove" (only is_native_owner))
-
 	(use wove-file "../../scalar/array/types.wove" (only is_array_owner is_optional_owner optional_owner_payload))
-	(use wove-file "../../scalar/records.wove" (only callable_leaf_type callable_leaf_next))
+	(use wove-file "../../scalar/native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../../scalar/optional/types.wove" (only is_optional_record_layout optional_record_payload))
+	(use wove-file "../../scalar/records.wove" (only layout_count record_index record_type is_record_type is_place_reference place_reference_target is_typed_slice slice_element_type array_owner_element is_callable_type callable_index is_callable_layout callable_layout_shape is_fixed_array shared_native_owner_borrow_owner is_native_integer native_integer_index is_enum_layout owning_element_index decode_place_type is_owned_row_layout (type ScalarRecord) callable_leaf_type callable_leaf_next))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../prepared/members.wove" (only (type PreparedMemberTypes)))
-
 	(use wove-file "./scratch.wove" (only (type LayoutQueue) (type LayoutScratch) new_layout_scratch reset_layout_scratch))
 
 	(let forward_layout 1u8)
@@ -22,217 +16,352 @@
 
 	(struct LayoutNeed
 		(@doc "Retain the original checked row and whether its use requires a complete layout; this local index never becomes an emitted identity.")
-		(fields (row u32) (need u8)))
+		(fields
+			(row u32)
+			(need u8)))
 
 	(struct LayoutClosure
 		(@doc "Own only the selected scalar dependency facts, in the checked writer's established layout order.")
-		(fields (entries []LayoutNeed) (complete bool)))
+		(fields
+			(entries []LayoutNeed)
+			(complete bool)))
 
-	(fn empty_layout_closure
+	(fn empty_layout_closure (params) (returns LayoutClosure)
 		(@doc "Failed preparation publishes no partial dependency closure.")
-		(params) (returns LayoutClosure)
-		(body (return (LayoutClosure:new (entries ([]LayoutNeed:alloc 0)) (complete false)))))
-
-	(fn require_layout_row
-		(@doc "Upgrade one checked layout monotonically, retaining only scalar queue entries.")
-		(params (flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue)) (row i32) (need u8)) (returns void)
 		(body
-			(if cursor/valid.not (then (return)))
-			(if (bool:or row.ltz (row.to-u32.not-lt flags.len)) (then (set cursor/valid false) (return)))
-			(if (flags[row.to-u32].not-lt need) (then (return)))
-			(if
-				(@doc "Remember a first mark even when it needs only a forward declaration and never enters the expansion queue.")
-				flags[row.to-u32].eqz
+			(return (LayoutClosure:new (entries ([]LayoutNeed:alloc 0u32)) (complete false)))))
+
+	(fn require_layout_row (params (flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue)) (row i32) (need u8)) (returns void)
+		(@doc "Upgrade one checked layout monotonically, retaining only scalar queue entries.")
+		(body
+			(if cursor/valid.not?
+				(@doc "Preserve an earlier closure failure without mutating more scratch.")
+				(then (return)))
+
+			(if (:or? row.ltz? (:not-lt? row.to-u32 flags.len))
+				(@doc "Only bounded checked layout rows may enter the dependency queue.")
 				(then
-					(if (cursor/touched.not-lt touched.len) (then (set cursor/valid false) (return)))
-					(touched.set cursor/touched row.to-u32)
+					(set cursor/valid false)
+					(return)))
+
+			(if (:not-lt? flags[row.to-u32] need)
+				(@doc "A row already meeting this requirement needs no downgrade or duplicate work.")
+				(then (return)))
+
+			(if flags[row.to-u32].eqz?
+				(@doc "Remember a first mark even when it needs only a forward declaration and never enters the expansion queue.")
+				(then
+					(if (:not-lt? cursor/touched touched.len)
+						(@doc "Every first selection must fit the touched-row reset inventory.")
+						(then
+							(set cursor/valid false)
+							(return)))
+
+					(:set touched cursor/touched row.to-u32)
 					(set cursor/touched cursor/touched.inc)))
-			(if (need.eq forward_layout) (then (flags.set row.to-u32 need) (return)))
-			(if (cursor/end.not-lt queue.len) (then (set cursor/valid false) (return)))
-			(flags.set row.to-u32 need) (queue.set cursor/end row.to-u32)
+
+			(if (:eq? need forward_layout)
+				(@doc "Forward-only requirements need a mark but no member expansion.")
+				(then
+					(:set flags row.to-u32 need)
+					(return)))
+
+			(if (:not-lt? cursor/end queue.len)
+				(@doc "A complete layout upgrade must fit the bounded expansion queue.")
+				(then
+					(set cursor/valid false)
+					(return)))
+
+			(:set flags row.to-u32 need)
+			(:set queue cursor/end row.to-u32)
 			(set cursor/end cursor/end.inc)))
 
-	(fn require_layout_type
+	(fn require_layout_type (params (records &[]ScalarRecord) (flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue)) (type u32) (reference_need u8)) (returns void)
 		(@doc "Follow the checked representation of references and descriptors; no source name resolution or graph mutation occurs here.")
-		(params (records &[]ScalarRecord) (flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue))
-			(type u32) (reference_need u8)) (returns void)
 		(body
-			(let-mut current type) (let-mut need complete_layout)
-			(for
+			(let-mut current type)
+			(let-mut need complete_layout)
+
+			(for (let step) (range 0u32 records.len.inc)
 				(@doc "Checked wrapper types can terminate at a scalar even when no layout is populated. The checked type workspace bounds normalization; only validated populated rows enter the queue.")
-				(let step) (range 0u32 records.len.inc)
 				(body
 					(let native_borrow (call shared_native_owner_borrow_owner &records current))
-					(if
+
+					(if native_borrow.gtz?
 						(@doc "A nonowning carrier needs only the already declared native Owner's header context, not a synthetic borrowed C layout.")
-						native_borrow.gtz
-						(then (set current native_borrow) (continue)))
-					(if
+						(then
+							(set current native_borrow)
+							(continue)))
+
+					(if (call is_place_reference current)
 						(@doc "A pointer requires the target declaration without requiring its complete by-value storage.")
-						(call is_place_reference current)
-						(then (set current (call place_reference_target &records current)) (set need reference_need) (continue)))
-					(if
+						(then
+							(set current (call place_reference_target &records current))
+							(set need reference_need)
+							(continue)))
+
+					(if (call is_optional_owner current)
 						(@doc "An optional array owner retains its existing concrete payload type.")
-						(call is_optional_owner current)
 						(then
 							(let row (call owning_element_index &records current))
-							(if row.not-ltz (then (call require_layout_row (&mut flags) (&mut queue) (&mut touched) (&mut cursor) row complete_layout)))
-							(set current (call optional_owner_payload current)) (continue)))
-					(if
+
+							(if row.not-ltz?
+								(@doc "Select an optional owner slot only when a checked owning-element row exists.")
+								(then
+									(call require_layout_row
+										(&mut flags) (&mut queue) (&mut touched) (&mut cursor) row
+										complete_layout)))
+
+							(set current (call optional_owner_payload current))
+							(continue)))
+
+					(if (call is_array_owner current)
 						(@doc "Array operations and ownership helpers require their checked element layouts.")
-						(call is_array_owner current)
-						(then (set current (call array_owner_element &records current)) (set need complete_layout) (continue)))
-					(if
+						(then
+							(set current (call array_owner_element &records current))
+							(set need complete_layout)
+							(continue)))
+
+					(if (call is_native_owner current)
 						(@doc "Native pointer array operations use their existing bounded owner-slot layout; an ordinary local pointer needs no invented slot row.")
-						(call is_native_owner current)
 						(then
 							(let row (call owning_element_index &records current))
-							(if row.not-ltz (then (call require_layout_row (&mut flags) (&mut queue) (&mut touched) (&mut cursor) row complete_layout)))
+
+							(if row.not-ltz?
+								(@doc "Select a native owner slot only when a checked owning-element row exists.")
+								(then
+									(call require_layout_row
+										(&mut flags) (&mut queue) (&mut touched) (&mut cursor) row
+										complete_layout)))
+
 							(return)))
-					(if
+
+					(if (call is_typed_slice current)
 						(@doc "Typed view operations retain the exact checked element representation.")
-						(call is_typed_slice current)
-						(then (set current (call slice_element_type &records current)) (set need complete_layout) (continue)))
-					(if
+						(then
+							(set current (call slice_element_type &records current))
+							(set need complete_layout)
+							(continue)))
+
+					(if (call is_callable_type current)
 						(@doc "A callable name denotes its fully specified typedef rather than a forward struct tag.")
-						(call is_callable_type current)
-						(then (call require_layout_row (&mut flags) (&mut queue) (&mut touched) (&mut cursor) (call callable_index current) complete_layout) (return)))
-					(if
+						(then
+							(call require_layout_row
+								(&mut flags) (&mut queue) (&mut touched) (&mut cursor)
+								(call callable_index current) complete_layout)
+							(return)))
+
+					(if (call is_native_integer current)
 						(@doc "Retain the native declaration row for its authored header dependency.")
-						(call is_native_integer current)
-						(then (call require_layout_row (&mut flags) (&mut queue) (&mut touched) (&mut cursor) (call native_integer_index current) complete_layout) (return)))
-					(if
+						(then
+							(call require_layout_row
+								(&mut flags) (&mut queue) (&mut touched) (&mut cursor)
+								(call native_integer_index current) complete_layout)
+							(return)))
+
+					(if (call is_record_type current)
 						(@doc "Enum typedefs require their actual scalar declaration even when the value is referenced through a pointer.")
-						(call is_record_type current)
 						(then
 							(let row (call record_index current))
-							(if (bool:or row.ltz (row.to-u32.not-lt flags.len)) (then (set cursor/valid false) (return)))
-							(if (call is_enum_layout records[row.to-u32]) (then (set need complete_layout)))
-							(call require_layout_row (&mut flags) (&mut queue) (&mut touched) (&mut cursor) row need)))
+
+							(if (:or? row.ltz? (:not-lt? row.to-u32 flags.len))
+								(@doc "A nominal type must resolve inside the populated layout inventory.")
+								(then
+									(set cursor/valid false)
+									(return)))
+
+							(if (call is_enum_layout records[row.to-u32])
+								(@doc "An enum reference still requires its complete scalar typedef.")
+								(then (set need complete_layout)))
+
+							(call require_layout_row
+								(&mut flags) (&mut queue) (&mut touched) (&mut cursor) row need)))
+
 					(return)))
+
 			(set cursor/valid false)))
 
-	(fn require_layout_members
+	(fn require_layout_members (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue)) (row u32)) (returns void)
 		(@doc "Expand a complete layout using the existing canonical element, optional, callable and prepared field types.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue)) (row u32)) (returns void)
 		(body
 			(let layout records[row])
-			(if
+
+			(if (call is_owned_row_layout layout)
 				(@doc "A structural owning slot retains its exact optional or nested array value even though it has no standalone nominal C layout.")
-				(call is_owned_row_layout layout)
-				(then (call require_layout_type &records (&mut flags) (&mut queue) (&mut touched) (&mut cursor)
-					(call decode_place_type &records (call record_type row.to-i32)) forward_layout) (return)))
-			(if
+				(then
+					(call require_layout_type
+						&records (&mut flags) (&mut queue) (&mut touched) (&mut cursor)
+						(call decode_place_type &records (call record_type row.to-i32))
+						forward_layout)
+					(return)))
+
+			(if (call is_fixed_array layout)
 				(@doc "Inline arrays require their complete element storage.")
-				(call is_fixed_array layout)
-				(then (call require_layout_type &records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) layout/first.to-u32 forward_layout) (return)))
-			(if
+				(then
+					(call require_layout_type
+						&records (&mut flags) (&mut queue) (&mut touched) (&mut cursor)
+						layout/first.to-u32 forward_layout)
+					(return)))
+
+			(if (call is_optional_record_layout layout)
 				(@doc "An optional record stores its payload by value after its presence flag.")
-				(call is_optional_record_layout layout)
-				(then (call require_layout_type &records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) (call optional_record_payload &records (call record_type row.to-i32)) forward_layout) (return)))
-			(if
+				(then
+					(call require_layout_type
+						&records (&mut flags) (&mut queue) (&mut touched) (&mut cursor)
+						(call optional_record_payload &records (call record_type row.to-i32))
+						forward_layout)
+					(return)))
+
+			(if (call is_callable_layout layout)
 				(@doc "A function-pointer typedef keeps the checked result and ordered formal types visible in its C declaration.")
-				(call is_callable_layout layout)
 				(then
 					(let shape (call callable_layout_shape layout))
-					(call require_layout_type &records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) shape/result forward_layout)
+					(call require_layout_type
+						&records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) shape/result
+						forward_layout)
 					(let-mut formal shape/leaves)
-					(while
+
+					(while formal.not-ltz?
 						(@doc "The already checked signature supplies the original formal chain.")
-						formal.not-ltz
 						(body
-							(call require_layout_type &records (&mut flags) (&mut queue) (&mut touched) (&mut cursor)
+							(call require_layout_type
+								&records (&mut flags) (&mut queue) (&mut touched) (&mut cursor)
 								(call callable_leaf_type &records formal) forward_layout)
 							(set formal (call callable_leaf_next &records formal))))
-					(return)))
-			(let offsets &members/offsets) (let types &members/types)
-			(for
-				(@doc "Concrete generic instances have distinct retained ranges even when they share authored member nodes.")
-				(let index) (range offsets[row] offsets[row.inc])
-				(body (call require_layout_type &records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) types[index] forward_layout)))))
 
-	(fn collect_layout_dependencies
-		(@doc "Expand required checked layouts through borrowed scratch, then retain only independent selected scalar facts.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(roots &[]u32) (types &[]u32) (reference_need u8)
-			(flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue))) (returns LayoutClosure)
-		(body
-			(if (bool:not (bool:or (reference_need.eq forward_layout) (reference_need.eq complete_layout))) (then (return (call empty_layout_closure))))
-			(let count (call layout_count &records)) (let offsets &members/offsets)
-			(if (bool:or members/complete.not (bool:or count.ltz (offsets.len.not-eq count.to-u32.inc))) (then (return (call empty_layout_closure))))
-			(if
-				(@doc "A batch may lend scratch only to the same initialized checked layout table extent.")
-				((flags.len.not-eq count.to-u32).or ((queue.len.not-eq flags.len).or (touched.len.not-eq flags.len)))
-				(then (return (call empty_layout_closure))))
-			(for
-				(@doc "Roots are exact existing checked layout rows, independent of module traversal and future worker batches.")
-				(let row) &roots
-				(body (call require_layout_row (&mut flags) (&mut queue) (&mut touched) (&mut cursor) row.to-i32 complete_layout)))
-			(for
-				(@doc "Checked signature and body type codes enter the same monotone closure without resolving their source spelling again.")
-				(let type) &types
-				(body (call require_layout_type &records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) type reference_need)))
-			(let-mut position 0u32)
-			(while
-				(@doc "Monotone upgrades terminate even when references or descriptor elements lead back to an already selected layout.")
-				(position.lt cursor/end)
+					(return)))
+
+			(let offsets &members/offsets)
+			(let types &members/types)
+
+			(for (let index) (range offsets[row] offsets[row.inc])
+				(@doc "Concrete generic instances have distinct retained ranges even when they share authored member nodes.")
 				(body
-					(let row queue[position]) (set position position.inc)
-					(if
+					(call require_layout_type
+						&records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) types[index]
+						forward_layout)))))
+
+	(fn collect_layout_dependencies (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (roots &[]u32) (types &[]u32) (reference_need u8) (flags (mut []u8)) (queue (mut []u32)) (touched (mut []u32)) (cursor (mut LayoutQueue))) (returns LayoutClosure)
+		(@doc "Expand required checked layouts through borrowed scratch, then retain only independent selected scalar facts.")
+		(body
+			(if
+				(:or?.not?
+					(:eq? reference_need forward_layout)
+					(:eq? reference_need complete_layout))
+				(@doc "Only forward or complete requirements can seed a layout closure.")
+				(then (return (call empty_layout_closure))))
+
+			(let count (call layout_count &records))
+			(let offsets &members/offsets)
+
+			(if (:or? members/complete.not? count.ltz? (:ne? offsets.len count.to-u32.inc))
+				(@doc "Member offsets must describe the complete checked layout inventory.")
+				(then (return (call empty_layout_closure))))
+
+			(if
+				(:or?
+					(:ne? flags.len count.to-u32)
+					(:ne? queue.len flags.len)
+					(:ne? touched.len flags.len))
+				(@doc "A batch may lend scratch only to the same initialized checked layout table extent.")
+				(then (return (call empty_layout_closure))))
+
+			(for (let row) &roots
+				(@doc "Roots are exact existing checked layout rows, independent of module traversal and future worker batches.")
+				(body
+					(call require_layout_row
+						(&mut flags) (&mut queue) (&mut touched) (&mut cursor) row.to-i32
+						complete_layout)))
+
+			(for (let type) &types
+				(@doc "Checked signature and body type codes enter the same monotone closure without resolving their source spelling again.")
+				(body
+					(call require_layout_type
+						&records (&mut flags) (&mut queue) (&mut touched) (&mut cursor) type
+						reference_need)))
+
+			(let-mut position 0u32)
+
+			(while (:lt? position cursor/end)
+				(@doc "Monotone upgrades terminate even when references or descriptor elements lead back to an already selected layout.")
+				(body
+					(let row queue[position])
+					(set position position.inc)
+
+					(if (:eq? flags[row] complete_layout)
 						(@doc "Forward declarations have no member dependencies to expand.")
-						(flags[row].eq complete_layout)
-						(then (call require_layout_members &source &nodes &records &members (&mut flags) (&mut queue) (&mut touched) (&mut cursor) row)))))
-			(if cursor/valid.not (then (return (call empty_layout_closure))))
+						(then
+							(call require_layout_members
+								&source &nodes &records &members (&mut flags) (&mut queue)
+								(&mut touched) (&mut cursor) row)))))
+
+			(if cursor/valid.not?
+				(@doc "A failed queue expansion cannot publish a partial closure.")
+				(then (return (call empty_layout_closure))))
+
 			(let selected cursor/touched)
-			(let-mut entries ([]LayoutNeed:alloc selected)) (let-mut output 0u32)
-			(for
+			(let-mut entries ([]LayoutNeed:alloc selected))
+			(let-mut output 0u32)
+
+			(for (let index) (range 0i32 count)
 				(@doc "Reuse the established checked dependency order for complete by-value declarations.")
-				(let index) (range 0i32 count)
 				(body
 					(let row records[index.to-u32]/emit_row.to-u32)
-					(if (row.not-lt flags.len) (then (return (call empty_layout_closure))))
-					(if
+
+					(if (:not-lt? row flags.len)
+						(@doc "Every retained emission-order row must belong to the layout inventory.")
+						(then (return (call empty_layout_closure))))
+
+					(if flags[row].nez?
 						(@doc "Only selected layouts enter the retained interface closure.")
-						flags[row].not-eqz
-						(then (entries.set output (LayoutNeed:new (row row) (need flags[row]))) (set output output.inc)))))
-			(if (output.not-eq selected) (then (return (call empty_layout_closure))))
+						(then
+							(:set entries output (LayoutNeed:new (row row) (need flags[row])))
+							(set output output.inc)))))
+
+			(if (:ne? output selected)
+				(@doc "Every touched layout must occur exactly once in the retained dependency order.")
+				(then (return (call empty_layout_closure))))
+
 			(return (LayoutClosure:new (entries (move entries)) (complete true)))))
 
-	(fn prepare_layout_dependencies_with_scratch
+	(fn prepare_layout_dependencies_with_scratch (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (roots &[]u32) (types &[]u32) (reference_need u8) (scratch (mut LayoutScratch))) (returns LayoutClosure)
 		(@doc "End every transient loan before resetting the batch's marks, including failed closure preparation.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(roots &[]u32) (types &[]u32) (reference_need u8) (scratch (mut LayoutScratch))) (returns LayoutClosure)
 		(body
 			(call reset_layout_scratch (&mut scratch))
-			(let result (call collect_layout_dependencies &source &nodes &records &members &roots &types reference_need
-				(&mut scratch/flags) (&mut scratch/queue) (&mut scratch/touched) (&mut scratch/cursor)))
+			(let result
+				(call collect_layout_dependencies
+					&source &nodes &records &members &roots &types reference_need
+					(&mut scratch/flags) (&mut scratch/queue) (&mut scratch/touched)
+					(&mut scratch/cursor)))
 			(call reset_layout_scratch (&mut scratch))
 			(return (move result))))
 
-	(fn prepare_layout_dependencies
+	(fn prepare_layout_dependencies (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (roots &[]u32) (types &[]u32) (reference_need u8)) (returns LayoutClosure)
 		(@doc "Standalone closure callers retain their established API and own a private transient workspace.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(roots &[]u32) (types &[]u32) (reference_need u8)) (returns LayoutClosure)
 		(body
 			(let count (call layout_count &records))
-			(if count.ltz (then (return (call empty_layout_closure))))
+
+			(if count.ltz?
+				(@doc "An unavailable checked layout count cannot size a scratch workspace.")
+				(then (return (call empty_layout_closure))))
+
 			(let-mut scratch (call new_layout_scratch count.to-u32))
-			(return (call prepare_layout_dependencies_with_scratch &source &nodes &records &members &roots &types reference_need (&mut scratch)))))
+			(return
+				(call prepare_layout_dependencies_with_scratch
+					&source &nodes &records &members &roots &types reference_need (&mut scratch)))))
 
-	(fn prepare_layout_closure
+	(fn prepare_layout_closure (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (roots &[]u32)) (returns LayoutClosure)
 		(@doc "Select complete declarations from exact checked layout rows, retaining forward-only pointer fields.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(roots &[]u32)) (returns LayoutClosure)
 		(body
-			(let types ([]u32:alloc 0))
-			(return (call prepare_layout_dependencies &source &nodes &records &members &roots &types forward_layout))))
+			(let types ([]u32:alloc 0u32))
+			(return
+				(call prepare_layout_dependencies
+					&source &nodes &records &members &roots &types forward_layout))))
 
-	(fn prepare_type_closure
+	(fn prepare_type_closure (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes) (types &[]u32) (reference_need u8)) (returns LayoutClosure)
 		(@doc "Select layouts directly from checked type codes. Signature references need forward declarations; body references may require complete pointee storage.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (members &PreparedMemberTypes)
-			(types &[]u32) (reference_need u8)) (returns LayoutClosure)
 		(body
-			(let roots ([]u32:alloc 0))
-			(return (call prepare_layout_dependencies &source &nodes &records &members &roots &types reference_need))))
-)
+			(let roots ([]u32:alloc 0u32))
+			(return
+				(call prepare_layout_dependencies
+					&source &nodes &records &members &roots &types reference_need)))))
