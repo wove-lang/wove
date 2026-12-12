@@ -456,8 +456,9 @@ and [Linux regex contract](https://man7.org/linux/man-pages/man3/regex.3.html).
 ## Native vector I/O
 
 `<sys/uio.h>` exposes the actual `Iovec` layout, shared originating `IovecBase`
-byte cursors, and complete native `writev`, `pwritev`, `readv` and `preadv` signatures, including
-the caller's original count and positioned offset. Header/profile availability
+byte cursors, and complete native `writev`, `pwritev`, `readv`, `preadv`,
+`preadv2` and `pwritev2` signatures, including the caller's original count,
+positioned offset and v2 flags. Header/profile availability
 remains native selected. Explicit readonly gather access retains every actual
 initialized descriptor component and shared lender; overlapping shared backing
 is valid and raw native descriptor stride is unchanged.
@@ -476,6 +477,14 @@ current genuine mutable cursor acquisition; complete occurrence multiplicity and
 all native arguments are checked together. Native field layout, descriptor
 metadata, count, offset, result and errno are unchanged. There is no second,
 narrowed Iovec declaration or replacement native call.
+
+Linux `preadv2` and `pwritev2` preserve all five original operands, including
+all native flag bits and the offset-minus-one current-position behavior. Named
+`RWF_*` constants are optional original native values, independent of the raw
+integer flag argument; unknown bits are forwarded for the native implementation
+to handle. No legacy fallback call or fixed flag selection is synthesized.
+Header/profile availability stays native selected, and raw pointee/length,
+alignment, filesystem and flag validity remain caller/native obligations.
 
 ## Original wide-character memory
 
