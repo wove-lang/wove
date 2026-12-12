@@ -18,3 +18,23 @@ Character conversion calls actual `mblen` and `mbtowc` through bundled and equiv
 These character recipes execute under ISO, POSIX, X/Open and extension profiles in C11/C17/C23 with strict O3, ASan and UBSan. Portable C-locale cases cover ASCII and NUL. Named UTF-8 locales exercise a complete character, a truncated prefix and an invalid byte through direct native result/errno oracles; the C17 extension context requires an installed named UTF-8 locale so those checks cannot silently become vacuous. Output is compared only after a successful non-reset conversion. Failure/reset paths never read the output. Each independent conversion resets its native anonymous state, and the fixture restores C locale at completion. Callers must coordinate these native stateful calls and LC_CTYPE changes; no Wove-owned conversion state is introduced.
 
 The native [mblen](https://man7.org/linux/man-pages/man3/mblen.3.html) and [mbtowc](https://man7.org/linux/man-pages/man3/mbtowc.3.html) contracts define result, reset and initialization behavior.
+
+
+`wctomb` calls the real two-operand API through both bridge origins. Its mutable
+native `Char` view is checked against the current runtime `MB_CUR_MAX`; no count
+is added to the C call. Null output reaches the native reset/query path with the
+original canonical `WChar` operand. Independent direct native calls compare signed
+results, errno and defined output bytes. Failed conversions never inspect their
+undefined output prefix; caller guards remain checked.
+
+The C and named UTF-8 phases cover ASCII, NUL (including its stored terminating
+byte), an unrepresentable surrogate, and multibyte output into exact and larger
+caller views. Owned locale scopes restore both locale and errno on ordinary and
+early returns. Each independent conversion resets libc's anonymous state. The
+C17 extension context requires UTF-8 and also proves that a view one byte below
+the actual UTF-8 `MB_CUR_MAX` traps before any caller byte changes. The C-locale
+short/zero-view boundary is checked in every context. Native conversion-state
+coordination remains the caller's responsibility.
+
+The [ISO C draft, section 7.24.7.3](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf)
+specifies the real `wctomb` operands, native result, output limit and null query.

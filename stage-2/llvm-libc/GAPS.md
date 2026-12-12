@@ -357,8 +357,11 @@ The following boundaries remain relevant to future native API work:
   borrows require their corresponding generic language support.
 - Runtime-sized records, flexible storage, native unions and nested mutable
   buffer loans must preserve the target layout and real storage extent.
-- Stateful multibyte conversions require native conversion-state ownership and
-  exact nullable input/output contracts. Wide formatted I/O also needs `va_list`.
+- Restartable multibyte conversions with caller-supplied `mbstate_t` still need
+  native conversion-state ownership and exact nullable input/output contracts.
+  The active `mblen`, `mbtowc` and `wctomb` APIs retain libc's anonymous state;
+  callers must serialize their calls and locale changes. Wide formatted I/O
+  also needs `va_list`.
 - `mmap` has a non-null failure sentinel; `munmap` needs the retained mapping
   length. Socket address/message/ancillary structures and vector I/O retain
   their own layout, aliasing and lifetime requirements.
