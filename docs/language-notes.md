@@ -1902,7 +1902,13 @@ second permission or revive an ended loan. Overlapping source reads, writes,
 replacement and moves remain subject to ordinary exclusive-loan checks. The
 cursor's lexical scope bounds its acquisition, and a loop may acquire a fresh
 cursor only after the previous acquisition and retained occurrences have ended.
-This supplies neither a Wove pointee view nor a native extent relation.
+An unretained cursor retires after its final completed consumer releases it,
+including a native consumer in a loop condition. A surviving cursor copy keeps
+the original loan active; uncertain retention conservatively keeps that
+restriction without granting access. The lexical scope remains an upper bound.
+This supplies neither a Wove pointee view nor a native extent relation. Native
+scatter access through descriptor arrays and fresh-construction helper result
+certificates are not yet provided by this cursor contract.
 
 The opt-in is trusted bridge metadata, independent of the C spelling. Generic
 `c-ext-scoped pointer` alone grants no construction, and raw aliases, opaque

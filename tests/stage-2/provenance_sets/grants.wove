@@ -51,12 +51,15 @@
 	(use wove-file "../../../stage-2/scalar/provenance/grants/temporaries.wove" (only retire_completed_grant_temporaries))
 
 	(use wove-file "../../../stage-2/scalar/provenance/grants/flow.wove" (only copy_grant_flow join_grant_flows same_grant_flow
-		grant_ancestor grant_depends_on has_grant_requirement link_grant_requirement link_grant_requirements))
+		grant_state grant_ancestor grant_depends_on has_grant_requirement link_grant_requirement link_grant_requirements))
 
 	(use wove-file "../../../stage-2/scalar/provenance/grants/access.wove" (only grant_access_allowed))
 
 	(use wove-file "../../../stage-2/scalar/provenance/grants/transfer.wove" (only (type GrantTransfer) acquire_grant acquire_grant_with_requirements
-		transfer_grants end_grant leave_grant_scope))
+		transfer_grants end_grant leave_grant_scope expire_temporary_grant prune_retained_grants prune_shared_grants))
+
+	(use wove-file "../../../stage-2/scalar/provenance/values.wove" (only (type NativeCursorAcquisition)))
+	(use wove-file "../../../stage-2/scalar/scoped_native/mutable.wove" (only checked_mutable_native_cursor))
 
 	(fn occurrence_path_contract
 		(@doc "Relative occurrence rebasing preserves every exact declared type and ordinal without turning a path under another nominal root into a transferable field.")
@@ -142,6 +145,12 @@
 			(if ((call same_grant_flow &fenced &context/flow/grants).not) (then (return 610i32)))
 			(if ((call end_grant (&mut context/flow/grants) 6u32 second).not) (then (return 611i32)))
 			(if ((call normalized_grant_access (&mut context) &records &expressions 7u32 child selected true 0u32).not) (then (return 612i32)))
+			(let acquisition (NativeCursorAcquisition:new (identity 7u32) (owner child)))
+			(if (:not? (call checked_mutable_native_cursor (&mut context) &records &expressions acquisition)) (then (return 615i32)))
+			(let wrong_owner (NativeCursorAcquisition:new (identity 7u32) (owner second)))
+			(if (call checked_mutable_native_cursor (&mut context) &records &expressions wrong_owner) (then (return 616i32)))
+			(if (:not? (call end_grant (&mut context/flow/grants) 7u32 child)) (then (return 617i32)))
+			(if (call checked_mutable_native_cursor (&mut context) &records &expressions acquisition) (then (return 618i32)))
 			(return 0i32)))
 
 	(fn disjoint_child_contract
@@ -328,6 +337,45 @@
 			(if ((call retire_completed_grant_temporaries (&mut context) -1i32 0u32).not) (then (return 478i32)))
 			(if ((call grant_access_allowed &context/flow/grants &context/loans 1u32 destination &nodes &expressions backing true).not) (then (return 479i32)))
 			(if (call grant_access_allowed &context/flow/grants &context/loans 0u32 parent &nodes &expressions backing true) (then (return 480i32)))
+			(return 0i32)))
+
+	(fn cursor_retirement_contract (params (nodes &[]SourceNode) (expressions &[]ScalarExpression)) (returns i32)
+		(@doc "The full consumer frontier retains a cursor while present or unknown and retires it child-first once absent. Incomplete readonly pruning cannot end writable cursor occupancy; its lexical ceiling remains independent.")
+		(body
+			(let source (PlaceOrigin:new (target 7i32) (local true) (path -1i32)))
+			(let parent (GrantOwner:new (kind GrantOwnerKind:Temporary) (site 10i32) (field 0u32)))
+			(let cursor (GrantOwner:new (kind GrantOwnerKind:CursorResult) (site 20i32) (field 0u32)))
+			(let-mut loans (call new_provenance_loans))
+			(let root_registered (call register_provenance_loan (&mut loans) 1u32 10i32 source true))
+			(let child_registered (call register_provenance_loan (&mut loans) 2u32 20i32 source true))
+			(if (:or? root_registered.not child_registered.not) (then (return 501i32)))
+			(let-mut flow (call new_grant_flow))
+			(if (:not? (call acquire_grant (&mut flow) &loans 1u32 0u32 parent parent 10i32 &nodes &expressions)) (then (return 502i32)))
+			(if (:not? (call acquire_grant (&mut flow) &loans 2u32 1u32 cursor parent 20i32 &nodes &expressions)) (then (return 503i32)))
+			(if (:not? (call expire_temporary_grant (&mut flow) 1u32)) (then (return 504i32)))
+			(let-mut values (call new_provenance_values))
+			(let value (call loan_leaf_value (&mut values) 34u32 2u32))
+			(let fact (call provenance_value &values value))
+			(let none (LoanOrigins:new (identity 0u32)))
+			(let unknown (LoanOrigins:new (identity u32:MAX)))
+			(let retained (call prune_retained_grants &flow &values fact/loans none))
+			(let retained_cursor (call grant_state &retained 2u32))
+			(if retained_cursor/occupied.not (then (return 505i32)))
+			(if (call grant_access_allowed &retained &loans 0u32 parent &nodes &expressions source true) (then (return 506i32)))
+			(let uncertain (call prune_retained_grants &flow &values unknown none))
+			(let uncertain_cursor (call grant_state &uncertain 2u32))
+			(if uncertain_cursor/active.not (then (return 507i32)))
+			(let incomplete (call prune_shared_grants &flow &values none))
+			(let incomplete_cursor (call grant_state &incomplete 2u32))
+			(if incomplete_cursor/active.not (then (return 508i32)))
+			(let ended (call prune_retained_grants &flow &values none none))
+			(let ended_cursor (call grant_state &ended 2u32))
+			(let ended_parent (call grant_state &ended 1u32))
+			(if (:or? ended_cursor/active ended_parent/active) (then (return 509i32)))
+			(if (:not? (call grant_access_allowed &ended &loans 0u32 parent &nodes &expressions source true)) (then (return 510i32)))
+			(let scope_end (call leave_grant_scope &flow 20i32))
+			(let scoped_cursor (call grant_state &scope_end 2u32))
+			(if (:or? scope_end/valid.not scoped_cursor/active) (then (return 511i32)))
 			(return 0i32)))
 
 	(fn unknown_carrier_contract
@@ -536,6 +584,8 @@
 			(if unknown_contract.not-eqz (then (return unknown_contract)))
 			(let nodes ([]SourceNode:alloc 0))
 			(let expressions ([]ScalarExpression:alloc 0))
+			(let cursors (call cursor_retirement_contract &nodes &expressions))
+			(if cursors.not-eqz (then (return cursors)))
 			(let transitive (call transitive_required_roots &nodes &expressions))
 			(if transitive.not-eqz (then (return transitive)))
 			(let place_contract (call readonly_place_contract &nodes &expressions))

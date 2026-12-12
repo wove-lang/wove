@@ -30,4 +30,6 @@ static inline int32_t fixture_forbidden(const unsigned char *cursor) {
  puts("entered forbidden cursor consumer");
  return 99;
 }
+/* Consume the cursor without retaining it beyond the native call. */
+static inline bool fixture_present(const unsigned char *cursor) { return cursor != NULL; }
 #endif
