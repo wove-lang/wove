@@ -4,7 +4,7 @@
 
 	(use wove-file "../../source/edits.wove" (only (type SourceEdit) record_source_edit))
 	(use wove-file "../../source/format/compact/folds.wove" (only compact_fold_child))
-	(use wove-file "../../source/format/compact/model.wove" (only (type CompactOptions)))
+	(use wove-file "../../source/format/compact/model.wove" (only (type CompactOptions) (type CompactKind) (type CompactPass)))
 	(use wove-file "../../source/format/compact/shapes.wove" (only compact_candidate write_compact_candidate))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode) check_source_form build_source_tree))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
@@ -33,12 +33,12 @@
 			(if options/flat_operations
 				(@doc "Complete this independent preference before receiver and inferred-head compaction.")
 				(then
-					(let flat (call compact_source_passes &source options true))
-					(return (call compact_source_passes &flat options false))))
+					(let flat (call compact_source_passes &source options CompactPass:Folds))
+					(return (call compact_source_passes &flat options CompactPass:Shorthand))))
 
-			(return (call compact_source_passes &source options false))))
+			(return (call compact_source_passes &source options CompactPass:Shorthand))))
 
-	(fn compact_source_passes (params (source &[]u8) (options CompactOptions) (folds_only bool)) (returns []u8)
+	(fn compact_source_passes (params (source &[]u8) (options CompactOptions) (pass CompactPass)) (returns []u8)
 		(@doc "Rewrite innermost disjoint canonical forms until no selected shorthand remains; each pass decreases bytes or, at equal size, raw node count.")
 		(body
 			(let-mut current ([]u8:alloc source.len))
@@ -52,27 +52,30 @@
 						(then (return ([]u8:alloc 0u32))))
 					(let-mut nodes ([]SourceNode:alloc checked/rows))
 					(let built (call build_source_tree &current checked (&mut nodes)))
-					(let-mut kinds ([]u32:alloc nodes.len))
+					(let-mut kinds ([]CompactKind:alloc nodes.len))
 					(let-mut blocked ([]bool:alloc nodes.len))
 
 					(for (let row node) &nodes
 						(@doc "Mark every candidate's enclosing forms so a parent cannot hide an unfinished child inside a fused token.")
 						(body
 							(let kind
-								(if folds_only
+								(if (:eq? pass CompactPass:Folds)
 									(@doc "Only matching binary groups participate in the first phase.")
 									(then
 										(if
 											(:not-ltz?
 												(call compact_fold_child &current &nodes row.to-i32))
 											(@doc "A selected child loses only its redundant grouping and head.")
-											(then 17u32)
-											(else 0u32)))
+											(then CompactKind:Fold)
+											(else CompactKind:None)))
 									(else
 										(call compact_candidate &current &nodes row.to-i32 options))))
 							(:set kinds row kind)
-							(if kind.eqz?
+
+							(if (:eq? kind CompactKind:None)
+								(@doc "Only selected shorthand candidates block their enclosing forms.")
 								(then (continue)))
+
 							(let-mut parent node/parent)
 
 							(while parent.gtz?
@@ -89,7 +92,8 @@
 					(for (let row node) &nodes
 						(@doc "Source-order iteration emits nonoverlapping replacements into one bounded buffer.")
 						(body
-							(if (:or? kinds[row].eqz? blocked[row])
+							(if (:or? (:eq? kinds[row] CompactKind:None) blocked[row])
+								(@doc "Emit only selected innermost candidates during this pass.")
 								(then (continue)))
 
 							(match end
@@ -99,11 +103,7 @@
 									(:set
 										end
 										(call write_compact_candidate
-											&current
-											&nodes
-											row.to-i32
-											kinds[row]
-											(&mut replacement)
+											&current &nodes row.to-i32 kinds[row] (&mut replacement)
 											end))
 
 									(match end
@@ -113,14 +113,8 @@
 											(:set
 												count
 												(call record_source_edit
-													0i32
-													0u32
-													node/start
-													node/end
-													first
-													written_end
-													(&mut edits)
-													count))
+													0i32 0u32 node/start node/end first written_end
+													(&mut edits) count))
 											(if count.ltz?
 												(then (return ([]u8:alloc 0u32)))))
 										(case _ (return ([]u8:alloc 0u32)))))
@@ -135,11 +129,7 @@
 							(let publication_end)
 							(let rewritten
 								(call edited_format_source
-									&current
-									0i32
-									&edits
-									count
-									&replacement[0u32..publication_end]))
+									&current 0i32 &edits count &replacement[0u32..publication_end]))
 							(if (:or? rewritten.len.eqz? (:gt? rewritten.len current.len))
 								(then (return ([]u8:alloc 0u32))))
 

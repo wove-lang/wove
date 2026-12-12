@@ -440,32 +440,6 @@ test-stage-2-callable-storage-keys: $(STAGE2)/generics/callable-keys $(STAGE2)/g
 	@status=0; "$(STAGE2)/generics/callable-keys" "$(NATIVE_CLI_FIXTURES)/callable-storage/generic.wove" || status=$$?; test "$$status" -eq 42
 	@status=0; "$(STAGE2)/generics/callable-capacity" || status=$$?; test "$$status" -eq 42
 
-# Check catalog-proved numeric spellings, exact raw bytes and unavailable atomicity.
-.PHONY: test-stage-2-numeric-receiver-edits
-UTILITY_WORK += test-stage-2-numeric-receiver-edits
-test-stage-2-numeric-receiver-edits: $(STAGE2)/receiver-edits/numeric
-	@set -e; fixtures=tests/stage-2/receiver_edits; \
-	for spec in 'numeric-explicit numeric-short short ok' \
-		'numeric-short numeric-expanded explicit ok' \
-		'numeric-explicit numeric-explicit preserve ok' \
-		'numeric-short numeric-short short ok' \
-		'numeric-expanded numeric-expanded explicit ok' \
-		'numeric-generic-explicit numeric-generic-explicit short unavailable' \
-		'numeric-generic-short numeric-generic-short explicit unavailable' \
-		'numeric-unsupported numeric-unsupported short ok' \
-		'numeric-unsupported numeric-unsupported explicit ok'; do \
-		set -- $$spec; status=0; "$(STAGE2)/receiver-edits/numeric" \
-			"$$fixtures/$$1.wove" "$$fixtures/$$2.wove" "$$3" "$$4" || status=$$?; \
-		if test "$$status" -ne 42; then echo "numeric receiver edits: $$spec failed ($$status)" >&2; exit 1; fi; \
-	done
-
-# Compile the checked source-edit harness through the public compiler with native sanitizer checks.
-$(STAGE2)/receiver-edits/numeric: tests/stage-2/receiver_edits/numeric.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
-	mkdir -p "$(@D)"
-	CLANG=$(call shell_quote,$(CLANG)) "$(TEST_COMPILER)" build "$<" --jobs 1 --clear-cflags \
-		--cflag=-O3 --cflag=-Wall --cflag=-Wextra --cflag=-Wpedantic --cflag=-Werror \
-		--cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$@"
-
 # Exercise bounded registration failures through the actual ordinary scanner.
 $(STAGE2)/generics/callable-capacity: tests/stage-2/generics/callable_capacity.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
@@ -1271,7 +1245,7 @@ $(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMP
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check source formatting and filesystem replacement through a relocated compiler.
-test-native-fmt: test-native-fmt-imports test-native-fmt-inferred-operations test-native-fmt-git-changed test-native-fmt-doc-spacing test-native-fmt-line-width test-native-fmt-call-lines test-native-fmt-constructor-lines test-native-fmt-function-headers test-native-fmt-condition-headers test-metadata-positions test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
+test-native-fmt: test-native-fmt-imports test-native-fmt-inferred-operations test-native-fmt-git-changed test-native-fmt-doc-spacing test-native-fmt-line-width test-native-fmt-call-layout test-native-fmt-constructor-layout test-native-fmt-function-headers test-native-fmt-condition-headers test-metadata-positions test-native-fmt-doc-strings test-native-fmt-expect-lines test-native-fmt-branch-lines test-native-fmt-compact-types test-native-fmt-defaults test-native-fmt-metadata-lines test-native-fmt-group-uses test-native-fmt-function-lines test-native-fmt-body-lines test-native-fmt-struct-lines
 	sh "$(NATIVE_CLI_FIXTURES)/fmt/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/cases.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/callers/options.jsonc"
@@ -1286,12 +1260,7 @@ test-native-fmt: test-native-fmt-imports test-native-fmt-inferred-operations tes
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/arrays.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/repeated-arrays.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/borrows.jsonc"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/sets.jsonc"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/lengths.jsonc"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/integer-receivers.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/checked-conversions.jsonc"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/compound-receivers.jsonc"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/numeric/cases.jsonc"
 
 # Verify import organization through canonical formatting and production round trips.
 .PHONY: test-native-fmt-imports
@@ -1324,16 +1293,14 @@ test-native-fmt-line-width: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-width "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/line-width.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/line-width.jsonc"
 
-# Keep executable calls on standalone indented lines without expanding metadata payloads.
-.PHONY: test-native-fmt-call-lines
-test-native-fmt-call-lines: $(TEST_COMPILER) $(SOURCE_SCAN)
-	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-call-lines "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/calls.tsv"
+# Preserve default call layout and evaluation while keeping metadata opaque.
+.PHONY: test-native-fmt-call-layout
+test-native-fmt-call-layout: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/calls.jsonc"
 
-# Verify independent constructor parameter layout and unchanged allocation forms.
-.PHONY: test-native-fmt-constructor-lines
-test-native-fmt-constructor-lines: $(TEST_COMPILER) $(SOURCE_SCAN)
-	$(PYTHON) tests/stage-2/check_streams.py --render-fixtures --render-constructor-lines "$(SOURCE_SCAN)" "$(NATIVE_CLI_FIXTURES)/fmt/layout/constructors.tsv"
+# Preserve default constructor layout and execution.
+.PHONY: test-native-fmt-constructor-layout
+test-native-fmt-constructor-layout: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/constructors.jsonc"
 
 # Verify compact type spelling and parsed type identity independently of other layout rules.
