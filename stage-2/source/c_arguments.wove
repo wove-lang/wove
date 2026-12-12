@@ -9,6 +9,7 @@
 	(use wove-file "../c/arguments.wove" (only c_array_count_formal same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
 	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
 	(use wove-file "../c/count_domain.wove" (only (type CountDomainArray)))
+	(use wove-file "../c/gather.wove" (only (type ReadonlyGatherArray) (type NativeCountDomain)))
 	(use wove-file "../c/init_bit.wove" (only (type InitBitCapture) (type InitBitUse) (type InitBitIdentity) (type InitBitArray) (type InitBitArrayNullPolicy)))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
@@ -21,6 +22,7 @@
 	(use wove-file "../text/decimal.wove" (only read_decimal_digits))
 	(use wove-file "./c_count_domain.wove" (only (type CountDomainOperands) read_count_domain_directive))
 	(use wove-file "./c_formals.wove" (only next_c_value_formal))
+	(use wove-file "./c_gather.wove" (only read_gather_directive))
 	(use wove-file "./c_init.wove" (only read_init_statuses))
 	(use wove-file "./c_markers.wove" (only matches_pragma (value macro_directive)))
 	(use wove-file "./c_owners.wove" (only is_native_name read_c_type_form))
@@ -2668,6 +2670,84 @@
 
 			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
 
+	(fn bind_readonly_gather (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (operand i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Compose one explicit gather role with an already checked original counted array and its independent domain/null contracts.")
+		(body
+			(let formal (call find_named_c_formal &source &nodes first nodes[operand.to-u32]))
+
+			(if formal/position.ltz?
+				(@doc "The selector must identify an original native formal.")
+				(then (return (call c_formal_reference_error formal))))
+
+			(let-mut slot contracts[formal/position.to-u32])
+
+			(if (:or? slot/count.ltz? slot/spare.nez? slot/spare_from.nez?)
+				(@doc "A gather requires one existing original by-value count relation without spare-margin adaptation.")
+				(then (return (call c_argument_error_at directive))))
+
+			(let-mut domain NativeCountDomain:All)
+			(let-mut absence InitBitArrayNullPolicy:Required)
+
+			(match slot/mode
+				(@doc "Only explicit ordinary native array relations compose; repeated or conditional adaptations cannot silently discard their obligations.")
+				(case Array)
+				(case NullableArray (set absence InitBitArrayNullPolicy:Nullable))
+				(case NullableZeroArray (set absence InitBitArrayNullPolicy:OriginalZero))
+				(case CountDomainArray
+					(let selected)
+					(set domain (NativeCountDomain:Interval selected/interval))
+					(set absence selected/absence))
+				(case _ (return (call c_argument_error_at directive))))
+
+			(set
+				slot/mode
+				(CArgumentMode:ReadonlyGatherArray
+					(ReadonlyGatherArray:new (domain domain) (absence absence))))
+			(:set contracts formal/position.to-u32 slot)
+			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
+	(fn read_gather_pragmas (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Compose readonly gather access after ordinary count, domain and absence contracts. Metadata order supplies no additional authority.")
+		(body
+			(let-mut metadata function/metadata)
+
+			(while metadata.not-ltz?
+				(@doc "Only attached native pragma containers participate in this function's readonly gather contract.")
+				(body
+					(let entry nodes[metadata.to-u32])
+
+					(if (:eq? (call source_keyword &source nodes[entry/first_child.to-u32]) 3u32)
+						(@doc "Documentation and unrelated metadata grant no readonly native component access.")
+						(then
+							(let parts (call form_parts &source &nodes entry))
+							(let-mut item parts/operands)
+
+							(while item.not-ltz?
+								(@doc "Read each actual Wove directive once, without inspecting native headers or API spelling.")
+								(body
+									(match (call read_gather_directive &source &nodes item)
+										(@doc "Unrelated directives stay on their original readers; invalid syntax cannot fall back to an ordinary unchecked array.")
+										(case Unrelated)
+										(case Invalid
+											(let site)
+											(return (call c_argument_error_at nodes[site.to-u32])))
+										(case Selected
+											(let operands)
+											(let checked
+												(call bind_readonly_gather
+													&source &nodes first nodes[item.to-u32] operands
+													(&mut contracts)))
+
+											(if checked/error.nez?
+												(@doc "Formal and composition failures keep the original declaration and directive spans.")
+												(then (return checked)))))
+
+									(set item nodes[item.to-u32]/next_sibling)))))
+
+					(set metadata (call next_form_metadata &source &nodes function entry))))
+
+			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
+
 	(fn read_c_arguments (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (status u32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc `Read bridge metadata into one contract slot per checked formal.
 
@@ -3121,6 +3201,12 @@
 				(@doc "No-access absence requires a complete normalized conditional array contract.")
 				(then (return bit_absence)))
 
+			(let gather (call read_gather_pragmas &source &nodes function first (&mut contracts)))
+
+			(if gather/error.nez?
+				(@doc "An invalid gather role cannot fall back to an ordinary descriptor-only contract.")
+				(then (return gather)))
+
 			(if (:or? arguments/macro arguments/variadic.nez?)
 				(@doc "Conditional source windows require the complete fixed native function frontier.")
 				(then
@@ -3129,6 +3215,9 @@
 						(body
 							(match contract/mode
 								(@doc "Only the new conditional original-view contract requires this fixed prototype.")
+								(case ReadonlyGatherArray
+									(let _)
+									(return (call c_argument_error_at nodes[function/name.to-u32])))
 								(case CountDomainArray
 									(let _)
 									(return (call c_argument_error_at nodes[function/name.to-u32])))

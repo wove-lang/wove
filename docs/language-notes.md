@@ -2244,6 +2244,38 @@ shared library, public header and retained C.
 
 Historical full reference: [native bridge contracts](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#c-interop) and [shared-library ABI](https://github.com/wove-lang/wove/blob/441100e53b916fe12accbfea89a0cfc66af8c41c/LANGUAGE.md#shared-libraries) for exact signatures and lifetimes.
 
+### Readonly native gather arrays
+
+An explicit `(c-ext-readonly-gather vectors)` composes with the original
+`(c-ext-array vectors count)` relation on a shared native record descriptor.
+The native record uses its declared C layout and scoped pointer fields marked
+`(c-ext-scoped-field)`. Nested native records retain those same exact component
+identities. The gather contract promises readonly descriptor and pointee access
+for the duration of this call, without retaining or modifying either afterward.
+
+Every present actual must supply complete initialized descriptor components and
+known current shared lenders. Heap-backed arrays use their actual current element
+summary; fixed arrays lend their actual initialized inline payload and containing
+place. Duplicate shared pointee backing is valid. An equal view type, unknown
+native constructor result or missing initialized element supplies no proof.
+These static obligations remain mandatory even when the original runtime count
+will select the native no-access branch.
+
+The independently authored `(c-ext-count-domain count minimum maximum)` may
+suppress the original descriptor-count check outside its inclusive native
+interval. It changes no argument, result or native error. An explicit
+`(c-ext-nullable-when-no-access vectors)` separately permits absence on that
+branch; original-zero and unconditional null policies retain their own meanings.
+A gather without a count-domain clause keeps the ordinary unconditional extent
+check.
+
+Raw native pointee lengths and the native operation's other validity rules remain
+caller obligations unless separately declared. A gather does not assert or infer
+a relation between an arbitrary native length member and a pointer's readable
+byte extent. It creates no sidecar or replacement native record. Mutable/scatter
+gathers, owning descriptor elements and incomplete native factory payloads remain
+unsupported by this readonly contract.
+
 ## Native build paths
 
 `build` retains generated C, headers and objects together in a flat `modules`
