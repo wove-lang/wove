@@ -10,21 +10,27 @@
 	also accepts color. A successful result writes the effective options
 	to row zero. An error leaves that row intact.
 
-	Diagnostics report source 1 for JSONC with its original half-open span,
-	2 for argv with its zero-based argv and specification indices, and 3
-	for missing output storage. The error is the original parser or schema
-	code for sources 1 and 2, and 1 for missing storage. A zero source and
-	error indicate success. The source discriminator selects valid byte coordinates; unused byte coordinates are zero and absent row indices are -1.`)
+	OptionsOutcome retains argv failures as their actual nominal value,
+	configuration failures as their original separate reader code and byte
+	span, and missing output storage as its own alternative. Success carries
+	no failure. Unused byte coordinates are zero and absent row indices -1.`)
 
 	(use wove-file "../config/compiler.wove" (only (type CompilerOptions) compiler_defaults compiler_names_width compiler_option write_compiler_names read_compiler_config))
 	(use wove-file "../json/reader.wove" (only (type JsonNode)))
-	(use wove-file "./argv.wove" (only (type ArgSpan) (type ArgSpec) (type ArgValue) parse_argv))
+	(use wove-file "./argv.wove" (only (type ArgSpan) (type ArgSpec) (type ArgValue) (type ArgParseError) parse_argv))
+
+	(enum OptionsOutcome
+		(@doc "Retain success, the actual argv failure, a separate existing configuration code, or missing destination storage without a parallel source discriminator.")
+		(variants
+			(Success)
+			(Argv ArgParseError)
+			(Configuration u32)
+			(MissingOutput)))
 
 	(struct OptionsResult
 		(@doc "Locate an option error in either configuration bytes or its original argv slot.")
 		(fields
-			(source u32)
-			(error u32)
+			(outcome OptionsOutcome)
 			(start u32)
 			(end u32)
 			(argv_index i32)
@@ -49,13 +55,12 @@
 							(name_end option/end)))
 					(:set row row.inc)))))
 
-	(fn options_result (params (source u32) (error u32) (start u32) (end u32) (argv_index i32) (spec_index i32)) (returns OptionsResult)
+	(fn options_result (params (outcome OptionsOutcome) (start u32) (end u32) (argv_index i32) (spec_index i32)) (returns OptionsResult)
 		(@doc "Retain the coordinates appropriate to the original diagnostic source.")
 		(body
 			(return
 				(OptionsResult:new
-					(source source)
-					(error error)
+					(outcome outcome)
 					(start start)
 					(end end)
 					(argv_index argv_index)
@@ -84,7 +89,9 @@
 		(body
 			(if output.len.eqz?
 				(@doc "Check the destination before either parser can publish a result.")
-				(then (return (call options_result 3u32 1u32 0u32 0u32 -1i32 -1i32))))
+				(then
+					(return
+						(call options_result OptionsOutcome:MissingOutput 0u32 0u32 -1i32 -1i32))))
 
 			(let-mut names ([]u8:alloc (call compiler_names_width)))
 			(call write_compiler_names (&mut names))
@@ -93,11 +100,16 @@
 			(let-mut values ([]ArgValue:alloc 2u32))
 			(let cli (call parse_argv &argv_bytes &argv &names &specs (&mut values)))
 
-			(if cli/error.gtz?
+			(if (:ne? cli/error ArgParseError:None)
 				(@doc "Forward argv errors before writing effective options.")
 				(then
 					(return
-						(call options_result 2u32 cli/error 0u32 0u32 cli/argv_index cli/spec_index))))
+						(call options_result
+							(OptionsOutcome:Argv cli/error)
+							0u32
+							0u32
+							cli/argv_index
+							cli/spec_index))))
 
 			(if has_config
 				(@doc "Validate the entire supplied config before applying CLI overrides.")
@@ -110,8 +122,7 @@
 						(then
 							(return
 								(call options_result
-									1u32
-									result/error
+									(OptionsOutcome:Configuration result/error)
 									result/start
 									result/end
 									-1i32
@@ -120,4 +131,4 @@
 
 			(let base output[0u32])
 			(:set output 0u32 (call apply_cli_values base &values))
-			(return (call options_result 0u32 0u32 0u32 0u32 -1i32 -1i32)))))
+			(return (call options_result OptionsOutcome:Success 0u32 0u32 -1i32 -1i32)))))

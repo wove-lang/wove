@@ -23,9 +23,9 @@
 	zero. An operand's span refers to the original argv bytes. Bare flags have no
 	value span, and omitted rows have no argv index or span.
 
-	Error 1 is unknown option, 2 missing value, 3 invalid value, 4
-	unexpected positional, 5 duplicate option, 6 invalid specification,
-	7 invalid argv span, and 8 insufficient output rows. The result
+	ArgParseError distinguishes unknown option, missing value, invalid value,
+	unexpected positional, duplicate option, invalid specification, invalid
+	argv span, and insufficient output rows. None denotes success. The result
 	retains the relevant argv and spec indices, using -1 where inapplicable.
 	Discard output rows after a failed parse.`)
 
@@ -61,25 +61,44 @@
 			(u32_value u32)
 			(span_known bool)))
 
+	(enum ArgParseError
+		(@doc "None denotes success; each failure retains the parser's original validation and argument-selection meaning.")
+		(variants
+			(None)
+			(UnknownOption)
+			(MissingValue)
+			(InvalidValue)
+			(UnexpectedPositional)
+			(DuplicateOption)
+			(InvalidSpecification)
+			(InvalidArgvSpan)
+			(InsufficientOutput)))
+
+	(enum FlagSelection
+		(@doc "NoFlag requires an operand; FlagValue carries an actual implicit Boolean, including false, without a numeric polarity.")
+		(variants
+			(NoFlag)
+			(FlagValue bool)))
+
 	(struct ArgParseResult
 		(@doc "Identify the offending argument and matching specification when command-line parsing fails.")
 		(fields
-			(error u32)
+			(error ArgParseError)
 			(argv_index i32)
 			(spec_index i32)))
 
 	(struct ArgSelection
 		(@doc "Keep one option match and its consumed byte range before decoding the value.")
 		(fields
-			(error u32)
+			(error ArgParseError)
 			(spec_index i32)
 			(argv_index i32)
 			(start u32)
 			(end u32)
-			(flag i32)
+			(flag FlagSelection)
 			(span_known bool)))
 
-	(fn parse_result (params (error u32) (argv_index i32) (spec_index i32)) (returns ArgParseResult)
+	(fn parse_result (params (error ArgParseError) (argv_index i32) (spec_index i32)) (returns ArgParseResult)
 		(@doc "Return a diagnostic with the relevant zero-based argv and specification indices.")
 		(body
 			(return
@@ -256,7 +275,7 @@
 			(return
 				(:and? (:not-lt? width 2u32) (:eq? bytes[start] 45u8) (:eq? bytes[start.inc] 45u8)))))
 
-	(fn selection (params (error u32) (row i32) (index i32) (start u32) (end u32) (flag i32)) (returns ArgSelection)
+	(fn selection (params (error ArgParseError) (row i32) (index i32) (start u32) (end u32) (flag FlagSelection)) (returns ArgSelection)
 		(@doc "Keep the selected specification, typed value span, or detail of an argv error.")
 		(body
 			(return
@@ -269,7 +288,7 @@
 					(flag flag)
 					(span_known true)))))
 
-	(fn selection_without_span (params (error u32) (row i32) (index i32) (flag i32)) (returns ArgSelection)
+	(fn selection_without_span (params (error ArgParseError) (row i32) (index i32) (flag FlagSelection)) (returns ArgSelection)
 		(@doc "Retain an implicit flag or failed selection without assigning it a raw operand span.")
 		(body
 			(return
@@ -289,7 +308,7 @@
 			(let end span/end)
 			(let name_end (call option_name_end &bytes start end))
 			(let-mut row (call find_named &names &specs specs.len.to-i32 &bytes start name_end))
-			(let-mut flag 1i32)
+			(let-mut flag_value true)
 
 			(if (:and? row.ltz? (call has_no_prefix &bytes start name_end))
 				(@doc "An otherwise unmatched no- spelling can select the corresponding flag.")
@@ -312,11 +331,17 @@
 								(@doc "Only flags define an implicit negative spelling.")
 								(then
 									(:set row base)
-									(:set flag 0i32)))))))
+									(:set flag_value false)))))))
 
 			(if row.ltz?
 				(@doc "Report the argv position even when no specification can be identified.")
-				(then (return (call selection_without_span 1u32 -1i32 index -1i32))))
+				(then
+					(return
+						(call selection_without_span
+							ArgParseError:UnknownOption
+							-1i32
+							index
+							FlagSelection:NoFlag))))
 
 			(let spec specs[row.to-u32])
 			(let form spec/form)
@@ -327,22 +352,54 @@
 				(then
 					(if attached
 						(@doc "An equals sign gives a flag an invalid explicit operand.")
-						(then (return (call selection_without_span 3u32 row index -1i32))))
+						(then
+							(return
+								(call selection_without_span
+									ArgParseError:InvalidValue
+									row
+									index
+									FlagSelection:NoFlag))))
 
-					(return (call selection_without_span 0u32 row index flag))))
+					(return
+						(call selection_without_span
+							ArgParseError:None
+							row
+							index
+							(FlagSelection:FlagValue flag_value)))))
 
 			(if attached
 				(@doc "An equals delimiter supplies the remainder of the same argument, including an empty value.")
-				(then (return (call selection 0u32 row index name_end.inc end -1i32))))
+				(then
+					(return
+						(call selection
+							ArgParseError:None
+							row
+							index
+							name_end.inc
+							end
+							FlagSelection:NoFlag))))
 
 			(let next index.inc)
 
 			(if (:or? (:eq? next argv.len.to-i32) (call has_option_prefix &bytes argv[next.to-u32]))
 				(@doc "A named option consumes a separate value only before the next long option or marker.")
-				(then (return (call selection_without_span 2u32 row index -1i32))))
+				(then
+					(return
+						(call selection_without_span
+							ArgParseError:MissingValue
+							row
+							index
+							FlagSelection:NoFlag))))
 
 			(let value argv[next.to-u32])
-			(return (call selection 0u32 row next value/start value/end -1i32))))
+			(return
+				(call selection
+					ArgParseError:None
+					row
+					next
+					value/start
+					value/end
+					FlagSelection:NoFlag))))
 
 	(fn select_positional (params (specs &[]ArgSpec) (start i32) (index i32) (span ArgSpan)) (returns ArgSelection)
 		(@doc "Select the next positional row in specification order.")
@@ -356,11 +413,24 @@
 
 					(if (:eq? spec/form ArgSpecForm:Positional)
 						(@doc "The first remaining positional receives this argument's whole span.")
-						(then (return (call selection 0u32 row index span/start span/end -1i32))))
+						(then
+							(return
+								(call selection
+									ArgParseError:None
+									row
+									index
+									span/start
+									span/end
+									FlagSelection:NoFlag))))
 
 					(:set row row.inc)))
 
-			(return (call selection_without_span 4u32 -1i32 index -1i32))))
+			(return
+				(call selection_without_span
+					ArgParseError:UnexpectedPositional
+					-1i32
+					index
+					FlagSelection:NoFlag))))
 
 	(fn select_argument (params (bytes &[]u8) (argv &[]ArgSpan) (names &[]u8) (specs &[]ArgSpec) (index i32) (span ArgSpan) (named bool) (positional i32)) (returns ArgSelection)
 		(@doc "Select a named option when recognition is enabled, or take the next positional.")
@@ -398,17 +468,14 @@
 			(match kind
 				(@doc "Decode exactly the scalar representation selected by the requirement.")
 				(case Boolean
-					(let-mut value selected/flag)
-
-					(if value.ltz?
-						(@doc "A boolean option or positional has a textual operand.")
-						(then (:set value (call argv_boolean &bytes start end))))
-
-					(if value.ltz?
-						(@doc "Invalid conversions yield an absent result for the parser to report.")
-						(then (return (call absent_value kind))))
-
-					(:set boolean (:eq? value 1i32)))
+					(match selected/flag
+						(@doc "Implicit flags already carry their Boolean; only an absent flag selection decodes an operand.")
+						(case FlagValue (let value) (:set boolean value))
+						(case NoFlag
+							(match (call argv_boolean &bytes start end)
+								(@doc "A recognized word forwards its Boolean directly; invalid text remains an absent decoded value.")
+								(case Invalid (return (call absent_value kind)))
+								(case Value (let value) (:set boolean value))))))
 				(case SignedInteger
 					(let decimal (call argv_decimal &bytes start end true))
 
@@ -447,19 +514,20 @@
 
 			(if (:lt? output.len size)
 				(@doc "Check output capacity before initializing any rows.")
-				(then (return (call parse_result 8u32 -1i32 -1i32))))
+				(then (return (call parse_result ArgParseError:InsufficientOutput -1i32 -1i32))))
 
 			(let bad_spec (call check_specs &names &specs))
 
 			(if bad_spec.not-ltz?
 				(@doc "Specification errors refer to the table row rather than an argv token.")
-				(then (return (call parse_result 6u32 -1i32 bad_spec))))
+				(then
+					(return (call parse_result ArgParseError:InvalidSpecification -1i32 bad_spec))))
 
 			(let bad_argv (call check_argv &argv argv_bytes.len))
 
 			(if bad_argv.not-ltz?
 				(@doc "Validate all supplied spans before reading any argument or changing output.")
-				(then (return (call parse_result 7u32 bad_argv -1i32))))
+				(then (return (call parse_result ArgParseError:InvalidArgvSpan bad_argv -1i32))))
 
 			(let-mut row 0i32)
 
@@ -499,7 +567,7 @@
 							(let value_index selected/argv_index)
 							(let error selected/error)
 
-							(if error.gtz?
+							(if (:ne? error ArgParseError:None)
 								(@doc "Selection errors already carry the relevant argv position.")
 								(then (return (call parse_result error value_index spec_index))))
 
@@ -507,14 +575,24 @@
 
 							(if prior/present
 								(@doc "Positive and negative spellings of a flag both occupy the same output row.")
-								(then (return (call parse_result 5u32 index spec_index))))
+								(then
+									(return
+										(call parse_result
+											ArgParseError:DuplicateOption
+											index
+											spec_index))))
 
 							(let spec specs[spec_index.to-u32])
 							(let value (call decode_value &argv_bytes selected spec/value_kind))
 
 							(if value/present.not?
 								(@doc "An invalid separate value is diagnosed at its own argv row.")
-								(then (return (call parse_result 3u32 value_index spec_index))))
+								(then
+									(return
+										(call parse_result
+											ArgParseError:InvalidValue
+											value_index
+											spec_index))))
 
 							(:set output spec_index.to-u32 value)
 
@@ -526,4 +604,4 @@
 
 					(:set index index.inc)))
 
-			(return (call parse_result 0u32 -1i32 -1i32)))))
+			(return (call parse_result ArgParseError:None -1i32 -1i32)))))
