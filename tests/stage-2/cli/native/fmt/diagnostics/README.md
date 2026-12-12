@@ -1,0 +1,26 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Owned formatter failure diagnostics
+
+Part of #3059 under #826 and the real AoC feedback in #3057.
+
+The array update deliberately conflicts with its earlier receiver loan.
+`check` and `format`, in JSON and human modes, must retain the same original
+code, primary span, loan evidence and supported separate-operation help.
+The condition mismatch also retains its expected/actual builtin types; the
+unknown operation protects the formatter's already-supported explanation.
+These exact diagnostic snapshots are public presentation contracts.
+
+`clean.wove` is valid and deliberately unformatted. Selecting it before the
+rejected file must preserve every selected file, its inode/mode/mtime and
+previously open descriptors. Existing output bytes and temporary-publication
+exclusions remain protected. The precomputed-RHS control formats, builds and
+executes with its original mutation result; no accepted ownership rule changes.
+
+The existing canonical/caller suites retain true incomplete-fact, inactive
+source, changed-input, native-witness and successful publication controls.
+Unclassified producer failures remain separate work under #3057; this unit
+forwards only a real retained owned source cause.
