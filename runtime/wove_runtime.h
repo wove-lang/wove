@@ -213,6 +213,33 @@ void wvrt_check_c_array(wvrt_slice wvrt_view, size_t wvrt_element_size, int64_t 
 
 void wvrt_check_c_cstr_view(wvrt_slice wvrt_view,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_check_c_cstr_end(wvrt_slice wvrt_view, const void *wvrt_endpoint,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_missing_c_source_pair(int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+
+// Select validation from original captured flags without reading any unproved endpoint member.
+#define WVRT_C_CSTR_END_UNPROVED(flags, bit, source, file, start, end) \
+	do { \
+		/* The selected unproved branch has no endpoint or owner expression to evaluate. */ \
+		if (((flags) & (bit)) != 0) { \
+			wvrt_missing_c_source_pair((file), (start), (end)); \
+		} else { \
+			wvrt_check_c_cstr_view((source), (file), (start), (end)); \
+		} \
+	} while (0)
+
+// A static exact pair permits one original member load after the captured owner's presence guard.
+#define WVRT_C_CSTR_END(type, member, storage, flags, bit, source, file, start, end) \
+	do { \
+		/* Only this selected, statically proved branch may load the prepared member. */ \
+		if (((flags) & (bit)) != 0) { \
+			wvrt_check_c_cstr_end((source), \
+				((const type *)wvrt_c_storage_prepared_read_data((storage), (file), (start), (end)))->member, \
+				(file), (start), (end)); \
+		} else { \
+			wvrt_check_c_cstr_view((source), (file), (start), (end)); \
+		} \
+	} while (0)
 
 // Check the already typed zero comparison before an absent array enters native code.
 void wvrt_check_c_null_array(bool wvrt_zero, int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);

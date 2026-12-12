@@ -536,6 +536,26 @@ void wvrt_check_c_cstr_view(wvrt_slice wvrtview,
 	}
 }
 
+// Reject a selected bounded contract before loading any member without an exact static pair.
+void wvrt_missing_c_source_pair(int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "unproved original C string window");
+}
+
+// Check the exclusive endpoint only after static proof has established the same original array/window.
+void wvrt_check_c_cstr_end(wvrt_slice wvrt_view, const void *wvrt_endpoint,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	// Null-backed emptiness is distinct from a present zero-width window.
+	if (wvrt_view.wvrt_items == NULL || wvrt_endpoint == NULL || wvrt_view.wvrt_element_size != 1) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid original C string window");
+	}
+	bool wvrt_present = false;
+	(void)wvrt_native_byte_position(wvrt_endpoint, wvrt_view, &wvrt_present);
+	// The constructor and exact static relation establish subtraction provenance, never pointer comparisons.
+	if (!wvrt_present) {
+		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C string endpoint outside original window");
+	}
+}
+
 // Copy a nonempty fixed value while the result pointer's declared storage is live.
 void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt_source, size_t wvrt_bytes,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
