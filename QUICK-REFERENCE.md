@@ -248,6 +248,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
 | Terminated original view | `(@pragma (c-ext-cstr-view text))`; shared or exclusive `u8`/authored native `char` view contains NUL within its extent. A separate `c-ext-bytes` bound on `u8` is independent of termination. Unbounded views may declare explicit nullability. |
+| Macro-optional original interval | Use `(when-defined-bit flags NATIVE_CONST)` in `c-ext-cstr-end` to retain the ordinary NUL-view fallback when that native macro is absent. |
 | Conditional original interval | Add `(c-ext-cstr-end text object endpoint (when-bit flags NATIVE_CONST))` to a readonly `c-ext-cstr-view` on a fixed storage initializer. A selected native bit replaces NUL scanning with a proved original `[text, endpoint)` window; unproved selected calls trap before native entry. |
 | Owned handle | `(type File (@pragma (c-ext-owned (drop fclose))) (c-type "FILE *"))`. |
 | Read diagnostics after initialization | `(c-ext-init-read object)` on a fixed native function’s `&Storage` formal permits reads after a completed successful or failed initialization attempt; add `c-ext-nullable` for explicit `null`. |

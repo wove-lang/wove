@@ -1384,6 +1384,17 @@ library flag names. The bridge author promises the corresponding native behavior
 When the bit is clear, the original bounded NUL check remains required and the
 endpoint is neither read nor required to be prepared.
 
+Use `(when-defined-bit flags NATIVE_CONST)` instead when the bounded behavior
+exists only while the canonical native name is a preprocessor macro. Clang's
+`defined` predicate selects the entire conditional check when that macro is
+present; otherwise only the original NUL-view check remains. The bridge's Wove
+metadata is still validated unconditionally. Enum constants count as absent under
+this explicit policy; ordinary `when-bit` continues to accept them. An optional
+constant annotation alone does not select this policy. A defined but unusable
+macro and direct use of an absent constant remain native compiler errors.
+Imported aliases use the defining native name, with argument capture and
+initializer lifecycle ordering unchanged.
+
 The source must be a nonnullable readonly ordinary character view. The owner
 must retain its exact existing storage-initializer contract, and `endpoint` must
 be its explicitly selected preparation field with a nominal byte-cursor type.
