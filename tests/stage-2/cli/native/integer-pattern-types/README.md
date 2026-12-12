@@ -19,3 +19,7 @@ Failed format preserves selected input bytes, open descriptors, file identities,
 prior output and temporary-publication exclusions. The shared packet fixture
 checks destructive source overwrite, both closed names, missing/equal pairs,
 namespace/source boundaries and clearing unrelated declaration/count evidence.
+
+Head namespace controls distinguish embed operations from a genuine f80 type
+head with the same numeric allocation. Only the original builtin classifier
+may provide a canonical name; operation tags remain without type evidence.
