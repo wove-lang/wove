@@ -6,15 +6,17 @@
 	Keep one row per defining declaration. Parameter and field types
 	can require rows even when the importer selects only a function.`)
 
+	(use wove-file "../c/cursor.wove" (only (type CursorConstruction) (type CursorElement)))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../emit/names.wove" (only source_identity hash_spelling child_identity (value record_role)))
 	(use wove-file "../source/c_arguments.wove" (only read_c_view_type is_c_callback_type))
 	(use wove-file "../source/c_borrowed.wove" (only read_c_borrowed))
 	(use wove-file "../source/c_counts.wove" (only is_c_count_request))
+	(use wove-file "../source/c_cursors.wove" (only read_cursor_construction))
 	(use wove-file "../source/c_extents.wove" (only resolve_c_extent))
 	(use wove-file "../source/c_field_scope.wove" (only read_c_field_scope c_record_field_scope))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
-	(use wove-file "../source/c_headers.wove" (only read_c_native_parameter read_c_parameter_with_effects read_c_record_field_type read_c_scoped_type find_c_borrowed_owner))
+	(use wove-file "../source/c_headers.wove" (only read_c_array_element read_c_native_parameter read_c_parameter_with_effects read_c_record_field_type read_c_scoped_type find_c_borrowed_owner))
 	(use wove-file "../source/c_init_bits.wove" (only read_init_bit_declaration))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_owners.wove" (only read_c_type c_type_exact (value c_exact_long_double) (value c_exact_nullptr) (value c_exact_scoped_pointer)))
@@ -149,8 +151,62 @@
 					(borrows_bytes (:or? scoped retained_fields)) (nested_borrows retained_fields)
 					(exclusive_borrows false) (generic -1i32) (specialization -1i32)
 					(argument_file -1i32) (argument_base 0i32) (argument_source_base 0u32)
+					(cursor (:get (call read_cursor_construction &arena &nodes parts) contract))
 					(failure_reason DiagnosticReason:None) (alias_of -1i32) (fixed_extent 0u32)))
 			(return next.inc)))
+
+	(fn complete_cursor_construction (params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord) (index i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (next i32) (flags &[]u8)) (returns EntryRead)
+		(@doc "Resolve an authored read-only element through the normal native array reader and register its canonical dependency before any constructor expression.")
+		(body
+			(match row/cursor
+				(@doc "Only the authored array phase needs element resolution; existing byte and absent roles keep their original paths.")
+				(case AuthoredArray
+					(let element)
+					(let node nodes[element.to-u32])
+					(let bridge (call declaring_c_bridge &arena &nodes nodes[row/name.to-u32]))
+					(let checked
+						(call read_c_array_element &arena &nodes node element bridge context &flags))
+
+					(if checked/error.nez?
+						(@doc "Unknown, scoped, owning or malformed element declarations keep the original array admission diagnostic.")
+						(then
+							(return (call entry_span checked/start checked/end -1i32 checked/error))))
+
+					(let-mut complete row)
+					(let builtin (call scalar_type &arena &nodes element))
+
+					(if builtin.nez?
+						(@doc "Primitive array elements already have their complete canonical Wove type.")
+						(then
+							(set
+								complete/cursor
+								(CursorConstruction:SharedArray (CursorElement:Builtin builtin)))
+							(:set records index.to-u32 complete)
+							(return (call entry_at node next 0u32))))
+
+					(if checked/declaration.ltz?
+						(@doc "A nonprimitive descriptor or missing native declaration cannot manufacture an element layout.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(let owner (call tree_owner &trees checked/declaration))
+					(let base trees[owner.to-u32]/base)
+					(let appended
+						(call remember_native_type
+							&arena &nodes owner base files[owner.to-u32] checked/declaration
+							(&mut records) next context &flags))
+					(let target
+						(call find_native_definition &records owner (:sub checked/declaration base)))
+
+					(if target.ltz?
+						(@doc "Only the actual registered defining declaration supplies the canonical element identity.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(set
+						complete/cursor
+						(CursorConstruction:SharedArray (CursorElement:Native target)))
+					(:set records index.to-u32 complete)
+					(return (call entry_at node appended 0u32)))
+				(case _ (return (call entry_span 0u32 0u32 next 0u32))))))
 
 	(fn register_borrowed_owner (params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (next i32) (flags &[]u8)) (returns i32)
 		(@doc "Register the canonical lending handle privately so selecting only a descriptor still checks its original owner contract.")

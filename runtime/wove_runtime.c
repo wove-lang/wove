@@ -3014,6 +3014,21 @@ const void *wvrt_native_byte_cursor(wvrt_slice source, uint32_t index,
 	return (const unsigned char *)source.wvrt_items + index;
 }
 
+// Construct a readonly element boundary without changing original storage, alignment or lender identity.
+const void *wvrt_native_array_cursor(wvrt_slice source, uint32_t index, size_t width, size_t alignment,
+	int32_t file, uint32_t start, uint32_t end) {
+	// Validate the full descriptor and multiplication before any pointer arithmetic.
+	if (index > source.wvrt_length || width == 0 || alignment == 0 ||
+		source.wvrt_element_size != width ||
+		!wvrt_view_storage_valid(source.wvrt_items, source.wvrt_length, width) ||
+		(source.wvrt_items != NULL && (uintptr_t)source.wvrt_items % alignment != 0)) {
+		wvrt_trap_at_span(file, start, end, "native array cursor index out of bounds");
+	}
+	// Null-backed empty storage has no address arithmetic, including at the zero boundary.
+	if (source.wvrt_items == NULL) { return NULL; }
+	return (const unsigned char *)source.wvrt_items + (size_t)index * width;
+}
+
 // Preserve original mutable storage without casting away a readonly pointer qualification.
 void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end) {
