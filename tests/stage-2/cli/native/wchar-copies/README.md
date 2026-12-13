@@ -29,3 +29,13 @@ All native executions keep O3/ASan/UBSan, original native results, full output
 and original backing. The stock header target owns four shards, with one native
 compiler child per staged build. Profile-only base rows deliberately retain
 all selected outcomes, and optional rows preserve native header availability.
+
+The typed-zero capability controls use an authored fixture bridge in the existing
+project context, before activating any new libc API. They check exact and larger
+original destination windows, first zero with trailing source storage, whole wide
+integer zero (including nonzero values with zero bytes), empty-string capacity,
+short/zero destinations, absent or out-of-view termination, source-before-destination
+and repeated relations, original addresses, errno, once-only argument effects,
+source call lifetime and destination result lifetime. Fatal runs check exact
+source/destination spans and prove the native entry marker was not reached.
+The existing counted copies and both original provider origins remain unchanged.

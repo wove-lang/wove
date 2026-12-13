@@ -1554,6 +1554,27 @@ null path. Plain storage globals and noninteger expressions remain invalid. Conv
 cannot supply this native call bound.
 This runtime call contract does not admit expression macros in inline array
 layouts or native bit selectors, which retain their constant requirements.
+A fixed native function can derive a writable element requirement from an
+original typed source with
+`(@pragma (c-ext-array destination (through-zero source)))`.
+The destination is a mutable view and the source is a shared view with the
+same canonical built-in or native integer element identity. The relation also
+defines the source's native pointer transport; no separate source bound, count
+operand, copied terminator or preliminary native length call is needed.
+All actual arguments are captured once in their existing order before extent
+checks. At the first related destination check, the source's original backing,
+element width and representable byte extent are validated, then whole typed
+elements are searched within that view through the first zero. The resulting
+required element count includes the zero and is reused for other destinations
+that name that same source formal. Missing termination traps at the source
+actual; insufficient destination capacity traps at the destination actual.
+Trailing source storage after the first zero is not part of the required copy.
+The native call still receives the original pointers and every original operand;
+checks do not change native results or errno. Existing loans, overlap checks and
+explicit result lenders remain in force. This initial relation requires fixed
+arity and present, unadapted views; nullable, macro, variadic, byte-string and
+scratch terminated-array compositions retain their separate contracts.
+
 A fixed native function can additionally declare
 `(c-ext-array-spare buffer count N)`. Pair it with the exact existing
 `(c-ext-array buffer count)` relationship, in either metadata order. DATA must
