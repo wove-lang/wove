@@ -81,13 +81,13 @@ def main():
 		fixtures = Path(__file__).resolve().parent
 		recipes = read_recipe(fixtures / "cases.jsonc")
 		# Slim command expectations remain external data; the host retains the complete graph snapshot.
-		for compiler in (first, second):
-			for case in recipes["unsupported_commands"]:
-				check_step(compiler, fixtures, root, root, case, case, {}, {}, None, {})
-				assert set(root.rglob("*")) == entries
-		checked = subprocess.run([final, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
-		assert not checked.stdout and not checked.stderr, checked
-		assert set(root.rglob("*")) == entries
+		for case in recipes["unsupported_commands"]:
+			check_step(first, fixtures, root, root, case, case, {}, {}, None, {})
+			assert set(root.rglob("*")) == entries
+		for compiler in (second, final):
+			checked = subprocess.run([compiler, "check", entry], cwd=root, capture_output=True, check=True, timeout=30)
+			assert not checked.stdout and not checked.stderr, checked
+			assert set(root.rglob("*")) == entries
 		subprocess.run([first, "build", entry, "-o", "first"], cwd=root, check=True, timeout=30)
 		subprocess.run([second, "build", entry, "-o", "discovery"], cwd=root, check=True, timeout=30)
 		assert generation_snapshot(root / ".wovec-cache/default/first/bin/modules/modules.json") == generation_snapshot(

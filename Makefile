@@ -2314,7 +2314,7 @@ define build_with_wovec
 endef
 
 $(NATIVE_COMPILER): $(BOOTSTRAP_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
-	$(call build_with_wovec,--define bootstrap,-o "$@")
+	$(call build_with_wovec,,-o "$@")
 
 $(FINAL_COMPILER): $(NATIVE_COMPILER) $(COMPILER_BUILD_INPUTS) $(BUILD_COMMAND) wovec.jsonc $(BUILD_VERSION) force-build-info
 	$(call build_with_wovec,--release)
