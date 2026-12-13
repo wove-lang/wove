@@ -1317,6 +1317,11 @@ NATIVE_CLI_WORK += test-native-iteration-range-name-diagnostics
 test-native-iteration-range-name-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/iteration-range-names/cases.jsonc"
 
+.PHONY: test-native-if-arm-form-diagnostics
+NATIVE_CLI_WORK += test-native-if-arm-form-diagnostics
+test-native-if-arm-form-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/if-arm-forms/cases.jsonc"
+
 .PHONY: test-native-control-first-operand-diagnostics
 NATIVE_CLI_WORK += test-native-control-first-operand-diagnostics
 test-native-control-first-operand-diagnostics: $(TEST_COMPILER)
