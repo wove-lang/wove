@@ -509,14 +509,40 @@ both provider origins, with native sanitizer execution. See the native
 [wmemcpy](https://man7.org/linux/man-pages/man3/wmemcpy.3.html),
 [wmemmove](https://man7.org/linux/man-pages/man3/wmemmove.3.html) and
 [wmemset](https://man7.org/linux/man-pages/man3/wmemset.3.html) contracts.
-Restartable string conversions and mutable terminated wide-string writers retain
-their separate pointer-output, termination and result-validation gaps. Original
+Other mutable terminated wide-string writers retain their separate termination
+and result-validation gaps. Original
 `mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` use the existing opaque native record value,
 zero construction and shared/exclusive native loans. The `wchar-restartable`
 group compares real native results, errno, state continuation, independent states
 and output guards, including explicit null state and nonzero-count null reset.
 The original `wcrtomb` output uses the current imported live `MB_CUR_MAX`
 bound, including across C/UTF-8 locale changes and for equivalent user bridges.
+
+## Original counted wide-string copies
+
+`wcsncpy(destination, source, count)` and optional
+`wcpncpy(destination, source, count)` keep every native operand. The original
+mutable destination has a checked `count` element prefix; source is the
+canonical `ConstWCharCursor` over original native `WChar` backing. It must remain
+readable through the first NUL or all `count` elements. A nonterminated
+count-limited source is valid; an early NUL may make a larger count valid even
+when it exceeds the source view length. No source length requirement, scan,
+termination certificate or replacement array is added. Native pointer validity
+remains the caller's obligation, including at zero count; tests use real
+non-null backing for that boundary.
+
+Both functions write exactly `count` elements, padding with NUL after an early
+terminator. `wcsncpy` returns the original destination. `wcpncpy` preserves its
+distinct native first-NUL or one-past-count result. Each opaque `WCharCursor`
+retains only the original exclusive destination; the source loan ends with the
+call unless the caller keeps its own source cursor. Ordinary Wove loans retain
+actual overlap, write and retirement restrictions. No element access or
+position-recovery authority is granted by the result. The `wchar-copies` group
+checks both provider origins, original shared-source helpers, complete native
+output and guards, original source preservation, returned pointer identity,
+padding and zero/exact counts under sanitizers. See the native
+[wcsncpy](https://man7.org/linux/man-pages/man3/wcsncpy.3.html) and
+[wcpncpy](https://man7.org/linux/man-pages/man3/wcpncpy.3.html) contracts.
 
 ## Unlocked wide streams and restartable string audit
 
@@ -568,8 +594,8 @@ and no failed-output contents are promised. Locale/timezone coordination and
 valid native calendar fields remain caller obligations. Neither call retains
 input loans after its scalar result. Native headers own extension availability.
 
-These declarations do not activate unbounded mutable wide destinations,
-tokenizers, allocated wide strings or pointer-result copy families. In particular,
-the bounded copy family requires an honest original source-pointer contract,
-including nonterminated count-limited sources and early NUL with a larger count;
-it must not be narrowed to one source view whose length must equal that count.
+Unbounded mutable wide destinations, tokenizers and allocated wide strings
+remain open. The original counted `wcsncpy`/`wcpncpy` pointer-result contracts
+are documented above, including nonterminated count-limited sources and early
+NUL with a larger count; other writer families retain their separate native
+input/output requirements.
