@@ -547,4 +547,5 @@ cursor is rejected with Source23 at the mutable cursor parameter type. The
 separate source-cursor factory and original lender are accepted. An output-only
 position, extra input argument or conversion wrapper does not implement this
 contract. The analogous restartable string families remain unimplemented pending
-appropriate initialized pointer-slot and terminated-input lifetime support.
+appropriate initialized pointer-slot and terminated-input lifetime support. See the
+[native restartable string conversion contracts](https://sourceware.org/glibc/manual/latest/html_node/Converting-Strings.html).
