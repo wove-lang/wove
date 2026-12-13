@@ -227,8 +227,8 @@ def main():
 						names=tuple(sorted({name for row in optional_cases if row[1] == native
 							for name in row[2].split() if not name.startswith("&")})))
 					present = all(name.encode() in inventory for name in required_macros)
-				# A positive-only fixture runs when its native requirement is present.
-				if not present and diagnostic == "-":
+				# Positive execution and present-member rejection fixtures require the native member.
+				if not present and (diagnostic == "-" or mode[:1] == ["check-present"]):
 					continue
 				run_fixture = mode[:1] == ["run"]
 				selection = mode[2] if len(mode) > 2 else None
@@ -236,7 +236,8 @@ def main():
 				label = f"optional-{optional_index}-{Path(source).stem}"
 				check_case(installed, clang, runtime, fixtures, project.with_name(f"{project.name}-{label}"),
 					header, standard, [*flags, *extra_flags], source=source,
-					unavailable=None if present else diagnostic, execute=run_fixture,
+					unavailable=diagnostic if mode[:1] == ["check-present"] or not present else None,
+					execute=run_fixture,
 					macro=None if run_fixture else required_macros[0], selection=selection,
 					library=mode[3:4] == ["library"], runs=json.loads(mode[4]) if len(mode) > 4 else None)
 
