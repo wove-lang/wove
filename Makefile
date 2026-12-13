@@ -2687,7 +2687,7 @@ test-stage-2-format-canonical: $(STAGE2)/format/canonical
 	cmp "$(STAGE2)/format/boolean-names.wove" "$(STAGE2)/format/boolean-names-second.wove"
 	@status=0; "$(STAGE2)/format/canonical" tests/stage-2/format/generic.wove > "$(STAGE2)/format/gap-output" 2> "$(STAGE2)/format/gap-diagnostic" || status=$$?; test "$$status" -eq 24
 	test ! -s "$(STAGE2)/format/gap-output"
-	test "$$(cat "$(STAGE2)/format/gap-diagnostic")" = value.gt?
+	test "$$(cat "$(STAGE2)/format/gap-diagnostic")" = 'value.gt?'
 	"$(STAGE2)/format/canonical" tests/stage-2/cli/native/fmt/canonical/parsed.wove --parsed > "$(STAGE2)/format/parsed.wove"
 	"$(STAGE2)/format/canonical" tests/stage-2/cli/native/fmt/canonical/bounds.wove > "$(STAGE2)/format/bounds.wove"
 
