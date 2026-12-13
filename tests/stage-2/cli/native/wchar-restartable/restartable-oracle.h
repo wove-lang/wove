@@ -61,7 +61,7 @@ static inline bool fixture_anonymous(const size_t *results, const int32_t *error
 // Compare the complete caller buffer, raw result and errno with independent original native state.
 static inline bool fixture_encode(const char *actual, size_t visible, wchar_t character,
         mbstate_t *reference, bool absent, size_t result, int actual_errno, int initial) {
-    if (visible != MB_CUR_MAX + 2) return false;
+    if (visible != (size_t)MB_CUR_MAX + 2) return false;
     char *expected = malloc(visible);
     if (!expected) return false;
     memset(expected, 85, visible);
@@ -82,7 +82,7 @@ static inline bool fixture_encode(const char *actual, size_t visible, wchar_t ch
 // Replay anonymous encoding only after the actual Wove sequence is complete, including explicit reset operations.
 static inline bool fixture_encode_anonymous(const char *first, const char *second,
         size_t visible, wchar_t character, const size_t *results, const int32_t *errors) {
-    if (visible != MB_CUR_MAX + 2) return false;
+    if (visible != (size_t)MB_CUR_MAX + 2) return false;
     char *expected_first = malloc(visible), *expected_second = malloc(visible);
     if (!expected_first || !expected_second) { free(expected_first); free(expected_second); return false; }
     memset(expected_first, 85, visible);
