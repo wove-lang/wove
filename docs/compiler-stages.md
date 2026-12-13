@@ -25,6 +25,24 @@ The trusted seed has an empty explicit Wove flag set and an active bootstrap mod
 Native builds select bootstrap only when requested; compiling Wove natively does not
 implicitly select an internal compiler. Final generation deliberately omits that flag.
 
+## Selecting Clang
+
+Set `CLANG` to a single executable, for example `make CLANG=/path/to/clang`.
+A wrapper must preserve Clang’s option semantics and select the same target
+whether or not Wove supplies private include directories or the source directory
+used as a fallback by `check`.
+
+For `build` and `check`, Wove can omit those directories when asking Clang
+which target it will use. User options keep their original order. Search paths,
+response files, configuration files, sysroots, unknown options and incomplete
+option operands cause Wove to use the full context for that query. Native
+header and capability probes, compilation and linking keep their full context.
+
+Wove can reuse target information within a command. Creating or replacing
+entries directly in the working directory invalidates it. Outputs in a stable
+child directory can share it. Native AST observations remain specific to the
+generated source and its context.
+
 ## Verification and CI
 
 The pull-request **Zero** job runs `make stage-2`, validating the selected slim source
