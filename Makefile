@@ -1292,6 +1292,11 @@ NATIVE_CLI_WORK += test-native-format-graph-diagnostics
 test-native-format-graph-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/format-graph-diagnostics/cases.jsonc"
 
+.PHONY: test-native-iteration-binding-diagnostics
+NATIVE_CLI_WORK += test-native-iteration-binding-diagnostics
+test-native-iteration-binding-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/iteration-bindings/cases.jsonc"
+
 .PHONY: test-native-loop-body-diagnostics
 NATIVE_CLI_WORK += test-native-loop-body-diagnostics
 test-native-loop-body-diagnostics: $(TEST_COMPILER)
