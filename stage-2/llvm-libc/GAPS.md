@@ -535,19 +535,22 @@ its actual native result pointer with that buffer, including null at EOF/error.
 view excludes its terminator and rejects embedded zeros. Neither function retains
 the unrelated stream. Equivalent user providers use the same bounds and loans.
 
-Restartable string conversion remains a separate provider activation task. The original
-`mbsrtowcs(wchar_t *destination, const char **source, size_t count,
-mbstate_t *state)` needs an initialized mutable native pointer slot. It advances
-that original source pointer and can replace it with null after the terminator;
-its borrowed input association must survive both updates. Null destination is a
-native query with an ignored output count, and null state selects libc's anonymous
-state. Native Size results, errno and the original state object must survive.
-An initialized named scoped native-pointer slot can now use an explicit
-`(source (mut InputCursor) (from source) (writes maybe))` self-source contract.
-It retains the actual incoming cursor's lender through native advancement and
-null publication; an unqualified mutable scoped alias remains unsupported.
-An output-only position, extra input argument or conversion wrapper does not
-implement the original contract. The restartable string families remain
-unimplemented pending separate activation and qualification of their full
-termination, bounds, state, native type and result contracts. See the
-[native restartable string conversion contracts](https://sourceware.org/glibc/manual/latest/html_node/Converting-Strings.html).
+The original `mbsrtowcs` and `wcsrtombs` contracts use initialized mutable
+`ConstCharCursor` and `ConstWCharCursor` source slots, canonical Char/WChar/Size
+and the caller's original MbState. Every native operand remains explicit. The
+source slot advances or becomes null through its incoming lender contract;
+old copies and conservative source restrictions survive those updates. Native
+counts, Size results, errno and state updates remain unchanged.
+
+Non-null outputs borrow the complete original count prefix, in WChar elements
+or Char bytes respectively. Null output forwards the native query with its
+ignored count, and null state selects libc's anonymous state. Callers serialize
+anonymous state and LC_CTYPE changes; encoding errors leave state unspecified,
+so independent conversion requires replacing it with a fresh initial value.
+
+Source cursors must point into readable genuinely NUL-terminated native input
+on entry. Their constructors retain original bounded backing and lenders but do
+not certify termination, stage scratch or scan the input. The mutable cursor
+aliases keep their separate native identity. The `mbsnrtowcs`/`wcsnrtombs`
+variants remain open pending their additional native source extent contract.
+See the [native restartable string conversion contracts](https://sourceware.org/glibc/manual/latest/html_node/Converting-Strings.html).
