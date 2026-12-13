@@ -554,3 +554,22 @@ not certify termination, stage scratch or scan the input. The mutable cursor
 aliases keep their separate native identity. The `mbsnrtowcs`/`wcsnrtombs`
 variants remain open pending their additional native source extent contract.
 See the [native restartable string conversion contracts](https://sourceware.org/glibc/manual/latest/html_node/Converting-Strings.html).
+
+## Wide comparison and calendar formatting
+
+`wcscasecmp` preserves its complete native signed result and uses the caller's
+LC_CTYPE locale. Like `wcscmp`, both logical wide-string views stage a typed
+terminator and reject embedded zeros. `wcsftime` forwards all four original
+operands, using canonical `Calendar` storage and original counted writable
+`WChar` output. Its format uses the existing checked terminated-array adapter.
+Capacity includes the terminating element; the raw Size result excludes it.
+Zero does not distinguish an empty formatted string from insufficient capacity,
+and no failed-output contents are promised. Locale/timezone coordination and
+valid native calendar fields remain caller obligations. Neither call retains
+input loans after its scalar result. Native headers own extension availability.
+
+These declarations do not activate unbounded mutable wide destinations,
+tokenizers, allocated wide strings or pointer-result copy families. In particular,
+the bounded copy family requires an honest original source-pointer contract,
+including nonterminated count-limited sources and early NUL with a larger count;
+it must not be narrowed to one source view whose length must equal that count.
