@@ -7,13 +7,46 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Expanded rules and current limitations. Start with the [quick reference](../QUICK-REFERENCE.md) for syntax and common operations.
 
-[Function values](#function-values) · [Generic operations](#generic-operations) · [Generic struct fields](#generic-struct-fields) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
+[Transparent groups](#transparent-groups) · [Function values](#function-values) · [Generic operations](#generic-operations) · [Generic struct fields](#generic-struct-fields) · [Integer bounds](#integer-bounds) · [Arrays and borrows](#arrays-and-borrows) · [Record options](#record-options) · [Worker pools](#worker-pools) · [C interop](#c-interop) · [Timing](#timing)
 
 Metadata entries use `(@name ...)` for both built-in and custom names. The
 entry belongs to its enclosing form regardless of its position among the
 ordinary operands; quoted payload text remains data. A colon-prefixed form
 denotes an operation, never metadata. Colons continue to separate explicit type operations,
 such as `(u32:add left right)` and `([]:len bytes)`.
+
+## Transparent groups
+
+`(group ...)` contributes its selected children to the surrounding sequence in
+source order. It may contain module declarations/imports, C bridge members, or
+statements in a function body, control body or match arm. Groups may nest and
+may contain documentation only. They are not value expressions.
+
+```lisp
+(group
+    (@doc "Keep tracing setup together when enabled.")
+    (@pragma (cfg (flag trace)))
+    (let trace_id 42u32)
+    (call record_trace trace_id))
+```
+
+A group creates no lexical scope, borrow/drop boundary or control-flow edge.
+A local introduced inside it remains visible to later siblings; its loans,
+moves and cleanup follow the enclosing real block. Duplicate bindings and
+unavailable values retain their ordinary errors at the original child spans.
+
+The wrapper owns its metadata. Its `cfg` is evaluated before selected children
+or imports; excluded children are not semantically processed. Member-specific
+metadata is not copied onto the children. Source tooling retains the authored
+wrapper and metadata, and the formatter separates groups with blank lines as
+it does functions.
+
+Fixed grammar slots remain direct: write a `for` binder in its header and a
+payload case binder immediately after its variant, then group the statements:
+`(case Payload (let item) (group ...))`. A group cannot wrap those patterns.
+A unit case may start with a group of ordinary statements.
+
+The former `decls` spelling is retired; use `group` for declaration sequences.
 
 ## Function values
 

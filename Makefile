@@ -1717,6 +1717,20 @@ test-native-owning-enum-storage-ledgers: $(TEST_COMPILER)
 		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
 		"$(NATIVE_CLI_FIXTURES)/owning-enum-storage/tracked.tsv" "$(STAGE2)/owning-enum-storage-ledgers"
 
+# Check transparent group selection, scope, source spans, formatter spacing and exact owner cleanup.
+.PHONY: test-native-groups test-native-group-ledgers
+NATIVE_CLI_WORK += test-native-groups test-native-group-ledgers
+test-native-groups: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/groups/cases.jsonc"
+
+test-native-group-ledgers: $(TEST_COMPILER)
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"tests/stage-1/groups/native.tsv" "$(STAGE2)/group-ledgers"
+	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) WOVE_TEST_CFLAGS='-O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer' \
+		$(PYTHON) tests/support/ownership/check.py "$(TEST_COMPILER)" \
+		"$(NATIVE_CLI_FIXTURES)/groups/tracked.tsv" "$(STAGE2)/group-control-ledgers"
+
 # Check current owning-enum construction and containment through the existing exact allocation ledger.
 .PHONY: test-native-owning-enum-provenance-ledgers
 NATIVE_INTEROP_WORK += test-native-owning-enum-provenance-ledgers
@@ -2563,6 +2577,11 @@ test-native-optional-enums: $(TEST_COMPILER)
 # Copyable enum optionals use no allocation for absence, payload storage or ordinary transport.
 $(STAGE1)/optional_enums/main.tracked: $(OWNERSHIP_TESTS)/optional_enums/no_allocations.c \
 	$(STAGE1)/optional_enums/main.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
+# Transparent groups preserve the original owner through transfer and the caller's guard until real scope exit.
+$(STAGE1)/groups/owners.tracked: $(OWNERSHIP_TESTS)/groups/owners.tracking.c \
+	$(STAGE1)/groups/owners.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
 # Borrowed optional callees preserve both backing allocations until the caller's reverse cleanup.

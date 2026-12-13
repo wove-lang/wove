@@ -34,7 +34,7 @@ def declarations(nodes: tuple[Node, ...], enclosing: tuple[Form, ...]) -> Iterat
 		if not isinstance(node, Form):
 			continue
 		# Preserve selection pragmas on every group containing a declaration.
-		if node.tag == "decls":
+		if node.tag == "group":
 			yield from declarations(node.operands, (*enclosing, node))
 		else:
 			yield NativeDeclaration(node, enclosing)

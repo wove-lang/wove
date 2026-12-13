@@ -1627,7 +1627,7 @@ existing non-form-node rejection. Reason100 `test.invalid_marker` belongs only
 to the recognized test marker's existing joint failure: ordinary operands or
 a form where selection is unavailable. Both retain Source21, original node
 spans and checking order. The explanation states the joint requirement without
-claiming which condition failed. Module roots, selected declarations and decls
+claiming which condition failed. Module roots, selected declarations and group
 groups retain their existing placement and mode behavior; metadata operands
 and unknown pragma payloads retain their original interpretation.
 

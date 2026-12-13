@@ -205,7 +205,7 @@ The caller chooses native, bootstrap, or test mode. `(cfg bootstrap)` selects
 only in bootstrap mode. `(cfg test)` and a `(test)` directive select only in
 test mode. The `not` predicate inverts either flag. The same rules apply to
 the module, its groups, and its declarations. The reader flattens active
-`decls` in source order and retains each declaration's direct test marker.
+`group` in source order and retains each declaration's direct test marker.
 An excluded module succeeds with its name and zero declarations. Unknown metadata and
 unknown directive payloads stay opaque. Later passes resolve imports and
 interpret declarations.

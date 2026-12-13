@@ -47,6 +47,7 @@ One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Names
 | `(@pragma (cfg (flag trace)))` | Select when `--define trace` is present; `trace=0` is still present. |
 | `(@pragma (cfg (all (os "macos") (arch "aarch64"))))` | Target selection; also `os_min`, `os_max`, `not`, `any`, `test`. |
 | `(@pragma (test))` | Test function: `(params)` and `(returns void)`. |
+| `(group (@doc "One sequence.") ...)` | Active declarations or statements share the surrounding scope; groups may nest and carry `cfg`. |
 | `(disabled (@doc "Why this is disabled.") ...)` | Retain forms without semantic checking. |
 
 ## Bindings and functions

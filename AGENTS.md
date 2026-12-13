@@ -90,7 +90,8 @@ move removed wrappers into another bridge, module, library or disabled group.
 Separate top-level groups inside Wove modules with blank lines. Add a blank
 line before each `use` block, named type declaration (`struct`, `type`, or
 `enum`), and function definition, and between constant/data groups and adjacent
-sections.
+sections. Surround transparent `group` forms with blank lines as for functions;
+keep their closing delimiters attached to the containing form.
 
 Prefer supported `wovec inspect` queries for semantic identity, resolved references
 and caller/callee questions. For a known symbol, start with
