@@ -11,7 +11,7 @@
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../ir/expression/kinds.wove" (only (value aggregate_unfilled_value)))
 	(use wove-file "../source/enum_forms.wove" (only (value match_statement)))
-	(use wove-file "../source/module.wove" (only skip_disabled_siblings))
+	(use wove-file "../source/module.wove" (only sequence_parent first_sequence_statement next_sequence_statement skip_disabled_siblings))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "./conditional.wove" (only conditional_transfer_reaches))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
@@ -122,14 +122,14 @@
 
 			(return -1i32)))
 
-	(fn sequence_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (initial u32) (first i32) (stop i32)) (returns u32)
+	(fn sequence_paths (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (initial u32) (first i32) (stop i32)) (returns u32)
 		(@doc `Follow sibling statements while the incoming path can continue.
 
 		An optional stop row limits the walk to statements completed before
 		the use, which may be inside one of the remaining siblings.`)
 		(body
 			(let-mut paths initial)
-			(let-mut index first)
+			(let-mut index (call first_sequence_statement &source_bytes &nodes first))
 
 			(while (:and? (:lt? -1i32 index) (call has_path paths next_path))
 				(@doc "A terminal sequence contributes its accumulated loop exits.")
@@ -149,7 +149,7 @@
 						(@doc "Disabled siblings have no checked statement and leave the path intact.")
 						(then (:set paths (:or (:and paths next_path.not) row/paths))))
 
-					(:set index node/next_sibling)))
+					(:set index (call next_sequence_statement &source_bytes &nodes node))))
 
 			(return paths)))
 
@@ -222,13 +222,14 @@
 			(return
 				(:or?.not? (:and? first (:eq? literal 4u32)) (:and? first.not? (:eq? literal 5u32))))))
 
-	(fn statement_can_run (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (index i32) (block i32)) (returns bool)
+	(fn statement_can_run (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (index i32) (block i32)) (returns bool)
 		(@doc "Check that the prefix of a statement's own block can reach it.")
 		(body
 			(let first nodes[block.to-u32]/first_child)
 			(return
 				(call has_path
-					(call sequence_paths &nodes &statements next_path first index) next_path))))
+					(call sequence_paths &source_bytes &nodes &statements next_path first index)
+					next_path))))
 
 	(fn restores_owner (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns bool)
 		(@doc "An assignment reinitializes the recorded slot when it writes that slot or an enclosing owner.")
@@ -257,7 +258,7 @@
 					(:eq? binding/target moved/target)
 					(call path_covers &nodes &expressions target moved/path false)))))
 
-	(fn retained_arm_prefix (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (control ScalarStatement) (use i32) (moved TransferPlace)) (returns u32)
+	(fn retained_arm_prefix (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (control ScalarStatement) (use i32) (moved TransferPlace)) (returns u32)
 		(@doc "Follow the arm containing a use and test whether any entering path still lacks the owner.")
 		(body
 			(let site nodes[use.to-u32])
@@ -273,14 +274,14 @@
 						(then
 							(return
 								(call retained_owner_paths
-									&nodes &statements &expressions moved next_path
+									&source_bytes &nodes &statements &expressions moved next_path
 									statements[arm.to-u32]/first use))))
 
 					(:set arm block/next_sibling)))
 
 			(return next_path)))
 
-	(fn retained_control_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns u32)
+	(fn retained_control_paths (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns u32)
 		(@doc "Join control exits that can continue with the tracked slot still moved.")
 		(body
 			(let kind row/kind)
@@ -308,7 +309,7 @@
 						(then
 							(let paths
 								(call retained_owner_paths
-									&nodes &statements &expressions moved next_path
+									&source_bytes &nodes &statements &expressions moved next_path
 									statements[arm.to-u32]/first -1i32))
 							(:set retained (:or retained paths))))
 
@@ -325,7 +326,7 @@
 
 			(return retained)))
 
-	(fn retained_statement_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns u32)
+	(fn retained_statement_paths (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (row ScalarStatement) (moved TransferPlace)) (returns u32)
 		(@doc "Carry an existing vacancy through a completed statement, including the control whose header moved it.")
 		(body
 			(if (call restores_owner &nodes &expressions row moved)
@@ -337,15 +338,17 @@
 			(if (:or? (call is_loop kind) (:eq? kind 22u32) (:eq? kind match_statement))
 				(@doc "Control statements can restore the owner on individual continuing arms.")
 				(then
-					(return (call retained_control_paths &nodes &statements &expressions row moved))))
+					(return
+						(call retained_control_paths
+							&source_bytes &nodes &statements &expressions row moved))))
 
 			(return row/paths)))
 
-	(fn retained_owner_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (moved TransferPlace) (initial u32) (first i32) (stop i32)) (returns u32)
+	(fn retained_owner_paths (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (moved TransferPlace) (initial u32) (first i32) (stop i32)) (returns u32)
 		(@doc "Track the exits where a move survives the checked sequence without a matching reinitialization.")
 		(body
 			(let-mut paths initial)
-			(let-mut index first)
+			(let-mut index (call first_sequence_statement &source_bytes &nodes first))
 
 			(while (:and? index.not-ltz? (call has_path paths next_path))
 				(@doc "Keep terminal edges while advancing the surviving fallthrough path.")
@@ -363,21 +366,21 @@
 						(then
 							(return
 								(call retained_arm_prefix
-									&nodes &statements &expressions row stop moved))))
+									&source_bytes &nodes &statements &expressions row stop moved))))
 
 					(if kind.nez?
 						(@doc "Disabled statements leave the incoming state intact.")
 						(then
 							(let exits
 								(call retained_statement_paths
-									&nodes &statements &expressions row moved))
+									&source_bytes &nodes &statements &expressions row moved))
 							(:set paths (:or (:and paths next_path.not) exits))))
 
-					(:set index node/next_sibling)))
+					(:set index (call next_sequence_statement &source_bytes &nodes node))))
 
 			(return paths)))
 
-	(fn native_transfer_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (moved TransferPlace) (transfer i32) (use i32) (back_edge bool)) (returns u32)
+	(fn native_transfer_paths (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (moved TransferPlace) (transfer i32) (use i32) (back_edge bool)) (returns u32)
 		(@doc `Find the edges that carry a move to a later use or loop back edge.
 
 		Follow the rest of the origin's block and then climb through the
@@ -398,30 +401,32 @@
 
 			(let site nodes[use.to-u32])
 			(let origin nodes[prior.to-u32])
-			(let-mut block origin/parent)
+			(let-mut block (call sequence_parent &source_bytes &nodes origin))
 
-			(if (:not? (call statement_can_run &nodes &statements prior block))
+			(if (:not? (call statement_can_run &source_bytes &nodes &statements prior block))
 				(@doc "A preceding terminal path can exclude an otherwise checked transfer.")
 				(then (return 0u32)))
 
 			(let initial statements[prior.to-u32])
 
-			(if (:and? back_edge (:eq? prior site/parent))
+			(if (:and? back_edge (:eq? prior (call sequence_parent &source_bytes &nodes site)))
 				(@doc "A transfer in the loop predicate precedes every body path.")
 				(then
 					(return
 						(call retained_owner_paths
-							&nodes &statements &expressions moved next_path
+							&source_bytes &nodes &statements &expressions moved next_path
 							statements[use.to-u32]/first -1i32))))
 
 			(if (call within_scope origin site)
 				(@doc "A control predicate's transfer precedes a use in any of its arms.")
 				(then
 					(return
-						(call retained_arm_prefix &nodes &statements &expressions initial use moved))))
+						(call retained_arm_prefix
+							&source_bytes &nodes &statements &expressions initial use moved))))
 
 			(let-mut paths
-				(call retained_statement_paths &nodes &statements &expressions initial moved))
+				(call retained_statement_paths
+					&source_bytes &nodes &statements &expressions initial moved))
 
 			(while (:not? (call within_scope nodes[block.to-u32] site))
 				(@doc "Climb only across blocks outside the use's scope.")
@@ -441,8 +446,9 @@
 					(:set
 						paths
 						(call retained_owner_paths
-							&nodes &statements &expressions moved paths
-							nodes[prior.to-u32]/next_sibling -1i32))
+							&source_bytes &nodes &statements &expressions moved paths
+							(call next_sequence_statement &source_bytes &nodes nodes[prior.to-u32])
+							-1i32))
 
 					(if (call is_loop row/kind)
 						(@doc "Only a break or a later false condition can carry the transfer out of the loop.")
@@ -460,9 +466,11 @@
 						(then (return 0u32)))
 
 					(:set prior control)
-					(:set block here/parent)
+					(:set block (call sequence_parent &source_bytes &nodes here))
 
-					(if (:not? (call statement_can_run &nodes &statements prior block))
+					(if
+						(:not?
+							(call statement_can_run &source_bytes &nodes &statements prior block))
 						(@doc "A terminal prefix in the enclosing block can exclude the whole control.")
 						(then (return 0u32)))))
 
@@ -474,8 +482,8 @@
 
 			(return
 				(call retained_owner_paths
-					&nodes &statements &expressions moved paths nodes[prior.to-u32]/next_sibling
-					stop))))
+					&source_bytes &nodes &statements &expressions moved paths
+					(call next_sequence_statement &source_bytes &nodes nodes[prior.to-u32]) stop))))
 
 	(fn unavailable_owner_reason (params (kind u32)) (returns DiagnosticReason)
 		(@doc "Distinguish a move from uninitialized storage and a consuming native operation using the checked origin.")
@@ -540,7 +548,7 @@
 
 			(return (call paths_overlap &nodes &expressions place path))))
 
-	(fn unavailable_owner_site (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (target i32) (place i32) (whole_only bool) (ancestor_only bool) (site i32) (statement i32)) (returns i32)
+	(fn unavailable_owner_site (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (target i32) (place i32) (whole_only bool) (ancestor_only bool) (site i32) (statement i32)) (returns i32)
 		(@doc "Find where this overlapping owner place became unavailable on a continuing path.")
 		(body
 			(let-mut cursor target.inc)
@@ -571,8 +579,8 @@
 												&nodes &expressions cursor site)
 											(call has_path
 												(call native_transfer_paths
-													&nodes &statements &expressions moved cursor
-													statement false)
+													&source_bytes &nodes &statements &expressions
+													moved cursor statement false)
 												next_path))
 										(@doc "Only a move that can run and reach this use affects its ownership.")
 										(then
@@ -584,7 +592,7 @@
 
 			(return -1i32)))
 
-	(fn consumption_on_back_edge (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (loop i32) (block i32) (limit i32)) (returns i32)
+	(fn consumption_on_back_edge (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (loop i32) (block i32) (limit i32)) (returns i32)
 		(@doc `Find a consuming argument that can reach the next iteration with an outer owner missing.
 
 		A local introduced inside the loop is recreated before its next use.
@@ -619,8 +627,8 @@
 										&nodes &expressions cursor block)
 									(call repeats_loop
 										(call native_transfer_paths
-											&nodes &statements &expressions moved cursor block
-											true)))
+											&source_bytes &nodes &statements &expressions moved
+											cursor block true)))
 								(@doc "Use the loop body as the scope reached by a continuing back edge.")
 								(then
 									(return (call owner_transfer_site &nodes &expressions cursor))))))

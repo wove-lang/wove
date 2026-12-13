@@ -16,7 +16,7 @@
 	(use wove-file "./failure.wove" (only (type SourceFailure) no_source_failure))
 	(use wove-file "./flags.wove" (only cfg_flag_name has_cfg_flag (value no_cfg_flags)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
-	(use wove-file "./scan.wove" (only is_wove_name is_metadata_form is_disabled_form declaration_head form_name_mode_classified second_form_name first_ordinary_child read_c_bridge_opening_classified (type SourceNode) (type FormCheck)))
+	(use wove-file "./scan.wove" (only is_wove_name is_metadata_form is_disabled_form is_group_form declaration_head form_name_mode_classified second_form_name first_ordinary_child read_c_bridge_opening_classified (type SourceNode) (type FormCheck)))
 	(use wove-file "./target.wove" (only default_selection cfg_target_name cfg_deployment_limit (value unresolved_target) (type SelectionContext)))
 
 	(struct FormParts
@@ -177,9 +177,15 @@
 			(if
 				(:and?
 					(:eq? width 5u32)
-					(call is_three_bytes &source start 100u8 101u8 99u8)
-					(call is_head_byte &source start 3u32 108u8)
-					(call is_head_byte &source start 4u32 115u8))
+					(:or?
+						(:and?
+							(call is_three_bytes &source start 100u8 101u8 99u8)
+							(call is_head_byte &source start 3u32 108u8)
+							(call is_head_byte &source start 4u32 115u8))
+						(:and?
+							(call is_three_bytes &source start 103u8 114u8 111u8)
+							(call is_head_byte &source start 3u32 117u8)
+							(call is_head_byte &source start 4u32 112u8))))
 				(@doc "The group tag is exactly decls.")
 				(then (return 2u32)))
 
@@ -663,20 +669,152 @@
 					(:lt? -1i32 head)
 					(:eq? (call source_keyword &source nodes[head.to-u32]) 2u32)))))
 
-	(fn next_declaration (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (module i32)) (returns i32)
-		(@doc "Find the next declaration after a leaf or a group that will not be descended.")
+	(fn sequence_parent (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
+		(@doc "Find the real enclosing sequence through authored group wrappers; no wrapper creates a scope or cleanup boundary.")
+		(body
+			(let-mut parent node/parent)
+			(let-mut remaining nodes.len)
+
+			(while parent.not-ltz?
+				(@doc "Bound malformed ancestry before reading it; ordinary containers retain their original identity.")
+				(body
+					(if (:or? remaining.eqz? (:not-lt? parent.to-u32 nodes.len))
+						(@doc "An invalid chain cannot establish a surrounding scope.")
+						(then (return -1i32)))
+
+					(let owner nodes[parent.to-u32])
+
+					(if (:not? (call is_group_form &source &nodes owner))
+						(@doc "The first real block or declaration container owns the child's lifetime.")
+						(then (return parent)))
+
+					(:set parent owner/parent)
+					(:set remaining remaining.dec)))
+
+			(return -1i32)))
+
+	(fn next_sequence_form (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (boundary i32)) (returns i32)
+		(@doc "Advance raw siblings through transparent ancestors up to this established real sequence, preserving physical source links.")
 		(body
 			(let-mut next (call next_form_operand &source &nodes node))
 			(let-mut parent node/parent)
+			(let-mut remaining nodes.len)
 
-			(while (:and? next.ltz? (:ne? parent module))
-				(@doc "At a group end, climb until a sibling is available or the module is complete.")
+			(while (:and? next.ltz? (:ne? parent boundary))
+				(@doc "A completed group resumes at its authored sibling; an invalid ancestry proves no continuation.")
 				(body
+					(if (:or? remaining.eqz? parent.ltz? (:not-lt? parent.to-u32 nodes.len))
+						(@doc "Never read a malformed or cyclic enclosing chain.")
+						(then (return -1i32)))
+
 					(let group nodes[parent.to-u32])
 					(:set next (call next_form_operand &source &nodes group))
-					(:set parent group/parent)))
+					(:set parent group/parent)
+					(:set remaining remaining.dec)))
 
 			(return next)))
+
+	(fn next_declaration (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (module i32)) (returns i32)
+		(@doc "Use the shared transparent-sequence continuation after a declaration leaf or a group that is not descended.")
+		(body
+			(return (call next_sequence_form &source &nodes node module))))
+
+	(fn next_statement_form (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
+		(@doc "Find a statement's raw continuation at its real block boundary without interpreting another selector.")
+		(body
+			(return
+				(call next_sequence_form
+					&source &nodes node (call sequence_parent &source &nodes node)))))
+
+	(fn first_sequence_statement (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns i32)
+		(@doc "Expand physical wrappers for an already checked prefix or complete body; this navigation never admits a statement or re-evaluates cfg.")
+		(body
+			(let-mut index first)
+			(let-mut remaining nodes.len)
+
+			(while index.not-ltz?
+				(@doc "Traverse original rows within the caller's established sequence; only canonical checking can authorize their operations.")
+				(body
+					(if (:or? remaining.eqz? (:not-lt? index.to-u32 nodes.len))
+						(@doc "A malformed traversal supplies no valid continuation.")
+						(then (return -1i32)))
+
+					(let node nodes[index.to-u32])
+
+					(if (call is_group_form &source &nodes node)
+						(@doc "A wrapper has no operation or scope; retain the child's original row and span.")
+						(then
+							(let parts (call form_parts &source &nodes node))
+
+							(if parts/operands.not-ltz?
+								(@doc "Nested groups share this same traversal.")
+								(then (:set index parts/operands))
+								(else (:set index (call next_statement_form &source &nodes node)))))
+						(else
+							(if (call is_disabled_form &source &nodes node)
+								(@doc "Disabled syntax remains opaque as one sibling.")
+								(then (:set index (call next_statement_form &source &nodes node)))
+								(else (return index)))))
+
+					(:set remaining remaining.dec)))
+
+			(return -1i32)))
+
+	(fn next_sequence_statement (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns i32)
+		(@doc "Navigate the next original row for checked-prefix and complete-body consumers without selection or new lifetime authority.")
+		(body
+			(return
+				(call first_sequence_statement
+					&source &nodes (call next_statement_form &source &nodes node)))))
+
+	(struct SequenceRead
+		(@doc "Return the next selected original statement or the selector's unchanged failure at its authored traversal position.")
+		(fields
+			(node i32)
+			(selected Selection)))
+
+	(fn select_sequence_statement (params (source &[]u8) (nodes &[]SourceNode) (first i32) (context SelectionContext) (flags &[]u8)) (returns SequenceRead)
+		(@doc "Canonical planning selects each visited group in source order before its children, never inspecting an excluded descendant.")
+		(body
+			(let-mut index first)
+
+			(while index.not-ltz?
+				(@doc "Only canonical traversal evaluates group selectors; every ordinary child still goes to its existing grammar reader.")
+				(body
+					(let node nodes[index.to-u32])
+
+					(if (call is_disabled_form &source &nodes node)
+						(@doc "Retain disabled-form opacity before reading its metadata.")
+						(then (:set index (call next_statement_form &source &nodes node)))
+						(else
+							(if (call is_group_form &source &nodes node)
+								(@doc "The wrapper owns its metadata; none is distributed to its children.")
+								(then
+									(let parts (call form_parts &source &nodes node))
+									(let choice
+										(call select_form
+											&source &nodes node parts true context &flags))
+
+									(if choice/error.gtz?
+										(@doc "Defer no failure across an earlier child or later sibling: this is the original visited selector.")
+										(then
+											(return
+												(SequenceRead:new (node index) (selected choice)))))
+
+									(if (:and? choice/active parts/operands.not-ltz?)
+										(@doc "Only a selected nonempty group contributes a child.")
+										(then (:set index parts/operands))
+										(else
+											(:set
+												index
+												(call next_statement_form &source &nodes node)))))
+								(else
+									(return
+										(SequenceRead:new
+											(node index)
+											(selected (call selection_at node true 0u32 false))))))))))
+
+			(return (SequenceRead:new (node -1i32) (selected (struct:alloc Selection))))))
 
 	(fn module_result (params (mode u32) (name i32) (count i32) (active bool) (start u32) (end u32) (error u32)) (returns ModuleRead)
 		(@doc "Return the original module name index, selected count, and result span.")
