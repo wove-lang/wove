@@ -26,3 +26,8 @@ provider-specific fixture bytes; static anchors resolve the stock staged source.
 
 Native references: [wcscasecmp](https://man7.org/linux/man-pages/man3/wcscasecmp.3.html)
 and [wcsftime](https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcsftime.html).
+
+Fatal controls keep their one-element format in an initialized fixed native
+array, so an unrelated heap source is not abandoned when preflight exits.
+The genuine source, argument contract, sanitizer flags and exact errors remain
+the same; no leak suppression is used.
