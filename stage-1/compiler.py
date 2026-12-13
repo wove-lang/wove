@@ -1187,8 +1187,11 @@ class FunctionEmitter:
 			raise SourceError(node.line)
 		receiver, *operands = node.operands
 		operation = node.tag[1:]
+		# Ready operations borrow the original named pool slot without reading its owner as a value.
+		if operation in ("has-ready", "pop-ready"):
+			kind = self.binding(receiver, read=True).value.kind
 		# Array observations and mutation retain the existing named-place and ownership checks.
-		if operation in ("len", "set", "push", "remove", "truncate"):
+		elif operation in ("len", "set", "push", "remove", "truncate"):
 			_, value = self.project(receiver, named=True)
 			kind = value.kind
 		# Optional binding receivers reuse their declared type without reading or consuming the owner.
@@ -1232,6 +1235,12 @@ class FunctionEmitter:
 		# Once the family is known, the canonical handler checks the operation and its operands.
 		if isinstance(kind, (BufferType, FixedArrayType)):
 			family = "[]"
+		# Pool and permit absence keeps the existing owner predicate rather than a worker operation.
+		elif kind in (POOL, PERMIT) and f"owner:{operation}" == OWNER_NULL_OPERATION:
+			family = "owner"
+		# Worker receivers reuse the retained typed operations and their original slot checks.
+		elif isinstance(kind, WorkerType):
+			family = "worker"
 		elif isinstance(kind, Record) and kind.tag_variants is not None and operation in {"eq", "not-eq"}:
 			family = "enum"
 		elif isinstance(kind, (Record, RecordRef)):
