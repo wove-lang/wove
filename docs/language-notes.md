@@ -234,43 +234,38 @@ The obsolete type-dot constructor aliases are rejected; this spelling alignment
 adds no storage, ownership, initialization or borrowing capability.
 
 
-## Boolean-result operation aliases
+## Boolean-result operation spellings
 
-Numeric comparisons accept explicit Boolean-result aliases in typed, inferred
-and receiver positions: `(u32:gte? a b)`, `(:gte? a b)` and `(a.gte? b)` select
-the same existing typed operation as `u32:ge`. Preferred comparison names are
-`eq?`, `ne?`, `lt?`, `lte?`, `gt?` and `gte?`. Suffixed compatibility names
-`le?`, `ge?` and `not-eq?` also work; all unsuffixed spellings remain supported.
+Comparisons require a terminal `?` in typed, inferred and receiver positions:
+`(u32:gte? a b)`, `(:gte? a b)` and `(a.gte? b)` select the same operation.
+Preferred names are `eq?`, `ne?`, `lt?`, `lte?`, `gt?` and `gte?`.
+The marked alternatives `le?`, `ge?` and `not-eq?` also work.
 
-Every existing integer zero and negated predicate has a corresponding alias.
-For example, `eqz?`, `nez?`, `ltez?`, `gtez?`, `not-lt?` and `not-gtez?`
-normalize to `eqz`, `not-eqz`, `lez`, `gez`, `not-lt` and `not-gez` respectively.
-Negation and implicit zero stay part of the existing opcode. The `int:eq?`
-and `int:ne?` family retains its explicit operand type.
+Integer predicates retain their zero and negated forms, including `eqz?`,
+`nez?`, `ltez?`, `gtez?`, `not-lt?` and `not-gtez?`. Negation and implicit zero
+remain part of the same operation. `int:eq?` and `int:ne?` retain their explicit
+operand type.
 
-Float aliases cover exactly the existing six comparisons. They preserve IEEE
-comparison behavior, including NaNs; integer-only zero predicates and negated
-ordering names do not add floating operations.
+Floating comparisons cover the existing six relations and preserve IEEE
+behavior, including NaNs. Integer-only zero predicates and negated ordering
+names do not add floating operations.
 
 Boolean equality and inequality accept `(bool:eq? left right)` and
 `(bool:ne? left right)`, inferred `(:eq? left right)` / `(:ne? left right)`,
 and receiver `(left.eq? right)` / `(left.ne? right)` forms. Both operands must
 have exact type `bool`, and the result is `bool`. Both operands evaluate once,
-left to right, even when the first is false or the result is already determined.
-Canonical `bool:eq` and `bool:not-eq` follow the existing normalization policy.
-Boolean ordering and numeric truthiness conversions are not supplied.
+left to right. Boolean ordering and numeric truthiness conversions are not supplied.
 
 Boolean `and?`, `or?` and `not?` require Boolean operands. `and?` and `or?`
-retain short-circuit behavior; neither performs truthiness conversion. Integer
-`and`, `or`, `xor` and `not` keep their bitwise meaning. There is no Boolean
-`xor?`, and this alias family does not rename predicates such as `fits`.
-A terminal `?` belongs to a built-in operation component, including a component
-of a receiver chain; it does not extend declared identifiers or metadata names.
+retain short-circuit behavior. Integer `and`, `or`, `xor` and `not` keep their
+bitwise meaning. There is no Boolean `xor?`; other predicate families such as
+`fits` keep their existing names.
 
-The seed accepts aliases for its existing supported operation/type subset.
-Both frontends normalize aliases to established typed opcodes and retain the
-same operand checks, evaluation order, ownership and emission. Supporting both
-spellings permits migration as files are touched without a bulk rewrite.
+Unmarked comparison and Boolean connective spellings are rejected. The marker
+belongs to a built-in operation component, including a receiver-chain component;
+it does not extend declared identifiers or metadata names. Nominal variant
+constructors and opaque metadata retain their ordinary spelling rules.
+The seed applies the same marking rules to its supported operation/type subset.
 
 ## Integer bounds
 
@@ -301,7 +296,7 @@ type; all but the final suffix are zero-argument operations. For example,
 `(call next).inc.to-u32` applies `inc`, then converts that result to `u32`.
 A parenthesized outer operation takes its written arguments after the suffix.
 
-Typed integer literals can also begin receiver expressions: `(2i32.lt count)`,
+Typed integer literals can also begin receiver expressions: `(2i32.lt? count)`,
 `(1u64.shl shift)`, `(-1i32.sub value).to-u32`, and either `1u32.inc` or `(1u32.inc)`.
 The suffix fixes the exact integer type. Decimal, hexadecimal, binary and
 separator spellings keep the ordinary literal validation and target capability
@@ -648,8 +643,7 @@ specialization uses the concrete result's existing carrier and lender checks.
 Fieldless enum values support equality and inequality only with the same canonical
 enum type. Use `(:eq? left right)` and `(:ne? left right)`, or the corresponding
 `left.eq? right` and `left.ne? right` receiver forms. Canonical `(enum:eq? left right)` and `(enum:ne? left right)` take the same
-two values. The compatibility spellings `enum:eq` and `enum:not-eq` retain
-the same meaning.
+two values.
 The result is `bool`; operands evaluate once, from left to right. Imported aliases
 and generic specializations preserve nominal identity. Equal ordinal values from
 different enum types cannot compare. Payload enums and enum ordering are not
@@ -2443,7 +2437,7 @@ configuration and accept explicit `--time`.
 
 Formatting first renders checked source IR with explicit operations and literal
 types. For example, `items[0u32].eqz` expands to
-`(u32:eqz ([]:get items (u32 0)))`. Type and borrow prefixes, field access and
+`(u32:eqz? ([]:get items (u32 0)))`. Type and borrow prefixes, field access and
 constructors also expand before selected formatting rules run. `--no-defaults`
 disables the built-in layout and shorthand preferences; canonical IR expansion
 still applies. Metadata payloads remain descriptive data, and literal contents
@@ -2618,8 +2612,8 @@ to that enclosing form, independently of names, header slots and ordinary
 operands. Metadata entries retain their authored order; ordinary children also
 retain their order. Nested metadata remains attached to its own form.
 
-For example, `(if (size.lt 32u32) (@doc "Small input") (then ...))` and
-`(if (@doc "Small input") (size.lt 32u32) (then ...))` describe the same control.
+For example, `(if (size.lt? 32u32) (@doc "Small input") (then ...))` and
+`(if (@doc "Small input") (size.lt? 32u32) (then ...))` describe the same control.
 Likewise, `(struct S (fields ...) (@doc "Record"))` and
 `(struct (@doc "Record") S (fields ...))` describe the same named struct.
 A name or other required ordinary operand is still required. Metadata content,
@@ -2711,18 +2705,12 @@ an annotated outer unary form remains separate. Disable this preference with
 select it independently with `--unary-receivers` or the profile field.
 Destination-sensitive predicates such as `u32:fits` remain qualified.
 
-`format.booleanOperators` is enabled by default. The formatter writes numeric
-comparisons and logical Boolean operations with their preferred `?` spelling
-from the already resolved typed opcode, before inferred or receiver shorthand.
-Thus `(:eqz value)` and `value.eqz` become `(:eqz? value)` or `value.eqz?`
-according to the selected receiver preferences. Integer bitwise `and`, `or`,
-`xor`, `not`, and unrelated predicates such as `fits` retain their names.
-
-Use `--no-boolean-operators` or `--no-defaults` for the established canonical
-spellings; select this preference independently with `--boolean-operators`.
-Opaque metadata and unresolved parsed operations retain their original roles.
-An unresolved `:and` does not acquire a Boolean meaning without checked facts.
-The formatter does not add another resolver or change generic fact boundaries.
+The formatter always writes comparison and Boolean connective names with their
+canonical `?` marker from the resolved opcode, including with `--no-defaults`.
+Inferred and receiver preferences select the surrounding syntax independently.
+Integer bitwise operations and unrelated predicates such as `fits` retain their
+names. Opaque metadata retains its original role; an unresolved integer `:and`
+does not acquire a Boolean meaning without checked facts.
 
 `format --inferred-operations` (profile `format.inferredOperations`) omits a
 value operation's namespace when the existing first-operand catalog selects
