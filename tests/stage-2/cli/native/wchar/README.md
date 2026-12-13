@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 The existing native header group keeps the locked stream and character conversion
 controls. `optional.tsv` adds the eight original unlocked wide I/O declarations
 for both bundled and equivalent user providers. The stock native declaration
-probe selects execution or an exact Source29 selection refusal in each native
-C11/C17/C23 feature profile; no extension is forced into another profile.
+probe selects execution in each native C11/C17/C23 feature profile; no extension
+is forced into another profile. Explicit ISO native-build controls retain Clang
+undeclared-function rejection for all eight names and both provider origins.
 
 Strict O3 and ASan/UBSan executions retain full native Wint and signed string
 results, errno comparisons against independent locked native calls, EOF/error
