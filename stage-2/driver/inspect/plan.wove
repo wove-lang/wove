@@ -20,11 +20,12 @@
 	(use wove-file "../../source/graph.wove" (only graph_selection graph_diagnostic_context (type GraphBinding)))
 	(use wove-file "../../source/module.wove" (only (type SelectedDeclaration) (type ModuleRead)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/target.wove" (only (type SelectionContext) (value unresolved_target)))
 	(use wove-file "../../source/type_uses.wove" (only new_type_uses publish_type_uses))
 	(use wove-file "../project/snapshot.wove" (only (type ProjectSnapshot)))
-	(use wove-file "../target_scope/scope.wove" (only create_target_scope))
+	(use wove-file "../target_scope/scope.wove" (only create_target_scope select_target))
 	(use wove-file "./native/context.wove" (only (type InspectScalars) create_inspect_scalars inspect_scalar_types))
-	(use wove-file "./target/context.wove" (only (type InspectTarget)))
+	(use wove-file "./target/context.wove" (only (type InspectTarget) inspect_target_graph))
 	(use wove-file "./types/formals/facts.wove" (only prepare_storage_formals))
 
 	(struct FunctionPlan
@@ -56,6 +57,12 @@
 			(storage_formals []u32)
 			(native_facts_missing bool)
 			(facts CapturedDiagnosticFacts)))
+
+	(enum TargetPlanAttempt
+		(@doc "A native consumer either owns a completed attempt or has retired a workspace that needs its first target witness.")
+		(variants
+			(Completed FunctionPlan)
+			(NeedsTarget)))
 
 	(fn function_plan_failure (params (file i32) (start u32) (end u32) (error u32)) (returns BodyPlan)
 		(@doc "Retain an existing source diagnostic without granting access to any uncommitted call-site prefix.")
@@ -139,6 +146,15 @@
 			(return (call function_plan_failure -1i32 0u32 0u32 0u32))))
 
 	(fn check_function_workspace_with_type_uses (params (snapshot &ProjectSnapshot) (trees &[]ScalarTree) (rows i32) (functions i32) (flags &[]u8) (native bool) (options &[]u8) (target &InspectTarget) (capture bool) (scalars (mut InspectScalars))) (returns FunctionPlan)
+		(@doc "Preserve the readonly workspace entry's exact supplied graph context without native target discovery.")
+		(body
+			(return
+				(call check_function_workspace_for_context
+					&snapshot &trees rows functions &flags native &options &target capture
+					(&mut scalars)
+					(call graph_selection (call inspect_target_graph snapshot/resolved &target))))))
+
+	(fn check_function_workspace_for_context (params (snapshot &ProjectSnapshot) (trees &[]ScalarTree) (rows i32) (functions i32) (flags &[]u8) (native bool) (options &[]u8) (target &InspectTarget) (capture bool) (scalars (mut InspectScalars)) (context SelectionContext)) (returns FunctionPlan)
 		(@doc "Reuse normal type, finite-category, signature and body planning in their original order without emitting a final C unit.")
 		(body
 			(let files &snapshot/files)
@@ -146,7 +162,6 @@
 			(let arena &storage[0u32..snapshot/length])
 			(let original &snapshot/workspace/bindings)
 			(let modules &snapshot/workspace/modules)
-			(let context (call graph_selection snapshot/resolved))
 			(let bindings (call copy_binding_view &original snapshot/resolved/bindings.to-u32))
 
 			(if bindings/complete.not?
@@ -249,6 +264,45 @@
 					(&mut scalars)))))
 
 	(fn check_function_plan_with_type_uses (params (snapshot &ProjectSnapshot) (flags &[]u8) (native bool) (options &[]u8) (target &InspectTarget) (capture bool) (scalars (mut InspectScalars))) (returns FunctionPlan)
+		(@doc "Preserve readonly and probe-free callers' full graph preparation with their supplied selection authority.")
+		(body
+			(return
+				(call check_function_plan_for_context
+					&snapshot &flags native &options &target capture (&mut scalars)
+					(call graph_selection (call inspect_target_graph snapshot/resolved &target))))))
+
+	(fn read_target_plan_attempt (params (snapshot &ProjectSnapshot) (flags &[]u8) (options &[]u8) (target &InspectTarget) (capture bool) (scalars (mut InspectScalars))) (returns TargetPlanAttempt)
+		(@doc "Return an established plan or retire the entire missing-target workspace normally before any target observation.")
+		(body
+			(let graph (call inspect_target_graph snapshot/resolved &target))
+			(let plan
+				(call check_function_plan_for_context
+					&snapshot &flags true &options &target capture (&mut scalars)
+					(call graph_selection graph)))
+
+			(if (:or? (:ne? plan/bodies/error unresolved_target) target/index.not-ltz?)
+				(@doc "Ordinary errors and all previously observed target outcomes retain their complete original plan.")
+				(then (return (TargetPlanAttempt:Completed (move plan)))))
+
+			(return TargetPlanAttempt:NeedsTarget)))
+
+	(fn check_function_plan_for_target (params (snapshot &ProjectSnapshot) (flags &[]u8) (options &[]u8) (target (mut InspectTarget)) (capture bool) (scalars (mut InspectScalars))) (returns FunctionPlan)
+		(@doc "Only the exact canonical missing-target outcome requests one normal observation, after its failed owned workspace has retired.")
+		(body
+			(match
+				(call read_target_plan_attempt
+					&snapshot &flags &options &target capture (&mut scalars))
+				(@doc "The completed alternative owns its plan; the payloadless alternative proves the first failed attempt has already ended.")
+				(case Completed (let plan) (return (move plan)))
+				(case NeedsTarget
+					(:set target/index (call select_target (&mut target/scope) &options))
+					(let graph (call inspect_target_graph snapshot/resolved &target))
+					(return
+						(call check_function_plan_for_context
+							&snapshot &flags true &options &target capture (&mut scalars)
+							(call graph_selection graph)))))))
+
+	(fn check_function_plan_for_context (params (snapshot &ProjectSnapshot) (flags &[]u8) (native bool) (options &[]u8) (target &InspectTarget) (capture bool) (scalars (mut InspectScalars)) (context SelectionContext)) (returns FunctionPlan)
 		(@doc "Measure one captured graph and grow only an explicitly exhausted generic workspace.")
 		(@expect
 			(tests "stage-2/inspect/cases.jsonc")
@@ -272,8 +326,7 @@
 			(let bindings &snapshot/workspace/bindings)
 			(let-mut trees ([]ScalarTree:alloc files.len))
 			(let layout
-				(call layout_snapshot_trees
-					&arena &files &modules &bindings (&mut trees) (call graph_selection resolved)))
+				(call layout_snapshot_trees &arena &files &modules &bindings (&mut trees) context))
 
 			(if layout/error.gtz?
 				(@doc "Tree measurements preserve source diagnostics and signed semantic row limits.")
@@ -297,9 +350,9 @@
 				(@doc "Only the compiler's dedicated generic-capacity result permits a retry; semantic diagnostics return unchanged.")
 				(body
 					(let result
-						(call check_function_workspace_with_type_uses
+						(call check_function_workspace_for_context
 							&snapshot &trees rows functions &flags native &options &target capture
-							(&mut scalars)))
+							(&mut scalars) context))
 
 					(if (:ne? result/bodies/error function_workspace_full)
 						(@doc "Only an explicitly exhausted generic workspace may repeat semantic preparation.")
