@@ -8,7 +8,7 @@
 	(use wove-file "../native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../owners.wove" (only native_storage_mut_borrow_kind))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
-	(use wove-file "../records.wove" (only shared_native_owner_borrow_owner (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_storage_scalar_type native_scalar_kind is_readonly_scalar_type builtin_reference_target))
+	(use wove-file "../records.wove" (only shared_native_owner_borrow_owner (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target place_reference_type is_ordinary_wove_record_reference place_borrow_kind is_storage_scalar_type native_scalar_kind is_readonly_scalar_type builtin_reference_target))
 	(use wove-file "../reference_reads.wove" (only is_readonly_scalar_read))
 	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
@@ -18,6 +18,7 @@
 	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
 	(use wove-file "./loans.wove" (only register_provenance_loan))
 	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set))
+	(use wove-file "./store.wove" (only current_local_place_value))
 	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins) (type ValueComponent) provenance_value intern_provenance_value retain_checked_shape proven_leaf_value))
 
 	(fn checked_native_borrow_value (params (context (mut ProvenanceContext)) (type u32) (loans LoanOrigins)) (returns ProvenanceTransfer)
@@ -147,16 +148,70 @@
 				(call checked_native_borrow_value
 					(&mut context) row/type (LoanOrigins:new (identity lease))))))
 
-	(fn checked_scalar_address_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
-		(@doc "Complete an already checked whole scalar place address with its actual original lease. Exclusive local roots require the exact initialized scalar binding; projected, indirect and borrowed-formal addresses retain their separate producers.")
+	(fn is_direct_local_scalar_field (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression) (root_type u32) (target u32)) (returns bool)
+		(@doc "Recognize only the already checked ordinary field chain ending at this exact named local. Pointer hops, indexed places, native layouts and borrowed formal roots retain their independent producers.")
+		(body
+			(if
+				(:or?
+					row/projection.ltz?
+					(:not-lt? row/projection.to-u32 expressions.len)
+					(:ne? expressions[row/projection.to-u32]/kind 52u32)
+					(:ne? expressions[row/projection.to-u32]/type target))
+				(@doc "The selected checked field must exist in the original arena and have this exact scalar target.")
+				(then (return false)))
+
+			(let-mut place row/projection)
+			(let-mut remaining expressions.len)
+
+			(while remaining.nez?
+				(@doc "A bounded walk follows only original static field edges and ends at the original local; no synthetic root or indirect route is reconstructed.")
+				(body
+					(if (:or? place.ltz? (:not-lt? place.to-u32 expressions.len))
+						(@doc "Unavailable or invalid arena edges cannot prove a field address.")
+						(then (return false)))
+
+					(let part expressions[place.to-u32])
+
+					(if (:eq? part/kind 6u32)
+						(@doc "Only this exact named local and its current nominal root type complete the selected field path.")
+						(then
+							(return
+								(:and? (:eq? part/target row/target) (:eq? part/type root_type)))))
+
+					(if
+						(:or?
+							(:ne? part/kind 52u32)
+							part/first.ltz?
+							(:not-lt? part/first.to-u32 expressions.len))
+						(@doc "Every remaining edge must be a complete checked static field selection.")
+						(then (return false)))
+
+					(let parent expressions[part/first.to-u32])
+
+					(if
+						(:or?
+							(call is_place_reference parent/type)
+							(:not?
+								(call is_ordinary_wove_record_reference
+									&records (call place_reference_type parent/type false))))
+						(@doc "Use the existing ordinary-record type classification only; this introduces no reference value or permission and excludes native, pointer and synthetic layouts.")
+						(then (return false)))
+
+					(set place part/first)
+					(set remaining remaining.dec)))
+
+			(return false)))
+
+	(fn checked_scalar_address_provenance (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Complete an already checked scalar address with its original lease. Exclusive locals retain their exact current whole scalar or initialized ordinary field; indirect and borrowed-formal projections keep their separate producers.")
 		(body
 			(if
 				(:or?
 					(:ne? row/kind (call place_borrow_kind))
 					row/target.ltz?
-					(:ne? row/projection -1i32)
+					(:lt? row/projection -1i32)
 					(:not? (call is_place_reference row/type)))
-				(@doc "Only the admitted original whole-place operation supplies a storage root. Projected and indirect alias paths remain closed.")
+				(@doc "Only an admitted original place operation supplies a storage root. Indirect-local and other negative route markers remain closed.")
 				(then (return (call unknown_provenance_transfer))))
 
 			(let target (call place_reference_target &records row/type))
@@ -170,6 +225,10 @@
 
 			(let exclusive (call is_mutable_place_reference row/type))
 
+			(if (:and? (:ne? row/projection -1i32) (:or? exclusive.not? row/borrowed_owner.not?))
+				(@doc "Only an already checked exclusive named-local field enters the projected scalar producer; shared and borrowed-formal projections retain their existing paths.")
+				(then (return (call unknown_provenance_transfer))))
+
 			(if exclusive
 				(@doc "An exclusive scalar address retains its actual initialized local slot and access mode. A scalar type alone cannot invent a value, lender, mutable formal lease or pointee payload.")
 				(then
@@ -181,18 +240,42 @@
 						(then (return (call unknown_provenance_transfer))))
 
 					(let binding (call provenance_binding &context/flow row/target.to-u32.inc))
-					(let fact (call provenance_value &context/values binding/value))
 
 					(if
 						(:or?
 							(:ne? binding/identity row/target.to-u32.inc)
 							binding/declaration.ltz?
 							binding/scope.ltz?
-							binding/has_value.not?
-							(:ne? binding/type target)
-							fact/checked_shape.not?
-							(:ne? fact/type target))
+							binding/has_value.not?)
 						(@doc "Only the current exact live initialized binding can lend this original local scalar address; moved, absent or nominally mismatched facts cannot supply its lease.")
+						(then (return (call unknown_provenance_transfer))))
+
+					(let-mut value binding/value)
+
+					(if (:eq? row/projection -1i32)
+						(@doc "The original whole-scalar path still requires this binding's exact scalar type.")
+						(then
+							(if (:ne? binding/type target)
+								(@doc "Equal representation cannot replace the original nominal scalar binding.")
+								(then (return (call unknown_provenance_transfer)))))
+						(else
+							(if
+								(:not?
+									(call is_direct_local_scalar_field
+										&records &expressions row binding/type target))
+								(@doc "Only the complete original field path rooted at this live named local may select current contents.")
+								(then (return (call unknown_provenance_transfer))))
+
+							(set
+								value
+								(call current_local_place_value
+									(&mut context) &records &expressions row/projection
+									expressions.len))))
+
+					(let fact (call provenance_value &context/values value))
+
+					(if (:or? fact/checked_shape.not? (:ne? fact/type target))
+						(@doc "Require the exact current initialized scalar, including the existing origin-free-parent proof; missing or moved field contents cannot acquire an address lease.")
 						(then (return (call unknown_provenance_transfer))))))
 
 			(let identity site.to-u32.inc)
