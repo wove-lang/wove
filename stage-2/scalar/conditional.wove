@@ -15,7 +15,7 @@
 	(use wove-file "./output/roles.wove" (only (value output_forward_use)))
 	(use wove-file "./owners.wove" (only is_lexical_owner))
 	(use wove-file "./records.wove" (only is_optional_output_slot_reference is_optional_exclusive_view is_callable_type is_native_integer is_record_type is_owning_record is_scoped_record (type ScalarRecord)))
-	(use wove-file "./syntax.wove" (only entry_keyword is_direct_call entry_at entry_form is_native_owner_constructor is_worker_collect (type EntryRead)))
+	(use wove-file "./syntax.wove" (only entry_keyword is_direct_call entry_at entry_form entry_form_with_mismatch_reason is_native_owner_constructor is_worker_collect (type EntryRead)))
 
 	(fn is_pending_value (params (kind u32)) (returns bool)
 		(@doc "Identify a value that needs checked child types before its own final type is available.")
@@ -40,10 +40,11 @@
 					(:eq? kind pending_field_read)
 					(:eq? kind pending_array_read)))))
 
-	(fn read_conditional_arm (params (source &[]u8) (nodes &[]SourceNode) (arm SourceNode) (tag u32)) (returns EntryRead)
-		(@doc "Read the single evaluated operand of a then or else form.")
+	(fn read_conditional_arm (params (source &[]u8) (nodes &[]SourceNode) (arm SourceNode) (tag u32) (mismatch_reason DiagnosticReason)) (returns EntryRead)
+		(@doc "Read one evaluated arm operand, retaining only the caller-selected head mismatch before the existing metadata and cardinality checks.")
 		(body
-			(let form (call entry_form &source &nodes arm tag 24u32))
+			(let form
+				(call entry_form_with_mismatch_reason &source &nodes arm tag 24u32 mismatch_reason))
 
 			(if form/error.gtz?
 				(@doc "Preserve the arm reader's original diagnostic before selecting its evaluated operand.")
@@ -93,11 +94,17 @@
 			(let first nodes[condition.to-u32]/next_sibling)
 
 			(if first.ltz?
-				(@doc "The predicate must be followed by the required then arm.")
-				(then (return (call entry_at node -1i32 24u32))))
+				(@doc "The original admitted value-if has a condition but no following then arm; retain its whole-if primary before checking any expression.")
+				(then
+					(let-mut problem (call entry_at node -1i32 24u32))
+					(:set problem/reason DiagnosticReason:ControlThenArmRequired)
+					(return problem)))
 
 			(let then_node nodes[first.to-u32])
-			(let then_form (call read_conditional_arm &source &nodes then_node conditional_then))
+			(let then_form
+				(call read_conditional_arm
+					&source &nodes then_node conditional_then
+					DiagnosticReason:ControlThenArmRequired))
 
 			(if then_form/error.gtz?
 				(@doc "Preserve the then arm's precise failure before planning the else arm.")
@@ -113,7 +120,10 @@
 					(return rejected)))
 
 			(let else_node nodes[last.to-u32])
-			(let else_form (call read_conditional_arm &source &nodes else_node conditional_else))
+			(let else_form
+				(call read_conditional_arm
+					&source &nodes else_node conditional_else
+					DiagnosticReason:ControlElseArmFormRequired))
 
 			(if else_form/error.gtz?
 				(@doc "A rejected else arm cannot contribute a value seed.")
