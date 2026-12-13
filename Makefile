@@ -1602,12 +1602,13 @@ test-native-variadic-operations: $(TEST_COMPILER) $(STAGE2)/source/expression-re
 # Verify inferred operation typing, ordered evaluation, diagnostics and exact formatter IR output.
 .PHONY: test-native-inferred-operations
 NATIVE_CLI_WORK += test-native-inferred-operations
-# Check compatibility aliases through the ordinary compiler and canonical serializer.
+# Check marked predicates, rejected legacy spellings and canonical serialization through the ordinary compiler.
 .PHONY: test-native-boolean-operators
 NATIVE_CLI_WORK += test-native-boolean-operators
 test-native-boolean-operators: $(TEST_COMPILER) $(STAGE2)/boolean-operators/heads
 	"$(STAGE2)/boolean-operators/heads"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/boolean-operators/cases.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/boolean-operators/retired.jsonc"
 
 $(STAGE2)/boolean-operators/heads: tests/stage-2/boolean_operators.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	mkdir -p "$(@D)"
