@@ -518,7 +518,7 @@ and output guards, including explicit null state and nonzero-count null reset.
 The original `wcrtomb` output uses the current imported live `MB_CUR_MAX`
 bound, including across C/UTF-8 locale changes and for equivalent user bridges.
 
-## Original C11 code-unit encoders
+## Original C11 code-unit conversions
 
 Linux `c16rtomb(output, character, state)` and `c32rtomb(output, character, state)`
 preserve all three native operands, distinct native Char16/Char32 identities and
@@ -533,12 +533,25 @@ guarded storage, native state continuations and copied pending states across
 C/UTF-8/C locale changes under sanitizers. See C11 sections 7.28.1.2 and 7.28.1.4
 in [N1570](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
 
-Decoders `mbrtoc16`/`mbrtoc32` remain disabled pending the shared indexed output
-reference and following source-cursor composition gap [#3193](https://github.com/wove-lang/wove/issues/3193).
-Their maximum input count is not a full source-view minimum when an earlier
-complete character finishes conversion. Preserve original-backing cursors and
-caller readability through the next character or count rather than adding a
-scan or replacement input. C23 `mbrtoc8`/`c8rtomb` retain separate native
+`mbrtoc16(output, input, count, state)` and `mbrtoc32(output, input, count, state)`
+use original-backing `ConstCharCursor` input and the complete native maximum.
+Readability through the next complete character or count remains the caller's
+obligation. An earlier complete character can make a larger finite maximum or
+SIZE_MAX valid over a one-element source; there is no full-count source-view
+minimum, scan, replacement input or completion certificate. Original indexed
+native output uses the shared checked-address correction in
+[#3203](https://github.com/wove-lang/wove/pull/3203).
+
+Both decoders preserve all four caller operands, exact native code-unit and
+state identities, full Size results, errno and original guarded output/state.
+Typed null source ignores output/count and performs the native empty-input
+operation. Null output suppresses storage; null state selects that function's
+anonymous state. Pending output can consume no input. Error states are
+unspecified and must be replaced before independent reuse. The separate
+decoder executable compares independent C calls, valid state continuations and
+copies, partial UTF-8 input, additional units, original consumed-prefix writes,
+non-null zero-count backing and C/UTF-8/C locale cleanup for both providers.
+C23 `mbrtoc8`/`c8rtomb` retain separate native
 member/profile coverage. Darwin SDK and inspected compiler resource roots have
 no `uchar.h`.
 
