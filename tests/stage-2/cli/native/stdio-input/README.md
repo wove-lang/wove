@@ -21,3 +21,8 @@ unrelated stream and checks that the pointer still denotes the original buffer.
 The buffer becomes writable after the result scope. Focused diagnostics preserve
 buffer loans, native count identity and stale-stream failures. Runtime controls
 check the original array-extent boundary under the same sanitizer settings.
+
+The canonical-character replay uses original stddef Char backing, a unistd Char
+parameter and stdio Char scalar forwarding with the same original fgets/oracle
+contracts. Independent user-declared plain-char storage remains incompatible,
+and the providers do not export their private CanonicalChar import names.

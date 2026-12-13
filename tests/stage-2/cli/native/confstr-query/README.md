@@ -14,6 +14,9 @@ results, errno, defined output and suffix guards are compared without generated
 source inspection, C parsing or a prototype audit. The wide transform retains
 the process's initial C locale and performs no locale mutation.
 
-The declarations preserve the existing public `Char` and `Size` identities from
-`<unistd.h>` in both origins and in the native oracle. C-compatible typedefs from
-other headers do not replace these Wove nominal identities.
+The declarations preserve the public `<unistd.h>` names in both origins and in
+the native oracle. `Char` forwards the common `<stddef.h>` plain-character type,
+also exposed through `<stdio.h>` and the supported `<dirent.h>` group. The
+cross-provider replay uses that shared original backing. `Size` retains its
+separate unistd identity; unrelated typedefs and user-declared character types
+remain distinct.
