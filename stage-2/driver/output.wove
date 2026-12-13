@@ -3,10 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Publish a complete retained C unit for a native command.")
 
-	(use wove-file "./diagnostics.wove" (only report_argv
-		(value project_file) (value publish_failure)))
-	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "./diagnostics.wove" (only report_argv (value project_file) (value publish_failure)))
 	(use wove-file "./files.wove" (only file_stamp read_source_file))
 	(use wove-file "./paths.wove" (only directory_width))
 	(use wove-file "./publication.wove" (only publish_file stage_file))
@@ -22,188 +21,182 @@
 	(let debug_profile "debug")
 	(let release_profile "release")
 
-	(fn valid_path_component
+	(fn valid_path_component (params (name &[]u8)) (returns bool)
 		(@doc "Check one nonempty filesystem component before building a retained path.")
-		(params (name &[]u8)) (returns bool)
 		(body
 			(let width name.len)
+
 			(if
+				(:or?
+					width.eqz?
+					(call same_bytes &name 0u32 width &cwd_path 0u32 1u32)
+					(call same_bytes &name 0u32 width &parent_directory 0u32 2u32))
 				(@doc "Empty and dot components cannot name a target or profile.")
-				(width.eqz.or
-					((call same_bytes &name 0u32 width
-						&cwd_path 0u32 1u32).or
-						(call same_bytes &name 0u32 width
-							&parent_directory 0u32 2u32)))
 				(then (return false)))
+
 			(let-mut index 0i32)
-			(while
+
+			(while (:lt? index width.to-i32)
 				(@doc "Reject directory separators and embedded C string terminators.")
-				(index.lt width.to-i32)
 				(body
 					(let byte name[index.to-u32])
-					(if
+
+					(if (:or? (:eq? byte 47u8) byte.eqz?)
 						(@doc "A path component cannot contain a separator or a C string terminator.")
-						((byte.eq 47u8).or byte.eqz)
 						(then (return false)))
-					(index.set index.inc)))
+
+					(:set index index.inc)))
+
 			(return true)))
 
-	(fn make_retained_path
-		(@doc `Join the validated target components in the retained publication layout.`)
-		(params (parent &[]u8) (name &[]u8) (profile &[]u8))
-		(returns []u8)
+	(fn make_retained_path (params (parent &[]u8) (name &[]u8) (profile &[]u8)) (returns []u8)
+		(@doc "Join the validated target components in the retained publication layout.")
 		(body
-			(let width (parent.len.to-u64.add
-				(name.len.to-u64.add
-					(profile.len.to-u64.add
-						(cache_directory.len.add source_suffix.len).to-i32.inc.to-u64))))
-			(if
+			(let width
+				(:add
+					parent.len.to-u64
+					name.len.to-u64
+					profile.len.to-u64
+					(:add.to-i32.inc.to-u64 cache_directory.len source_suffix.len)))
+
+			(if (:lt? u64:MAX-U32 width)
 				(@doc "Keep the destination path representable by the native byte ABI.")
-				(u64:MAX-U32.lt width)
 				(then
-					(let empty ([]u8:alloc 0))
+					(let empty ([]u8:alloc 0u32))
 					(return (move empty))))
+
 			(let-mut path ([]u8:alloc width.to-u32))
 			(let prefix (call append_bytes &parent (&mut path) 0u32))
 			(let cache (call append_bytes &cache_directory (&mut path) prefix))
 			(let base (call append_bytes &profile (&mut path) cache))
-			(path.set base 47u8)
-			(let suffix (call append_bytes &name (&mut path)
-				base.inc))
+			(:set path base 47u8)
+			(let suffix (call append_bytes &name (&mut path) base.inc))
 			(let done (call append_bytes &source_suffix (&mut path) suffix))
 			(return (move path))))
 
-	(fn retained_path_for_profile
-		(@doc `Resolve the profile component of the retained destination.`)
-		(params (parent &[]u8) (name &[]u8) (profile &[]u8) (mode u32))
-		(returns []u8)
+	(fn retained_path_for_profile (params (parent &[]u8) (name &[]u8) (profile &[]u8) (mode u32)) (returns []u8)
+		(@doc "Resolve the profile component of the retained destination.")
 		(body
 			(if
+				(:and?
+					profile.len.gtz?
+					(:not?
+						(call same_bytes
+							&profile 0u32 profile.len &default_profile 0u32 default_profile.len)))
 				(@doc "A non-default named profile supplies its own directory.")
-				(profile.len.gtz.and
-					((call same_bytes &profile 0u32 profile.len
-						&default_profile 0u32 default_profile.len).not))
 				(then
-					(if
+					(if (:not? (call valid_path_component &profile))
 						(@doc "An invalid profile leaves an empty destination for publication to diagnose.")
-						((call valid_path_component &profile).not)
 						(then
-							(let empty ([]u8:alloc 0))
+							(let empty ([]u8:alloc 0u32))
 							(return (move empty))))
-					(return (call make_retained_path &parent &name
-						&profile))))
-			(if
-				(@doc "Debug and release are separate built-in cache trees.")
-				(mode.eq 1u32)
-				(then (return (call make_retained_path &parent &name
-					&debug_profile))))
-			(if
-				(@doc "The release mode uses its matching cache directory.")
-				(mode.eq 2u32)
-				(then (return (call make_retained_path &parent &name
-					&release_profile))))
-			(return (call make_retained_path &parent &name
-				&default_profile))))
 
-	(fn valid_output_target
+					(return (call make_retained_path &parent &name &profile))))
+
+			(if (:eq? mode 1u32)
+				(@doc "Debug and release are separate built-in cache trees.")
+				(then (return (call make_retained_path &parent &name &debug_profile))))
+
+			(if (:eq? mode 2u32)
+				(@doc "The release mode uses its matching cache directory.")
+				(then (return (call make_retained_path &parent &name &release_profile))))
+
+			(return (call make_retained_path &parent &name &default_profile))))
+
+	(fn valid_output_target (params (target &[]u8)) (returns bool)
 		(@doc "Require a final output name before opening a source file.")
-		(params (target &[]u8)) (returns bool)
 		(body
 			(let start (call directory_width &target))
-			(return (call valid_path_component
-				&target[start..target.len]))))
+			(return (call valid_path_component &target[start..target.len]))))
 
-	(fn retained_c_path
-		(@doc `Compute one retained destination for collision checks and publication.`)
-		(params (target &[]u8) (profile &[]u8) (mode u32)) (returns []u8)
+	(fn retained_c_path (params (target &[]u8) (profile &[]u8) (mode u32)) (returns []u8)
+		(@doc "Compute one retained destination for collision checks and publication.")
 		(body
 			(let prefix (call directory_width &target))
-			(if
-				(@doc "A bare output name places its cache under the current directory.")
-				prefix.eqz
-				(then (return (call retained_path_for_profile &cwd_path
-					&target &profile mode))))
-			(return (call retained_path_for_profile &target[0..prefix.dec]
-				&target[prefix..target.len]
-				&profile mode))))
 
-	(fn retained_tree_end
-		(@doc `Locate the owned retained tree without recomputing its profile or target components.`)
-		(params (path &[]u8)) (returns i32)
+			(if prefix.eqz?
+				(@doc "A bare output name places its cache under the current directory.")
+				(then (return (call retained_path_for_profile &cwd_path &target &profile mode))))
+
+			(return
+				(call retained_path_for_profile
+					&target[0u32..prefix.dec] &target[prefix..target.len] &profile mode))))
+
+	(fn retained_tree_end (params (path &[]u8)) (returns i32)
+		(@doc "Locate the owned retained tree without recomputing its profile or target components.")
 		(body
 			(let width path.len)
 			(let suffix source_suffix.len)
-			(if (width.lt suffix) (then (return 0i32)))
-			(return (width.sub suffix).to-i32)))
 
-	(fn stage_native_unit
-		(@doc `Append the runtime after the emitted unit so its system headers cannot change the bridge preprocessing context.`)
-		(params (path &[]u8) (output &[]u8)) (returns bool)
+			(if (:lt? width suffix)
+				(@doc "A path shorter than the retained-tree suffix cannot identify that output tree.")
+				(then (return 0i32)))
+
+			(return (:sub.to-i32 width suffix))))
+
+	(fn stage_native_unit (params (path &[]u8) (output &[]u8)) (returns bool)
+		(@doc "Append the runtime after the emitted unit so its system headers cannot change the bridge preprocessing context.")
 		(body
 			(let suffix runtime_include.len)
 			(let size output.len)
-			(if
-				(@doc `The private unit has the same signed size limit as retained C.`)
-				((u32:MAX.sub suffix).lt size)
+
+			(if (:lt? (:sub u32:MAX suffix) size)
+				(@doc "The private unit has the same signed size limit as retained C.")
 				(then (return false)))
-			(let-mut unit ([]u8:alloc (suffix.add size)))
+
+			(let-mut unit ([]u8:alloc (:add suffix size)))
 			(let end (call append_bytes &output (&mut unit) 0u32))
 			(let written (call append_bytes &runtime_include (&mut unit) end))
 			(return (call stage_file &path &unit))))
 
-	(fn retain_c
-		(@doc `Publish one complete C unit after its inputs have cleared all applicable protection checks.`)
-		(params (path &[]u8) (destination &[]u8) (target_index i32) (output &[]u8) (human bool))
-		(returns i32)
+	(fn retain_c (params (path &[]u8) (destination &[]u8) (target_index i32) (output &[]u8) (human bool)) (returns i32)
+		(@doc "Publish one complete C unit after its inputs have cleared all applicable protection checks.")
 		(body
-			(let published (call publish_file &destination &path
-				&project_file &output))
-			(if
-				(@doc `Failure to publish names the original output argument.`)
-				published.not
+			(let published (call publish_file &destination &path &project_file &output))
+
+			(if published.not?
+				(@doc "Failure to publish names the original output argument.")
 				(then (return (call report_argv 65u32 target_index &publish_failure human))))
+
 			(return 0i32)))
 
-	(fn retain_checked_unit
-		(@doc `Publish the staged C without the runtime include after native dependency validation.`)
-		(params (path &[]u8) (destination &[]u8)
-			(staged &[]u8) (target_index i32) (human bool)) (returns i32)
+	(fn retain_checked_unit (params (path &[]u8) (destination &[]u8) (staged &[]u8) (target_index i32) (human bool)) (returns i32)
+		(@doc "Publish the staged C without the runtime include after native dependency validation.")
 		(body
 			(let stamp (call file_stamp &staged))
 			(let width stamp/length)
 			(let suffix runtime_include.len)
-			(if
-				(@doc `The private unit must still be readable and have room for the generated suffix.`)
-				(width.lt suffix)
-				(then (return (call report_argv 65u32 target_index &publish_failure human))))
-			(let-mut unit ([]u8:alloc width))
-			(let size (width.sub suffix))
-			(if
-				(@doc `Check the complete read and the generated runtime suffix before retaining the unit.`)
-				(((call read_source_file &staged stamp (&mut unit)).and
-					(call same_bytes &unit size width
-						&runtime_include 0u32 suffix)).not)
-				(then (return (call report_argv 65u32 target_index &publish_failure human))))
-			(return (call retain_c &path &destination target_index
-				&unit[0..size] human))))
 
-	(fn publish_input
-		(@doc `Publish cc immediately, or keep the binary build private until Clang reports its dependencies.`)
-		(params (path &[]u8) (destination &[]u8) (staged &[]u8) (target_index i32) (output &[]u8) (human bool))
-		(returns i32)
-		(body
-			(if
-				(@doc `An invalid or unrepresentable retained path cannot be sent to the writer.`)
-				destination.len.eqz
+			(if (:lt? width suffix)
+				(@doc "The private unit must still be readable and have room for the generated suffix.")
 				(then (return (call report_argv 65u32 target_index &publish_failure human))))
+
+			(let-mut unit ([]u8:alloc width))
+			(let size (:sub width suffix))
+
 			(if
-				(@doc `Only bin reserves a private translation unit.`)
-				staged.len.gtz
+				(:and?.not?
+					(call read_source_file &staged stamp (&mut unit))
+					(call same_bytes &unit size width &runtime_include 0u32 suffix))
+				(@doc "Check the complete read and the generated runtime suffix before retaining the unit.")
+				(then (return (call report_argv 65u32 target_index &publish_failure human))))
+
+			(return (call retain_c &path &destination target_index &unit[0u32..size] human))))
+
+	(fn publish_input (params (path &[]u8) (destination &[]u8) (staged &[]u8) (target_index i32) (output &[]u8) (human bool)) (returns i32)
+		(@doc "Publish cc immediately, or keep the binary build private until Clang reports its dependencies.")
+		(body
+			(if destination.len.eqz?
+				(@doc "An invalid or unrepresentable retained path cannot be sent to the writer.")
+				(then (return (call report_argv 65u32 target_index &publish_failure human))))
+
+			(if staged.len.gtz?
+				(@doc "Only bin reserves a private translation unit.")
 				(then
-					(if
-						(@doc `No filesystem input may be replaced while emission is still private.`)
-						((call stage_native_unit &staged &output).not)
+					(if (:not? (call stage_native_unit &staged &output))
+						(@doc "No filesystem input may be replaced while emission is still private.")
 						(then (return (call report_argv 65u32 target_index &publish_failure human))))
+
 					(return 0i32)))
-			(return (call retain_c &path &destination
-				target_index &output human)))))
+
+			(return (call retain_c &path &destination target_index &output human)))))

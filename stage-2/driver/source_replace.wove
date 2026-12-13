@@ -3,10 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Publish formatted source through a private sibling directory.")
 
-	(use c-header "<sys/stat.h>" (only lstat chmod (type Stat) (type Mode) (type Timespec)))
 	(use c-header "<stdio.h>" (only rename))
+	(use c-header "<sys/stat.h>" (only lstat chmod (type Stat) (type Mode) (type Timespec)))
 	(use c-header "<unistd.h>" (only unlink rmdir))
-
 	(use wove-file "../io/temporary.wove" (only create_under))
 	(use wove-file "../io/write.wove" (only write_new_file))
 	(use wove-file "../text/copy.wove" (only append_bytes))
@@ -16,64 +15,76 @@
 	(let private_directory ".wovec-fmt.XXXXXX")
 	(let staged_filename "/source.wove")
 
-	(fn has_single_link
+	(fn has_single_link (params (info Stat)) (returns bool)
 		(@doc "Require one directory entry before replacing a source inode.")
-		(params (info Stat)) (returns bool)
-		(body (return (info/st_nlink.to-u64.eq 1u64))))
+		(body
+			(return (:eq? info/st_nlink.to-u64 1u64))))
 
-	(fn same_timestamp
+	(fn same_timestamp (params (left Timespec) (right Timespec)) (returns bool)
 		(@doc "Compare both signed seconds and nanoseconds in the native timestamp.")
-		(params (left Timespec) (right Timespec)) (returns bool)
-		(body (return ((left/tv_sec.to-i64.eq right/tv_sec.to-i64).and
-			(left/tv_nsec.to-i64.eq right/tv_nsec.to-i64)))))
+		(body
+			(return
+				(:and?
+					(:eq? left/tv_sec.to-i64 right/tv_sec.to-i64)
+					(:eq? left/tv_nsec.to-i64 right/tv_nsec.to-i64)))))
 
-	(fn same_edit_times
+	(fn same_edit_times (params (left Stat) (right Stat)) (returns bool)
 		(@doc "Detect content and metadata edits using the Linux timestamp members.")
 		(@pragma (cfg (os "linux")))
-		(params (left Stat) (right Stat)) (returns bool)
-		(body (return ((call same_timestamp left/st_mtim right/st_mtim).and
-			(call same_timestamp left/st_ctim right/st_ctim)))))
+		(body
+			(return
+				(:and
+					(call same_timestamp left/st_mtim right/st_mtim)
+					(call same_timestamp left/st_ctim right/st_ctim)))))
 
-	(fn same_edit_times
+	(fn same_edit_times (params (left Stat) (right Stat)) (returns bool)
 		(@doc "Detect content and metadata edits using the Darwin timestamp members.")
 		(@pragma (cfg (os "macos")))
-		(params (left Stat) (right Stat)) (returns bool)
-		(body (return ((call same_timestamp left/st_mtimespec right/st_mtimespec).and
-			(call same_timestamp left/st_ctimespec right/st_ctimespec)))))
-
-	(fn unchanged_target
-		(@doc "Recheck the regular file snapshot and its link count immediately before replacement.")
-		(params (path &[]u8) (before Stat)) (returns bool)
 		(body
-			(let-mut current Stat:new)
-			(if
+			(return
+				(:and?
+					(call same_timestamp left/st_mtimespec right/st_mtimespec)
+					(call same_timestamp left/st_ctimespec right/st_ctimespec)))))
+
+	(fn unchanged_target (params (path &[]u8) (before Stat)) (returns bool)
+		(@doc "Recheck the regular file snapshot and its link count immediately before replacement.")
+		(body
+			(let-mut current (Stat:new))
+
+			(if (:nez? (call lstat &path (&mut current)))
 				(@doc "Inspect the final directory entry without following a newly inserted symlink.")
-				((call lstat &path (&mut current)).not-eqz)
 				(then (return false)))
+
 			(let expected (call checked_stamp before))
 			(let observed (call checked_stamp current))
-			(return ((call has_single_link current).and
-				((call same_file_stamp expected observed).and
-					((expected/length.eq observed/length).and
-						(call same_edit_times before current)))))))
+			(return
+				(:and?
+					(call has_single_link current)
+					(call same_file_stamp expected observed)
+					(:eq? expected/length observed/length)
+					(call same_edit_times before current)))))
 
-	(fn publish_formatted_source
+	(fn publish_formatted_source (params (path &[]u8) (before Stat) (bytes &[]u8)) (returns bool)
 		(@doc "Write and close the private file, set the original permissions, and rename it over the source.")
-		(params (path &[]u8) (before Stat) (bytes &[]u8)) (returns bool)
 		(body
 			(let parent (call directory_width &path))
-			(let directory (call create_under &path[0..parent]
-				&private_directory))
-			(if directory.len.eqz (then (return false)))
-			(let length (directory.len.add staged_filename.len))
+			(let directory (call create_under &path[0u32..parent] &private_directory))
+
+			(if directory.len.eqz?
+				(@doc "A missing parent directory prevents private source replacement staging.")
+				(then (return false)))
+
+			(let length (:add directory.len staged_filename.len))
 			(let-mut stage ([]u8:alloc length))
 			(let first (call append_bytes &directory (&mut stage) 0u32))
 			(let end (call append_bytes &staged_filename (&mut stage) first))
-			(let mode (int:convert Mode (before/st_mode.to-u32.and 4095u32)))
-			(let replaced ((call write_new_file &stage &bytes).and
-				(((call chmod &stage mode).eqz).and
-					((call unchanged_target &path before).and
-						((call rename &stage &path).eqz)))))
+			(let mode (int:convert Mode (:and before/st_mode.to-u32 4095u32)))
+			(let replaced
+				(:and?
+					(call write_new_file &stage &bytes)
+					(:eqz? (call chmod &stage mode))
+					(call unchanged_target &path before)
+					(:eqz? (call rename &stage &path))))
 			(let unlinked (call unlink &stage))
 			(let removed (call rmdir &directory))
 			(return replaced))))
