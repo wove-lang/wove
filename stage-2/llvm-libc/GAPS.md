@@ -604,6 +604,27 @@ padding and zero/exact counts under sanitizers. See the native
 [wcsncpy](https://man7.org/linux/man-pages/man3/wcsncpy.3.html) and
 [wcpncpy](https://man7.org/linux/man-pages/man3/wcpncpy.3.html) contracts.
 
+## Original zero-terminated wide-string copies
+
+`wcscpy(destination, source)` and independently optional
+`wcpcpy(destination, source)` retain their two original native operands.
+Both use the generic `(c-ext-array destination (through-zero source))`
+relation over original shared and writable `WChar` views. The source's first
+typed NUL must lie within its view, and its complete zero-inclusive prefix
+must fit the destination. The destination need not initially contain a NUL.
+An early source NUL ends the required copy even with trailing source storage.
+Checks preserve original pointers and native errno behavior; no source length
+operand or preliminary native call is added.
+
+`wcscpy` preserves the destination-start result; `wcpcpy` preserves its distinct
+pointer to the copied NUL. Each canonical `WCharCursor` retains only the original
+exclusive destination. Source loans are call-scoped; actual overlap, write and
+retirement restrictions remain enforced. The result grants no pointee or
+position-recovery authority. Existing counted `wcsncpy`/`wcpncpy` contracts and
+controls retain their separate count-limited and padding behavior. See
+[C23 N3220, 7.31.4.2.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf)
+and the native [wcpcpy contract](https://man7.org/linux/man-pages/man3/wcpcpy.3.html).
+
 ## Unlocked wide streams and restartable string audit
 
 The original `fgetwc_unlocked`, `getwc_unlocked`, `getwchar_unlocked`,
@@ -687,7 +708,7 @@ and no failed-output contents are promised. Locale/timezone coordination and
 valid native calendar fields remain caller obligations. Neither call retains
 input loans after its scalar result. Native headers own extension availability.
 
-Unbounded mutable wide destinations, tokenizers and allocated wide strings
+Wide concatenation destinations, tokenizers and allocated wide strings
 remain open. The original counted `wcsncpy`/`wcpncpy` pointer-result contracts
 are documented above, including nonterminated count-limited sources and early
 NUL with a larger count; other writer families retain their separate native

@@ -39,3 +39,17 @@ and repeated relations, original addresses, errno, once-only argument effects,
 source call lifetime and destination result lifetime. Fatal runs check exact
 source/destination spans and prove the native entry marker was not reached.
 The existing counted copies and both original provider origins remain unchanged.
+
+Original unbounded `wcscpy` and independently optional `wcpcpy` use one shared
+selector replay fixture across both provider origins. The oracle calls the
+selected native API on independent output with original source, then compares
+actual result pointer offset, complete output/guards, source and errno. It
+retains the destination result while the independent source mutates and retires.
+Two original argument effects are observed once in order, including fatal
+source/destination bounds; exact authored spans identify the rejected operand.
+The generic typed-zero capability controls above continue to own malformed
+relations and original source-address transport, avoiding duplicate compiler
+capability fixtures in this provider activation. Counted-copy cases are retained.
+Runtime coordinates anchor the shared authored fixture and account for the
+runner's header/member substitutions; static diagnostic anchors use its staged
+main source. Both retain exact primary operand spans.
