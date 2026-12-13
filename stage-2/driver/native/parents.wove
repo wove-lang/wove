@@ -3,14 +3,14 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Track only newly created debug parent directories. Captured parent descriptors anchor empty-only rollback independently of later path substitutions.")
 
+	(use c-header "<errno.h>" (only errno EEXIST))
+	(use c-header "<fcntl.h>" (only openat fcntl F_DUPFD_CLOEXEC AT_FDCWD AT_SYMLINK_NOFOLLOW AT_REMOVEDIR O_RDONLY O_DIRECTORY O_CLOEXEC O_NOFOLLOW (type (as Mode OpenMode))))
+	(use c-header "<sys/stat.h>" (only mkdirat fstatat S_ISDIR (type Stat) (type Mode)))
+	(use c-header "<unistd.h>" (only close unlinkat))
+	(use wove-file "../../io/process.wove" (only copy_argument))
+	(use wove-file "../bin/cleanup.wove" (only open_directory))
 	(use wove-file "../files.wove" (only (type FileIdentity) device_key same_path_identity))
 	(use wove-file "../paths.wove" (only directory_width))
-	(use wove-file "../bin/cleanup.wove" (only open_directory))
-	(use wove-file "../../io/process.wove" (only copy_argument))
-	(use c-header "<sys/stat.h>" (only mkdirat fstatat S_ISDIR (type Stat) (type Mode)))
-	(use c-header "<fcntl.h>" (only openat fcntl F_DUPFD_CLOEXEC AT_FDCWD AT_SYMLINK_NOFOLLOW AT_REMOVEDIR O_RDONLY O_DIRECTORY O_CLOEXEC O_NOFOLLOW (type (as Mode OpenMode))))
-	(use c-header "<unistd.h>" (only close unlinkat))
-	(use c-header "<errno.h>" (only errno EEXIST))
 
 	(struct DebugParent
 		(@doc "An exclusive mkdir owns one child entry under this captured parent descriptor, with its original directory identity.")
@@ -33,9 +33,7 @@
 		(body
 			(return
 				(DebugParents:new
-					(ready false)
-					(entries ([]DebugParent:alloc 0u32))
-					(owner_parent -1i32)))))
+					(ready false) (entries ([]DebugParent:alloc 0u32)) (owner_parent -1i32)))))
 
 	(fn child_identity (params (parent i32) (name &[]u8)) (returns FileIdentity)
 		(@doc "Read a directory entry's identity relative to its captured parent without following its final symlink.")
@@ -43,16 +41,15 @@
 			(let-mut info (Stat:new))
 
 			(if
-				(:or
-					(:not-eqz (call fstatat parent &name (&mut info) AT_SYMLINK_NOFOLLOW))
-					(:not (call S_ISDIR info/st_mode)))
+				(:or?
+					(:nez? (call fstatat parent &name (&mut info) AT_SYMLINK_NOFOLLOW))
+					(:not? (call S_ISDIR info/st_mode)))
 				(@doc "A missing, replaced or non-directory entry supplies no rollback authority.")
 				(then (return (struct:alloc FileIdentity))))
 
 			(return
 				(FileIdentity:new
-					(device (call device_key info/st_dev))
-					(inode (:to-u64 info/st_ino))
+					(device (call device_key info/st_dev)) (inode info/st_ino.to-u64)
 					(present true)))))
 
 	(fn discard_debug_parent (params (entry &DebugParent)) (returns void)
@@ -61,11 +58,10 @@
 			(let parent entry/parent)
 
 			(if
-				(:and
-					(:not-ltz parent)
+				(:and?
+					parent.not-ltz?
 					(call same_path_identity
-						entry/identity
-						(call child_identity parent &entry/name)))
+						entry/identity (call child_identity parent &entry/name)))
 				(@doc "The descriptor anchors this original parent even when an ancestor pathname was substituted.")
 				(then (let removed (call unlinkat parent &entry/name AT_REMOVEDIR))))))
 
@@ -74,7 +70,9 @@
 		(body
 			(let parent entry/parent)
 			(:set entry/parent -1i32)
-			(if (:not-ltz parent)
+
+			(if parent.not-ltz?
+				(@doc "Close only a valid descriptor after its journal slot has been invalidated.")
 				(then (let closed (call close parent))))))
 
 	(fn close_debug_parents (params (parents (mut DebugParents))) (returns void)
@@ -82,7 +80,7 @@
 		(body
 			(let entries (&mut parents/entries))
 
-			(for (let index) (range 0u32 (:len entries))
+			(for (let index) (range 0u32 entries.len)
 				(@doc "Every journal row owns one independent duplicate of its parent directory descriptor.")
 				(body
 					(call close_debug_parent (&mut entries[index]))))
@@ -91,19 +89,21 @@
 			(let owned parents/ready)
 			(:set parents/owner_parent -1i32)
 			(:set parents/ready false)
-			(if (:and owned (:not-ltz parent))
+
+			(if (:and? owned parent.not-ltz?)
+				(@doc "Only owned valid journal descriptors may be closed by this cleanup pass.")
 				(then (let closed (call close parent))))))
 
 	(fn discard_debug_parents (params (parents &DebugParents)) (returns void)
 		(@doc "Remove newly created directories from leaf to root only while their captured entries still match and remain empty. Never recurse, unlink a substitute, or remove a preexisting directory.")
 		(body
 			(let entries &parents/entries)
-			(let-mut remaining (:len entries))
+			(let-mut remaining entries.len)
 
-			(while (:gtz remaining)
+			(while remaining.gtz?
 				(@doc "Children must retire before their newly created parents can become empty.")
 				(body
-					(:set remaining (:dec remaining))
+					(:set remaining remaining.dec)
 					(call discard_debug_parent &entries[remaining])))))
 
 	(fn failed_debug_parents (params (parents DebugParents) (descriptor i32)) (returns DebugParents)
@@ -112,8 +112,11 @@
 			(let-mut state (move parents))
 			(call discard_debug_parents &state)
 			(call close_debug_parents (&mut state))
-			(if (:not-ltz descriptor)
+
+			(if descriptor.not-ltz?
+				(@doc "Release the active traversal descriptor when rolling back a failed parent walk.")
 				(then (let closed (call close descriptor))))
+
 			(return (call empty_debug_parents))))
 
 	(fn prepare_debug_parents (params (root &[]u8)) (returns DebugParents)
@@ -121,24 +124,27 @@
 		(body
 			(let-mut parents (call empty_debug_parents))
 
-			(if (:or (:eqz (:len root)) (:not-eq root[0u32] 47u8))
+			(if (:or? root.len.eqz? (:ne? root[0u32] 47u8))
 				(@doc "Only an absolute retained owner has a supported anchored prefix walk.")
 				(then (return (move parents))))
 
 			(let-mut current (call open_directory AT_FDCWD &filesystem_root))
-			(if (:ltz current)
+
+			(if current.ltz?
+				(@doc "A failed initial directory open cannot begin a captured parent journal.")
 				(then (return (move parents))))
+
 			(let limit (call directory_width &root))
 			(let-mut start 1u32)
 			(let-mut cursor 1u32)
 
-			(while (:lt cursor limit)
+			(while (:lt? cursor limit)
 				(@doc "The final owner basename stays reserved for the separate exclusive owner mkdir.")
 				(body
-					(if (:eq root[cursor] 47u8)
+					(if (:eq? root[cursor] 47u8)
 						(@doc "A separator terminates one complete native pathname component.")
 						(then
-							(if (:lt start cursor)
+							(if (:lt? start cursor)
 								(@doc "Repeated separators carry no component or ownership transition.")
 								(then
 									(let name (call copy_argument &root[start..cursor]))
@@ -146,44 +152,46 @@
 									(let status
 										(call mkdirat descriptor &name (int:convert Mode 511i32)))
 
-									(if (:and (:not-eqz status) (:not-eq errno EEXIST))
+									(if (:and? status.nez? (:ne? errno EEXIST))
 										(@doc "An existing directory can be traversed, while every other mkdir error aborts the transaction.")
 										(then
 											(return
 												(call failed_debug_parents (move parents) current))))
 
-									(let fresh (:eqz status))
+									(let fresh status.eqz?)
 
 									(if fresh
 										(@doc "Record a fresh entry before opening another descriptor, so descriptor exhaustion can still roll it back.")
 										(then
 											(let identity (call child_identity descriptor &name))
-											(if (:not identity/present)
+
+											(if identity/present.not?
+												(@doc "An unavailable just-created child identity prevents granting cleanup ownership.")
 												(then
 													(return
 														(call failed_debug_parents
-															(move parents)
-															current))))
+															(move parents) current))))
+
 											(let captured
 												(call fcntl descriptor F_DUPFD_CLOEXEC 0i32))
 
-											(if (:ltz captured)
+											(if captured.ltz?
 												(@doc "If duplication exhausts descriptors, remove only the just-created matching empty child while its original parent is still open.")
 												(then
 													(if
 														(call same_path_identity
 															identity
 															(call child_identity descriptor &name))
+														(@doc "Remove the just-created child only while its captured identity still matches.")
 														(then
 															(let removed
 																(call unlinkat
-																	descriptor
-																	&name
+																	descriptor &name
 																	AT_REMOVEDIR))))
+
 													(return
 														(call failed_debug_parents
-															(move parents)
-															current))))
+															(move parents) current))))
 
 											(:push
 												parents/entries
@@ -193,27 +201,29 @@
 													(identity identity)))))
 
 									(let-mut flags
-										(:or
-											(:to-u32 O_RDONLY)
-											(:or (:to-u32 O_DIRECTORY) (:to-u32 O_CLOEXEC))))
+										(:or O_RDONLY.to-u32 O_DIRECTORY.to-u32 O_CLOEXEC.to-u32))
+
 									(if fresh
-										(then (:set flags (:or flags (:to-u32 O_NOFOLLOW)))))
+										(@doc "A freshly created parent must reopen without following a substituted symlink.")
+										(then (:set flags (:or flags O_NOFOLLOW.to-u32))))
+
 									(let opened
 										(call openat
-											descriptor
-											&name
-											(:to-i32 flags)
+											descriptor &name flags.to-i32
 											(int:convert OpenMode 0i32)))
-									(if (:ltz opened)
+
+									(if opened.ltz?
+										(@doc "A failed child-directory open rolls back the partial captured parent journal.")
 										(then
 											(return
 												(call failed_debug_parents (move parents) current))))
+
 									(let closed (call close current))
 									(:set current opened)))
 
-							(:set start (:inc cursor))))
+							(:set start cursor.inc)))
 
-					(:set cursor (:inc cursor))))
+					(:set cursor cursor.inc)))
 
 			(:set parents/owner_parent current)
 			(:set parents/ready true)

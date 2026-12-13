@@ -3,86 +3,99 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Remove failed private build trees through descriptor-relative POSIX operations.")
 
-	(use wove-file "../paths.wove" (only directory_width))
-	(use wove-file "../../text/bytes.wove" (only same_bytes))
-	(use wove-file "../../text/equal.wove" (only equal_bytes))
 	(use c-header "<dirent.h>" (only fdopendir dirfd readdir closedir))
 	(use c-header "<errno.h>" (only errno ENOENT))
 	(use c-header "<fcntl.h>" (only openat AT_FDCWD AT_REMOVEDIR O_RDONLY O_DIRECTORY O_CLOEXEC O_NOFOLLOW (type Mode)))
 	(use c-header "<unistd.h>" (only close unlinkat))
+	(use wove-file "../../text/bytes.wove" (only same_bytes))
+	(use wove-file "../../text/equal.wove" (only equal_bytes))
+	(use wove-file "../paths.wove" (only directory_width))
 
 	(let temporary_name ".wovec-bin.XXXXXX")
 	(let current ".")
 	(let parent "..")
 
-	(fn open_directory
+	(fn open_directory (params (fd i32) (name &[]u8)) (returns i32)
 		(@doc "Open only the directory itself. All child activity stays relative to the resulting descriptor.")
-		(params (fd i32) (name &[]u8)) (returns i32)
 		(body
-			(let flags (O_RDONLY.to-u32.or (O_DIRECTORY.to-u32.or
-				(O_NOFOLLOW.to-u32.or O_CLOEXEC.to-u32))))
+			(let flags (:or O_RDONLY.to-u32 O_DIRECTORY.to-u32 O_NOFOLLOW.to-u32 O_CLOEXEC.to-u32))
 			(return (call openat fd &name flags.to-i32 (int:convert Mode 0i32)))))
 
-	(fn discard_directory_at
+	(fn discard_directory_at (params (fd i32) (name &[]u8)) (returns void)
 		(@doc "Remove a reserved directory tree without resolving any symlink in the tree.")
-		(params (fd i32) (name &[]u8)) (returns void)
 		(body
 			(let descriptor (call open_directory fd &name))
-			(if descriptor.ltz (then (return)))
+
+			(if descriptor.ltz?
+				(@doc "A failed no-follow directory open grants no recursive cleanup authority.")
+				(then (return)))
+
 			(let-mut directory (call fdopendir descriptor))
-			(if
+
+			(if directory.is-null
 				(@doc "A failed fdopendir leaves the descriptor with the caller.")
-				directory.is-null
 				(then
 					(let closed (call close descriptor))
 					(return)))
+
 			(let inside (call dirfd &directory))
-			(if
+
+			(if inside.ltz?
 				(@doc "A directory stream owns its descriptor until closed.")
-				inside.ltz
 				(then (return)))
-			(let-mut entries ([][]u8:alloc 0))
-			(while
+
+			(let-mut entries ([]([] u8):alloc 0u32))
+
+			(while true
 				(@doc "Finish enumerating before deleting entries so the reads do not depend on directory mutation.")
-				true
 				(body
 					(let entry (call readdir (&mut directory)))
-					(if entry.is-null (then (break)))
+
+					(if entry.is-null
+						(@doc "An exhausted native directory stream ends owned-child cleanup.")
+						(then (break)))
+
 					(let child (move entry.unwrap))
-					(if
+
+					(if (:or? (call equal_bytes &child &current) (call equal_bytes &child &parent))
 						(@doc "Neither dot entry names a child of this private directory.")
-						((call equal_bytes &child &current).or
-							(call equal_bytes &child &parent))
 						(then (continue)))
-					(entries.push (move child))))
-			(for
+
+					(:push entries (move child))))
+
+			(for (let child) &entries
 				(@doc "Unlink ordinary entries and symlinks directly. Recurse only through no-follow directory opens.")
-				(let child) &entries
 				(body
-					(if
+					(if (:and? (:nez? (call unlinkat inside &child 0i32)) (:ne? errno ENOENT))
 						(@doc "A vanished entry requires no further lookup.")
-						(((call unlinkat inside &child 0i32).not-eqz).and
-							(errno.not-eq ENOENT))
 						(then (call discard_directory_at inside &child)))))
+
 			(let closed (call closedir (move directory)))
 			(let removed (call unlinkat fd &name AT_REMOVEDIR))))
 
-	(fn discard_private_stage
+	(fn discard_private_stage (params (path &[]u8)) (returns void)
 		(@doc "Remove only an absolute directory bearing the reserved mkdtemp basename.")
-		(params (path &[]u8)) (returns void)
 		(body
 			(let start (call directory_width &path))
 			(let width temporary_name.len)
+
 			(if
+				(:or?
+					start.ltez?
+					(:ne? (:sub path.len start) width)
+					(:ne? path[0u32] 47u8)
+					(:not?
+						(call same_bytes
+							&path start (:sub path.len 6u32) &temporary_name 0u32
+							(:sub width 6u32))))
 				(@doc "The entry must retain the template prefix and one complete mkdtemp suffix.")
-				(start.lez.or
-					(((path.len.sub start).not-eq width).or
-						((path[0].not-eq 47u8).or
-							((call same_bytes &path start
-								(path.len.sub 6u32) &temporary_name 0u32 (width.sub 6u32)).not))))
 				(then (return)))
-			(let owner (call open_directory AT_FDCWD &path[0..start]))
-			(if owner.ltz (then (return)))
+
+			(let owner (call open_directory AT_FDCWD &path[0u32..start]))
+
+			(if owner.ltz?
+				(@doc "A failed stage-owner open prevents recursive private-stage deletion.")
+				(then (return)))
+
 			(call discard_directory_at owner &path[start..path.len])
-			(let closed (call close owner))))
-)
+			(let closed (call close owner)))))

@@ -3,232 +3,300 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Execute prepared object and ordered link commands with one bounded launch/wait/drain engine and retain their real receipts.")
 
-	(use wove-file "./debug.wove" (only debug_owner_unchanged))
-	(use wove-file "./work.wove" (only native_work_unchanged native_original_id native_produced_object native_batch_failure (type NativeWork) (type NativeReceipt)))
-	(use wove-file "./batches.wove" (only (type NativeBatch)))
-
-	(use wove-file "../generation/plan.wove" (only (value module_layout)))
-
 	(use c-header "<stdio.h>" (only rename))
-
-	(use wove-file "./options.wove" (only regular_output vacant_output symbol_bundle_path))
-	(use wove-file "../bin/object_jobs.wove" (only empty_object_receipt run_object_jobs_on (type ObjectJob) (type ObjectJobsResult)))
+	(use wove-file "../../io/write.wove" (only write_all))
 	(use wove-file "../bin/dependencies.wove" (only check_resolved_headers))
 	(use wove-file "../bin/jobs.wove" (only read_job_sysroot read_job_observation))
-	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value compile_phase) (value link_phase) (value no_phase)))
-	(use wove-file "../protection.wove" (only (type BuildProtection)))
+	(use wove-file "../bin/object_jobs.wove" (only empty_object_receipt run_object_jobs_on (type ObjectJob) (type ObjectJobsResult)))
 	(use wove-file "../diagnostics.wove" (only report_argv))
 	(use wove-file "../files.wove" (only file_stamp read_source_file))
-	(use wove-file "../../io/write.wove" (only write_all))
+	(use wove-file "../generation/plan.wove" (only (value module_layout)))
+	(use wove-file "../protection.wove" (only (type BuildProtection)))
+	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value compile_phase) (value link_phase) (value no_phase)))
+	(use wove-file "./batches.wove" (only (type NativeBatch)))
+	(use wove-file "./debug.wove" (only debug_owner_unchanged))
+	(use wove-file "./options.wove" (only regular_output vacant_output symbol_bundle_path))
+	(use wove-file "./work.wove" (only native_work_unchanged native_original_id native_produced_object native_batch_failure (type NativeWork) (type NativeReceipt)))
 
 	(let context_changed_message "native working directory changed before launch")
 
-	(fn replay_log
+	(fn replay_log (params (path &[]u8) (descriptor i32)) (returns void)
 		(@doc "Forward the available child output directly to the original stream.")
-		(params (path &[]u8) (descriptor i32)) (returns void)
 		(body
 			(let stamp (call file_stamp &path))
 			(let length stamp/length)
-			(if
-				(@doc "A launch failure can precede creation of the log.")
-				(length.le 0u32)
-				(then (return)))
-			(let-mut width length)
-			(if
-				(@doc "The public stdout relay has the same limit as the serial tool relay.")
-				((descriptor.eq 1i32).and (width.gt 65536u32))
-				(then (width.set 65536u32)))
-			(let-mut bytes ([]u8:alloc length))
-			(if
-				(@doc "A private file can be replayed only after the child has completed.")
-				(call read_source_file &path stamp (&mut bytes))
-				(then (let written (call write_all descriptor &bytes[0..width]))))))
 
-	(fn check_native_trace
+			(if (:lte? length 0u32)
+				(@doc "A launch failure can precede creation of the log.")
+				(then (return)))
+
+			(let-mut width length)
+
+			(if (:and? (:eq? descriptor 1i32) (:gt? width 65536u32))
+				(@doc "The public stdout relay has the same limit as the serial tool relay.")
+				(then (:set width 65536u32)))
+
+			(let-mut bytes ([]u8:alloc length))
+
+			(if (call read_source_file &path stamp (&mut bytes))
+				(@doc "A private file can be replayed only after the child has completed.")
+				(then (let written (call write_all descriptor &bytes[0u32..width]))))))
+
+	(fn check_native_trace (params (batch &NativeBatch) (job &ObjectJob) (status i32) (checked i32) (protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(@doc "Replay a captured original unit's diagnostics even after earlier dependency rejection; inherited stderr needs no relay.")
-		(params (batch &NativeBatch) (job &ObjectJob) (status i32) (checked i32)
-			(protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(body
 			(let errors &job/stderr_path)
 			(let observed &batch/jobs_path)
-			(if errors.len.gtz (then (call replay_log &errors 2i32)))
-			(if
+
+			(if errors.len.gtz?
+				(@doc "Replay captured native stderr when a private diagnostic log exists.")
+				(then (call replay_log &errors 2i32)))
+
+			(if (:and? checked.eqz? observed.len.gtz?)
 				(@doc "Only an observed frontend without a prior dependency error needs its resolved headers checked.")
-				(checked.eqz.and observed.len.gtz)
 				(then
 					(let root (call read_job_sysroot &observed))
-					(return (call check_resolved_headers &job/stdout_path &root
-						protection status true target_index human &job/working_directory))))
+					(return
+						(call check_resolved_headers
+							&job/stdout_path &root protection status true target_index human
+							&job/working_directory))))
+
 			(return checked)))
 
-	(fn replay_native_link
+	(fn replay_native_link (params (job &ObjectJob)) (returns void)
 		(@doc "Replay both captured streams for a native link without frontend observation.")
-		(params (job &ObjectJob)) (returns void)
 		(body
 			(call replay_log &job/stderr_path 2i32)
 			(call replay_log &job/stdout_path 1i32)))
 
-	(fn check_native_link
+	(fn check_native_link (params (work &NativeWork) (job &ObjectJob) (status i32) (checked i32) (protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(@doc "Inspect every graph produced by the actual link before publication. An object-only link has no frontend graph; caller-owned foreign inputs remain entirely Clang-owned.")
-		(params (work &NativeWork) (job &ObjectJob) (status i32) (checked i32)
-			(protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(body
 			(let observed &work/link_jobs_path)
-			(if
+
+			(if observed.len.eqz?
 				(@doc "Untraced prepared commands retain their existing exact stream transport.")
-				observed.len.eqz
-				(then (call replay_native_link &job) (return checked)))
+				(then
+					(call replay_native_link &job)
+					(return checked)))
+
 			(call replay_log &job/stderr_path 2i32)
 			(let observation (call read_job_observation &observed))
-			(let result (call check_resolved_headers &job/stdout_path &observation/sysroot
-				protection status observation/frontend target_index human &job/working_directory))
-			(if checked.gtz (then (return checked)))
+			(let result
+				(call check_resolved_headers
+					&job/stdout_path &observation/sysroot protection status observation/frontend
+					target_index human &job/working_directory))
+
+			(if checked.gtz?
+				(@doc "Preserve an include-graph rejection before publishing link output.")
+				(then (return checked)))
+
 			(return result)))
 
-	(fn check_native_receipts
+	(fn check_native_receipts (params (work &NativeWork) (compiled &ObjectJobsResult) (linked &ObjectJobsResult) (status i32) (protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(@doc "Inspect completed stages through shared receipt contracts after the executor has stopped mutating them. Preserve original-order diagnostic replay and dependency precedence.")
-		(params (work &NativeWork) (compiled &ObjectJobsResult) (linked &ObjectJobsResult)
-			(status i32) (protection BuildProtection) (target_index i32) (human bool)) (returns i32)
 		(body
 			(let batches &work/batches)
 			(let jobs &work/jobs)
 			(let link_jobs &work/link_jobs)
-
 			(let-mut checked 0i32)
 			(let statuses &compiled/statuses)
-			(for
+
+			(for (let index) (range 0i32 compiled/attempted)
 				(@doc "Each attempted job owns its stream transport and original-source dependency observation. Captured stderr is replayed even after an earlier dependency failure.")
-				(let index) (range 0i32 compiled/attempted)
 				(body
-					(checked.set (call check_native_trace &batches[index.to-u32] &jobs[index.to-u32]
-						statuses[index.to-u32] checked protection target_index human))))
-			(if
+					(:set
+						checked
+						(call check_native_trace
+							&batches[index.to-u32] &jobs[index.to-u32] statuses[index.to-u32]
+							checked protection target_index human))))
+
+			(if (:and? checked.eqz? (:eq? status -4i32))
 				(@doc "Keep dependency diagnostic precedence while rejecting a changed prepared working directory.")
-				(checked.eqz.and (status.eq -4i32))
-				(then (checked.set (call report_argv 69u32 target_index &context_changed_message human))))
-			(for
+				(then
+					(:set
+						checked
+						(call report_argv 69u32 target_index &context_changed_message human))))
+
+			(for (let index) (range 0i32 linked/attempted)
 				(@doc "Only a real attempted link owns captured diagnostics and optional foreign-frontend graphs.")
-				(let index) (range 0i32 linked/attempted)
 				(body
 					(let link_statuses &linked/statuses)
-					(checked.set (call check_native_link &work &link_jobs[index.to-u32]
-						link_statuses[index.to-u32] checked protection target_index human))))
+					(:set
+						checked
+						(call check_native_link
+							&work &link_jobs[index.to-u32] link_statuses[index.to-u32] checked
+							protection target_index human))))
+
 			(return checked)))
 
-	(fn native_work_receipt
+	(fn native_work_receipt (params (compiled ObjectJobsResult) (linked ObjectJobsResult) (status i32) (failed i32) (checked i32)) (returns NativeReceipt)
 		(@doc "Move already inspected real stage receipts into the owning result without replaying diagnostics twice.")
-		(params (compiled ObjectJobsResult) (linked ObjectJobsResult)
-			(status i32) (failed i32) (checked i32)) (returns NativeReceipt)
 		(body
-			(return (NativeReceipt:new (status status) (checked checked) (failed_unit failed)
-				(objects (move compiled)) (linked (move linked))))))
+			(return
+				(NativeReceipt:new
+					(status status) (checked checked) (failed_unit failed) (objects (move compiled))
+					(linked (move linked))))))
 
-	(fn execute_native_work
+	(fn execute_native_work (params (work &NativeWork) (budget u32) (protection BuildProtection) (target_index i32) (human bool) (timer (mut []CommandTiming))) (returns NativeReceipt)
 		(@doc "Use one bounded ObjectJob engine for object compiles and ordered links. Retain every real child and check the prepared working directory before launch. Width controls only live slots, independently of original unit IDs and actual-work storage.")
-		(params (work &NativeWork) (budget u32) (protection BuildProtection)
-			(target_index i32) (human bool) (timer (mut []CommandTiming))) (returns NativeReceipt)
 		(body
 			(let-mut status work/status)
 			(let-mut failed work/failed_unit)
 			(let units &work/units)
 			(let debug &work/debug_owner)
 			(let none (call empty_object_receipt))
+
 			(if
+				(:and?
+					status.eqz?
+					(:not?
+						(call debug_owner_unchanged
+							&work/debug_owner work/debug_identity work/debug_directory_identity)))
 				(@doc "A changed retained owner cannot authorize even the first native child.")
-				(bool:and status.eqz ((call debug_owner_unchanged &work/debug_owner
-					work/debug_identity work/debug_directory_identity).not))
-				(then (status.set -3i32)))
-			(if
+				(then (:set status -3i32)))
+
+			(if status.eqz?
 				(@doc "Preparation errors own no child; prepared work must retain its exact working directory before launch.")
-				status.eqz
 				(then
 					(let stable (call native_work_unchanged &work))
-					(if stable.not (then (status.set -4i32)))))
-			(if
+
+					(if stable.not?
+						(@doc "A changed prepared working directory invalidates native work before launch.")
+						(then (:set status -4i32)))))
+
+			(if status.nez?
 				(@doc "A prelaunch failure has no attempted work and never fabricates child evidence.")
-				status.not-eqz
 				(then
-					(let checked (call check_native_receipts &work &none &none status protection target_index human))
-					(return (call native_work_receipt (call empty_object_receipt) (call empty_object_receipt)
-						status failed checked))))
+					(let checked
+						(call check_native_receipts
+							&work &none &none status protection target_index human))
+					(return
+						(call native_work_receipt
+							(call empty_object_receipt) (call empty_object_receipt) status failed
+							checked))))
+
 			(let pool (worker:open-lazy-pool budget budget))
 			(call time_phase (&mut timer) compile_phase)
-			(let compiled (call run_object_jobs_on &pool &work/executable &work/program &work/jobs budget))
+			(let compiled
+				(call run_object_jobs_on &pool &work/executable &work/program &work/jobs budget))
 			(call time_phase (&mut timer) no_phase)
-			(status.set compiled/status)
-			(if
+			(:set status compiled/status)
+
+			(if compiled/failed_job.not-ltz?
 				(@doc "Only a one-input failed batch identifies an original unit; larger batches preserve Clang diagnostics without inventing a module owner.")
-				(compiled/failed_job.not-ltz)
 				(then
-					(let batches &work/batches) (let index compiled/failed_job.to-u32)
-					(failed.set (call native_batch_failure &batches[index] &units))))
+					(let batches &work/batches)
+					(let index compiled/failed_job.to-u32)
+					(:set failed (call native_batch_failure &batches[index] &units))))
 
-			(let checked (call check_native_receipts &work &compiled &none status protection target_index human))
+			(let checked
+				(call check_native_receipts
+					&work &compiled &none status protection target_index human))
 
-			(if
+			(if status.eqz?
 				(@doc "Only successful unchanged object work needs output validation and an ordered link.")
-				status.eqz
 				(then
 					(if
+						(:not?
+							(call debug_owner_unchanged
+								&work/debug_owner work/debug_identity
+								work/debug_directory_identity))
 						(@doc "An overridden compile may not replace either stable object ownership boundary.")
-						((call debug_owner_unchanged &work/debug_owner work/debug_identity work/debug_directory_identity).not)
-						(then (status.set -3i32)))
-					(for
+						(then (:set status -3i32)))
+
+					(for (let index) (range 0i32 units.len.to-i32)
 						(@doc "Check the complete original object list independently of completion order or future cache disposition.")
-						(let index) (range 0i32 units.len.to-i32)
 						(body
-							(let produced (call native_produced_object &units[index.to-u32] (work/plan/layout.eq module_layout)))
-							(if
+							(let produced
+								(call native_produced_object
+									&units[index.to-u32] (:eq? work/plan/layout module_layout)))
+
+							(if (:and? status.eqz? (:not? (call regular_output &produced)))
 								(@doc "The first missing original object owns the output failure.")
-								(bool:and status.eqz ((call regular_output &produced).not))
-								(then (status.set -3i32) (failed.set (call native_original_id &units[index.to-u32]))))))
+								(then
+									(:set status -3i32)
+									(:set failed (call native_original_id &units[index.to-u32]))))))
+
 					(if
+						(:and?
+							status.eqz?
+							checked.eqz?
+							(:eq? work/plan/layout module_layout)
+							debug.len.gtz?)
 						(@doc "After all compile outputs and native header traces are checked, place debug objects at their reserved stable paths before the single ordered link.")
-						(bool:and status.eqz (bool:and checked.eqz (bool:and (work/plan/layout.eq module_layout) debug.len.gtz)))
 						(then
-							(for
+							(for (let index) (range 0u32 units.len)
 								(@doc "Every final slot must still be vacant before any object moves into the captured debug directory.")
-								(let index) (range 0u32 units.len)
-								(body (if (bool:and status.eqz (bool:not (call vacant_output &units[index]/object))) (then (status.set -3i32) (failed.set index.to-i32)))))
-							(for
-								(@doc "Only complete checked objects move, without copying bytes or changing their cached-ID basenames.")
-								(let index) (range 0u32 units.len)
 								(body
 									(if
-										(@doc "Stop object handoff after its first failed move so the reserved-owner cleanup remains authoritative.")
-										status.eqz
+										(:and?
+											status.eqz?
+											(:not? (call vacant_output (& units[index]/object))))
+										(@doc "A completed compile must not overwrite an occupied stable object slot.")
 										(then
-											(let produced (call native_produced_object &units[index] true))
-											(if (i32:not-eqz (call rename &produced &units[index]/object)) (then (status.set -3i32) (failed.set index.to-i32)))))))))
+											(:set status -3i32)
+											(:set failed index.to-i32)))))
+
+							(for (let index) (range 0u32 units.len)
+								(@doc "Only complete checked objects move, without copying bytes or changing their cached-ID basenames.")
+								(body
+									(if status.eqz?
+										(@doc "Stop object handoff after its first failed move so the reserved-owner cleanup remains authoritative.")
+										(then
+											(let produced
+												(call native_produced_object &units[index] true))
+
+											(if
+												(:nez?
+													(call rename &produced (& units[index]/object)))
+												(@doc "A failed stable object handoff remains attributed to its original unit.")
+												(then
+													(:set status -3i32)
+													(:set failed index.to-i32)))))))))
 
 					(let debug_objects &work/debug_objects)
 					(let bundle (call symbol_bundle_path &work/binary))
+
 					(if
+						(:and?
+							status.eqz?
+							debug_objects.len.gtz?
+							(:or?
+								(:not? (call vacant_output &debug_objects))
+								(:not? (call vacant_output &bundle))))
 						(@doc "Keep the retained linker-object entry vacant until the link owns it, including after an overridden compile.")
-						(bool:and status.eqz (bool:and debug_objects.len.gtz
-							(((call vacant_output &debug_objects).not).or ((call vacant_output &bundle).not))))
-						(then (status.set -3i32) (failed.set -1i32)))
+						(then
+							(:set status -3i32)
+							(:set failed -1i32)))
 
-					(if
+					(if (:and? status.eqz? (:not? (call vacant_output &work/binary)))
 						(@doc "Compiler side outputs must not pre-create the link destination.")
-						(bool:and status.eqz ((call vacant_output &work/binary).not))
-						(then (status.set -1i32) (failed.set -1i32)))))
-			(if
-				(@doc "A failed compile or rejected dependency returns its complete drain receipts without starting a link.")
-				(status.not-eqz.or checked.gtz)
-				(then (return (call native_work_receipt (move compiled) (call empty_object_receipt)
-					status failed checked))))
-			(call time_phase (&mut timer) link_phase)
-			(let linked (call run_object_jobs_on &pool &work/executable &work/program &work/link_jobs budget))
-			(call time_phase (&mut timer) no_phase)
-			(status.set linked/status)
-			(failed.set -1i32)
-			(if
-				(@doc "A successful wrapper must leave the regular image required by publication.")
-				(bool:and status.eqz ((call regular_output &work/binary).not))
-				(then (status.set -3i32)))
+						(then
+							(:set status -1i32)
+							(:set failed -1i32)))))
 
-			(let link_checked (call check_native_receipts &work &none &linked status protection target_index human))
-			(return (call native_work_receipt (move compiled) (move linked)
-				status failed link_checked))))
-)
+			(if (:or? status.nez? checked.gtz?)
+				(@doc "A failed compile or rejected dependency returns its complete drain receipts without starting a link.")
+				(then
+					(return
+						(call native_work_receipt
+							(move compiled) (call empty_object_receipt) status failed checked))))
+
+			(call time_phase (&mut timer) link_phase)
+			(let linked
+				(call run_object_jobs_on
+					&pool &work/executable &work/program &work/link_jobs budget))
+			(call time_phase (&mut timer) no_phase)
+			(:set status linked/status)
+			(:set failed -1i32)
+
+			(if (:and? status.eqz? (:not? (call regular_output &work/binary)))
+				(@doc "A successful wrapper must leave the regular image required by publication.")
+				(then (:set status -3i32)))
+
+			(let link_checked
+				(call check_native_receipts
+					&work &none &linked status protection target_index human))
+			(return
+				(call native_work_receipt (move compiled) (move linked) status failed link_checked)))))

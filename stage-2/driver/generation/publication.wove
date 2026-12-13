@@ -3,68 +3,88 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Hold the prior complete retained module tree through image publication, with rollback under the caller's publication-directory lock.")
 
-	(use c-header "<sys/stat.h>" (only lstat S_ISDIR (type Stat)))
-
-	(use c-header "<stdio.h>" (only rename))
-
-	(use c-header "<fcntl.h>" (only AT_FDCWD))
-
 	(use c-header "<errno.h>" (only errno ENOENT))
-
-	(use wove-file "../publication.wove" (only ensure_parents))
-
+	(use c-header "<fcntl.h>" (only AT_FDCWD))
+	(use c-header "<stdio.h>" (only rename))
+	(use c-header "<sys/stat.h>" (only lstat S_ISDIR (type Stat)))
 	(use wove-file "../bin/cleanup.wove" (only discard_directory_at))
-
+	(use wove-file "../publication.wove" (only ensure_parents))
 	(use wove-file "./manifest.wove" (only read_module_inputs))
 
 	(struct ModuleTreePublication
 		(@doc "A live transaction owns the complete new tree and remembers whether rollback must restore a prior tree.")
-		(fields (previous bool) (active bool)))
+		(fields
+			(previous bool)
+			(active bool)))
 
-	(fn begin_module_publication
+	(fn begin_module_publication (params (source &[]u8) (target &[]u8) (anchor &[]u8) (backup &[]u8)) (returns ModuleTreePublication)
 		(@doc "Move a complete private tree into the retained cache only after preserving an existing owned tree in the caller's private stage.")
-		(params (source &[]u8) (target &[]u8) (anchor &[]u8) (backup &[]u8)) (returns ModuleTreePublication)
 		(body
-			(let failed ModuleTreePublication:alloc)
-			(if (bool:not (call ensure_parents &target)) (then (return failed)))
-			(let-mut info Stat:new) (let-mut previous false)
-			(let inspected (call lstat &target (&mut info)))
-			(if
-				(@doc "Only a directory bearing a completed module manifest can be replaced as a retained artifact tree.")
-				inspected.eqz
-				(then
-					(if (bool:not (call S_ISDIR info/st_mode)) (then (return failed)))
-					(let old (call read_module_inputs &anchor))
-					(if old/complete.not (then (return failed)))
-					(set previous true))
-				(else (if (errno.not-eq ENOENT) (then (return failed)))))
-			(if
-				(@doc "An occupied backup is not this transaction's prior tree and cannot be overwritten.")
-				(bool:or (i32:eqz (call lstat &backup (&mut info))) (errno.not-eq ENOENT))
+			(let failed (struct:alloc ModuleTreePublication))
+
+			(if (:not? (call ensure_parents &target))
+				(@doc "Retained tree publication requires an available destination parent.")
 				(then (return failed)))
-			(if (previous.and (i32:not-eqz (call rename &target &backup))) (then (return failed)))
-			(if
-				(@doc "A failed replacement restores the last complete tree before returning a failed transaction.")
-				(i32:not-eqz (call rename &source &target))
+
+			(let-mut info (Stat:new))
+			(let-mut previous false)
+			(let inspected (call lstat &target (&mut info)))
+
+			(if inspected.eqz?
+				(@doc "Only a directory bearing a completed module manifest can be replaced as a retained artifact tree.")
 				(then
-					(if previous (then (let restored (call rename &backup &target))))
+					(if (:not? (call S_ISDIR info/st_mode))
+						(@doc "An existing nondirectory destination cannot be replaced as an owned module tree.")
+						(then (return failed)))
+
+					(let old (call read_module_inputs &anchor))
+
+					(if old/complete.not?
+						(@doc "An incomplete prior tree cannot be admitted as a replaceable retained artifact.")
+						(then (return failed)))
+
+					(set previous true))
+				(else (if (:ne? errno ENOENT)
+					(@doc "Only an absent destination may bypass existing-tree admission.")
+					(then (return failed)))))
+
+			(if (:or? (:eqz? (call lstat &backup (&mut info))) (:ne? errno ENOENT))
+				(@doc "An occupied backup is not this transaction's prior tree and cannot be overwritten.")
+				(then (return failed)))
+
+			(if (:and? previous (:nez? (call rename &target &backup)))
+				(@doc "Preserving the prior tree must succeed before installing its replacement.")
+				(then (return failed)))
+
+			(if (:nez? (call rename &source &target))
+				(@doc "A failed replacement restores the last complete tree before returning a failed transaction.")
+				(then
+					(if previous
+						(@doc "Attempt to restore the prior retained tree when installing the replacement fails.")
+						(then (let restored (call rename &backup &target))))
+
 					(return failed)))
+
 			(return (ModuleTreePublication:new (previous previous) (active true)))))
 
-	(fn finish_module_publication
+	(fn finish_module_publication (params (source &[]u8) (target &[]u8) (backup &[]u8) (transaction ModuleTreePublication) (commit bool)) (returns void)
 		(@doc "Commit only after the image/public-header authority succeeds; otherwise restore the prior tree and return the new tree to private cleanup.")
-		(params (source &[]u8) (target &[]u8) (backup &[]u8) (transaction ModuleTreePublication) (commit bool)) (returns void)
 		(body
-			(if transaction/active.not (then (return)))
-			(if
+			(if transaction/active.not?
+				(@doc "An inactive transaction has no retained tree to commit or roll back.")
+				(then (return)))
+
+			(if commit
 				(@doc "A committed replacement releases only the captured old tree inside the reserved private stage.")
-				commit
 				(then
-					(if transaction/previous (then (call discard_directory_at AT_FDCWD &backup)))
+					(if transaction/previous
+						(@doc "Only a transaction that captured an old tree may discard its backup after commit.")
+						(then (call discard_directory_at AT_FDCWD &backup)))
+
 					(return)))
+
 			(let returned (call rename &target &source))
-			(if
+
+			(if (:and? returned.eqz? transaction/previous)
 				(@doc "The previous tree is restored only after the new tree has left the retained destination.")
-				(returned.eqz.and transaction/previous)
-				(then (let restored (call rename &backup &target))))))
-)
+				(then (let restored (call rename &backup &target)))))))
