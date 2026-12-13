@@ -41,7 +41,7 @@ payloads stay opaque to the seed.
 ## Values and operators
 
 Spell qualified operations as `family:operation`, for example `i32:add`
-and `[]:len`. Metadata tags begin with a colon.
+and `[]:len`. Metadata tags begin with `@`.
 
 Use `bool`, `i8`, `u8`, `i32`, `u32`, and `u64`. Integer literals take decimal or
 hexadecimal digits, with either a suffix (`0xc2u8`) or a type head
@@ -52,13 +52,13 @@ before the prefix (`-0x80i8`). Write bytes as typed integers.
 | --- | --- |
 | Wrapping arithmetic | `add`, `sub`, `mul`, and `inc` on `i32`, `u32`, and `u64`. `dec` on `i32` and `u32`. `u8:add` retains the low eight bits. |
 | Division and remainder | `div` and `rem` on `i32` and `u32`. Both trap on a zero divisor. |
-| Comparisons | `eq`, `lt`, `eqz`, `ltz`, and `gtz` and their `not-` forms on `u8`, `i32`, `u32`, and `u64`. `gt` on `u8` and `u64`. |
+| Comparisons | `eq?`, `lt?`, `eqz?`, `ltz?`, and `gtz?` and their marked `not-` forms on `u8`, `i32`, `u32`, and `u64`. `gt?` on `u8` and `u64`. |
 | Bitwise operations | `and`, `or`, `xor`, and `not` on `u32` and `u64`. |
 | Shifts and rotation | `shl` and `shr` on `u32` and `u64`, and `u64:rotr`. Counts are `i32` and less than the bit width. |
 | Checked conversions | `(int:convert T value)`, `(T:from-S value)`, and `(S:to-T value)` between the five integer types, with `value.to-T` for typed receivers |
 | Integer bounds | The seed supports only the compiler-used `i32:MIN`, `i32:MAX`, `u32:MAX`, `u64:MAX`, `u32:MAX-I32`, `u64:MAX-I32`, `u64:MAX-U32`, and `i64:MAX-I32`. They retain the result prefix type, including as receiver roots. Stage 2 supports primitive `MIN`, `MAX`, and representable `RESULT:MAX-BOUND` combinations. |
 | Native integer boundaries | `(u32:fits value)` tests an existing builtin or native integer without narrowing it; `(int:eq? T left right)` compares exact builtin/native integer operands in source order. These support the shared native writer's count and error handling. |
-| Boolean logic | `bool:and`, `bool:or`, and `bool:not` |
+| Boolean logic | `bool:and?`, `bool:or?`, and `bool:not?` |
 
 Decode exact byte views with `u16:from-le-bytes`, `u16:from-be-bytes`,
 `u32:from-le-bytes`, `u32:from-be-bytes`, or `u64:from-le-bytes`.
@@ -331,14 +331,14 @@ native named fields from the same bridge. `int:convert` uses Clang's native type
 range of a conversion involving a C integer typedef. C bridge functions,
 values, and other foreign providers stay opaque to the Python seed.
 
-The seed lowers signed `i64:not-lt` and its existing zero aliases, plus
+The seed lowers signed `i64:not-lt?` and its existing zero aliases, plus
 `i64:div`, through the same ordered scalar operands as native Wove. Signed
 division reuses the runtime guard for zero and the unrepresentable minimum
 value divided by minus one; it does not execute undefined C division.
 
 A supported indexed read can also be the receiver of an existing operation,
 such as `(bytes[index].eq? expected)`, `values[index].not-eqz?` or
-`rows[index]/kind.eqz`. Field projections and unary receiver prefixes keep
+`rows[index]/kind.eqz?`. Field projections and unary receiver prefixes keep
 the indexed element's exact type. The index and receiver value are evaluated
 once, before later operands, using the same bounds checks as canonical forms.
 

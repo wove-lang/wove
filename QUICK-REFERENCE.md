@@ -84,7 +84,7 @@ Operators use `type:operation`: `(u32:lt? width 256u32)` = `(width.lt? 256u32)`;
 | Wrapping arithmetic | `add`, `sub`, `mul`, `inc`, `dec`. |
 | Checked arithmetic | `add-checked`, `sub-checked`, `mul-checked` trap on overflow; `div`, `rem` trap on zero divisors. |
 | Recoverable arithmetic | `(u32:try_add a b (&mut out))` returns `bool`; also `try_sub`, `try_mul`, `try_div`, `try_rem`. Failure preserves `out`. |
-| Integer comparison | `eq`, `lt`, `le`, `gt`, `ge`; zero forms `eqz`, `ltz`, `lez`, `gtz`, `gez`. Prefix `not-` to negate. |
+| Integer comparison | `eq?`, `ne?`, `lt?`, `lte?`, `gt?`, `gte?`; zero forms `eqz?`, `nez?`, `ltz?`, `ltez?`, `gtz?`, `gtez?` and marked `not-` variants such as `not-lt?`. |
 | Flat scalar operations | `(:or a b c)`, `(:add a b c)`, `(i32:div a b c)`; supported arithmetic/bitwise and Boolean `and?`/`or?` forms accept at least two operands as a binary left fold. |
 | Boolean-result operations | `eq?`, `ne?`, `lt?`, `lte?`, `gt?`, `gte?`; integer zero forms `eqz?`, `nez?`, `ltz?`, `ltez?`, `gtz?`, `gtez?` and existing `not-` variants. Typed `(u32:gte? a b)`, inferred `(:gte? a b)` and receiver `(a.gte? b)` forms share the same operation. The `?` is required; `ge?` / `le?` / `not-eq?` also work. |
 | Integer bits | `and`, `or`, `xor`, `not`; `shl`, `shr`, `rotl`, `rotr` take `i32` counts; `clz`, `ctz`, `popcnt` return `i32`. |
@@ -166,7 +166,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Construct an enum | `(Status:new Failed 7i32)`, `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status:alloc`: first variant, zeroed payload. |
 | `(:eq? state State:Ready)` / `(:ne? state State:Empty)` | Equality and inequality for values of the same fieldless enum type; receiver forms also work. |
-| Chain reads | `rows[i]/header/size.gtz`: index, field path, typed operation. |
+| Chain reads | `rows[i]/header/size.gtz?`: index, field path, typed operation. |
 | Checked field bound | `(size (@invariant (min-val 0i32)) i32)`; `check` reports provable violations. |
 
 Use `:` for operations on a type and `.` for operations on a value. Type `.new` and
