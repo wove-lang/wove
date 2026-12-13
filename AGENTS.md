@@ -161,6 +161,15 @@ targets with the candidate compiler and verify that each negative fixture reache
 its intended failure boundary. Reuse existing staging and runners; do not add a
 second parser or framework or require a full-suite run for every cause.
 
+Discover consumers through evaluated Make dependencies and follow each invoked
+reader and its generated phases; a `check.py` or `host_recipe.py` search alone
+does not cover header-profile diagnostics. For reachable header consumers, follow
+`NATIVE_HEADER_CASES` through `headers/targets.tsv` and `check_native_header.py`
+to `profile-cases.tsv`, `field-cases.tsv` and `optional.tsv`. Retain the reader's
+standard/feature shards, both bridge origins and platform alternatives, including
+focused JSON-pointer assertions and native-error branches. Matching a label,
+message or numeric code alone is not a complete consumer inventory.
+
 Dedicated diagnostic fixtures keep exact JSON and human output when wording,
 serialization or explanatory evidence is their stated contract. Feature rejection
 fixtures may opt into focused assertions for their intended boundary: retain the
