@@ -37,3 +37,7 @@ actual native availability across the stock standard/feature shards and both
 origins, including Linux strict-ISO native failure. Native executions retain
 O3, ASan/UBSan and strict warnings. Existing wchar-copies owns the corresponding
 generic counted wide-character behavior.
+
+The fatal short-destination control borrows its original initialized source
+from a native record returned by value. Its early process exit requires no
+heap-source cleanup. Successful copy and lender controls keep their owned arrays.
