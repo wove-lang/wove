@@ -523,8 +523,8 @@ bytes, including repeated runs and changes in layout.
 
 Use `--graph-receiver-edits ENTRY SCRATCH BYTES EDITS (IDENTITY PATH FILE)...`
 to expand single plain receivers from one complete checked graph. For
-example, `count.inc` becomes `(u32:inc count)` and `(count.ge 1u32)`
-becomes `(u32:ge count 1u32)` when the checker resolves `count` to `u32`.
+example, `count.inc` becomes `(u32:inc count)` and `(count.ge? 1u32)`
+becomes `(u32:ge? count 1u32)` when the checker resolves `count` to `u32`.
 The rewrite retains attached metadata and the order of the original
 operands. An active generic body whose receiver type has no checked fact
 returns a diagnostic at the receiver's source span. On success the probe

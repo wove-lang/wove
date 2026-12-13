@@ -68,7 +68,7 @@ One named `module` per UTF-8 file. Names are case-sensitive C identifiers. Names
 
 ## Numbers
 
-Operators use `type:operation`: `(u32:lt width 256u32)` = `(width.lt 256u32)`; `(u32:inc width)` = `width.inc`. [Bound rules](docs/language-notes.md#integer-bounds).
+Operators use `type:operation`: `(u32:lt? width 256u32)` = `(width.lt? 256u32)`; `(u32:inc width)` = `width.inc`. [Bound rules](docs/language-notes.md#integer-bounds).
 
 | Use | Types, words or examples |
 | --- | --- |
