@@ -941,6 +941,9 @@ void wvrt_array_truncate_at_span(wvrt_array *wvrt_buffer, uint32_t wvrt_length,
 // Construct an inclusive original byte boundary without dereferencing it or doing arithmetic on null.
 const void *wvrt_native_byte_cursor(wvrt_slice source, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end);
+// Construct a readonly original element boundary after checking stride, alignment and extent.
+const void *wvrt_native_array_cursor(wvrt_slice source, uint32_t index, size_t width, size_t alignment,
+	int32_t file, uint32_t start, uint32_t end);
 // Preserve writable byte storage only for a separately checked mutable source acquisition.
 void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end);

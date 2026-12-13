@@ -1946,6 +1946,37 @@ unresolved return paths, and native declarations retain the opaque path.
 An ordinary `(from ...)` dependency alone preserves lifetime restrictions
 without proving pointer identity or acquiring writable authority.
 
+An authored scoped pointer alias can instead opt into read-only original typed
+array construction. The element is an exact primitive or ordinary native array
+element type resolved in that bridge's namespace:
+
+```wove
+(type ConstWideCursor
+  (@pragma (c-ext-scoped pointer) (c-ext-array-cursor WChar))
+  (c-type "const wchar_t *"))
+
+(let cursor (ConstWideCursor:at &input index))
+```
+
+This separate marker requires one named element operand and cannot coexist with
+`c-ext-byte-cursor`. The source must be a shared exact whole original descriptor
+with that canonical element and initialized backing; an explicit mutable source
+is unavailable. The exact u32 index has the inclusive boundary `0..=input.len`.
+The runtime checks element stride, alignment, complete extent and overflow before
+calculating the original address. One-past supplies no dereference authority;
+present-empty and null-backed empty remain distinct without null arithmetic.
+Both operands are evaluated once in written order. The authored native pointer
+must accept the canonical const element pointer; Clang owns native compatibility.
+
+The cursor retains the source's lenders, exact window and conservative history.
+It grants no writable acquisition, byte-construction witness, Wove pointee view
+or new native-position/prepared-object authority. Existing range, ambiguous and
+unsupported fixed-storage window boundaries remain in force. Copies and ordinary
+helpers keep their declared lifetime restrictions. Construction does not certify
+NUL termination: an original opaque native-pointer API's termination and readable
+extent requirements remain the caller's native obligations. No implicit cast to
+another nominal cursor or change to a canonical mutable cursor is supplied.
+
 A checked Wove helper can also return a genuine mutable byte-cursor construction
 from its declared original mutable source formal, directly or through an
 unchanged immutable local. Every return must agree on that construction/source
