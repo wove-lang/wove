@@ -16,7 +16,7 @@ import re
 from bridge_types import (
 	NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
 )
-from boolean_aliases import boolean_alias
+from boolean_aliases import boolean_alias, requires_boolean_marker
 from syntax import INDEX_BASE, INDEX_SUFFIX, IDENTIFIER, QUALIFIED_PART, OPERATION_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
 from target import compiler_target
 from environment import CompileTimeEnvironment, environment_name
@@ -1214,6 +1214,9 @@ class FunctionEmitter:
 
 	# Reuse checked conversion for the native-source receivers adopted by compiler source.
 	def receiver_form(self, kind: Type, operation: str, receiver: Node, node: Form) -> Form:
+		# Authored inferred and receiver operations require the Boolean marker; integer bits keep their names.
+		if requires_boolean_marker(operation, logical=kind == BOOL):
+			raise SourceError(node.tag_line)
 		alias = boolean_alias(operation)
 		# Logical aliases require bool; comparison aliases still use the existing typed handlers.
 		if alias is not None:

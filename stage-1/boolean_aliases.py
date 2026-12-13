@@ -25,3 +25,9 @@ def boolean_alias(operation: str) -> str | None:
 	if predicate not in {"eq", "lt", "le", "gt", "ge"}:
 		return None
 	return ("not-" if negated else "") + predicate + ("z" if zero else "")
+
+
+# Require the marker only for the existing Boolean-result surface vocabulary.
+def requires_boolean_marker(operation: str, *, logical: bool = False) -> bool:
+	alias = boolean_alias(operation + "?")
+	return alias is not None and (logical or alias not in {"and", "or", "not"})
