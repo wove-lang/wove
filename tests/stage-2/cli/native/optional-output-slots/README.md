@@ -25,3 +25,8 @@ paths, read before write, wrong lenders, local and destination lifetime escapes,
 nominal mismatches, readonly/field/indexed destinations, retained handles,
 unwrapped actual addresses, bare optional stores, and literal/imported/generic
 exact outer extents. Rejected fixtures retain their authored formatting.
+
+The indexed shared-pointer-slot refusal stays at its original receiver boundary.
+An invalid index control verifies this unsupported transport is rejected before
+index planning; independent native/scalar indexed element addresses remain a
+separate admitted category.
