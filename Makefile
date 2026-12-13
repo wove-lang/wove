@@ -1292,6 +1292,11 @@ NATIVE_CLI_WORK += test-native-format-graph-diagnostics
 test-native-format-graph-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/format-graph-diagnostics/cases.jsonc"
 
+.PHONY: test-native-value-if-else-diagnostics
+NATIVE_CLI_WORK += test-native-value-if-else-diagnostics
+test-native-value-if-else-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/value-if-else/cases.jsonc"
+
 .PHONY: test-native-module-declaration-diagnostics
 NATIVE_CLI_WORK += test-native-module-declaration-diagnostics
 test-native-module-declaration-diagnostics: $(TEST_COMPILER)
