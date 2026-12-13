@@ -2565,6 +2565,11 @@ $(STAGE1)/optional_enums/main.tracked: $(OWNERSHIP_TESTS)/optional_enums/no_allo
 	$(STAGE1)/optional_enums/main.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_tracking.h
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
 
+# Transparent groups preserve the original owner through transfer and the caller's guard until real scope exit.
+$(STAGE1)/groups/owners.tracked: $(OWNERSHIP_TESTS)/groups/owners.tracking.c \
+	$(STAGE1)/groups/owners.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) $(filter-out %.h,$^) -o "$@"
+
 # Borrowed optional callees preserve both backing allocations until the caller's reverse cleanup.
 $(STAGE1)/optional.mutable_view.tracked: $(OWNERSHIP_TESTS)/optional.mutable_view.tracking.c \
 	$(STAGE1)/optional.mutable_view.tracked.o $(STAGE1)/runtime.tracked.o tests/support/array_order_tracking.h

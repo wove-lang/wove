@@ -157,7 +157,7 @@ def declaration_context(parents: list[tuple[int, list[Node]]], tag: str) -> str 
 				return "c" if in_bridge else "wove"
 			return None
 		# Groups and disabled declarations preserve the enclosing namespace.
-		if head in ("decls", "disabled"):
+		if head in ("decls", "group", "disabled"):
 			continue
 		# Only C header bridges give their members this declaration grammar.
 		if head != "bridge" or in_bridge or tag not in ("fn", "struct", "type", "const", "let", "let-mut", "snapshot"):
@@ -221,6 +221,12 @@ def name_slots(tag: str, children: list[Node], parents: list[tuple[int, list[Nod
 	# The first ordinary child of a for header binds one or two ordinary names.
 	if head == "for" and tag == "let" and all(is_metadata(item) for item in parent[1:]):
 		return 2 if len(children) >= 2 and not is_metadata(children[1]) else 1
+	depth = len(parents) - 1
+	# A transparent statement group keeps the surrounding block's ordinary binding role.
+	while head == "group" and depth > 1:
+		depth -= 1
+		parent = [child for child in parents[depth][1] if not is_metadata(child)]
+		head = open_head(parent)
 	# These blocks declare ordinary local bindings and match payload binders.
 	return int(head in ("body", "then", "else", "case"))
 
