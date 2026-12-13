@@ -25,7 +25,7 @@ Save as `hello.wove`, then run `wovec build hello.wove -o ./hello` and `./hello`
         (@doc "Return 1 if printing fails.")
         (body
             (let status (call puts &greeting))
-            (return (if status.ltz (then 1i32) (else 0i32))))))
+            (return (if status.ltz? (then 1i32) (else 0i32))))))
 ```
 
 ### Program entry

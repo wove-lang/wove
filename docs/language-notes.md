@@ -296,7 +296,7 @@ type; all but the final suffix are zero-argument operations. For example,
 `(call next).inc.to-u32` applies `inc`, then converts that result to `u32`.
 A parenthesized outer operation takes its written arguments after the suffix.
 
-Typed integer literals can also begin receiver expressions: `(2i32.lt count)`,
+Typed integer literals can also begin receiver expressions: `(2i32.lt? count)`,
 `(1u64.shl shift)`, `(-1i32.sub value).to-u32`, and either `1u32.inc` or `(1u32.inc)`.
 The suffix fixes the exact integer type. Decimal, hexadecimal, binary and
 separator spellings keep the ordinary literal validation and target capability
@@ -2437,7 +2437,7 @@ configuration and accept explicit `--time`.
 
 Formatting first renders checked source IR with explicit operations and literal
 types. For example, `items[0u32].eqz` expands to
-`(u32:eqz ([]:get items (u32 0)))`. Type and borrow prefixes, field access and
+`(u32:eqz? ([]:get items (u32 0)))`. Type and borrow prefixes, field access and
 constructors also expand before selected formatting rules run. `--no-defaults`
 disables the built-in layout and shorthand preferences; canonical IR expansion
 still applies. Metadata payloads remain descriptive data, and literal contents
@@ -2612,8 +2612,8 @@ to that enclosing form, independently of names, header slots and ordinary
 operands. Metadata entries retain their authored order; ordinary children also
 retain their order. Nested metadata remains attached to its own form.
 
-For example, `(if (size.lt 32u32) (@doc "Small input") (then ...))` and
-`(if (@doc "Small input") (size.lt 32u32) (then ...))` describe the same control.
+For example, `(if (size.lt? 32u32) (@doc "Small input") (then ...))` and
+`(if (@doc "Small input") (size.lt? 32u32) (then ...))` describe the same control.
 Likewise, `(struct S (fields ...) (@doc "Record"))` and
 `(struct (@doc "Record") S (fields ...))` describe the same named struct.
 A name or other required ordinary operand is still required. Metadata content,

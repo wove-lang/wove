@@ -57,7 +57,7 @@ before the prefix (`-0x80i8`). Write bytes as typed integers.
 | Shifts and rotation | `shl` and `shr` on `u32` and `u64`, and `u64:rotr`. Counts are `i32` and less than the bit width. |
 | Checked conversions | `(int:convert T value)`, `(T:from-S value)`, and `(S:to-T value)` between the five integer types, with `value.to-T` for typed receivers |
 | Integer bounds | The seed supports only the compiler-used `i32:MIN`, `i32:MAX`, `u32:MAX`, `u64:MAX`, `u32:MAX-I32`, `u64:MAX-I32`, `u64:MAX-U32`, and `i64:MAX-I32`. They retain the result prefix type, including as receiver roots. Stage 2 supports primitive `MIN`, `MAX`, and representable `RESULT:MAX-BOUND` combinations. |
-| Native integer boundaries | `(u32:fits value)` tests an existing builtin or native integer without narrowing it; `(int:eq T left right)` compares exact builtin/native integer operands in source order. These support the shared native writer's count and error handling. |
+| Native integer boundaries | `(u32:fits value)` tests an existing builtin or native integer without narrowing it; `(int:eq? T left right)` compares exact builtin/native integer operands in source order. These support the shared native writer's count and error handling. |
 | Boolean logic | `bool:and`, `bool:or`, and `bool:not` |
 
 Decode exact byte views with `u16:from-le-bytes`, `u16:from-be-bytes`,
@@ -337,7 +337,7 @@ division reuses the runtime guard for zero and the unrepresentable minimum
 value divided by minus one; it does not execute undefined C division.
 
 A supported indexed read can also be the receiver of an existing operation,
-such as `(bytes[index].eq expected)`, `values[index].not-eqz` or
+such as `(bytes[index].eq? expected)`, `values[index].not-eqz?` or
 `rows[index]/kind.eqz`. Field projections and unary receiver prefixes keep
 the indexed element's exact type. The index and receiver value are evaluated
 once, before later operands, using the same bounds checks as canonical forms.
