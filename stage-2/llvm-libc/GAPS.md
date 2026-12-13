@@ -103,6 +103,10 @@ unchanged without an interior-output promise; no native argument is narrowed.
 
 `strchr`, `strrchr`, `strpbrk` and `strstr` return the actual native pointer,
 including native null, as a `CharCursor` borrowed from the original text.
+Plain native `Char` is defined once in `stddef.h`; the existing stdio and unistd
+names, and the supported Linux dirent name, explicitly forward that identity.
+Independent user declarations remain nominally distinct.
+
 The shared scoped `char *` pointer identity is declared in `stddef.h` and reused by
 the string, stdlib and inttypes providers. Secondary search inputs are
 call-scoped; the result retains the searched text. These declarations require
