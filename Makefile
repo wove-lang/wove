@@ -1317,6 +1317,11 @@ NATIVE_CLI_WORK += test-native-iteration-range-name-diagnostics
 test-native-iteration-range-name-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/iteration-range-names/cases.jsonc"
 
+.PHONY: test-native-match-case-pattern-diagnostics
+NATIVE_CLI_WORK += test-native-match-case-pattern-diagnostics
+test-native-match-case-pattern-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/match-case-patterns/cases.jsonc"
+
 .PHONY: test-native-match-case-form-diagnostics
 NATIVE_CLI_WORK += test-native-match-case-form-diagnostics
 test-native-match-case-form-diagnostics: $(TEST_COMPILER)
