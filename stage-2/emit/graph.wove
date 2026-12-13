@@ -62,6 +62,7 @@
 	(use wove-file "./prepared/includes.wove" (only (type NativeIncludes) prepare_native_includes empty_native_includes))
 	(use wove-file "./prepared/prepare.wove" (only prepare_helpers prepare_helpers_mode))
 	(use wove-file "./tests.wove" (only write_test_entry))
+	(use wove-file "./text.wove" (only publish_c_buffer))
 	(use wove-file "./units.wove" (only plan_unit_assignments numbered_program_preamble write_numbered_pass (type UnitIndex) (type UnitBoundary)))
 
 	(struct GraphInspection
@@ -370,12 +371,56 @@
 							(let measured_end)
 
 							(if (:lt? limit measured_end)
-								(@doc "A short destination keeps its bytes and reports the original entry span.")
+								(@doc "Reserve a private upper bound when the caller may still fit the actual C; publish neither text nor offsets on failure.")
 								(then
-									(return
-										(call graph_write_failure
-											&nodes root plan/entry source_base tree/start tree/end
-											WriteFailure:OutputCapacity))))
+									(if measuring
+										(@doc "A sizing request retains the existing disk-output allocation limit.")
+										(then
+											(return
+												(call graph_write_failure
+													&nodes root plan/entry source_base tree/start
+													tree/end WriteFailure:OutputCapacity))))
+
+									(let-mut reserved ([]u8:alloc measured_end))
+									(let-mut offsets ([]BytePosition:alloc definition_offsets.len))
+									(let rendered
+										(call write_c_pass_recorded
+											&arena &files (&mut bindings) &nodes &functions
+											&parameters &statements &records &expressions &tests
+											test_count private_helpers plan/library_os
+											&prepared/paths &prepared/include_rows headers &helpers
+											&name_plan (&mut reserved) true (&mut offsets)))
+
+									(match (call publish_c_buffer &reserved rendered (&mut output))
+										(@doc "Copy actual definition boundaries only after the complete rendered prefix fits.")
+										(case Written
+											(let end)
+
+											(for (let index)
+												(range
+													0u32
+													(if offsets.len.gtz?
+														(@doc "An empty metadata view disables recording; otherwise copy only checked rows and their terminal boundary.")
+														(then
+															(:add.to-u32
+																(call checked_function_count
+																	&functions)
+																1i32))
+														(else 0u32)))
+												(@doc "Preserve the recorded original-row boundaries from the single private write.")
+												(body
+													(:set definition_offsets index offsets[index])))
+
+											(return
+												(call graph_output
+													(GraphOutcome:Emitted end) root tree/start
+													tree/end)))
+										(case Failed
+											(let failure)
+											(return
+												(call graph_write_failure
+													&nodes root plan/entry source_base tree/start
+													tree/end failure))))))
 
 							(if measuring
 								(@doc "The driver uses the measured width to allocate the destination.")
@@ -552,12 +597,42 @@
 					(let measured_end)
 
 					(if (:and? sizing.not? (:lt? output.len measured_end))
-						(@doc "Reject failed measurement or a short destination before publishing unit boundaries.")
+						(@doc "An exact-fit caller may be smaller than the allocation bound; render privately before publishing bytes or unit boundaries.")
 						(then
-							(return
-								(call graph_write_failure
-									&nodes root plan/entry files[root.to-u32]/source_start
-									tree/start tree/end WriteFailure:OutputCapacity))))
+							(let-mut reserved ([]u8:alloc measured_end))
+							(let-mut ends ([]UnitBoundary:alloc unit_ends.len))
+							(let rendered
+								(call write_numbered_pass
+									&arena &files &nodes &helpers/members &functions &parameters
+									&statements &records &expressions &assignments count &helpers
+									&name_plan &paths &includes headers &tests plan/test_count
+									plan/library_os.nez? foreign (&mut reserved) (&mut ends) true))
+
+							(match (call publish_c_buffer &reserved rendered (&mut output))
+								(@doc "Only completed text publication exposes the original single-write unit boundaries.")
+								(case Written
+									(let end)
+
+									(for (let index)
+										(range
+											0u32
+											(if ends.len.gtz?
+												(@doc "An empty metadata view disables recording; otherwise copy only the emitted unit boundaries.")
+												(then (:add count.to-u32 1u32))
+												(else 0u32)))
+										(@doc "Keep caller boundary storage unchanged when the rendered text cannot fit.")
+										(body
+											(:set unit_ends index ends[index])))
+
+									(return
+										(call graph_output
+											(GraphOutcome:Emitted end) root tree/start tree/end)))
+								(case Failed
+									(let failure)
+									(return
+										(call graph_write_failure
+											&nodes root plan/entry files[root.to-u32]/source_start
+											tree/start tree/end failure))))))
 
 					(if sizing
 						(@doc "The disk build allocates the exact combined header and body size before staging files.")

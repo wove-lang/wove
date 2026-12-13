@@ -3,9 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc `Write and measure C text with the same emission path.
 
-	The measuring pass counts bytes without touching the output. Keep overflow separate from
+	The sizing pass reserves an output bound without touching the output. Keep overflow separate from
 	every valid unsigned view length. A writing pass follows only after the
-	complete measured output fits inside the supplied view.`)
+	reserved output fits inside the supplied view; the writer returns its actual endpoint.`)
 
 	(use wove-file "../hashing/base16.wove" (only (value base16_alphabet)))
 	(use wove-file "../hashing/base62.wove" (only base62_width write_base62_digits))
@@ -469,23 +469,63 @@
 			(let type_end (call c_type_text (&mut output) prefix type writing))
 			(return (call c_byte (&mut output) type_end 32u8 writing))))
 
-	(fn write_asset_byte (params (byte u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
-		(@doc "Write one exact byte as a hexadecimal C initializer with a trailing comma.")
+	(fn publish_c_buffer (params (bytes &[]u8) (result WriteResult) (output (mut []u8))) (returns WriteResult)
+		(@doc "Publish a privately rendered C prefix only when its actual bytes fit; failure leaves the destination unchanged.")
 		(body
-			(let zero (call c_byte (&mut output) offset 48u8 writing))
-			(let x (call c_byte (&mut output) zero 120u8 writing))
-			(let lower (call c_hex_byte byte (&mut output) x writing))
-			(return (call c_byte (&mut output) lower 44u8 writing))))
+			(match result
+				(@doc "Only completed rendering can publish bytes; forward the original failure unchanged.")
+				(case Written
+					(let end)
+
+					(if (:gt? end output.len)
+						(@doc "An upper allocation bound must not reject an exact-fit destination or expose a short prefix.")
+						(then (return (WriteResult:Failed WriteFailure:OutputCapacity))))
+
+					(return
+						(call c_span &bytes 0u32 end (&mut output) (WriteResult:Written 0u32) true)))
+				(case _ (return result)))))
+
+	(fn write_asset_byte (params (byte u8) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Write one exact byte as an unsigned decimal C initializer with a trailing comma.")
+		(body
+			(if writing.not?
+				(@doc "Reserve the maximum decimal byte width without inspecting or writing the byte.")
+				(then (return (call advance_write offset 4u32))))
+
+			(let value byte.to-u32)
+			(let-mut remainder value)
+			(let-mut cursor offset)
+
+			(if (:not-lt? value 100u32)
+				(@doc "Emit the hundreds digit only for a three-digit value.")
+				(then
+					(:set
+						cursor
+						(call c_byte
+							(&mut output) cursor (:add.to-u8 (:div value 100u32) 48u32) true))
+					(:set remainder (:rem value 100u32))))
+
+			(if (:not-lt? value 10u32)
+				(@doc "A hundreds digit requires a tens digit even when that digit is zero.")
+				(then
+					(:set
+						cursor
+						(call c_byte
+							(&mut output) cursor (:add.to-u8 (:div remainder 10u32) 48u32) true))
+					(:set remainder (:rem remainder 10u32))))
+
+			(:set cursor (call c_byte (&mut output) cursor (:add.to-u8 remainder 48u32) true))
+			(return (call c_byte (&mut output) cursor 44u8 true))))
 
 	(fn measure_static_bytes (params (offset WriteResult) (length u32)) (returns WriteResult)
-		(@doc "Measure the existing hexadecimal byte initializer and its framing without visiting payload bytes.")
+		(@doc "Measure the maximum decimal byte initializer and its framing without visiting payload bytes.")
 		(body
 			(match offset
 				(@doc "A prior failed result survives even when the complete initializer width cannot fit.")
 				(case Written (let _))
 				(case _ (return offset)))
 
-			(let width (:add (:mul length.to-u64 5u64) 6u64))
+			(let width (:add (:mul length.to-u64 4u64) 6u64))
 
 			(if (:gt? width 4294967295u64)
 				(@doc "Reject an unrepresentable encoded width before narrowing it to the output cursor domain.")
@@ -499,7 +539,7 @@
 			(issues "gh:wove-lang/wove:176"))
 		(body
 			(if (:and? writing.not? (:lt? start end) (:not-gt? end arena.len))
-				(@doc "Measure only a proven nonempty payload by its fixed encoding width; retain byte visits for every write and unproven extent.")
+				(@doc "Measure only a proven nonempty payload by its maximum decimal width; retain byte visits for every write and unproven extent.")
 				(then (return (call measure_static_bytes offset (:sub end start)))))
 
 			(let-mut cursor offset)
