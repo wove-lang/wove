@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 import json
 import re
 
-from boolean_aliases import boolean_alias
+from boolean_aliases import boolean_alias, requires_boolean_marker
 
 
 class SourceError(Exception):
@@ -76,6 +76,8 @@ IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 QUALIFIED_PART = r"[A-Za-z_][A-Za-z0-9_-]*"
 OPERATION_PART = QUALIFIED_PART + r"\??"
+# Only builtin namespaces reserve predicate spellings; nominal variants keep ordinary names.
+PREDICATE_NAMESPACE = re.compile(r"(?:[iu](?:8|16|32|64|128|256)|f(?:16|32|64|80|128)|bool|int|enum)")
 INDEX_SUFFIX = re.compile(rf"(?P<fields>(?:/{IDENTIFIER.pattern})*)(?P<operations>(?:\.{OPERATION_PART})*)")
 PATH_RECEIVER_HEAD = re.compile(rf"{IDENTIFIER.pattern}(?:/{IDENTIFIER.pattern})+(?:\.{OPERATION_PART})+")
 # Keep literal head admission to the decimal/hex integer types adopted by compiler source.
@@ -229,6 +231,13 @@ def read_form(children: list[Node], line: int, parents: list[tuple[int, list[Nod
 	if not children:
 		raise SourceError(line)
 	head, *children = children
+	# Retire comparison heads and typed Boolean logic before constructing internal canonical forms.
+	if isinstance(head, Atom) and not head.quoted and not opaque_metadata:
+		qualifier, separator, operation = head.text.split(".", 1)[0].partition(":")
+		# Inferred logical operations need their resolved receiver type before this decision.
+		if (separator and (not qualifier or PREDICATE_NAMESPACE.fullmatch(qualifier))
+				and requires_boolean_marker(operation, logical=qualifier == "bool")):
+			raise SourceError(head.line)
 	# A colon operation owns all written operands; attached unary suffixes wrap its complete result.
 	head_operations = ()
 	# Opaque metadata and value-root receiver words retain their existing interpretation.
