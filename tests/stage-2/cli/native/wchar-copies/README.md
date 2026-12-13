@@ -50,3 +50,6 @@ source/destination bounds; exact authored spans identify the rejected operand.
 The generic typed-zero capability controls above continue to own malformed
 relations and original source-address transport, avoiding duplicate compiler
 capability fixtures in this provider activation. Counted-copy cases are retained.
+Runtime coordinates anchor the shared authored fixture and account for the
+runner's header/member substitutions; static diagnostic anchors use its staged
+main source. Both retain exact primary operand spans.
