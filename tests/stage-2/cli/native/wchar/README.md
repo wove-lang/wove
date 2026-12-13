@@ -13,7 +13,9 @@ undeclared-function rejection for all eight names and both provider origins.
 Strict O3 and ASan/UBSan executions retain full native Wint and signed string
 results, errno comparisons against independent locked native calls, EOF/error
 indicators, embedded NUL character I/O, UTF-8 characters, read-only stream errors,
-original line-buffer pointer identity, terminators and both buffer guards. File
+original line-buffer pointer identity, terminators and both buffer guards.
+A short output slice and embedded-zero string reject at their authored argument
+spans before native invocation. File
 arguments remain call-scoped and the returned line pointer retains only its
 original output lender. Global calls use the harness's actual stdin/stdout.
 Owned locale scopes restore the original locale and errno; file-taking character
