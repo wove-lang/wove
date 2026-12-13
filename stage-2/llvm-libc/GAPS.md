@@ -577,9 +577,28 @@ so independent conversion requires replacing it with a fresh initial value.
 Source cursors must point into readable genuinely NUL-terminated native input
 on entry. Their constructors retain original bounded backing and lenders but do
 not certify termination, stage scratch or scan the input. The mutable cursor
-aliases keep their separate native identity. The `mbsnrtowcs`/`wcsnrtombs`
-variants remain open pending their additional native source extent contract.
+aliases keep their separate native identity.
 See the [native restartable string conversion contracts](https://sourceware.org/glibc/manual/latest/html_node/Converting-Strings.html).
+
+Optional `mbsnrtowcs` and `wcsnrtombs` preserve all five native operands,
+including an independent native input limit and output capacity. The input limit
+counts original Char bytes or WChar elements respectively; capacity counts
+WChar output elements or Char output bytes. The initialized source slot retains
+its original lender and native advance/null/no-write publication. Native input
+readability through NUL or the input limit remains a caller obligation; the
+cursor certifies no terminator or extra readable extent. No source-view minimum,
+scan, staged replacement input or hidden count is added.
+
+Null output forwards the native query with output capacity ignored, while the
+input limit and native state behavior remain active. In particular, do not
+assume query means an unchanged conversion state. Partial multibyte input may
+stop before the incomplete character or consume its bytes into state, depending
+on the native implementation. Preserve that source/state pair for continuation;
+replace unspecified state after errors before independent conversion. Null state
+uses the native function's anonymous state and requires serialization along with
+locale changes. Native results, errno and selected header/profile availability
+remain unchanged. See [mbsnrtowcs](https://man7.org/linux/man-pages/man3/mbsnrtowcs.3.html)
+and [wcsnrtombs](https://man7.org/linux/man-pages/man3/wcsnrtombs.3.html).
 
 ## Wide comparison and calendar formatting
 
