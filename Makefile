@@ -1317,6 +1317,11 @@ NATIVE_CLI_WORK += test-native-iteration-range-name-diagnostics
 test-native-iteration-range-name-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/iteration-range-names/cases.jsonc"
 
+.PHONY: test-native-loop-trailing-operand-diagnostics
+NATIVE_CLI_WORK += test-native-loop-trailing-operand-diagnostics
+test-native-loop-trailing-operand-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/loop-trailing-operands/cases.jsonc"
+
 .PHONY: test-native-if-arm-form-diagnostics
 NATIVE_CLI_WORK += test-native-if-arm-form-diagnostics
 test-native-if-arm-form-diagnostics: $(TEST_COMPILER)
