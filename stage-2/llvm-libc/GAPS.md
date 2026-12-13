@@ -517,3 +517,34 @@ group compares real native results, errno, state continuation, independent state
 and output guards, including explicit null state and nonzero-count null reset.
 The original `wcrtomb` output uses the current imported live `MB_CUR_MAX`
 bound, including across C/UTF-8 locale changes and for equivalent user bridges.
+
+## Unlocked wide streams and restartable string audit
+
+The original `fgetwc_unlocked`, `getwc_unlocked`, `getwchar_unlocked`,
+`fputwc_unlocked`, `putwc_unlocked`, `putwchar_unlocked`, `fgetws_unlocked` and
+`fputws_unlocked` contracts use the canonical native File, WChar and Wint types.
+They preserve every original operand and native result/error. Availability is
+optional and follows the selected native headers and feature profile. These
+functions omit native stream locking; callers must coordinate concurrent access
+and obey native orientation and update-stream sequencing. See the native
+[unlocked stdio contracts](https://man7.org/linux/man-pages/man3/unlocked_stdio.3.html).
+
+`fgetws_unlocked` bounds the complete original mutable output prefix and retains
+its actual native result pointer with that buffer, including null at EOF/error.
+`fputws_unlocked` uses the ordinary terminated-input staging contract: the shared
+view excludes its terminator and rejects embedded zeros. Neither function retains
+the unrelated stream. Equivalent user providers use the same bounds and loans.
+
+Restartable string conversion remains a separate capability gap. The original
+`mbsrtowcs(wchar_t *destination, const char **source, size_t count,
+mbstate_t *state)` needs an initialized mutable native pointer slot. It advances
+that original source pointer and can replace it with null after the terminator;
+its borrowed input association must survive both updates. Null destination is a
+native query with an ignored output count, and null state selects libc's anonymous
+state. Native Size results, errno and the original state object must survive.
+An original four-operand user declaration with a scoped `const char *` input
+cursor is rejected with Source23 at the mutable cursor parameter type. The
+separate source-cursor factory and original lender are accepted. An output-only
+position, extra input argument or conversion wrapper does not implement this
+contract. The analogous restartable string families remain unimplemented pending
+appropriate initialized pointer-slot and terminated-input lifetime support.
