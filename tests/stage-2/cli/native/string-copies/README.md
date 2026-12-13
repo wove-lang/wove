@@ -10,9 +10,9 @@ terminate. Native nonoverlap and valid backing remain the caller's obligations.
 One selector replay calls the selected native API on independent destination
 storage using the original source. It compares the exact destination-start or
 copied-NUL result pointer, every output element and suffix guard, the complete
-source and native errno. The data includes a nonzero native char converted from
--1, preserving the target's plain-char representation without treating the view
-as builtin u8. Source mutation and retirement remain legal while a copied result
+source and native errno. The data includes a portable nonzero native Char value,
+preserving the canonical native type without treating the view as builtin u8.
+Source mutation and retirement remain legal while a copied result
 keeps only the destination lender; destination mutation and retirement work after
 that result's block ends.
 
