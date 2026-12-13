@@ -23,6 +23,5 @@ unrelated source bytes, stale semantic facts, unavailable source, foreign codes,
 warnings, argv locations and invalid primaries. It must not infer the cause by
 looking for an at sign in source text.
 
-The imported-provider case explains the defining-file check error. Its existing
-formatter canonical-IR fallback remains an exact control; repairing that separate
-transport path is outside this diagnostic unit.
+The imported-provider case preserves the defining-file explanation through check
+and format. The shared graph-admission transport is covered separately by #3127.

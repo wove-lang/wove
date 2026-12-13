@@ -21,4 +21,4 @@ stderr strings; the low-level source manifest keeps every numeric result.
 The shared owned packet reuses the destructive packet helpers with unrelated
 source text, stale opener/type/count/name evidence, unavailable source, foreign
 codes, warnings, argv locations and invalid primaries. No payload type or missing
-declaration is inferred. The separate imported formatter fallback stays deferred.
+declaration is inferred. The shared graph-admission formatter transport is covered separately by #3127.
