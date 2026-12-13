@@ -2525,7 +2525,7 @@ class FunctionEmitter:
 	def statements(self, nodes: tuple[Node, ...]) -> bool:
 		continues = True
 		# A terminating statement still lets the walker check for trailing statements.
-		for node in nodes:
+		for node in selected_statements(nodes):
 			# Point to the first unreachable statement after a terminator.
 			if not continues:
 				raise SourceError(node.line)
@@ -3048,11 +3048,24 @@ def selected_declarations(nodes: tuple[Node, ...], *, skip_host: bool = False) -
 		if not metadata_enabled(declaration, selectable=True):
 			continue
 		# A group declares its active children in the enclosing module.
-		if declaration.tag == "decls":
+		if declaration.tag == "group":
 			yield from selected_declarations(declaration.operands, skip_host=skip_host)
 		# Keep active declarations and their source locations intact.
 		else:
 			yield declaration
+
+
+# Expand only statement groups, preserving ordinary statement metadata and the current scope.
+def selected_statements(nodes: tuple[Node, ...]) -> Iterator[Node]:
+	# Selection precedes the active child sequence; documentation-only groups contribute nothing.
+	for node in nodes:
+		# Every other statement still reaches the existing statement reader unchanged.
+		if isinstance(node, Form) and node.tag == "group":
+			# Inactive children neither resolve values nor emit cleanup or control boundaries.
+			if metadata_enabled(node, selectable=True):
+				yield from selected_statements(node.operands)
+		else:
+			yield node
 
 
 # Add the defining file to any line-only error from local parsing or lowering.

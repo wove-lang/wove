@@ -80,11 +80,15 @@ write_growth() {
 			if (fmt) for (i = 0; i < level; ++i) printf "\t"
 		}
 		!/^#/ && NF {
-			# Canonical serialization flattens authored declaration trivia and expands the primitive literal.
+			# Canonical group boundaries retain blank lines at each authored nesting depth.
 			if (fmt) {
 				printf "%s", $2
-				for (level = 1; level <= $1; ++level) printf " %s", $3
-				printf " (let x (i32 1))"
+				for (level = 1; level <= $1; ++level) {
+					printf "\n\n"
+					indent(level)
+					printf "%s", $3
+				}
+				printf " %s", $5
 				for (level = 0; level <= $1; ++level) printf ")"
 				printf "\n"
 				next
