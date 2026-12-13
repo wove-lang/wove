@@ -235,6 +235,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Declare a bridge | `(bridge c-header "<header.h>" ...)` or `"./project.h"`; signatures without bodies. |
 | Native-only prerequisite | Inside a bridge: `(include c-header "<header.h>")`; includes before that bridge's header without importing a Wove provider. |
 | Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
+| Forward a native type | Inside a bridge: `(type PublicName ImportedName)` publishes the visible native type's canonical identity; imports stay private. |
 | Scoped native value | `(type Cursor (@pragma (c-ext-scoped)) (c-type "cursor_t"))`; direct by-value loans require `(returns Cursor (from input))`. Original mutable source views retain exclusive restrictions. |
 | Scoped native pointer | `(type Cursor (@pragma (c-ext-scoped pointer)) (c-type "char *"))`; `cursor.is-null` or `(:is-null cursor)` returns bool and retains its lenders. |
 | Scoped native field | `(data (@pragma (c-ext-scoped-field)) Cursor)` in a nonowning native `struct` retains the exact scoped pointer's lenders through construction, copies, field assignment and initialized arrays. Nested native value members retain them transitively. |

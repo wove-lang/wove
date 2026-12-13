@@ -1149,6 +1149,19 @@ operations and their handler signatures are unchanged.
 
 ## C interop
 
+Inside a C bridge, `(type PublicName ImportedName)` publishes an explicit forward
+to a visible native type. The right-hand side is one bare type name, resolved in
+that bridge's selected local and private import scope. Import renames and chains
+of explicit forwards retain the terminal declaration's exact native identity,
+representation, record layout, initialization, ownership and lender contracts.
+Independent native declarations remain distinct even when their C spellings
+match. Private imports do not become public through this form.
+
+A forward can carry documentation and ordinary `cfg` selection metadata. It
+cannot add availability, representation, lifecycle, borrow or initialization
+metadata to override the canonical declaration. Unknown, inactive, ambiguous,
+nonnative and cyclic references reject at their authored right-hand sides.
+
 | Native declaration | Rule |
 | --- | --- |
 | Bind a native scalar typedef | `(type Sample (c-type "sample_t"))`. Clang classifies the underlying integer, `float`, `double`, or `long double` in the selected header and target context. The native spelling and ABI remain intact through Wove parameters, results, locals, and borrows. Native integer aliases also retain their exact identity in Wove struct fields, including records nested inside other value layouts. |

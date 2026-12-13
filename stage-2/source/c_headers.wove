@@ -31,14 +31,14 @@
 	(use wove-file "./functions.wove" (only read_return_origin))
 	(use wove-file "./generics.wove" (only function_generic_list))
 	(use wove-file "./imports.wove" (only import_keyword import_form))
-	(use wove-file "./module.wove" (only form_parts next_form_operand select_module_root select_form is_declaration_group next_declaration read_module_for_target validate_form_metadata (type FormParts) (type SelectedDeclaration)))
+	(use wove-file "./module.wove" (only form_parts next_form_operand next_form_metadata source_keyword select_module_root select_form is_declaration_group next_declaration read_module_for_target validate_form_metadata (type FormParts) (type SelectedDeclaration)))
 	(use wove-file "./namespace.wove" (only (type DeclarationNamespace) (type NamespaceRequest)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./output/effects.wove" (only output_effect))
 	(use wove-file "./owned.wove" (only is_byte_owner_descriptor optional_type_operand))
 	(use wove-file "./paths.wove" (only (type SuppliedFile)))
 	(use wove-file "./prepared.wove" (only prepare_file (type FileFacts)))
-	(use wove-file "./scan.wove" (only (type SourceNode) (type Token) semantic_tree_rows))
+	(use wove-file "./scan.wove" (only (type SourceNode) (type Token) semantic_tree_rows head_matches))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./target.wove" (only (type SelectionContext)))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
@@ -397,12 +397,13 @@
 		(body
 			(return (call is_builtin_scalar (call source_builtin_type &source node)))))
 
-	(fn find_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
-		(@doc "Resolve a checked canonical native declaration before a particular value-position admission rule is applied.")
+	(fn find_c_type_binding (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
+		(@doc "Find a local native declaration or its private renamed dependency without reading a concrete representation.")
 		(body
 			(let start node/start)
 			(let end node/end)
-			(let resource (call find_c_type &source &nodes bridge &source start end context &flags))
+			(let resource
+				(call find_c_member &source &nodes bridge 6u32 &source start end context &flags))
 
 			(if (:or? resource/error.gtz? resource/declaration.not-ltz?)
 				(@doc "A native definition or diagnostic from this bridge takes precedence.")
@@ -414,15 +415,34 @@
 
 			(if dependency/duplicate.not-ltz?
 				(@doc "Two distinct dependencies with this spelling make the local name ambiguous.")
-				(then (return (call c_member_error start end 30u32))))
+				(then
+					(return
+						(CMemberLookup:new
+							(reason DiagnosticReason:None) (declaration -1i32) (start start)
+							(end end) (error 30u32)))))
 
-			(let declaration dependency/declaration)
+			(return
+				(CMemberLookup:new
+					(reason DiagnosticReason:None) (declaration dependency/declaration)
+					(start start) (end end) (error 0u32)))))
 
-			(if declaration.ltz?
+	(fn find_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(@doc "Resolve a checked canonical native declaration before a particular value-position admission rule is applied.")
+		(body
+			(let found (call find_c_type_binding &source &nodes node bridge context &flags))
+
+			(if found/error.gtz?
+				(@doc "A duplicate or malformed selected definition retains its original source failure.")
+				(then
+					(return
+						(call c_member_selection_error
+							found/start found/end found/error found/reason))))
+
+			(if found/declaration.ltz?
 				(@doc "An unavailable native type is diagnosed at the original type name.")
-				(then (return (call c_member_error start end 23u32))))
+				(then (return (call c_member_error node/start node/end 23u32))))
 
-			(return (call read_c_type_declaration &source &nodes declaration context &flags))))
+			(return (call read_c_type_declaration &source &nodes found/declaration context &flags))))
 
 	(fn read_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
 		(@doc "Resolve native types in ordinary value positions while keeping borrowed descriptors out of fields, globals, arrays, and reference fallbacks.")
@@ -1826,6 +1846,153 @@
 				(call find_bridge_member
 					&source &nodes bundled tag &spelling start end context &flags))))
 
+	(let forwarded_type_doc "@doc")
+
+	(fn c_type_forward_metadata_site (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts)) (returns i32)
+		(@doc "A forwarding declaration can document and select its public name, but cannot replace its canonical native contract.")
+		(body
+			(let-mut row parts/metadata)
+
+			(while row.not-ltz?
+				(@doc "Only documentation and ordinary cfg directives can accompany a native type reference.")
+				(body
+					(let entry nodes[row.to-u32])
+					(let head nodes[entry/first_child.to-u32])
+
+					(if (:not? (call head_matches &source head &forwarded_type_doc))
+						(@doc "All other admitted forwarding metadata must be a pragma containing only selection directives.")
+						(then
+							(if (:ne? (call source_keyword &source head) 3u32)
+								(@doc "Unrelated declaration metadata cannot introduce another native contract.")
+								(then (return row)))
+
+							(let meta (call form_parts &source &nodes entry))
+							(let-mut directive meta/operands)
+
+							(while directive.not-ltz?
+								(@doc "Reject availability, representation, lifecycle, borrow and initialization overrides at their authored directive.")
+								(body
+									(let item nodes[directive.to-u32])
+									(let form (call form_parts &source &nodes item))
+
+									(if
+										(:or?
+											form/head.ltz?
+											(:ne?
+												(call source_keyword
+													&source nodes[form/head.to-u32])
+												4u32))
+										(@doc "The normal selection validator owns cfg syntax; every different directive is forbidden here.")
+										(then (return directive)))
+
+									(set directive item/next_sibling)))))
+
+					(set row (call next_form_metadata &source &nodes parts entry))))
+
+			(return -1i32)))
+
+	(fn resolve_c_type_definition (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
+		(@doc "Follow explicit native type references to one canonical declaration before reading representation or ownership, with a finite source-row budget for cycles.")
+		(body
+			(let-mut current declaration)
+			(let-mut remaining nodes.len)
+			(let-mut site nodes[declaration.to-u32])
+			(let-mut seen ([]i32:alloc 0u32))
+			(let-mut count 0u32)
+
+			(while remaining.nez?
+				(@doc "Each forwarding edge consumes one of the finite source rows; concrete native declarations end the walk immediately.")
+				(body
+					(let node nodes[current.to-u32])
+					(let parts (call form_parts &source &nodes node))
+					(let rhs parts/operands)
+
+					(if
+						(:or?
+							parts/head.ltz?
+							(:ne? (call import_keyword &source nodes[parts/head.to-u32]) 6u32)
+							rhs.ltz?
+							(:ne? nodes[rhs.to-u32]/kind SourceNodeKind:Atom))
+						(@doc "Records and concrete representation forms retain their original validator without acquiring alias machinery.")
+						(then
+							(return
+								(CMemberLookup:new
+									(reason DiagnosticReason:None) (declaration current)
+									(start node/start) (end node/end) (error 0u32)))))
+
+					(if seen.len.eqz?
+						(@doc "Concrete native types allocate no cycle scratch; an actual forwarding chain reserves at most one slot per source row.")
+						(then (set seen ([]i32:alloc nodes.len))))
+
+					(for (let index) (range 0u32 count)
+						(@doc "The first repeated canonical declaration diagnoses the closing authored RHS independently of unrelated tree sizes.")
+						(body
+							(if (:eq? seen[index] current)
+								(@doc "Retain the previous edge that closes this cycle rather than moving the error to an arbitrary repeated operand.")
+								(then
+									(return
+										(CMemberLookup:new
+											(reason DiagnosticReason:None) (declaration -1i32)
+											(start site/start) (end site/end) (error 23u32)))))))
+
+					(:set seen count current)
+					(set count count.inc)
+					(set site nodes[rhs.to-u32])
+					(let metadata (call c_type_forward_metadata_site &source &nodes parts))
+
+					(if metadata.not-ltz?
+						(@doc "A public alias cannot add capabilities or override any terminal declaration facts.")
+						(then
+							(let invalid nodes[metadata.to-u32])
+							(return
+								(CMemberLookup:new
+									(reason DiagnosticReason:None) (declaration -1i32)
+									(start invalid/start) (end invalid/end) (error 23u32)))))
+
+					(if
+						(:or?
+							(:not? (call is_native_name &source site))
+							(:not-ltz? (call next_form_operand &source &nodes site)))
+						(@doc "Forwarding accepts exactly one bare type identifier, retaining the original RHS for unsupported names or extra operands.")
+						(then
+							(return
+								(CMemberLookup:new
+									(reason DiagnosticReason:None) (declaration -1i32)
+									(start site/start) (end site/end) (error 23u32)))))
+
+					(let bridge (call declaring_c_bridge &source &nodes node))
+					(let found (call find_c_type_binding &source &nodes site bridge context &flags))
+
+					(if found/error.gtz?
+						(@doc "An ambiguous reference belongs to this RHS; malformed target selection keeps its own original cause.")
+						(then
+							(if (:eq? found/error 30u32)
+								(@doc "Duplicate names cannot choose a canonical type on the forwarding author's behalf.")
+								(then
+									(return
+										(CMemberLookup:new
+											(reason found/reason) (declaration -1i32)
+											(start site/start) (end site/end)
+											(error found/error)))))
+
+							(return found)))
+
+					(if (:or? found/declaration.ltz? (:eq? found/declaration current))
+						(@doc "Missing, inactive, nonnative and self-referential names cannot establish a forwarded native identity.")
+						(then
+							(return
+								(CMemberLookup:new
+									(reason DiagnosticReason:None) (declaration -1i32)
+									(start site/start) (end site/end) (error 23u32)))))
+
+					(set current found/declaration)
+					(set remaining remaining.dec)))
+
+			(return
+				(CMemberLookup:new
+					(reason DiagnosticReason:None) (declaration -1i32) (start site/start)
+					(end site/end) (error 23u32)))))
+
 	(fn find_c_borrowed_owner (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
 		(@doc "Resolve a descriptor's explicit owner to its canonical pointer-handle declaration without recursing through borrowed contracts.")
 		(body
@@ -1866,9 +2033,7 @@
 
 			(let name nodes[borrowed/owner_name.to-u32])
 			(let bridge (call declaring_c_bridge &source &nodes node))
-			(let found
-				(call find_c_member
-					&source &nodes bridge 6u32 &source name/start name/end context &flags))
+			(let found (call find_c_type_binding &source &nodes name bridge context &flags))
 
 			(if found/error.gtz?
 				(@doc "A failed borrowed-owner lookup keeps its original error rather than supplying a declaration row.")
@@ -1876,22 +2041,17 @@
 
 			(let-mut owner found/declaration)
 
-			(if owner.ltz?
-				(@doc "A bridge-local rename retains the linked original declaration and never creates a public Owner binding.")
+			(if owner.not-ltz?
+				(@doc "An explicit public owner forward retains the canonical pointer-handle lifecycle before borrowed-owner admission.")
 				(then
-					(let dependency
-						(call find_bridge_dependency
-							&source &nodes bridge name/start name/end DeclarationNamespace:Type))
+					(let canonical
+						(call resolve_c_type_definition &source &nodes owner context &flags))
 
-					(if dependency/duplicate.not-ltz?
-						(@doc "Different canonical imports cannot silently share the requested local Owner name.")
-						(then
-							(return
-								(CMemberLookup:new
-									(reason DiagnosticReason:None) (declaration -1i32)
-									(start name/start) (end name/end) (error 30u32)))))
+					(if canonical/error.gtz?
+						(@doc "A malformed forwarding chain cannot fabricate an owning contract.")
+						(then (return canonical)))
 
-					(:set owner dependency/declaration)))
+					(set owner canonical/declaration)))
 
 			(if (:or? owner.ltz? (:eq? owner declaration))
 				(@doc "A missing owner and a self-reference cannot establish a native ownership contract.")
@@ -1952,9 +2112,19 @@
 
 			(return (call read_c_type_declaration &source &nodes declaration context &flags))))
 
-	(fn read_c_type_declaration (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
-		(@doc "Check the native contract at the canonical definition selected by the graph.")
+	(fn read_c_type_declaration (params (source &[]u8) (nodes &[]SourceNode) (requested i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(@doc "Resolve explicit forwarding before checking the canonical native representation and lifecycle selected by the graph.")
 		(body
+			(let resolved (call resolve_c_type_definition &source &nodes requested context &flags))
+
+			(if resolved/error.gtz?
+				(@doc "A failed explicit reference keeps its authored source boundary instead of reaching concrete representation validation.")
+				(then
+					(return
+						(call c_member_selection_error
+							resolved/start resolved/end resolved/error resolved/reason))))
+
+			(let declaration resolved/declaration)
 			(let node nodes[declaration.to-u32])
 			(let borrowing (call find_c_borrowed_owner &source &nodes declaration context &flags))
 
