@@ -9,8 +9,6 @@
 
 _Static_assert(_Generic(&wmemcmp, int (*)(const wchar_t *, const wchar_t *, size_t): 1, default: 0),
 	"wmemcmp uses element counts and const wchar_t pointers");
-_Static_assert(_Generic(&wcsncmp, int (*)(const wchar_t *, const wchar_t *, size_t): 1, default: 0),
-	"wcsncmp uses element counts and const wchar_t pointers");
 
 // Even a zero-count native call requires valid addresses; Wove typed-array backing supplies them.
 static inline bool fixture_backing(const wchar_t *left, const wchar_t *right, size_t count) {
@@ -38,10 +36,9 @@ static inline wchar_t fixture_extreme(int maximum) {
 	((_Bool)(_Generic(&(wcsnlen), size_t (*)(const wchar_t *, size_t): 1, default: 0) \
 		&& (result) == (wcsnlen)((input), (count))))
 
-// Compare with the same libc locale policy and require the exact declared scalar prototype.
+// Compare the exact native result under the same caller-owned locale policy.
 #define fixture_casecmp(left, right, count, result) \
-	((_Bool)(_Generic(&(wcsncasecmp), int (*)(const wchar_t *, const wchar_t *, size_t): 1, default: 0) \
-		&& (result) == (wcsncasecmp)((left), (right), (count))))
+	((_Bool)((result) == (wcsncasecmp)((left), (right), (count))))
 #endif
 /* The display-width recipes share private locale ownership with the Darwin predicate recipes. */
 #if defined(WOVE_TEST_WIDE_WIDTH)

@@ -583,6 +583,20 @@ See the [native restartable string conversion contracts](https://sourceware.org/
 
 ## Wide comparison and calendar formatting
 
+`wcsncmp` and optional `wcsncasecmp` take canonical `ConstWCharCursor` inputs
+and the original native `Size` count. Each original pointer must be readable
+through its first NUL or all count elements, and remain valid at zero count.
+Nonterminated count-limited input and early NUL with a larger count are both
+preserved. Neither a source-view count limit, scan nor replacement terminated
+string is added. Both calls preserve the full native signed result and leave
+no input loan after returning; a caller's retained cursor keeps its own lender.
+`wcsncasecmp` follows the caller's LC_CTYPE and native header/profile availability.
+`wmemcmp` keeps its distinct complete-prefix array bounds, including after NUL.
+The existing `wchar-buffers` group compares native results, errno, original
+pointer identity and complete inputs for both provider origins, with genuine
+nonnull zero-count backing and early-NUL native maximum counts. See the native
+[counted wide comparison contract](https://man7.org/linux/man-pages/man3/wcsncmp.3.html).
+
 `wcscasecmp` preserves its complete native signed result and uses the caller's
 LC_CTYPE locale. Like `wcscmp`, both logical wide-string views stage a typed
 terminator and reject embedded zeros. `wcsftime` forwards all four original
