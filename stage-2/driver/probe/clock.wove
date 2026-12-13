@@ -3,46 +3,58 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Sample native monotonic wall time and calling-process CPU without including child CPU time.")
 
-	(use wove-file "./model.wove" (only (type ProbeReading) (type ProbeValue) probe_sum))
-	(use c-header "<time.h>" (only (type Clock) (type Stamp) (type Time) (type Long) (value CLOCK_MONOTONIC) clock_gettime))
 	(use c-header "<sys/resource.h>" (only (type ResourceUsage) (value RUSAGE_SELF) getrusage))
+	(use c-header "<time.h>" (only (type Clock) (type Stamp) (type Time) (type Long) (value CLOCK_MONOTONIC) clock_gettime))
+	(use wove-file "./model.wove" (only (type ProbeReading) (type ProbeValue) probe_sum))
 
-	(fn probe_timeval_microseconds
+	(fn probe_timeval_microseconds (params (seconds i64) (micros i64)) (returns ProbeValue)
 		(@doc "Validate native seconds and fractional microseconds before unsigned arithmetic.")
-		(params (seconds i64) (micros i64)) (returns ProbeValue)
 		(body
-			(if
+			(if (:or? seconds.ltz? (:gt? seconds 18446744073709i64))
 				(@doc "Reject negative, non-normalized or unrepresentable native readings rather than supplying a numeric zero.")
-				(seconds.ltz.or (seconds.gt 18446744073709i64))
-				(then (return ProbeValue:alloc)))
-			(if (micros.ltz.or (micros.gt 999999i64)) (then (return ProbeValue:alloc)))
-			(return (call probe_sum (seconds.to-u64.mul 1000000u64) micros.to-u64))))
+				(then (return (struct:alloc ProbeValue))))
 
-	(fn read_probe_clock
+			(if (:or? micros.ltz? (:gt? micros 999999i64))
+				(@doc "Fractional microseconds must remain within their normalized native range.")
+				(then (return (struct:alloc ProbeValue))))
+
+			(return (call probe_sum (:mul seconds.to-u64 1000000u64) micros.to-u64))))
+
+	(fn read_probe_clock (params) (returns ProbeReading)
 		(@doc "Use CLOCK_MONOTONIC and RUSAGE_SELF once each; their failures and zero readings remain independent.")
-		(params) (returns ProbeReading)
 		(body
-			(let-mut stamp (Stamp:new (tv_sec (int:convert Time 0i32)) (tv_nsec (int:convert Long 0i32))))
+			(let-mut stamp
+				(Stamp:new (tv_sec (int:convert Time 0i32)) (tv_nsec (int:convert Long 0i32))))
 			(let wall_status (call clock_gettime (int:convert Clock CLOCK_MONOTONIC) (&mut stamp)))
-			(let-mut wall ProbeValue:alloc)
+			(let-mut wall (struct:alloc ProbeValue))
 			(let nanos stamp/tv_nsec.to-i64)
-			(if
+
+			(if (:and? wall_status.eqz? nanos.not-ltz? (:lt? nanos 1000000000i64))
 				(@doc "Convert valid nanoseconds to microseconds only after checking the fractional range.")
-				(wall_status.eqz.and (nanos.not-ltz.and (nanos.lt 1000000000i64)))
-				(then (wall.set (call probe_timeval_microseconds stamp/tv_sec.to-i64
-					(i64:div nanos 1000i64)))))
-			(let-mut usage (struct:new ResourceUsage))
-			(let cpu_status (call getrusage RUSAGE_SELF (&mut usage)))
-			(let-mut cpu ProbeValue:alloc)
-			(if
-				(@doc "Parent CPU includes user and system time of this process, never RUSAGE_CHILDREN.")
-				cpu_status.eqz
 				(then
-					(let user (call probe_timeval_microseconds
-						usage/ru_utime/tv_sec.to-i64 usage/ru_utime/tv_usec.to-i64))
-					(let system (call probe_timeval_microseconds
-						usage/ru_stime/tv_sec.to-i64 usage/ru_stime/tv_usec.to-i64))
-					(if (user/valid.and system/valid) (then (cpu.set (call probe_sum user/value system/value))))))
-			(return (ProbeReading:new (wall_us wall/value) (cpu_us cpu/value)
-				(wall_valid wall/valid) (cpu_valid cpu/valid)))))
-)
+					(:set
+						wall
+						(call probe_timeval_microseconds stamp/tv_sec.to-i64 (:div nanos 1000i64)))))
+
+			(let-mut usage (ResourceUsage:new))
+			(let cpu_status (call getrusage RUSAGE_SELF (&mut usage)))
+			(let-mut cpu (struct:alloc ProbeValue))
+
+			(if cpu_status.eqz?
+				(@doc "Parent CPU includes user and system time of this process, never RUSAGE_CHILDREN.")
+				(then
+					(let user
+						(call probe_timeval_microseconds
+							usage/ru_utime/tv_sec.to-i64 usage/ru_utime/tv_usec.to-i64))
+					(let system
+						(call probe_timeval_microseconds
+							usage/ru_stime/tv_sec.to-i64 usage/ru_stime/tv_usec.to-i64))
+
+					(if (:and? user/valid system/valid)
+						(@doc "Parent CPU time is usable only when both user and system readings are valid.")
+						(then (:set cpu (call probe_sum user/value system/value))))))
+
+			(return
+				(ProbeReading:new
+					(wall_us wall/value) (cpu_us cpu/value) (wall_valid wall/valid)
+					(cpu_valid cpu/valid))))))

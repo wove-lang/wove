@@ -4,162 +4,223 @@
 	(@doc "Match source exclusions by file identity and complete directory components.")
 
 	(use c-header "<sys/stat.h>" (only stat S_ISDIR (type Stat)))
-	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity))
-	(use wove-file "../paths.wove" (only directory_width))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity))
+	(use wove-file "../paths.wove" (only directory_width))
 
 	(let current_directory ".")
 	(let source_suffix ".wove")
 
-	(fn source_path
+	(fn source_path (params (path &[]u8)) (returns bool)
 		(@doc "Recognize source files by their exact lowercase suffix.")
-		(params (path &[]u8)) (returns bool)
 		(body
-			(if (path.len.lt source_suffix.len) (then (return false)))
-			(let start (path.len.sub source_suffix.len))
-			(return (call same_bytes &path start path.len
-				&source_suffix 0u32 source_suffix.len))))
+			(if (:lt? path.len source_suffix.len)
+				(@doc "A path shorter than the source suffix cannot be a Wove source file.")
+				(then (return false)))
 
-	(fn source_within
+			(let start (:sub path.len source_suffix.len))
+			(return (call same_bytes &path start path.len &source_suffix 0u32 source_suffix.len))))
+
+	(fn source_within (params (path &[]u8) (directory &[]u8)) (returns bool)
 		(@doc "Accept an exact directory or one of its descendants without matching a partial component.")
-		(params (path &[]u8) (directory &[]u8)) (returns bool)
 		(body
 			(let width directory.len)
-			(return ((width.gtz.and (path.len.not-lt width)).and
-				((call same_bytes &path 0u32 width &directory 0u32 width).and
-					((path.len.eq width).or ((width.eq 1u32).or (path[width].eq 47u8))))))))
+			(return
+				(:and?
+					width.gtz?
+					(:not-lt? path.len width)
+					(call same_bytes &path 0u32 width &directory 0u32 width)
+					(:or? (:eq? path.len width) (:eq? width 1u32) (:eq? path[width] 47u8))))))
 
-	(fn absolute_source_path
+	(fn absolute_source_path (params (path &[]u8)) (returns []u8)
 		(@doc "Normalize lexical components only for missing paths whose identities cannot be compared.")
-		(params (path &[]u8)) (returns []u8)
 		(body
 			(let cwd (call canonical_path &current_directory))
-			(let capacity ((cwd.len.to-u64.add path.len.to-u64).add 1u64))
-			(if
+			(let capacity (:add cwd.len.to-u64 path.len.to-u64 1u64))
+
+			(if (:not-lt? capacity u64:MAX-U32)
 				(@doc "The lexical output reserves one additional root slash without overflowing a byte endpoint.")
-				(capacity.not-lt u64:MAX-U32)
-				(then (return ([]u8:alloc 0))))
+				(then (return ([]u8:alloc 0u32))))
+
 			(let-mut full ([]u8:alloc capacity.to-u32))
 			(let-mut width 0u32)
-			(if
+
+			(if (:or? path.len.eqz? (:ne? path[0u32] 47u8))
 				(@doc "Relative spellings inherit the same current directory as project and argv paths.")
-				(path.len.eqz.or (path[0].not-eq 47u8))
 				(then
-					(width.set (call append_bytes &cwd (&mut full) 0u32))
-					(full.set width 47u8)
-					(width.set width.inc)))
-			(width.set (call append_bytes &path (&mut full) width))
+					(:set width (call append_bytes &cwd (&mut full) 0u32))
+					(:set full width 47u8)
+					(:set width width.inc)))
+
+			(:set width (call append_bytes &path (&mut full) width))
 			(let-mut output ([]u8:alloc width.inc))
-			(output.set 0 47u8)
+			(:set output 0u32 47u8)
 			(let-mut end 1u32)
 			(let-mut at 0u32)
-			(while
+
+			(while (:lt? at width)
 				(@doc "Dot components disappear and parent components remove one preceding lexical component.")
-				(at.lt width)
 				(body
-					(if (full[at].eq 47u8) (then (at.set at.inc) (continue)))
-					(let start at)
-					(while ((at.lt width).and (full[at].not-eq 47u8)) (body (at.set at.inc)))
-					(let size (at.sub start))
-					(if ((size.eq 1u32).and (full[start].eq 46u8)) (then (continue)))
-					(if
-						(@doc "Parents cannot escape the absolute filesystem root.")
-						((size.eq 2u32).and ((full[start].eq 46u8).and (full[start.inc].eq 46u8)))
+					(if (:eq? full[at] 47u8)
+						(@doc "Separators delimit components rather than contributing empty normalized names.")
 						(then
-							(while ((end.gt 1u32).and (output[end.dec].not-eq 47u8)) (body (end.set end.dec)))
-							(if (end.gt 1u32) (then (end.set end.dec)))
+							(:set at at.inc)
 							(continue)))
-					(if (end.gt 1u32) (then (output.set end 47u8) (end.set end.inc)))
-					(end.set (call append_bytes &full[start..at] (&mut output) end))))
+
+					(let start at)
+
+					(while (:and? (:lt? at width) (:ne? full[at] 47u8))
+						(@doc "Scan one complete lexical component without reading beyond the input path.")
+						(body
+							(:set at at.inc)))
+
+					(let size (:sub at start))
+
+					(if (:and? (:eq? size 1u32) (:eq? full[start] 46u8))
+						(@doc "A current-directory component contributes no normalized path bytes.")
+						(then (continue)))
+
+					(if (:and? (:eq? size 2u32) (:eq? full[start] 46u8) (:eq? full[start.inc] 46u8))
+						(@doc "Parents cannot escape the absolute filesystem root.")
+						(then
+							(while (:and? (:gt? end 1u32) (:ne? output[end.dec] 47u8))
+								(@doc "Remove one preceding lexical component while retaining the absolute root.")
+								(body
+									(:set end end.dec)))
+
+							(if (:gt? end 1u32)
+								(@doc "Remove the preceding component separator only above the filesystem root.")
+								(then (:set end end.dec)))
+
+							(continue)))
+
+					(if (:gt? end 1u32)
+						(@doc "Insert a separator between retained components without duplicating the root slash.")
+						(then
+							(:set output end 47u8)
+							(:set end end.inc)))
+
+					(:set end (call append_bytes &full[start..at] (&mut output) end))))
+
 			(let-mut result ([]u8:alloc end))
-			(let copied (call append_bytes &output[0..end] (&mut result) 0u32))
+			(let copied (call append_bytes &output[0u32..end] (&mut result) 0u32))
 			(return (move result))))
 
-	(fn resolved_source_path
+	(fn resolved_source_path (params (path &[]u8)) (returns []u8)
 		(@doc "Resolve the nearest existing parent before normalizing a missing suffix, preserving directory aliases.")
-		(params (path &[]u8)) (returns []u8)
 		(body
 			(let-mut stop path.len)
-			(while
+
+			(while true
 				(@doc "Shorten only the unresolved suffix until a real directory or file supplies its canonical prefix.")
-				true
 				(body
 					(let-mut prefix (call canonical_path &current_directory))
-					(if stop.gtz (then (prefix.set (call canonical_path &path[0..stop]))))
-					(if
+
+					(if stop.gtz?
+						(@doc "A nonempty candidate prefix must resolve through its actual filesystem path.")
+						(then (:set prefix (call canonical_path &path[0u32..stop]))))
+
+					(if prefix.len.gtz?
 						(@doc "Canonicalize existing components before applying lexical parents in the absent suffix.")
-						prefix.len.gtz
 						(then
-							(if (stop.eq path.len) (then (return (move prefix))))
-							(let suffix_width (path.len.sub stop))
-							(let capacity ((prefix.len.to-u64.add suffix_width.to-u64).add 1u64))
-							(if (capacity.gt u64:MAX-U32) (then (return ([]u8:alloc 0))))
+							(if (:eq? stop path.len)
+								(@doc "A completely resolved path needs no missing-suffix normalization.")
+								(then (return (move prefix))))
+
+							(let suffix_width (:sub path.len stop))
+							(let capacity (:add prefix.len.to-u64 suffix_width.to-u64 1u64))
+
+							(if (:gt? capacity u64:MAX-U32)
+								(@doc "The resolved prefix and missing suffix must fit an unsigned byte extent.")
+								(then (return ([]u8:alloc 0u32))))
+
 							(let-mut full ([]u8:alloc capacity.to-u32))
 							(let end (call append_bytes &prefix (&mut full) 0u32))
-							(full.set end 47u8)
-							(let copied (call append_bytes &path[stop..path.len] (&mut full) end.inc))
+							(:set full end 47u8)
+							(let copied
+								(call append_bytes &path[stop..path.len] (&mut full) end.inc))
 							(return (call absolute_source_path &full))))
-					(if stop.eqz (then (return (move prefix))))
-					(while
-						(@doc "Discard trailing separators before finding the next shorter parent prefix.")
-						(stop.gtz.and (path[stop.dec].eq 47u8))
-						(body (stop.set stop.dec)))
-					(while
-						(@doc "The next attempt includes the complete parent separator without splitting a component.")
-						(stop.gtz.and (path[stop.dec].not-eq 47u8))
-						(body (stop.set stop.dec)))))))
 
-	(fn source_skipped
+					(if stop.eqz?
+						(@doc "An exhausted prefix search preserves the unavailable current-directory result.")
+						(then (return (move prefix))))
+
+					(while (:and? stop.gtz? (:eq? path[stop.dec] 47u8))
+						(@doc "Discard trailing separators before finding the next shorter parent prefix.")
+						(body
+							(:set stop stop.dec)))
+
+					(while (:and? stop.gtz? (:ne? path[stop.dec] 47u8))
+						(@doc "The next attempt includes the complete parent separator without splitting a component.")
+						(body
+							(:set stop stop.dec)))))))
+
+	(fn source_skipped (params (path &[]u8) (skips &[][]u8) (count i32)) (returns bool)
 		(@doc "Honor hard links, directory aliases, and the parent of a symlink inside an excluded tree.")
-		(params (path &[]u8) (skips &[][]u8) (count i32)) (returns bool)
 		(body
-			(if count.eqz (then (return false)))
+			(if count.eqz?
+				(@doc "An empty exclusion inventory cannot skip a source.")
+				(then (return false)))
+
 			(let identity (call path_identity &path))
 			(let resolved (call canonical_path &path))
 			(let absolute (call absolute_source_path &path))
 			(let parent_width (call directory_width &path))
 			(let-mut parent (call canonical_path &current_directory))
-			(if parent_width.gtz (then (parent.set (call resolved_source_path &path[0..parent_width]))))
+
+			(if parent_width.gtz?
+				(@doc "Resolve an explicit containing directory before checking directory exclusions.")
+				(then (:set parent (call resolved_source_path &path[0u32..parent_width]))))
+
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row count)
 				(@doc "Configured and command-line exclusions have the same cwd-relative filesystem meaning.")
-				(row.lt count)
 				(body
 					(let skipped &skips[row.to-u32])
 					(let selected (call path_identity &skipped))
-					(if (call same_path_identity identity selected) (then (return true)))
-					(let-mut info Stat:new)
-					(if
+
+					(if (call same_path_identity identity selected)
+						(@doc "An exact physical identity match satisfies a file exclusion, including hard links.")
+						(then (return true)))
+
+					(let-mut info (Stat:new))
+
+					(if (:and? (:eqz? (call stat &skipped (&mut info))) (call S_ISDIR info/st_mode))
 						(@doc "Existing excluded directories cover canonical descendants and lexical containing directories.")
-						(((call stat &skipped (&mut info)).eqz).and (call S_ISDIR info/st_mode))
 						(then
 							(let directory (call canonical_path &skipped))
+
 							(if
+								(:or?
+									(call source_within &resolved &directory)
+									(call source_within &parent &directory))
 								(@doc "An excluded directory covers the resolved source and its containing directory.")
-								((call source_within &resolved &directory).or
-								(call source_within &parent &directory))
 								(then (return true)))))
-					(if
+
+					(if (:and? identity/present.not? selected/present.not?)
 						(@doc "Absent exclusions keep their normalized spelling until files or directories appear.")
-						(identity/present.not.and selected/present.not)
 						(then
 							(let directory (call absolute_source_path &skipped))
-							(if
+
+							(if (call source_path &skipped)
 								(@doc "The source suffix distinguishes missing file exclusions from directory exclusions.")
-								(call source_path &skipped)
 								(then
 									(if
+										(call same_bytes
+											&absolute 0u32 absolute.len &directory 0u32
+											directory.len)
 										(@doc "Missing individual source exclusions compare the entire normalized spelling.")
-										(call same_bytes &absolute 0u32 absolute.len
-										&directory 0u32 directory.len) (then (return true))))
+										(then (return true))))
 								(else
 									(let location (call resolved_source_path &path))
 									(let resolved_directory (call resolved_source_path &skipped))
-									(if
+
+									(if (call source_within &location &resolved_directory)
 										(@doc "Missing directory exclusions cover only complete path components.")
-										(call source_within &location &resolved_directory)
 										(then (return true)))))))
-					(row.set row.inc)))
-			(return false)))
-)
+
+					(:set row row.inc)))
+
+			(return false))))

@@ -5,80 +5,112 @@
 
 	(use c-header "<stdlib.h>" (only getenv))
 	(use c-header "<unistd.h>" (only access X_OK))
-	(use wove-file "../files.wove" (only canonical_path))
-	(use wove-file "./identity.wove" (only (type ContextIdentity) context_file_identity invalid_context_identity))
 	(use wove-file "../../io/process.wove" (only valid_program))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../files.wove" (only canonical_path))
+	(use wove-file "./identity.wove" (only (type ContextIdentity) context_file_identity invalid_context_identity))
 
 	(let path_environment "PATH")
 
 	(struct ContextTool
 		(@doc "Keep the explicit launch pathname and its resolved regular-file identity; the caller preserves the configured program as argv[0].")
-		(fields (path []u8) (facts ContextIdentity)))
+		(fields
+			(path []u8)
+			(facts ContextIdentity)))
 
-	(fn context_tool_at
+	(fn context_tool_at (params (path &[]u8)) (returns ContextTool)
 		(@doc "Only an executable regular file can supply a stable selected-tool identity.")
-		(params (path &[]u8)) (returns ContextTool)
 		(body
 			(let canonical (call canonical_path &path))
 			(let facts (call context_file_identity &canonical))
-			(if
+
+			(if (:or? facts/available.not? (:nez? (call access &canonical X_OK)))
 				(@doc "A failed lookup, directory or nonexecutable candidate cannot be the spawn target.")
-				(bool:or facts/available.not ((call access &canonical X_OK).not-eqz))
-				(then (return (ContextTool:new (path ([]u8:alloc 0)) (facts (call invalid_context_identity))))))
+				(then
+					(return
+						(ContextTool:new
+							(path ([]u8:alloc 0u32)) (facts (call invalid_context_identity))))))
+
 			(return (ContextTool:new (path (move canonical)) (facts facts)))))
 
-	(fn selected_context_tool
+	(fn selected_context_tool (params (program &[]u8)) (returns ContextTool)
 		(@doc "Select the first executable candidate for an exact-path attempt; a failed launch must decline before admission rather than search another tool.")
-		(params (program &[]u8)) (returns ContextTool)
 		(body
-			(if
+			(if (:not? (call valid_program &program))
 				(@doc "Reject embedded NUL bytes before asking libc to interpret the name.")
-				((call valid_program &program).not)
-				(then (return (ContextTool:new (path ([]u8:alloc 0)) (facts (call invalid_context_identity))))))
-			(for
+				(then
+					(return
+						(ContextTool:new
+							(path ([]u8:alloc 0u32)) (facts (call invalid_context_identity))))))
+
+			(for (let byte) &program
 				(@doc "A slash bypasses PATH in the existing process launcher.")
-				(let byte) &program
-				(body (if (byte.eq 47u8) (then (return (call context_tool_at &program))))))
+				(body
+					(if (:eq? byte 47u8)
+						(@doc "An explicit executable path must be attempted directly without PATH fallback.")
+						(then (return (call context_tool_at &program))))))
+
 			(let configured (call getenv &path_environment))
-			(if
+
+			(if configured.is-null
 				(@doc "A platform-specific implicit search path stays on the established serial path.")
-				configured.is-null
-				(then (return (ContextTool:new (path ([]u8:alloc 0)) (facts (call invalid_context_identity))))))
+				(then
+					(return
+						(ContextTool:new
+							(path ([]u8:alloc 0u32)) (facts (call invalid_context_identity))))))
+
 			(let path (move configured.unwrap))
 			(let-mut cursor 0u32)
-			(while
+
+			(while (:lte? cursor path.len)
 				(@doc "The final empty component also selects the working directory.")
-				(cursor.le path.len)
 				(body
 					(let-mut end cursor)
-					(while
+
+					(while (:and? (:lt? end path.len) (:ne? path[end] 58u8))
 						(@doc "Each colon delimits exactly one ordered PATH component.")
-						((end.lt path.len).and (path[end].not-eq 58u8))
-						(body (end.set end.inc)))
-					(let width (end.sub cursor))
-					(let size (u64:add program.len.to-u64 (width.to-u64.add 2u64)))
-					(if
+						(body
+							(:set end end.inc)))
+
+					(let width (:sub end cursor))
+					(let size (:add program.len.to-u64 width.to-u64 2u64))
+
+					(if (:gt? size u64:MAX-U32)
 						(@doc "An unrepresentable component cannot authorize a truncated executable name.")
-						(size.gt u64:MAX-U32)
-						(then (return (ContextTool:new (path ([]u8:alloc 0)) (facts (call invalid_context_identity))))))
+						(then
+							(return
+								(ContextTool:new
+									(path ([]u8:alloc 0u32))
+									(facts (call invalid_context_identity))))))
+
 					(let-mut candidate ([]u8:alloc size.to-u32))
 					(let-mut first 0u32)
-					(if
+
+					(if width.gtz?
 						(@doc "Keep relative PATH components and an explicit ./ for an empty component so the bound launch cannot search PATH again.")
-						width.gtz
 						(then
-							(first.set (call append_bytes &path[cursor..end] (&mut candidate) first))
-							(candidate.set first 47u8)
-							(first.set first.inc))
+							(:set
+								first
+								(call append_bytes &path[cursor..end] (&mut candidate) first))
+							(:set candidate first 47u8)
+							(:set first first.inc))
 						(else
-							(candidate.set 0 46u8)
-							(candidate.set 1 47u8)
-							(first.set 2u32)))
+							(:set candidate 0u32 46u8)
+							(:set candidate 1u32 47u8)
+							(:set first 2u32)))
+
 					(let last (call append_bytes &program (&mut candidate) first))
-					(let selected (call context_tool_at &candidate[0..last]))
-					(if selected/facts/available (then (return (move selected))))
-					(if (end.eq path.len) (then (break)))
-					(cursor.set end.inc)))
-			(return (ContextTool:new (path ([]u8:alloc 0)) (facts (call invalid_context_identity))))))
-)
+					(let selected (call context_tool_at &candidate[0u32..last]))
+
+					(if selected/facts/available
+						(@doc "The first available PATH executable supplies the selected tool identity.")
+						(then (return (move selected))))
+
+					(if (:eq? end path.len)
+						(@doc "The final PATH component needs no further separator advance.")
+						(then (break)))
+
+					(:set cursor end.inc)))
+
+			(return
+				(ContextTool:new (path ([]u8:alloc 0u32)) (facts (call invalid_context_identity)))))))

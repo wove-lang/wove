@@ -4,156 +4,224 @@
 	(@doc "Discover regular Wove sources recursively while pruning exclusions and directory alias cycles.")
 
 	(use c-header "<dirent.h>" (only opendir readdir closedir))
-	(use c-header "<sys/stat.h>" (only stat S_ISDIR S_ISREG (type Stat)))
 	(use c-header "<errno.h>" (only (value errno)))
-	(use wove-file "./rows.wove" (only (type SourcePaths)))
-	(use wove-file "./paths.wove" (only source_skipped source_path))
-	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity (type FileIdentity)))
-	(use wove-file "../diagnostics.wove" (only report_file (value unreadable_file)))
+	(use c-header "<sys/stat.h>" (only stat S_ISDIR S_ISREG (type Stat)))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
+	(use wove-file "../diagnostics.wove" (only report_file (value unreadable_file)))
+	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity (type FileIdentity)))
+	(use wove-file "./paths.wove" (only source_skipped source_path))
+	(use wove-file "./rows.wove" (only (type SourcePaths)))
 
 	(let current_directory ".")
 	(let parent_directory "..")
 	(let nesting_failure "source directory nesting limit exceeded")
 	(let changed_failure "source tree changed during discovery")
 
-	(fn discovery_failure
+	(fn discovery_failure (params (path &[]u8) (message &[]u8) (human bool)) (returns i32)
 		(@doc "Report a filesystem discovery failure once and return a negative count sentinel.")
-		(params (path &[]u8) (message &[]u8) (human bool)) (returns i32)
 		(body
 			(let reported (call report_file &path 64u32 0u32 0u32 &message human))
-			(return (0i32.sub reported))))
+			(return (:sub 0i32 reported))))
 
-	(fn discover_directory
+	(fn discover_directory (params (path &[]u8) (skips &[][]u8) (skip_count i32) (ancestors (mut []FileIdentity)) (depth i32) (paths (mut [][]u8)) (start i32) (collect bool) (human bool)) (returns i32)
 		(@doc "Count or collect sources without revisiting an ancestor through a symbolic directory alias.")
-		(params (path &[]u8) (skips &[][]u8) (skip_count i32)
-			(ancestors (mut []FileIdentity)) (depth i32) (paths (mut [][]u8))
-			(start i32) (collect bool) (human bool)) (returns i32)
 		(body
-			(if (call source_skipped &path &skips skip_count) (then (return start)))
-			(if
+			(if (call source_skipped &path &skips skip_count)
+				(@doc "An excluded directory contributes no discovered sources.")
+				(then (return start)))
+
+			(if (:not-lt? depth ancestors.len.to-i32)
 				(@doc "Bound recursive traversal before opening another directory stream.")
-				(depth.not-lt ancestors.len.to-i32)
 				(then (return (call discovery_failure &path &nesting_failure human))))
+
 			(let identity (call path_identity &path))
 			(let-mut row 0i32)
-			(while
+
+			(while (:lt? row depth)
 				(@doc "Only ancestor aliases are cycles; independent directory aliases retain their source spellings.")
-				(row.lt depth)
 				(body
-					(if (call same_path_identity identity ancestors[row.to-u32]) (then (return start)))
-					(row.set row.inc)))
-			(ancestors.set depth.to-u32 identity)
+					(if (call same_path_identity identity ancestors[row.to-u32])
+						(@doc "An ancestor alias must not reopen an active directory traversal.")
+						(then (return start)))
+
+					(:set row row.inc)))
+
+			(:set ancestors depth.to-u32 identity)
 			(let-mut stream (call opendir &path))
-			(if
+
+			(if stream.is-null
 				(@doc "A failed directory open cannot supply any source names.")
-				stream.is-null
 				(then (return (call discovery_failure &path &unreadable_file human))))
+
 			(let-mut count start)
-			(while
+
+			(while true
 				(@doc "Snapshot each returned name before the next read or any recursive directory traversal.")
-				true
 				(body
-					(errno.set 0i32)
+					(:set errno 0i32)
 					(let entry (call readdir (&mut stream)))
-					(if
+
+					(if entry.is-null
 						(@doc "A null result is EOF only when libc left no directory-read error.")
-						entry.is-null
 						(then
-							(if errno.not-eqz (then (return (call discovery_failure &path &unreadable_file human))))
+							(if errno.nez?
+								(@doc "A native directory-read failure invalidates the discovery result.")
+								(then
+									(return (call discovery_failure &path &unreadable_file human))))
+
 							(break)))
+
 					(let name (move entry.unwrap))
+
 					(if
+						(:or?
+							(call same_bytes &name 0u32 name.len &current_directory 0u32 1u32)
+							(call same_bytes &name 0u32 name.len &parent_directory 0u32 2u32))
 						(@doc "Dot entries never introduce child roots or recursion.")
-						((call same_bytes &name 0u32 name.len &current_directory 0u32 1u32).or
-						(call same_bytes &name 0u32 name.len &parent_directory 0u32 2u32)) (then (continue)))
-					(let-mut child ([]u8:alloc (path.len.add name.len.inc)))
+						(then (continue)))
+
+					(let-mut child ([]u8:alloc (:add path.len name.len.inc)))
 					(let prefix (call append_bytes &path (&mut child) 0u32))
-					(child.set prefix 47u8)
+					(:set child prefix 47u8)
 					(let end (call append_bytes &name (&mut child) prefix.inc))
-					(if (call source_skipped &child &skips skip_count) (then (continue)))
-					(let-mut info Stat:new)
-					(if
+
+					(if (call source_skipped &child &skips skip_count)
+						(@doc "An excluded child must not enter either the source count or collection.")
+						(then (continue)))
+
+					(let-mut info (Stat:new))
+
+					(if (:nez? (call stat &child (&mut info)))
 						(@doc "Inspect each unexcluded child before treating it as a source or directory.")
-						((call stat &child (&mut info)).not-eqz)
 						(then (return (call discovery_failure &child &unreadable_file human))))
-					(if
+
+					(if (call S_ISDIR info/st_mode)
 						(@doc "Directories contribute their descendant sources, and other regular files need the source suffix.")
-						(call S_ISDIR info/st_mode)
 						(then
-							(count.set (call discover_directory &child &skips skip_count
-								(&mut ancestors) depth.inc (&mut paths) count collect human))
-							(if count.ltz (then (return count))))
+							(:set
+								count
+								(call discover_directory
+									&child &skips skip_count (&mut ancestors) depth.inc (&mut paths)
+									count collect human))
+
+							(if count.ltz?
+								(@doc "A recursive discovery failure aborts the complete source inventory.")
+								(then (return count))))
 						(else
-							(if
+							(if (:and? (call S_ISREG info/st_mode) (call source_path &child))
 								(@doc "Only regular .wove files become independent roots; required imports are loaded by checking.")
-								((call S_ISREG info/st_mode).and (call source_path &child))
 								(then
 									(if
+										(:or?
+											(:eq? count i32:MAX)
+											(:and? collect (:not-lt? count paths.len.to-i32)))
 										(@doc "A counting overflow or a growing second pass must not silently drop a source.")
-										((count.eq i32:MAX).or (collect.and (count.not-lt paths.len.to-i32)))
-										(then (return (call discovery_failure &child &changed_failure human))))
-									(if collect (then (paths.set count.to-u32 (move child))))
-									(count.set count.inc)))))))
+										(then
+											(return
+												(call discovery_failure
+													&child &changed_failure human))))
+
+									(if collect
+										(@doc "Only the collection pass transfers selected path owners into output storage.")
+										(then (:set paths count.to-u32 (move child))))
+
+									(:set count count.inc)))))))
+
 			(let closed (call closedir (move stream)))
 			(return count)))
 
-	(fn earlier_source
+	(fn earlier_source (params (left &[]u8) (right &[]u8)) (returns bool)
 		(@doc "Compare raw path bytes to sort a permutation without moving path owners.")
-		(params (left &[]u8) (right &[]u8)) (returns bool)
 		(body
 			(let-mut at 0i32)
-			(while
-				(@doc "The first differing byte orders paths, and a complete prefix precedes its longer path.")
-			((at.lt left.len.to-i32).and (at.lt right.len.to-i32))
-			(body
-				(if (left[at.to-u32].not-eq right[at.to-u32]) (then (return (left[at.to-u32].lt right[at.to-u32]))))
-				(at.set at.inc)))
-			(return (left.len.lt right.len))))
 
-	(fn discover_source_paths
+			(while (:and? (:lt? at left.len.to-i32) (:lt? at right.len.to-i32))
+				(@doc "The first differing byte orders paths, and a complete prefix precedes its longer path.")
+				(body
+					(if (:ne? left[at.to-u32] right[at.to-u32])
+						(@doc "The first differing raw path byte determines deterministic source ordering.")
+						(then (return (:lt? left[at.to-u32] right[at.to-u32]))))
+
+					(:set at at.inc)))
+
+			(return (:lt? left.len right.len))))
+
+	(fn discover_source_paths (params (skips &[][]u8) (skip_count i32) (human bool)) (returns SourcePaths)
 		(@doc "Collect the complete cwd project, reject a changed tree, and return deterministic path order.")
-		(params (skips &[][]u8) (skip_count i32) (human bool)) (returns SourcePaths)
 		(body
 			(let root (call canonical_path &current_directory))
-			(let-mut ancestors ([]FileIdentity:alloc 128))
-			(let-mut empty ([][]u8:alloc 0))
-			(let count (call discover_directory &root &skips skip_count
-				(&mut ancestors) 0i32 (&mut empty) 0i32 false human))
-			(let-mut paths ([][]u8:alloc (if count.ltz (then 0i32) (else count)).to-u32))
+			(let-mut ancestors ([]FileIdentity:alloc 128u32))
+			(let-mut empty ([]([] u8):alloc 0u32))
+			(let count
+				(call discover_directory
+					&root &skips skip_count (&mut ancestors) 0i32 (&mut empty) 0i32 false human))
+			(let-mut paths ([]([] u8):alloc (:to-u32 (if count.ltz?
+				(@doc "Failed discovery allocates no source-path owner slots.")
+				(then 0i32)
+				(else count)))))
 			(let-mut order ([]i32:alloc paths.len))
 			(let-mut status 0i32)
-			(if count.ltz (then (status.set (0i32.sub count))))
-			(if
+
+			(if count.ltz?
+				(@doc "Retain the original counting-pass failure as a positive command status.")
+				(then (:set status (:sub 0i32 count))))
+
+			(if status.eqz?
 				(@doc "The second pass must observe the counted number of sources before processing begins.")
-				status.eqz
 				(then
-					(let found (call discover_directory &root &skips skip_count
-						(&mut ancestors) 0i32 (&mut paths) 0i32 true human))
-					(if found.ltz (then (status.set (0i32.sub found))))
-					(if
+					(let found
+						(call discover_directory
+							&root &skips skip_count (&mut ancestors) 0i32 (&mut paths) 0i32 true
+							human))
+
+					(if found.ltz?
+						(@doc "Retain the original collection-pass failure as a positive command status.")
+						(then (:set status (:sub 0i32 found))))
+
+					(if (:and? status.eqz? (:ne? found count))
 						(@doc "A shrinking second pass also invalidates the complete source selection.")
-						(bool:and status.eqz (found.not-eq count))
-						(then (status.set (call report_file &root 64u32 0u32 0u32 &changed_failure human))))))
+						(then
+							(:set
+								status
+								(call report_file &root 64u32 0u32 0u32 &changed_failure human))))))
+
 			(let-mut at 0i32)
-			(while (at.lt order.len.to-i32) (body (order.set at.to-u32 at) (at.set at.inc)))
-			(at.set 1i32)
-			(while
+
+			(while (:lt? at order.len.to-i32)
+				(@doc "Initialize the sortable permutation without moving any path owners.")
+				(body
+					(:set order at.to-u32 at)
+					(:set at at.inc)))
+
+			(:set at 1i32)
+
+			(while (:and? status.eqz? (:lt? at count))
 				(@doc "Adjacent insertion sorts only integer indices, preserving the owners' fixed storage.")
-				(bool:and status.eqz (at.lt count))
 				(body
 					(let-mut next at)
+
 					(while
+						(:and?
+							next.gtz?
+							(call earlier_source
+								&paths[order[next.to-u32].to-u32]
+								&paths[order[next.dec.to-u32].to-u32]))
 						(@doc "Stable ordering keeps equal spellings in their original discovery order.")
-						(next.gtz.and (call earlier_source &paths[order[next.to-u32].to-u32] &paths[order[next.dec.to-u32].to-u32]))
 						(body
 							(let previous order[next.to-u32])
 							(let before order[next.dec.to-u32])
-							(order.set next.to-u32 before)
-							(order.set next.dec.to-u32 previous)
-							(next.set next.dec)))
-					(at.set at.inc)))
-			(return (SourcePaths:new (paths (move paths)) (order (move order))
-				(count (if count.ltz (then 0i32) (else count))) (status status)))))
-)
+							(:set order next.to-u32 before)
+							(:set order next.dec.to-u32 previous)
+							(:set next next.dec)))
+
+					(:set at at.inc)))
+
+			(return
+				(SourcePaths:new
+					(paths (move paths)) (order (move order))
+					(count (if count.ltz?
+						(@doc "Failed discovery exposes no usable source count.")
+						(then 0i32)
+						(else count)))
+					(status status))))))

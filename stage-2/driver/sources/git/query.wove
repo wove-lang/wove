@@ -11,38 +11,52 @@
 
 	(struct GitQuery
 		(@doc "Own a complete captured response separately from any failed or truncated prefix.")
-		(fields (bytes []u8) (length u32) (valid bool)))
+		(fields
+			(bytes []u8)
+			(length u32)
+			(valid bool)))
 
-	(fn failed_query
+	(fn failed_query (params) (returns GitQuery)
 		(@doc "A failed query owns no response bytes or usable prefix.")
-		(params) (returns GitQuery)
-		(body (return (GitQuery:new (bytes ([]u8:alloc 0)) (length 0u32) (valid false)))))
+		(body
+			(return (GitQuery:new (bytes ([]u8:alloc 0u32)) (length 0u32) (valid false)))))
 
-	(fn query_git
+	(fn query_git (params (root bool)) (returns GitQuery)
 		(@doc "Grow capture only after an overflowed successful child has been drained and reaped; never expose partial protocol bytes.")
-		(params (root bool)) (returns GitQuery)
 		(body
 			(let-mut capacity 4096u32)
-			(while
+
+			(while true
 				(@doc "Each attempt uses a fixed native argv, inherits the project directory and leaves the Git index unlocked.")
-				true
 				(body
 					(let-mut bytes ([]u8:alloc capacity))
-					(let captured (if
-						(@doc "Select only the fixed root or porcelain query, with no user-supplied program or argv.")
-						root
-						(then (call run_process_capture_merged &git_program &root_arguments (&mut bytes)))
-						(else (call run_process_capture_merged &git_program &status_arguments (&mut bytes)))))
+					(let captured
+						(if root
+							(@doc "Select only the fixed root or porcelain query, with no user-supplied program or argv.")
+							(then
+								(call run_process_capture_merged
+									&git_program &root_arguments (&mut bytes)))
+							(else
+								(call run_process_capture_merged
+									&git_program &status_arguments (&mut bytes)))))
+
 					(if
+						(:or?
+							captured/error.nez?
+							captured/child_status_valid.not?
+							captured/child_status.nez?)
 						(@doc "Host failures and unsuccessful children cannot select a safe formatting boundary.")
-						(captured/error.not-eqz.or (captured/child_status_valid.not.or captured/child_status.not-eqz))
 						(then (return (call failed_query))))
-					(if
+
+					(if captured/overflow
 						(@doc "A successful overflow is retried with a larger buffer before any captured data is consumed.")
-						captured/overflow
 						(then
-							(if (capacity.gt (u32:div u32:MAX 2u32)) (then (return (call failed_query))))
-							(capacity.set (capacity.mul 2u32))
+							(if (:gt? capacity (:div u32:MAX 2u32))
+								(@doc "Stop capture growth before doubling would overflow its unsigned capacity.")
+								(then (return (call failed_query))))
+
+							(:set capacity (:mul capacity 2u32))
 							(continue)))
-					(return (GitQuery:new (bytes (move bytes)) (length captured/length) (valid true)))))))
-)
+
+					(return
+						(GitQuery:new (bytes (move bytes)) (length captured/length) (valid true))))))))

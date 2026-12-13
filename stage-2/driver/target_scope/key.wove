@@ -4,92 +4,130 @@
 	(@doc "Keep complete invocation inputs and native identities beside reusable target observations.")
 
 	(use c-header "<sys/stat.h>" (only stat S_ISDIR (type Stat)))
-	(use wove-file "../clang.wove" (only clang_program))
-	(use wove-file "../environment.wove" (only capture_environment))
-	(use wove-file "../files.wove" (only canonical_path device_key))
-	(use wove-file "../tool/tool.wove" (only (type ContextTool) selected_context_tool))
-	(use wove-file "../tool/identity.wove" (only (type ContextIdentity) context_identity_fields invalid_context_identity same_context_identity))
-	(use wove-file "../bin/parallel_options.wove" (only repeatable_compiler_options))
-	(use wove-file "../target.wove" (only (value inline_job_inputs)))
 	(use wove-file "../../io/process.wove" (only copy_argument))
 	(use wove-file "../../text/equal.wove" (only equal_bytes))
 	(use wove-file "../../text/packed.wove" (only argument_end list_matches))
+	(use wove-file "../bin/parallel_options.wove" (only repeatable_compiler_options))
+	(use wove-file "../clang.wove" (only clang_program))
+	(use wove-file "../environment.wove" (only capture_environment))
+	(use wove-file "../files.wove" (only canonical_path device_key))
+	(use wove-file "../target.wove" (only (value inline_job_inputs)))
+	(use wove-file "../tool/identity.wove" (only (type ContextIdentity) context_identity_fields invalid_context_identity same_context_identity))
+	(use wove-file "../tool/tool.wove" (only (type ContextTool) selected_context_tool))
 
 	(let current_directory ".")
 	(let opaque_driver_inputs "--sysroot\0--gcc-toolchain\0--ld-path\0-fuse-ld\0-L\0")
 
 	(struct TargetKey
 		(@doc "Own exact options, configured and bound launcher names, live environment, and physical working-directory identity.")
-		(fields (options []u8) (program []u8) (tool ContextTool)
-			(environment []u8) (directory []u8) (directory_info ContextIdentity) (valid bool)))
+		(fields
+			(options []u8)
+			(program []u8)
+			(tool ContextTool)
+			(environment []u8)
+			(directory []u8)
+			(directory_info ContextIdentity)
+			(valid bool)))
 
-	(fn reusable_target_options
+	(fn reusable_target_options (params (options &[]u8)) (returns bool)
 		(@doc "Reuse the existing option-effect classifier, declining file-backed settings whose bytes are not witnessed here.")
-		(params (options &[]u8)) (returns bool)
 		(body
-			(if ((call repeatable_compiler_options &options).not) (then (return false)))
+			(if (:not? (call repeatable_compiler_options &options))
+				(@doc "Nonrepeatable compiler options cannot authorize target fact reuse.")
+				(then (return false)))
+
 			(let-mut cursor 0u32)
-			(while
+
+			(while (:lt? cursor options.len)
 				(@doc "Admission never removes or normalizes words from the complete options key.")
-				(cursor.lt options.len)
 				(body
 					(let end (call argument_end &options cursor))
 					(let word &options[cursor..end])
+
 					(if
-						(@doc "Search paths, sysroots, toolchain paths and opaque driver inputs take a fresh observation.")
-						((call list_matches &word &inline_job_inputs true).or
+						(:or?
+							(call list_matches &word &inline_job_inputs true)
 							(call list_matches &word &opaque_driver_inputs true))
+						(@doc "Search paths, sysroots, toolchain paths and opaque driver inputs take a fresh observation.")
 						(then (return false)))
-					(cursor.set end.inc)))
+
+					(:set cursor end.inc)))
+
 			(return true)))
 
-	(fn target_directory_identity
+	(fn target_directory_identity (params (info Stat) (present bool)) (returns ContextIdentity)
 		(@doc "Retain directory identity and edit timestamps in the existing copyable metadata representation.")
-		(params (info Stat) (present bool)) (returns ContextIdentity)
 		(body
-			(if ((present.and (call S_ISDIR info/st_mode)).not) (then (return (call invalid_context_identity))))
-			(let times (call context_identity_fields info))
-			(return (ContextIdentity:new (device (call device_key info/st_dev)) (inode info/st_ino.to-u64)
-				(length 0u32) (available true) (modified times/modified) (modified_nanos times/modified_nanos)
-				(changed times/changed) (changed_nanos times/changed_nanos)))))
+			(if (:and?.not? present (call S_ISDIR info/st_mode))
+				(@doc "A missing or non-directory native context cannot supply a reusable directory identity.")
+				(then (return (call invalid_context_identity))))
 
-	(fn capture_target_key_in
+			(let times (call context_identity_fields info))
+			(return
+				(ContextIdentity:new
+					(device (call device_key info/st_dev)) (inode info/st_ino.to-u64) (length 0u32)
+					(available true) (modified times/modified) (modified_nanos times/modified_nanos)
+					(changed times/changed) (changed_nanos times/changed_nanos)))))
+
+	(fn capture_target_key_in (params (options &[]u8) (native_directory &[]u8)) (returns TargetKey)
 		(@doc "Read actual launch inputs at each lookup rather than trusting the command's earlier environment snapshot.")
-		(params (options &[]u8) (native_directory &[]u8)) (returns TargetKey)
 		(body
 			(let program (call clang_program))
 			(let tool (call selected_context_tool &program))
 			(let environment (call capture_environment))
 			(let directory (call target_directory_path &native_directory))
-			(let-mut info Stat:new)
-			(let present ((call stat &directory (&mut info)).eqz))
-			(let valid ((present.and directory.len.gtz).and tool/facts/available))
-			(return (TargetKey:new (options (call copy_argument &options)) (program (move program))
-				(tool (move tool)) (environment (move environment)) (directory (move directory))
-				(directory_info (call target_directory_identity info present)) (valid valid)))))
+			(let-mut info (Stat:new))
+			(let present (:eqz? (call stat &directory (&mut info))))
+			(let valid (:and? present directory.len.gtz? tool/facts/available))
+			(return
+				(TargetKey:new
+					(options (call copy_argument &options)) (program (move program))
+					(tool (move tool)) (environment (move environment)) (directory (move directory))
+					(directory_info (call target_directory_identity info present)) (valid valid)))))
 
-	(fn capture_target_key
+	(fn capture_target_key (params (options &[]u8)) (returns TargetKey)
 		(@doc "Preserve parent-directory identity for requests outside the explicit native pipeline.")
-		(params (options &[]u8)) (returns TargetKey)
-		(body (return (call capture_target_key_in &options &current_directory))))
-
-	(fn target_directory_path
-		(@doc "The empty compatibility context inherits the parent; explicit native callers supply their owned directory.")
-		(params (native_directory &[]u8)) (returns []u8)
 		(body
-			(if native_directory.len.eqz (then (return (call canonical_path &current_directory))))
+			(return (call capture_target_key_in &options &current_directory))))
+
+	(fn target_directory_path (params (native_directory &[]u8)) (returns []u8)
+		(@doc "The empty compatibility context inherits the parent; explicit native callers supply their owned directory.")
+		(body
+			(if native_directory.len.eqz?
+				(@doc "An absent explicit native directory inherits the actual current directory.")
+				(then (return (call canonical_path &current_directory))))
+
 			(return (call canonical_path &native_directory))))
 
-	(fn same_target_key
+	(fn same_target_key (params (left &TargetKey) (right &TargetKey)) (returns bool)
 		(@doc "Require complete byte equality and fresh launcher and physical-directory metadata before sharing facts.")
-		(params (left &TargetKey) (right &TargetKey)) (returns bool)
 		(body
-			(if ((left/valid.and right/valid).not) (then (return false)))
-			(if ((call equal_bytes &left/options &right/options).not) (then (return false)))
-			(if ((call equal_bytes &left/program &right/program).not) (then (return false)))
-			(if ((call equal_bytes &left/tool/path &right/tool/path).not) (then (return false)))
-			(if ((call same_context_identity left/tool/facts right/tool/facts).not) (then (return false)))
-			(if ((call equal_bytes &left/environment &right/environment).not) (then (return false)))
-			(if ((call equal_bytes &left/directory &right/directory).not) (then (return false)))
-			(return (call same_context_identity left/directory_info right/directory_info))))
-)
+			(if (:and?.not? left/valid right/valid)
+				(@doc "Both target snapshots must be complete before their keys can compare equal.")
+				(then (return false)))
+
+			(if (:not? (call equal_bytes &left/options &right/options))
+				(@doc "Target fact reuse requires byte-identical complete compiler options.")
+				(then (return false)))
+
+			(if (:not? (call equal_bytes &left/program &right/program))
+				(@doc "Target fact reuse requires the same original launcher spelling.")
+				(then (return false)))
+
+			(if (:not? (call equal_bytes &left/tool/path &right/tool/path))
+				(@doc "Target fact reuse requires the same selected physical executable path.")
+				(then (return false)))
+
+			(if (:not? (call same_context_identity left/tool/facts right/tool/facts))
+				(@doc "Target fact reuse requires fresh matching selected-executable identity facts.")
+				(then (return false)))
+
+			(if (:not? (call equal_bytes &left/environment &right/environment))
+				(@doc "Target fact reuse requires byte-identical captured environment inputs.")
+				(then (return false)))
+
+			(if (:not? (call equal_bytes &left/directory &right/directory))
+				(@doc "Target fact reuse requires the same canonical native directory.")
+				(then (return false)))
+
+			(return (call same_context_identity left/directory_info right/directory_info)))))
