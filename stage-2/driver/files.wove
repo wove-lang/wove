@@ -7,221 +7,261 @@
 	identify the opened file independently of its spelling. Recheck the
 	identity and extent before reading and reject changed lengths.`)
 
+	(use c-header "<errno.h>" (only EINTR ENOENT errno))
+	(use c-header "<fcntl.h>" (only open O_RDONLY O_NONBLOCK O_CLOEXEC (type Mode)))
 	(use c-header "<stdlib.h>" (only realpath))
 	(use c-header "<sys/stat.h>" (only stat fstat S_ISREG (type Stat) (type Device)))
-	(use c-header "<fcntl.h>" (only open O_RDONLY O_NONBLOCK O_CLOEXEC (type Mode)))
 	(use c-header "<unistd.h>" (only read close (type Size)))
-	(use c-header "<errno.h>" (only EINTR ENOENT errno))
 	(use wove-file "../source/scan.wove" (only source_invalid))
 
 	(struct FileStamp
 		(@doc "Keep the device, inode, and measured byte length used to check a source snapshot.")
-		(fields (device u64) (inode u64) (length u32) (state u8)))
+		(fields
+			(device u64)
+			(inode u64)
+			(length u32)
+			(state u8)))
+
 	(struct FileIdentity
 		(@doc "Compare paths by device and inode when they resolve to an existing file.")
-		(fields (device u64) (inode u64) (present bool)))
+		(fields
+			(device u64)
+			(inode u64)
+			(present bool)))
 
-	(fn empty_path
-		(@doc `A canonical absolute path is never empty. Use an empty owner for failure.`)
-		(params) (returns []u8)
+	(fn empty_path (params) (returns []u8)
+		(@doc "A canonical absolute path is never empty. Use an empty owner for failure.")
 		(body
-			(let empty ([]u8:alloc 0))
+			(let empty ([]u8:alloc 0u32))
 			(return (move empty))))
 
-	(fn canonical_path
-		(@doc `Return owned canonical path bytes or an empty owner on lookup failure.`)
-		(params (path &[]u8)) (returns []u8)
+	(fn canonical_path (params (path &[]u8)) (returns []u8)
+		(@doc "Return owned canonical path bytes or an empty owner on lookup failure.")
 		(body
-			(if path.len.eqz (then (return (call empty_path))))
-			(let-mut cursor 0u32)
-			(while
-				(@doc "Prevent an embedded NUL from changing which path reaches libc.")
-				(cursor.lt path.len)
-				(body
-					(if path[cursor].eqz (then (return (call empty_path))))
-					(cursor.set cursor.inc)))
-			(let resolved (call realpath &path null))
-			(if resolved.is-null (then (return (call empty_path))))
-			(let result (move resolved.unwrap))
-			(if
-				(@doc "A canonical source must have a UTF-8 path for the graph and JSON diagnostics.")
-				(call source_invalid &result)
+			(if path.len.eqz?
+				(@doc "An empty source path cannot identify a canonical file.")
 				(then (return (call empty_path))))
+
+			(let-mut cursor 0u32)
+
+			(while (:lt? cursor path.len)
+				(@doc "Prevent an embedded NUL from changing which path reaches libc.")
+				(body
+					(if path[cursor].eqz?
+						(@doc "Reject embedded NUL before libc can resolve a different path prefix.")
+						(then (return (call empty_path))))
+
+					(:set cursor cursor.inc)))
+
+			(let resolved (call realpath &path null))
+
+			(if resolved.is-null
+				(@doc "A failed native path resolution yields no canonical identity.")
+				(then (return (call empty_path))))
+
+			(let result (move resolved.unwrap))
+
+			(if (call source_invalid &result)
+				(@doc "A canonical source must have a UTF-8 path for the graph and JSON diagnostics.")
+				(then (return (call empty_path))))
+
 			(return (move result))))
 
-	(fn invalid_file_stamp
-		(@doc `Mark an unavailable regular source independently of every valid unsigned byte extent.`)
-		(params) (returns FileStamp)
-		(body (return (FileStamp:new (device 0u64) (inode 0u64) (length 0u32) (state 0u8)))))
+	(fn invalid_file_stamp (params) (returns FileStamp)
+		(@doc "Mark an unavailable regular source independently of every valid unsigned byte extent.")
+		(body
+			(return (FileStamp:new (device 0u64) (inode 0u64) (length 0u32) (state 0u8)))))
 
-	(fn device_key
-		(@doc `Linux device numbers retain all bits as unsigned native values.`)
+	(fn device_key (params (value Device)) (returns u64)
+		(@doc "Linux device numbers retain all bits as unsigned native values.")
 		(@pragma (cfg (os "linux")))
-		(params (value Device)) (returns u64)
-		(body (return value.to-u64)))
+		(body
+			(return value.to-u64)))
 
-	(fn device_key
-		(@doc `Map every signed Darwin device number injectively into the unsigned key range.`)
+	(fn device_key (params (value Device)) (returns u64)
+		(@doc "Map every signed Darwin device number injectively into the unsigned key range.")
 		(@pragma (cfg (os "macos")))
-		(params (value Device)) (returns u64)
 		(body
 			(let signed value.to-i32)
-			(if
+
+			(if signed.ltz?
 				(@doc "Bias the signed device range without trapping on a negative native value.")
-				signed.ltz
-				(then (return (signed.sub i32:MIN).to-u64)))
-			(return (signed.to-u64.add 2147483648u64))))
+				(then (return (:sub.to-u64 signed i32:MIN))))
 
-	(fn checked_stamp
-		(@doc `Accept regular files whose nonnegative POSIX size fits the source arena.`)
-		(params (info Stat)) (returns FileStamp)
+			(return (:add signed.to-u64 2147483648u64))))
+
+	(fn checked_stamp (params (info Stat)) (returns FileStamp)
+		(@doc "Accept regular files whose nonnegative POSIX size fits the source arena.")
 		(body
-			(if
+			(if (:not? (call S_ISREG info/st_mode))
 				(@doc "Directory and device contents cannot enter the source graph.")
-				((call S_ISREG info/st_mode).not)
 				(then (return (call invalid_file_stamp))))
+
 			(let native_size info/st_size.to-i64)
-			(if native_size.ltz (then (return (call invalid_file_stamp))))
+
+			(if native_size.ltz?
+				(@doc "A negative native file size cannot describe a source snapshot.")
+				(then (return (call invalid_file_stamp))))
+
 			(let size native_size.to-u64)
-			(if
+
+			(if (:lt? u64:MAX-U32 size)
 				(@doc "The source byte extent must fit u32; source row capacity is checked independently.")
-				(u64:MAX-U32.lt size)
 				(then (return (call invalid_file_stamp))))
-			(return (FileStamp:new (device (call device_key info/st_dev))
-				(inode info/st_ino.to-u64) (length size.to-u32) (state 1u8)))))
 
-	(fn file_is_absent
+			(return
+				(FileStamp:new
+					(device (call device_key info/st_dev)) (inode info/st_ino.to-u64)
+					(length size.to-u32) (state 1u8)))))
+
+	(fn file_is_absent (params (stamp FileStamp)) (returns bool)
 		(@doc "Distinguish a missing optional file from other failures to obtain a regular-file snapshot.")
-		(params (stamp FileStamp)) (returns bool)
-		(body (return (stamp/state.eq 2u8))))
+		(body
+			(return (:eq? stamp/state 2u8))))
 
-	(fn file_stamp
+	(fn file_stamp (params (path &[]u8)) (returns FileStamp)
 		(@doc "Identify a regular path. Preserve absence separately from a failed or unsuitable lookup.")
-		(params (path &[]u8)) (returns FileStamp)
 		(body
-			(let-mut info Stat:new)
-			(if
+			(let-mut info (Stat:new))
+
+			(if (:nez? (call stat &path (&mut info)))
 				(@doc "An unavailable path has no cache key.")
-				((call stat &path (&mut info)).not-eqz)
 				(then
-					(if
+					(if (:eq? errno ENOENT)
 						(@doc "Only ENOENT allows an optional file to be treated as absent.")
-						(errno.eq ENOENT)
-						(then (return (FileStamp:new (device 0u64) (inode 0u64) (length 0u32) (state 2u8)))))
+						(then
+							(return
+								(FileStamp:new (device 0u64) (inode 0u64) (length 0u32) (state 2u8)))))
+
 					(return (call invalid_file_stamp))))
+
 			(return (call checked_stamp info))))
 
-	(fn descriptor_stamp
-		(@doc `Read the identity and size of the exact descriptor acquiring a source snapshot.`)
-		(params (descriptor i32)) (returns FileStamp)
+	(fn descriptor_stamp (params (descriptor i32)) (returns FileStamp)
+		(@doc "Read the identity and size of the exact descriptor acquiring a source snapshot.")
 		(body
-			(let-mut info Stat:new)
-			(if
+			(let-mut info (Stat:new))
+
+			(if (:nez? (call fstat descriptor (&mut info)))
 				(@doc "A failed descriptor query cannot validate source bytes.")
-				((call fstat descriptor (&mut info)).not-eqz)
 				(then (return (call invalid_file_stamp))))
+
 			(return (call checked_stamp info))))
 
-	(fn same_file_stamp
-		(@doc `Compare valid device and inode keys without relying on path spelling.`)
-		(params (left FileStamp) (right FileStamp)) (returns bool)
-		(body (return (((left/state.eq 1u8).and (right/state.eq 1u8)).and
-			((left/device.eq right/device).and
-				(left/inode.eq right/inode))))))
+	(fn same_file_stamp (params (left FileStamp) (right FileStamp)) (returns bool)
+		(@doc "Compare valid device and inode keys without relying on path spelling.")
+		(body
+			(return
+				(:and?
+					(:eq? left/state 1u8)
+					(:eq? right/state 1u8)
+					(:eq? left/device right/device)
+					(:eq? left/inode right/inode)))))
 
-	(fn path_identity
+	(fn path_identity (params (path &[]u8)) (returns FileIdentity)
 		(@doc "Read only the identity of an existing path. Size and file kind are irrelevant to collision checks.")
-		(params (path &[]u8)) (returns FileIdentity)
 		(body
-			(let-mut info Stat:new)
-			(if
+			(let-mut info (Stat:new))
+
+			(if (:nez? (call stat &path (&mut info)))
 				(@doc "A failed stat supplies no identity.")
-				((call stat &path (&mut info)).not-eqz)
-				(then (return FileIdentity:alloc)))
-			(return (FileIdentity:new (device (call device_key info/st_dev))
-				(inode info/st_ino.to-u64) (present true)))))
+				(then (return (struct:alloc FileIdentity))))
 
-	(fn same_path_identity
+			(return
+				(FileIdentity:new
+					(device (call device_key info/st_dev)) (inode info/st_ino.to-u64)
+					(present true)))))
+
+	(fn same_path_identity (params (left FileIdentity) (right FileIdentity)) (returns bool)
 		(@doc "Compare two known native file identities, following aliases resolved by stat.")
-		(params (left FileIdentity) (right FileIdentity)) (returns bool)
-		(body (return ((left/present.and right/present).and
-			((left/device.eq right/device).and
-				(left/inode.eq right/inode))))))
-
-	(fn read_chunk
-		(@doc `Retry an interrupted POSIX read, keeping its bounded request unsigned and its native error result signed.`)
-		(params (descriptor i32) (chunk (mut []u8)) (count u32)) (returns i32)
 		(body
-			(while
+			(return
+				(:and?
+					left/present
+					right/present
+					(:eq? left/device right/device)
+					(:eq? left/inode right/inode)))))
+
+	(fn read_chunk (params (descriptor i32) (chunk (mut []u8)) (count u32)) (returns i32)
+		(@doc "Retry an interrupted POSIX read, keeping its bounded request unsigned and its native error result signed.")
+		(body
+			(while true
 				(@doc "Capture errno immediately when read returns a failure.")
-				true
 				(body
-					(let amount ((call read descriptor (&mut chunk)
-						(int:convert Size count)).to-i32))
-					(if
+					(let amount
+						(:to-i32 (call read descriptor (&mut chunk) (int:convert Size count))))
+
+					(if (:or? (:lt? -1i32 amount) (:ne? errno EINTR))
 						(@doc "Return a short read, EOF, or any permanent error to the exact-length loop.")
-						((-1i32.lt amount).or (errno.not-eq EINTR))
 						(then (return amount)))))))
 
-	(fn read_open_file
-		(@doc `Read exactly the measured extent and verify that there is no trailing byte.`)
-		(params (descriptor i32) (output (mut []u8)) (start u32) (end u32)) (returns bool)
+	(fn read_open_file (params (descriptor i32) (output (mut []u8)) (start u32) (end u32)) (returns bool)
+		(@doc "Read exactly the measured extent and verify that there is no trailing byte.")
 		(body
-			(let allocated ([]u8:try-alloc 1))
-			(if allocated.is-null (then (return false)))
+			(let allocated ([]u8:try-alloc 1u32))
+
+			(if allocated.is-null
+				(@doc "An unavailable trailing-byte buffer prevents proving the file snapshot complete.")
+				(then (return false)))
+
 			(let-mut chunk (move allocated.unwrap))
 			(let-mut offset start)
-			(while
-				(@doc "Advance by the number of bytes actually supplied by each bounded read.")
-				(offset.lt end)
-				(body
-					(let-mut count (end.sub offset))
-					(if
-						(@doc "Preserve bounded POSIX requests while lending the final destination directly.")
-						(32768u32.lt count)
-						(then (count.set 32768u32)))
-					(let amount (call read_chunk descriptor
-						(&mut output[offset..(offset.add count)]) count))
-					(if
-						(@doc "A permanent failure or early EOF invalidates the measured snapshot.")
-						(amount.lt 1i32)
-						(then (return false)))
-					(offset.set (offset.add amount.to-u32))))
-			(return ((call read_chunk descriptor (&mut chunk) 1u32).eqz))))
 
-	(fn verify_open_file
-		(@doc `Verify that opening a path yielded the same regular file and measured length.`)
-		(params (descriptor i32) (expected FileStamp) (output (mut []u8)) (start u32) (end u32)) (returns bool)
+			(while (:lt? offset end)
+				(@doc "Advance by the number of bytes actually supplied by each bounded read.")
+				(body
+					(let-mut count (:sub end offset))
+
+					(if (:lt? 32768u32 count)
+						(@doc "Preserve bounded POSIX requests while lending the final destination directly.")
+						(then (:set count 32768u32)))
+
+					(let amount
+						(call read_chunk
+							descriptor (&mut output[offset..(:add offset count)]) count))
+
+					(if (:lt? amount 1i32)
+						(@doc "A permanent failure or early EOF invalidates the measured snapshot.")
+						(then (return false)))
+
+					(:set offset (:add offset amount.to-u32))))
+
+			(return (:eqz? (call read_chunk descriptor (&mut chunk) 1u32)))))
+
+	(fn verify_open_file (params (descriptor i32) (expected FileStamp) (output (mut []u8)) (start u32) (end u32)) (returns bool)
+		(@doc "Verify that opening a path yielded the same regular file and measured length.")
 		(body
 			(let opened (call descriptor_stamp descriptor))
+
 			(if
+				(:and?.not?
+					(call same_file_stamp expected opened)
+					(:eq? opened/length (:sub end start)))
 				(@doc "Reject a replaced file or changed size before copying any bytes.")
-				(((call same_file_stamp expected opened).and
-					(opened/length.eq (end.sub start))).not)
 				(then (return false)))
+
 			(return (call read_open_file descriptor (&mut output) start end))))
 
-	(fn read_file_range
+	(fn read_file_range (params (path &[]u8) (expected FileStamp) (output (mut []u8)) (start u32) (end u32)) (returns bool)
 		(@doc "Read a verified regular file into an exact range, closing its descriptor once.")
-		(params (path &[]u8) (expected FileStamp) (output (mut []u8)) (start u32) (end u32)) (returns bool)
 		(body
-			(if
+			(if (:or? (:lt? end start) (:lt? output.len end))
 				(@doc "Reject invalid output spans before opening or writing any bytes.")
-				((end.lt start).or (output.len.lt end))
 				(then (return false)))
-			(let flags (O_RDONLY.to-u32.or
-				(O_NONBLOCK.to-u32.or O_CLOEXEC.to-u32)).to-i32)
+
+			(let flags (:or.to-i32 O_RDONLY.to-u32 O_NONBLOCK.to-u32 O_CLOEXEC.to-u32))
 			(let descriptor (call open &path flags (int:convert Mode 0i32)))
-			(if descriptor.ltz (then (return false)))
+
+			(if descriptor.ltz?
+				(@doc "A failed file open leaves no descriptor or input range to consume.")
+				(then (return false)))
+
 			(let complete (call verify_open_file descriptor expected (&mut output) start end))
 			(let closed (call close descriptor))
-			(return (complete.and closed.eqz))))
+			(return (:and? complete closed.eqz?))))
 
-	(fn read_source_file
+	(fn read_source_file (params (path &[]u8) (expected FileStamp) (output (mut []u8))) (returns bool)
 		(@doc "Read the verified source snapshot into the full caller-provided view.")
-		(params (path &[]u8) (expected FileStamp) (output (mut []u8))) (returns bool)
 		(body
 			(let length output.len)
-			(return (call read_file_range &path expected (&mut output)
-				0u32 length))))
-)
+			(return (call read_file_range &path expected (&mut output) 0u32 length)))))

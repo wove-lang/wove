@@ -3,14 +3,14 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Compile and link the archived C23 capability probe with the selected toolchain.")
 
-	(use wove-file "./clang.wove" (only clang_program))
+	(use c-header "<sys/stat.h>" (only lstat S_ISREG (type Stat)))
+	(use c-header "<unistd.h>" (only access X_OK unlink rmdir))
 	(use wove-file "../c/probe.wove" (only probe_options_complete))
 	(use wove-file "../io/process.wove" (only run_process_capture_merged))
 	(use wove-file "../io/temporary.wove" (only create_temporary_directory))
 	(use wove-file "../io/write.wove" (only write_new_file))
 	(use wove-file "../text/copy.wove" (only append_bytes))
-	(use c-header "<unistd.h>" (only access X_OK unlink rmdir))
-	(use c-header "<sys/stat.h>" (only lstat S_ISREG (type Stat)))
+	(use wove-file "./clang.wove" (only clang_program))
 
 	(let int256_unavailable 89u32)
 	(let int256_probe_failed 90u32)
@@ -22,27 +22,26 @@
 	(let output_flag "-o\0")
 	(let probe_sinks "-MJ\0/dev/null\0-Xclang\0-dependency-file\0-Xclang\0/dev/null\0-Xclang\0-MT\0-Xclang\0wove-int256\0-Xclang\0-dependency-dot\0-Xclang\0/dev/null\0-Xclang\0-header-include-file\0-Xclang\0/dev/null\0")
 
-	(fn probe_path
+	(fn probe_path (params (directory &[]u8) (suffix &[]u8)) (returns []u8)
 		(@doc "Give each compiler operand an exact filename inside the reserved directory.")
-		(params (directory &[]u8) (suffix &[]u8)) (returns []u8)
 		(body
-			(let-mut path ([]u8:alloc (directory.len.add suffix.len)))
+			(let-mut path ([]u8:alloc (:add directory.len suffix.len)))
 			(let start (call append_bytes &directory (&mut path) 0u32))
 			(let end (call append_bytes &suffix (&mut path) start))
 			(return (move path))))
 
-	(fn link_probe
+	(fn link_probe (params (program &[]u8) (options &[]u8) (libraries &[]u8) (path &[]u8) (image &[]u8)) (returns i32)
 		(@doc "Use the effective Clang options and require a real executable output before accepting the link.")
-		(params (program &[]u8) (options &[]u8)
-			(libraries &[]u8) (path &[]u8) (image &[]u8))
-		(returns i32)
 		(body
-			(let files (path.len.to-u64.add image.len.to-u64))
-			(let flags (output_flag.len.add probe_sinks.len))
-			(let option_size (options.len.to-u64.add libraries.len.to-u64))
-			(let width ((files.add option_size).add
-				(flags.add 2u32).to-i32.to-u64))
-			(if (u64:MAX-U32.lt width) (then (return -1i32)))
+			(let files (:add path.len.to-u64 image.len.to-u64))
+			(let flags (:add output_flag.len probe_sinks.len))
+			(let option_size (:add options.len.to-u64 libraries.len.to-u64))
+			(let width (:add files option_size (:add.to-i32.to-u64 flags 2u32)))
+
+			(if (:lt? u64:MAX-U32 width)
+				(@doc "The complete probe command must fit an unsigned byte position.")
+				(then (return -1i32)))
+
 			(let-mut arguments ([]u8:alloc width.to-u32))
 			(let input (call append_bytes &path (&mut arguments) 0u32))
 			(let settings (call append_bytes &options (&mut arguments) input.inc))
@@ -50,66 +49,78 @@
 			(let sinks (call append_bytes &probe_sinks (&mut arguments) libraries_end))
 			(let output (call append_bytes &output_flag (&mut arguments) sinks))
 			(let end (call append_bytes &image (&mut arguments) output))
-			(let-mut capture ([]u8:alloc 16384))
-			(let result (call run_process_capture_merged &program
-				&arguments (&mut capture)))
+			(let-mut capture ([]u8:alloc 16384u32))
+			(let result (call run_process_capture_merged &program &arguments (&mut capture)))
 			(let status result/status)
-			(if
+
+			(if status.nez?
 				(@doc "A child failure returns its exit status for the control link.")
-				status.not-eqz
 				(then (return status)))
-			(let-mut info Stat:new)
+
+			(let-mut info (Stat:new))
+
 			(if
+				(:and?
+					(:eqz? (call lstat &image (&mut info)))
+					(call S_ISREG info/st_mode)
+					(:eqz? (call access &image X_OK)))
 				(@doc "A frontend-only invocation or missing image cannot establish link capability.")
-				(((call lstat &image (&mut info)).eqz).and
-					((call S_ISREG info/st_mode).and
-						((call access &image X_OK).eqz)))
 				(then (return 0i32)))
+
 			(return -1i32)))
 
-	(fn classify_link
+	(fn classify_link (params (options &[]u8) (libraries &[]u8) (source &[]u8) (control &[]u8) (image &[]u8)) (returns u32)
 		(@doc "Separate unsupported wide operations from an unusable compiler or linker invocation.")
-		(params (options &[]u8) (libraries &[]u8) (source &[]u8) (control &[]u8)
-			(image &[]u8)) (returns u32)
 		(body
 			(let program (call clang_program))
-			(let status (call link_probe &program &options &libraries
-				&source &image))
-			(if status.eqz (then (return 0u32)))
-			(if
+			(let status (call link_probe &program &options &libraries &source &image))
+
+			(if status.eqz?
+				(@doc "A successfully linked executable proves the requested wide operation support.")
+				(then (return 0u32)))
+
+			(if (:and? (:eq? status 1i32) (call write_new_file &control &control_source))
 				(@doc "A normal Clang rejection can indicate a missing capability only if the same tool can link ordinary C.")
-				((status.eq 1i32).and
-					(call write_new_file &control &control_source))
 				(then
 					(let removed (call unlink &image))
-					(let fallback (call link_probe &program &options &libraries
-						&control &image))
-					(if fallback.eqz (then (return int256_unavailable)))))
+					(let fallback (call link_probe &program &options &libraries &control &image))
+
+					(if fallback.eqz?
+						(@doc "A successful control link distinguishes unavailable wide operations from a broken toolchain.")
+						(then (return int256_unavailable)))))
+
 			(return int256_probe_failed)))
 
-	(fn probe_int256
+	(fn probe_int256 (params (options &[]u8) (libraries &[]u8)) (returns u32)
 		(@doc "Observe the effective toolchain's C23 width and link capability in a private directory, regardless of requested flag spelling.")
-		(params (options &[]u8) (libraries &[]u8)) (returns u32)
 		(body
-			(if ((call probe_options_complete &options).not)
+			(if (:not? (call probe_options_complete &options))
+				(@doc "An incomplete frontend argument sequence cannot establish wide-integer support.")
 				(then (return int256_probe_failed)))
-			(if ((call probe_options_complete &libraries).not)
+
+			(if (:not? (call probe_options_complete &libraries))
+				(@doc "An incomplete library argument sequence cannot establish wide-integer support.")
 				(then (return int256_probe_failed)))
+
 			(let directory (call create_temporary_directory &directory_suffix))
-			(if directory.len.eqz (then (return int256_probe_failed)))
+
+			(if directory.len.eqz?
+				(@doc "A private probe directory is required before writing native capability inputs.")
+				(then (return int256_probe_failed)))
+
 			(let source (call probe_path &directory &source_suffix))
 			(let control (call probe_path &directory &control_suffix))
 			(let image (call probe_path &directory &image_suffix))
 			(let archive_probe (embed "../../runtime/probes/wide_integer.c"))
 			(let-mut result int256_probe_failed)
-			(if
+
+			(if (call write_new_file &source &archive_probe)
 				(@doc "Only invoke Clang after the complete archived source has been staged.")
-				(call write_new_file &source &archive_probe)
-				(then (result.set (call classify_link &options &libraries &source
-					&control &image))))
+				(then
+					(:set result (call classify_link &options &libraries &source &control &image))))
+
 			(let removed_image (call unlink &image))
 			(let removed_control (call unlink &control))
 			(let removed_source (call unlink &source))
 			(let removed_directory (call rmdir &directory))
-			(return result)))
-)
+			(return result))))
