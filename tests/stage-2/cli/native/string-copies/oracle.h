@@ -27,6 +27,7 @@ static inline bool copy_prepare(const char *destination, size_t length, size_t s
  (void)memcpy(copy_expected_destination, destination, length);
  (void)memcpy(copy_expected_source, source, width);
  errno = EDOM;
+ // Keep optional native visibility independent while selecting the matching original reference API.
 #ifdef WOVE_TEST_COPY_END
  char *returned = stpcpy(copy_expected_destination + start, source);
 #else
