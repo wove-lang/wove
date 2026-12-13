@@ -2103,6 +2103,25 @@ publishes no value or retained loan. The source must use the original native
 preparation described above; detached string copies cannot escape through an
 output. Aliased destinations and overlapping argument access remain rejected.
 
+An initialized named local of an exact `c-ext-scoped pointer` type can also
+lend its incoming value to a fixed synchronous native call:
+
+```wove
+(fn advance (@pragma (c-ext-nullable cursor))
+    (params (cursor (mut Cursor) (from cursor) (writes maybe)))
+    (returns i32))
+```
+
+This explicit self-source reads the slot's current initialized pointer before
+other arguments evaluate. The native function may advance or null that same
+supplied slot while retaining the original input lifetime. A previous value's
+history does not supply the current pointer's source, and independent copies
+keep their own pointers and lenders. The declared write policy still applies;
+a native result, error or null observation does not release conservative loan
+history or establish a precise pointer position. A null slot argument is distinct
+from a null pointer stored in a present slot. This role grants no pointee access,
+raw-to-scoped conversion, default initialization or ordinary self-output contract.
+
 Defaults, uninitialized slots, independent native factories, aggregates, arrays,
 ordinary reference wrappers, field/indexed/computed output destinations,
 conditional initialization, ordinary descriptor may-write contracts, macros and variadic scoped

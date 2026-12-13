@@ -535,17 +535,19 @@ its actual native result pointer with that buffer, including null at EOF/error.
 view excludes its terminator and rejects embedded zeros. Neither function retains
 the unrelated stream. Equivalent user providers use the same bounds and loans.
 
-Restartable string conversion remains a separate capability gap. The original
+Restartable string conversion remains a separate provider activation task. The original
 `mbsrtowcs(wchar_t *destination, const char **source, size_t count,
 mbstate_t *state)` needs an initialized mutable native pointer slot. It advances
 that original source pointer and can replace it with null after the terminator;
 its borrowed input association must survive both updates. Null destination is a
 native query with an ignored output count, and null state selects libc's anonymous
 state. Native Size results, errno and the original state object must survive.
-An original four-operand user declaration with a scoped `const char *` input
-cursor is rejected with Source23 at the mutable cursor parameter type. The
-separate source-cursor factory and original lender are accepted. An output-only
-position, extra input argument or conversion wrapper does not implement this
-contract. The analogous restartable string families remain unimplemented pending
-appropriate initialized pointer-slot and terminated-input lifetime support. See the
+An initialized named scoped native-pointer slot can now use an explicit
+`(source (mut InputCursor) (from source) (writes maybe))` self-source contract.
+It retains the actual incoming cursor's lender through native advancement and
+null publication; an unqualified mutable scoped alias remains unsupported.
+An output-only position, extra input argument or conversion wrapper does not
+implement the original contract. The restartable string families remain
+unimplemented pending separate activation and qualification of their full
+termination, bounds, state, native type and result contracts. See the
 [native restartable string conversion contracts](https://sourceware.org/glibc/manual/latest/html_node/Converting-Strings.html).

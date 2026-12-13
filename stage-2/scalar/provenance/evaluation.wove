@@ -26,9 +26,11 @@
 			(active bool)
 			(valid bool)
 			(evaluated u32)
+			(incoming u32)
 			(retained u32)
 			(held u32)
 			(values []EvaluatedProvenance)
+			(incoming_slots []EvaluatedProvenance)
 			(temporaries []ProvenanceTemporary)
 			(holders []ProvenanceHolder)))
 
@@ -45,8 +47,9 @@
 		(body
 			(return
 				(ProvenanceEvaluation:new
-					(active false) (valid true) (evaluated 0u32) (retained 0u32) (held 0u32)
-					(values ([]EvaluatedProvenance:alloc 0u32))
+					(active false) (valid true) (evaluated 0u32) (incoming 0u32) (retained 0u32)
+					(held 0u32) (values ([]EvaluatedProvenance:alloc 0u32))
+					(incoming_slots ([]EvaluatedProvenance:alloc 0u32))
 					(temporaries ([]ProvenanceTemporary:alloc 0u32))
 					(holders ([]ProvenanceHolder:alloc 0u32))))))
 
@@ -61,6 +64,7 @@
 
 			(set evaluation/active true)
 			(set evaluation/evaluated 0u32)
+			(set evaluation/incoming 0u32)
 			(return evaluation/valid)))
 
 	(fn copy_provenance_evaluation (params (source &ProvenanceEvaluation)) (returns ProvenanceEvaluation)
@@ -70,6 +74,7 @@
 			(set copied/active source/active)
 			(set copied/valid source/valid)
 			(set copied/evaluated source/evaluated)
+			(set copied/incoming source/incoming)
 			(set copied/retained source/retained)
 			(set copied/held source/held)
 			(let values &source/values)
@@ -78,6 +83,13 @@
 				(@doc "Only actual current expression snapshots belong to either branch.")
 				(body
 					(:push copied/values values[index])))
+
+			(let incoming &source/incoming_slots)
+
+			(for (let index) (range 0u32 source/incoming)
+				(@doc "Each expression branch owns the same already-captured incoming facts independently of later slot publication.")
+				(body
+					(:push copied/incoming_slots incoming[index])))
 
 			(let temporaries &source/temporaries)
 
@@ -104,6 +116,7 @@
 
 			(set evaluation/active false)
 			(set evaluation/evaluated 0u32)
+			(set evaluation/incoming 0u32)
 			(return evaluation/valid)))
 
 	(fn evaluated_position (params (evaluation &ProvenanceEvaluation) (site i32)) (returns i32)
@@ -135,6 +148,7 @@
 
 			(set evaluation/active false)
 			(set evaluation/evaluated 0u32)
+			(set evaluation/incoming 0u32)
 			(set evaluation/retained 0u32)
 			(set evaluation/held 0u32)
 			(return true)))
@@ -218,6 +232,54 @@
 
 			(let values &evaluation/values)
 			(return values[position.to-u32]/value)))
+
+	(fn incoming_slot_provenance (params (evaluation &ProvenanceEvaluation) (site i32)) (returns u32)
+		(@doc "Read only the current evaluation's certified incoming native-slot payload; absent captures never reconstruct an owner from an address or history.")
+		(body
+			(if evaluation/active.not?
+				(@doc "Inactive scratch supplies no current incoming payload.")
+				(then (return 0u32)))
+
+			(let values &evaluation/incoming_slots)
+
+			(for (let index) (range 0u32 evaluation/incoming)
+				(@doc "The exact evaluated argument site identifies its original once-captured payload.")
+				(body
+					(if (:eq? values[index]/site site)
+						(@doc "Only this actual argument can use the captured value.")
+						(then (return values[index]/value)))))
+
+			(return 0u32)))
+
+	(fn incoming_slot_capacity (params (evaluation &ProvenanceEvaluation)) (returns u32)
+		(@doc "End the immutable capture-owner loan before appending one new actual snapshot.")
+		(body
+			(let entries &evaluation/incoming_slots)
+			(return entries.len)))
+
+	(fn capture_incoming_slot_provenance (params (evaluation (mut ProvenanceEvaluation)) (site i32) (value u32)) (returns bool)
+		(@doc "Retain a caller-certified initialized payload before the exclusive address and later arguments; repeat scans may reuse but never replace that immutable capture.")
+		(body
+			(if (:or? evaluation/active.not? evaluation/valid.not? site.ltz? value.eqz?)
+				(@doc "Unknown values and inactive evaluation cannot initialize a capture.")
+				(then (return false)))
+
+			(let old (call incoming_slot_provenance &evaluation site))
+
+			(if old.nez?
+				(@doc "A repeat producer must describe exactly the same original incoming fact.")
+				(then (return (:eq? old value))))
+
+			(let row (EvaluatedProvenance:new (site site) (value value)))
+			(let capacity (call incoming_slot_capacity &evaluation))
+
+			(if (:lt? evaluation/incoming capacity)
+				(@doc "Reuse only this statement's current capture prefix without reading stale facts from prior passes.")
+				(then (:set evaluation/incoming_slots evaluation/incoming row))
+				(else (:push evaluation/incoming_slots row)))
+
+			(set evaluation/incoming evaluation/incoming.inc)
+			(return true)))
 
 	(fn evaluation_value_capacity (params (evaluation &ProvenanceEvaluation)) (returns u32)
 		(@doc "End the scratch backing's shared loan before its owner may grow.")
