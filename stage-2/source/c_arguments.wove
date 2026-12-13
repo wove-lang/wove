@@ -6,7 +6,7 @@
 	Resolve directives against the checked formal parameters. Store one
 	native argument contract per formal and retain the original span of a bad contract.`)
 
-	(use wove-file "../c/arguments.wove" (only c_array_count_formal same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
+	(use wove-file "../c/arguments.wove" (only c_array_count_formal is_c_through_zero_mode same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
 	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
 	(use wove-file "../c/count_domain.wove" (only (type CountDomainArray)))
 	(use wove-file "../c/gather.wove" (only (type NativeVectorArray) (type NativeVectorAccess) (type NativeCountDomain)))
@@ -402,6 +402,15 @@
 				(case TerminatedArray true)
 				(case _ false))
 				(@doc "A detached terminated-array copy keeps its existing shared input contract.")
+				(then
+					(return
+						(:eq? (:get (call read_c_view_type &source &nodes type false) access) 34u32))))
+
+			(if (match mode
+				(@doc "Only the implicitly related original typed source requires shared view access.")
+				(case OriginalZeroArray true)
+				(case _ false))
+				(@doc "The source preserves its shared original storage rather than acquiring mutable or copied transport.")
 				(then
 					(return
 						(:eq? (:get (call read_c_view_type &source &nodes type false) access) 34u32))))
@@ -885,6 +894,63 @@
 							(count formal/position) (maximum maximum/magnitude)))
 					-1i32 -1i32 0u32))))
 
+	(let through_zero_keyword "through-zero")
+
+	(fn read_c_through_zero (params (source &[]u8) (nodes &[]SourceNode) (first i32) (view CFormal) (count SourceNode) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Resolve one shared source formal into the existing typed argument modes; no hidden native count or copied preparation is introduced.")
+		(body
+			(let parts (call form_parts &source &nodes count))
+
+			(if (:or? parts/head.ltz? parts/operands.ltz? count/next_sibling.not-ltz?)
+				(@doc "The zero-inclusive source relation is one complete extent operand.")
+				(then (return (call c_argument_error_at count))))
+
+			(let name nodes[parts/operands.to-u32])
+
+			(if
+				(:or?
+					(:not?
+						(call matches_pragma &source nodes[parts/head.to-u32] &through_zero_keyword))
+					name/next_sibling.not-ltz?)
+				(@doc "Only the closed through-zero source form is an admitted computed array requirement.")
+				(then (return (call c_argument_error_at count))))
+
+			(let input
+				(call find_c_formal
+					&source &nodes first name CArgumentMode:OriginalZeroArray &contracts))
+
+			(if input/position.ltz?
+				(@doc "Retain the original source-name lookup or shared-array type failure.")
+				(then (return (call c_formal_reference_error input))))
+
+			(if
+				(:ne?
+					(:get
+						(call read_c_view_type &source &nodes nodes[view/type_node.to-u32] false)
+						access)
+					38u32)
+				(@doc "The related destination must expose original writable elements.")
+				(then (return (call c_argument_error_at nodes[view/type_node.to-u32]))))
+
+			(let checked
+				(call reserve_c_argument
+					(&mut contracts) input CArgumentMode:OriginalZeroArray -1i32 -1i32 0u32))
+
+			(if checked/error.nez?
+				(@doc "A source already adapted by another native policy cannot silently acquire original typed access.")
+				(then (return checked)))
+
+			(let-mut destination
+				(call reserve_c_argument
+					(&mut contracts) view (CArgumentMode:ThroughZeroArray input/position) -1i32
+					-1i32 0u32))
+
+			(if destination/error.eqz?
+				(@doc "Count only newly normalized original argument contracts, including a shared source reused by several destinations.")
+				(then (set destination/extents (:add destination/extents checked/extents))))
+
+			(return destination)))
+
 	(fn read_c_array_extent (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Bind a view to a literal, a native constant, a by-value integer formal, or a writable integer loan.")
 		(body
@@ -915,6 +981,13 @@
 				(then (return (call c_formal_reference_error view))))
 
 			(let count nodes[count_node.to-u32])
+
+			(if (:ne? count/kind SourceNodeKind:Atom)
+				(@doc "A typed zero relation resolves once before ordinary literal, formal and native-constant bounds.")
+				(then
+					(return
+						(call read_c_through_zero &source &nodes first view count (&mut contracts)))))
+
 			(let literal (call read_decimal_digits &source count/start count/end 429496729u32 5u32))
 
 			(if literal/valid
@@ -2754,6 +2827,20 @@
 					(let slot contracts[index.to-u32])
 					(let-mut mode slot/mode)
 					(let count (call c_array_count_formal mode slot/count))
+
+					(if (call is_c_through_zero_mode mode)
+						(@doc "Original typed zero relations require a fixed synchronous prototype and present unadapted views.")
+						(then
+							(if
+								(:or?
+									slot/nullable
+									slot/nullable_count.not-ltz?
+									slot/spare_from.nez?
+									slot/nonnull
+									arguments/macro
+									arguments/variadic.nez?)
+								(@doc "Null promises, count margins, byte overlays, macros and variadic transport remain separate native contracts.")
+								(then (return (call c_argument_error_at type))))))
 
 					(match mode
 						(@doc "Capped access remains a fixed synchronous contract and cannot replace an exact initialized-prefix or callback count relation.")
