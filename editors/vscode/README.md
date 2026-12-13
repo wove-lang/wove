@@ -14,6 +14,9 @@ With Node.js 22 or later and npm available, run `make vscode` from the
 repository root. In VS Code, choose **Extensions: Install from VSIX...** and
 select `build/editors/vscode/wove-language.vsix`.
 
+Run `make test-vscode` to check token scopes with the official TextMate/Oniguruma
+tokenizer without packaging. Test dependencies stay under the selected `BUILD_DIR`.
+
 ## Editing Wove
 
 The grammar highlights form tags, names, metadata, types, and literals.
@@ -24,7 +27,12 @@ ordinary identifier such as `c_owned` remains valid.
 It recognizes qualified constructors such as `Point:new`, `Point:alloc`, and
 `Status:Ok`.
 Inferred prefix operations such as `(:add left right)` and `(:to-u32 value)`
-share the operation highlighting of explicit type operations.
+share the operation highlighting of explicit type operations. Chained heads such
+as `(:add.to-u32 left right)` highlight each operation independently. Builtin
+type names use the same type scope in parameter and operation-receiver positions.
+Fixed array forms such as `[]u64{8}`, including nested arrays and operation
+suffixes, retain separate prefix, element-type, extent and operation scopes.
+The active theme chooses the colors.
 Optional presence predicates such as `(optional:none? value)`, `(:some? value)`
 and `record/value.none?.not?` use the same question-mark operation highlighting.
 Conversion operations such as `i32:to-u32` and `index.to-u32` use the

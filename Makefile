@@ -7,6 +7,8 @@ MAKEFLAGS += --keep-going
 endif
 
 PYTHON ?= python3
+NODE ?= node
+NPM ?= npm
 CLANG ?= clang
 CFLAGS ?= -O1 -fno-inline-functions
 BUILD_DIR ?= build
@@ -18,6 +20,8 @@ VSCODE_GRAMMAR := $(VSCODE_EXTENSION)/syntaxes/wove.tmLanguage.json
 VSCODE_SOURCES := $(addprefix $(VSCODE_EXTENSION)/,package.json package.json.license \
 	language-configuration.json language-configuration.json.license README.md LICENSE)
 VSCODE_LICENSES := LICENSE-MIT LICENSE-APACHE
+VSCODE_TEST_DIRECTORY := $(BUILD_DIR)/editors/vscode-test
+VSCODE_TEST_DEPS := $(VSCODE_TEST_DIRECTORY)/node_modules/.package-lock.json
 
 BUILD_VERSION := $(BUILD_DIR)/version.txt
 # Select build metadata through the same compile-time binding used by user modules.
@@ -343,7 +347,18 @@ clean:
 	@$(PYTHON) tools/clean-build.py
 
 # Package the editor extension without building the compiler.
-vscode: $(VSCODE_PACKAGE)
+vscode: test-vscode $(VSCODE_PACKAGE)
+
+# Exercise real TextMate token scopes before packaging the extension.
+.PHONY: test-vscode
+test-vscode: $(VSCODE_TEST_DEPS)
+	NODE_PATH="$(abspath $(VSCODE_TEST_DIRECTORY)/node_modules)" $(NODE) "$(VSCODE_EXTENSION)/test/tokenization.cjs"
+
+# Keep pinned test-only tokenizer dependencies in the selected build tree.
+$(VSCODE_TEST_DEPS): $(VSCODE_EXTENSION)/package.json $(VSCODE_EXTENSION)/package-lock.json
+	mkdir -p "$(VSCODE_TEST_DIRECTORY)"
+	cp $^ "$(VSCODE_TEST_DIRECTORY)/"
+	$(NPM) ci --prefix "$(VSCODE_TEST_DIRECTORY)" --cache "$(abspath $(BUILD_DIR)/editors/npm-cache)" --ignore-scripts --include=dev --no-audit --no-fund
 
 # Stage only the extension files and both license texts for the packager.
 $(VSCODE_PACKAGE): $(VSCODE_SOURCES) $(VSCODE_GRAMMAR) $(VSCODE_GRAMMAR).license $(VSCODE_LICENSES)
