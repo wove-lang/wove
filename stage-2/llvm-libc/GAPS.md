@@ -357,10 +357,10 @@ The following boundaries remain relevant to future native API work:
   borrows require their corresponding generic language support.
 - Runtime-sized records, flexible storage, native unions and nested mutable
   buffer loans must preserve the target layout and real storage extent.
-- Original `mbsinit`, `mbrlen` and `mbrtowc` retain opaque caller-supplied
+- Original `mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` retain opaque caller-supplied
   `mbstate_t`, native zero initialization and exact nullable operands.
-  `wcrtomb` still needs imported live `MB_CUR_MAX` call-bound composition
-  ([#3108](https://github.com/wove-lang/wove/issues/3108)); restartable string
+  `wcrtomb` uses the ordinary imported live `MB_CUR_MAX` for its original
+  mutable output bound; restartable string
   conversions retain their separate pointer-output and termination gaps.
   The active `mblen`, `mbtowc` and `wctomb` APIs retain libc's anonymous state;
   callers must serialize their calls and locale changes. Wide formatted I/O
