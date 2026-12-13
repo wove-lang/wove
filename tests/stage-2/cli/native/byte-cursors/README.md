@@ -36,3 +36,19 @@ messages and ownership reasons. They check explicit opt-in, marker validity,
 exact index/element/nominal types, source authority, retained loans and escape,
 and conservative range, different-window, ambiguous-join and helper-window
 boundaries. They do not freeze generated C names, byte lengths or module counts.
+
+The typed read-only opt-in is covered by unrelated native integer and observed
+floating aliases plus canonical WChar backing. Original addresses, element stride
+and alignment, initialized reads, start/interior/one-past, once-only index capture,
+empty/null backing, imported identity, copies and lexical release are checked
+under the same strict native flags. Native fixture state has one linked C owner.
+A separate normal Clang failure proves that the constructor does not cast away
+constness to accept a mutable native destination.
+
+Original constructor bounds trap before the native consumer. Four native runtime
+controls inject fixture-owned malformed descriptors to check stride, alignment,
+extent multiplication and address overflow before arithmetic. They neither
+provide Wove source facts nor expose a pointer construction workaround. Static
+cases retain exact primary spans and meaningful named-loan reasons for mutation,
+move and old-copy history; type/marker/index/range/escape and byte-position
+boundaries remain explicit. Construction supplies no NUL-termination certificate.
