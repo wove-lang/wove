@@ -38,3 +38,12 @@ rows. Runtime byte anchors use exact provider-specific copies of their original
 staged source; the existing short mbrlen guard anchors its actual &input operand,
 without including the preceding space. Original sources, flags, error codes,
 reason checks and execution behavior are retained. The runner is unchanged.
+
+The full-string output-bound controls use a native record containing the original
+`A, NUL` byte/wide arrays. The fixture returns this record by value and lends its
+actual array through an exclusive reference to that same caller-owned record.
+This preserves genuine source identity and lifetime while avoiding an unrelated
+heap source allocation when the intended fatal bounds check exits without lexical
+unwinding. Original conversion calls, source-slot/state operands, physical output
+capacity, logical short view, sanitizer flags and exact runtime assertions remain
+unchanged. No native conversion wrapper or sanitizer suppression is involved.
