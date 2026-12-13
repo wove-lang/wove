@@ -3,69 +3,87 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Select functions by resolved operand spans and original source identity, never shared spelling.")
 
-	(use wove-file "./references.wove" (only (type FunctionReferences)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "./plan.wove" (only (type FunctionPlan)))
+	(use wove-file "./references.wove" (only (type FunctionReferences)))
 
 	(struct FunctionSelection
 		(@doc "An indirect operand has no exact function target and blocks fallback to its enclosing declaration.")
-		(fields (file i32) (declaration i32) (indirect bool)))
+		(fields
+			(file i32)
+			(declaration i32)
+			(indirect bool)))
 
-	(fn select_checked_function
+	(fn select_checked_function (params (plan &FunctionPlan) (references &FunctionReferences) (files &[]SuppliedFile) (file i32) (declaration i32) (position u32)) (returns FunctionSelection)
 		(@doc "Prefer exact checked target operands, then the authored enclosing function declaration.")
-		(params (plan &FunctionPlan) (references &FunctionReferences) (files &[]SuppliedFile) (file i32) (declaration i32) (position u32))
-		(returns FunctionSelection)
 		(body
-			(if
+			(if plan/signatures_valid.not?
 				(@doc "Failed signature preparation grants no permission to read the function table.")
-				plan/signatures_valid.not
-				(then (return (FunctionSelection:new (file -1i32) (declaration -1i32) (indirect false)))))
+				(then
+					(return
+						(FunctionSelection:new (file -1i32) (declaration -1i32) (indirect false)))))
+
 			(let rows &references/rows)
 			(let-mut selected -1i32)
 			(let-mut width 0u32)
-			(for
+
+			(for (let index) (range 0i32 references/count)
 				(@doc "The narrowest matching operand wins, so an indirect target expression cannot mask an exact named reference inside it.")
-				(let index) (range 0i32 references/count)
 				(body
 					(let row rows[index.to-u32])
-					(if
+
+					(if (:eq? row/file file)
 						(@doc "Only the queried file can own the selected source operand.")
-						(row/file.eq file)
 						(then
 							(if
+								(:and?
+									(:not-lt? position row/operand_start)
+									(:lt? position row/operand_end))
 								(@doc "Select only the exact target operand, preserving argument and shadowing distinctions.")
-								((position.not-lt row/operand_start).and (position.lt row/operand_end))
 								(then
-									(let span (row/operand_end.sub row/operand_start))
-									(if
+									(let span (:sub row/operand_end row/operand_start))
+
+									(if (:or? selected.ltz? (:lt? span width))
 										(@doc "Keep the first equal-width instance but prefer every strictly narrower source operand.")
-										(selected.ltz.or (span.lt width))
-										(then (selected.set index) (width.set span)))))))))
-			(if
+										(then
+											(:set selected index)
+											(:set width span)))))))))
+
+			(if selected.not-ltz?
 				(@doc "Resolve the most specific reference before considering the enclosing named function.")
-				selected.not-ltz
 				(then
 					(let row rows[selected.to-u32])
-					(return (FunctionSelection:new (file row/target_file) (declaration row/target_declaration)
-						(indirect row/target_file.ltz)))))
+					(return
+						(FunctionSelection:new
+							(file row/target_file) (declaration row/target_declaration)
+							(indirect row/target_file.ltz?)))))
+
 			(let nodes &plan/nodes)
 			(let trees &plan/trees)
-			(for
+
+			(for (let index) (range 0i32 references/count)
 				(@doc "Existing resolved targets select their authored declaration, including imported C providers without an owning graph-definition binding.")
-				(let index) (range 0i32 references/count)
 				(body
 					(let row rows[index.to-u32])
-					(if
+
+					(if (:and? (:eq? row/target_file file) row/target_declaration.not-ltz?)
 						(@doc "Only a retained original target in the queried file can supply this declaration; no spelling lookup is repeated.")
-						((row/target_file.eq file).and row/target_declaration.not-ltz)
 						(then
 							(let tree trees[file.to-u32])
-							(let origin (tree/base.add row/target_declaration))
+							(let origin (:add tree/base row/target_declaration))
 							(let node nodes[origin.to-u32])
-							(if
-								(@doc "Use original file-relative function boundaries for enclosing-function selection.")
-								((position.not-lt (node/start.sub files[file.to-u32]/source_start)).and (position.lt (node/end.sub files[file.to-u32]/source_start)))
-								(then (return (FunctionSelection:new (file file) (declaration row/target_declaration) (indirect false)))))))))
-			(return (FunctionSelection:new (file -1i32) (declaration -1i32) (indirect false)))))
 
-)
+							(if
+								(:and?
+									(:not-lt?
+										position
+										(:sub node/start files[file.to-u32]/source_start))
+									(:lt? position (:sub node/end files[file.to-u32]/source_start)))
+								(@doc "Use original file-relative function boundaries for enclosing-function selection.")
+								(then
+									(return
+										(FunctionSelection:new
+											(file file) (declaration row/target_declaration)
+											(indirect false)))))))))
+
+			(return (FunctionSelection:new (file -1i32) (declaration -1i32) (indirect false))))))
