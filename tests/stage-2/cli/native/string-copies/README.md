@@ -1,3 +1,8 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
 # Original native string copies
 
 Both bridge origins expose the original two arguments of `strcpy` and
