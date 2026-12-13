@@ -56,3 +56,10 @@ C23 declarations separate from logical Wove admission without adding probes.
 Optional declaration rows may append a JSON list of runtime outcomes after the
 library-mode column. Those outcomes use the existing program runner only when
 the declaration is available; absent declarations keep their admission control.
+
+Optional mode `check-present` treats the diagnostic column as the expected Wove
+rejection when the required native member exists. It skips the fixture when that
+member is absent. This supports type and borrowing controls for optional APIs
+without demanding that every target implement them. It reuses the same cached
+native selection and ordinary diagnostic runner; all other optional modes retain
+their existing present/absent behavior.
