@@ -3,92 +3,113 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Reuse exact checked member types during dependency enumeration without resolving unused fields.")
 
+	(use wove-file "../../scalar/records.wove" (only layout_count is_generic_template is_payload_enum member_value_type (type ScalarRecord)))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "../../scalar/records.wove" (only layout_count is_generic_template is_payload_enum
-			member_value_type (type ScalarRecord)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-
 
 	(struct FieldType
 		(@doc "Keep a resolved zero type distinct from a field not visited by either planner pass.")
-		(fields (type u32) (resolved bool)))
+		(fields
+			(type u32)
+			(resolved bool)))
 
-	(fn has_wove_fields
+	(fn has_wove_fields (params (layout ScalarRecord)) (returns bool)
 		(@doc "Cache only concrete named Wove records and payload enums; native, structural, alias and template rows keep their existing paths.")
-		(params (layout ScalarRecord)) (returns bool)
 		(body
-			(return ((layout/name.gtz.and layout/count.not-ltz).and
-				((bool:or layout/native.eqz (call is_payload_enum layout)).and
-					((call is_generic_template layout).not))))))
+			(return
+				(:and?
+					layout/name.gtz?
+					layout/count.not-ltz?
+					(:or? layout/native.eqz? (call is_payload_enum layout))
+					(:not? (call is_generic_template layout))))))
 
-	(fn build_field_offsets
+	(fn build_field_offsets (params (records &[]ScalarRecord)) (returns []i32)
 		(@doc "Reserve one slot per eligible field in the populated checked table without reading any field source or resolving a name.")
-		(params (records &[]ScalarRecord)) (returns []i32)
 		(body
 			(let count (call layout_count &records))
-			(if (count.eq i32:MAX) (then (return ([]i32:alloc 0))))
+
+			(if (:eq? count i32:MAX)
+				(@doc "The complete layout prefix table must fit signed row identities.")
+				(then (return ([]i32:alloc 0u32))))
+
 			(let-mut width 0i32)
-			(for
+
+			(for (let row) (range 0i32 count)
 				(@doc "An unrepresentable cache declines to the original resolver rather than affecting catalogue completeness.")
-				(let row) (range 0i32 count)
 				(body
 					(let layout records[row.to-u32])
-					(if
+
+					(if (call has_wove_fields layout)
 						(@doc "Structural array extents are not field counts and cannot enter this sum.")
-						(call has_wove_fields layout)
 						(then
-							(if (layout/count.gt (i32:MAX.sub width)) (then (return ([]i32:alloc 0))))
-							(width.set (width.add layout/count))))))
+							(if (:gt? layout/count (:sub i32:MAX width))
+								(@doc "Adding a layout field range must not overflow its signed prefix extent.")
+								(then (return ([]i32:alloc 0u32))))
+
+							(:set width (:add width layout/count))))))
+
 			(let-mut offsets ([]i32:alloc count.inc.to-u32))
 			(let-mut cursor 0i32)
-			(for
+
+			(for (let row) (range 0i32 count)
 				(@doc "Distinct concrete specializations receive disjoint intervals even when their original field nodes coincide.")
-				(let row) (range 0i32 count)
 				(body
-					(offsets.set row.to-u32 -1i32)
+					(:set offsets row.to-u32 -1i32)
 					(let layout records[row.to-u32])
-					(if
+
+					(if (call has_wove_fields layout)
 						(@doc "Empty records reserve no values while retaining their own exact layout row.")
-						(call has_wove_fields layout)
 						(then
-							(offsets.set row.to-u32 cursor)
-							(cursor.set (cursor.add layout/count))))))
-			(offsets.set count.to-u32 width)
+							(:set offsets row.to-u32 cursor)
+							(:set cursor (:add cursor layout/count))))))
+
+			(:set offsets count.to-u32 width)
 			(return (move offsets))))
 
-	(fn build_field_values
+	(fn build_field_values (params (offsets &[]i32)) (returns []FieldType)
 		(@doc "Allocate unresolved values from the offset table's final size sentinel, or an empty fallback table.")
-		(params (offsets &[]i32)) (returns []FieldType)
 		(body
 			(let-mut count 0i32)
-			(if offsets.len.gtz (then (count.set offsets[offsets.len.dec])))
+
+			(if offsets.len.gtz?
+				(@doc "The final prefix offset supplies the exact field-value table capacity.")
+				(then (:set count offsets[offsets.len.dec])))
+
 			(return ([]FieldType:alloc count.to-u32))))
 
-	(fn checked_member_type
+	(fn checked_member_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (offsets &[]i32) (values (mut []FieldType)) (row i32) (ordinal i32) (layout ScalarRecord) (member SourceNode)) (returns u32)
 		(@doc "Resolve a field at its original first visit, then reuse only that immutable exact-layout result across body and count/write walks.")
-		(params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord)
-			(bindings (mut BindingView)) (offsets &[]i32) (values (mut []FieldType))
-			(row i32) (ordinal i32) (layout ScalarRecord) (member SourceNode)) (returns u32)
 		(body
 			(let-mut index -1i32)
+
 			(if
+				(:and?
+					row.not-ltz?
+					(:lt? row offsets.len.dec.to-i32)
+					ordinal.not-ltz?
+					(:lt? ordinal layout/count))
 				(@doc "An unavailable cache or unsupported layout keeps the original type resolver.")
-				((row.not-ltz.and (row.lt offsets.len.dec.to-i32)).and (ordinal.not-ltz.and (ordinal.lt layout/count)))
 				(then
 					(let first offsets[row.to-u32])
-					(if first.not-ltz (then (index.set (first.add ordinal))))))
-			(if
+
+					(if first.not-ltz?
+						(@doc "A retained layout offset identifies this original checked field slot.")
+						(then (:set index (:add first ordinal))))))
+
+			(if (:and? index.not-ltz? (:lt? index values.len.to-i32))
 				(@doc "The count pass may already have resolved this exact field, including a unit enum variant with type zero.")
-				(index.not-ltz.and (index.lt values.len.to-i32))
 				(then
 					(let saved values[index.to-u32])
-					(if saved/resolved (then (return saved/type)))))
-			(let value (call member_value_type &source &nodes
-					&records (&mut bindings) layout member))
-			(if
+
+					(if saved/resolved
+						(@doc "Reuse an already resolved exact-layout member type without another lookup.")
+						(then (return saved/type)))))
+
+			(let value
+				(call member_value_type &source &nodes &records (&mut bindings) layout member))
+
+			(if (:and? index.not-ltz? (:lt? index values.len.to-i32))
 				(@doc "Store the original resolver's full u32 result without confusing an absent type with an unresolved slot.")
-				(index.not-ltz.and (index.lt values.len.to-i32))
-				(then (values.set index.to-u32 (FieldType:new (type value) (resolved true)))))
-			(return value)))
-)
+				(then (:set values index.to-u32 (FieldType:new (type value) (resolved true)))))
+
+			(return value))))

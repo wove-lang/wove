@@ -3,216 +3,267 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Follow checked value layouts to native types, field witnesses, and destructor contracts.")
 
-	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
-
-	(use wove-file "./report.wove" (only plan_span))
-	(use wove-file "./fields.wove" (only checked_member_type (type FieldType)))
-	(use wove-file "./origins.wove" (only defining_file collect_header))
-	(use wove-file "./model.wove" (only capture_use (type NativeUse) (type BodySite)
-			(value type_use) (value field_use) (value owner_use) (value drop_use)))
 	(use wove-file "../../emit/owners.wove" (only native_owner_contract))
-	(use wove-file "../../scalar/native_owner_types.wove" (only native_owner_declaration native_owner_type is_native_owner))
 	(use wove-file "../../scalar/array/types.wove" (only is_optional_owner optional_owner_payload is_array_owner))
-	(use wove-file "../../scalar/records.wove"
-		(only fixed_array_element array_owner_element buffered_record_layout is_buffered_record is_fixed_array
-			is_optional_buffered_record is_optional_record_borrow is_place_reference is_record_type is_typed_slice
-			native_scalar_index record_index place_reference_target optional_record_borrow_reference
-			slice_element_type is_native_owner_layout is_native_record is_fieldless_enum
-			native_field_type is_callable_type callable_index callable_layout_shape callable_leaf_type callable_leaf_next
-			shared_native_owner_borrow_owner (type ScalarRecord)))
+	(use wove-file "../../scalar/native_owner_types.wove" (only native_owner_declaration native_owner_type is_native_owner))
+	(use wove-file "../../scalar/records.wove" (only fixed_array_element array_owner_element buffered_record_layout is_buffered_record is_fixed_array is_optional_buffered_record is_optional_record_borrow is_place_reference is_record_type is_typed_slice native_scalar_index record_index place_reference_target optional_record_borrow_reference slice_element_type is_native_owner_layout is_native_record is_fieldless_enum native_field_type is_callable_type callable_index callable_layout_shape callable_leaf_type callable_leaf_next shared_native_owner_borrow_owner (type ScalarRecord)))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../../source/c_names.wove" (only native_symbol_start native_symbol_end))
-
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "./fields.wove" (only checked_member_type (type FieldType)))
+	(use wove-file "./model.wove" (only capture_use (type NativeUse) (type BodySite) (value type_use) (value field_use) (value owner_use) (value drop_use)))
+	(use wove-file "./origins.wove" (only defining_file collect_header))
+	(use wove-file "./report.wove" (only plan_span))
 
-	(fn layout_layer
+	(fn layout_layer (params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(@doc "Recover the immediate checked element or pointee of a structural type.")
-		(params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(body
-			(if
+			(if (call is_place_reference type)
 				(@doc "A checked reference keeps the exact pointee identity.")
-				(call is_place_reference type)
 				(then (return (call place_reference_target &records type))))
-			(if
+
+			(if (call is_optional_record_borrow type)
 				(@doc "Resolve a nullable record borrow through the usual place-reference encoding.")
-				(call is_optional_record_borrow type)
 				(then (return (call optional_record_borrow_reference type false))))
-			(if
+
+			(if (:or? (call is_buffered_record type) (call is_optional_buffered_record type))
 				(@doc "Caller-backed views depend on their underlying native record.")
-				((call is_buffered_record type).or (call is_optional_buffered_record type))
 				(then (return (call buffered_record_layout type))))
-			(if
+
+			(if (call is_typed_slice type)
 				(@doc "A typed view can carry an indirect element layout.")
-				(call is_typed_slice type)
 				(then (return (call slice_element_type &records type))))
-			(if
+
+			(if (call is_array_owner type)
 				(@doc "Decode the exact element, including a nested owner interned in a layout slot.")
-				(call is_array_owner type)
 				(then (return (call array_owner_element &records type))))
-			(if (call is_optional_owner type) (then (return (call optional_owner_payload type))))
+
+			(if (call is_optional_owner type)
+				(@doc "An optional owner layer exposes its exact checked payload type.")
+				(then (return (call optional_owner_payload type))))
+
 			(return type)))
 
-	(fn layout_type
+	(fn layout_type (params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(@doc "Unwrap layers whose emitter depends on an element layout or native pointee.")
-		(params (records &[]ScalarRecord) (type u32)) (returns u32)
 		(body
 			(let-mut value type)
 			(let-mut next (call layout_layer &records value))
-			(while
+
+			(while (:ne? next value)
 				(@doc "Each structural encoding reduces to its immediate checked value type.")
-				(next.not-eq value)
 				(body
-					(value.set next)
-					(next.set (call layout_layer &records value))))
+					(:set value next)
+					(:set next (call layout_layer &records value))))
+
 			(return value)))
 
-	(fn collect_owner
+	(fn collect_owner (params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (body_use BodySite) (type u32) (marks (mut []i32)) (uses (mut []NativeUse)) (cursor (mut []i32)) (writing bool)) (returns bool)
 		(@doc "Record the original owner layout and potential generated cleanup in the full native context.")
-		(params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode)
-			(body_use BodySite) (type u32) (marks (mut []i32))
-			(uses (mut []NativeUse)) (cursor (mut []i32)) (writing bool)) (returns bool)
 		(body
 			(let index (call native_owner_declaration type))
-			(if (i32:eq marks[index.to-u32] (i32:inc body_use/row)) (then (return false)))
-			(marks.set index.to-u32 (i32:inc body_use/row))
+
+			(if (:eq? marks[index.to-u32] body_use/row.inc)
+				(@doc "An owner already visited in this body contributes no duplicate native use.")
+				(then (return false)))
+
+			(:set marks index.to-u32 body_use/row.inc)
 			(let node nodes[index.to-u32])
 			(let file (call defining_file &files node))
-			(if file.ltz (then (return true)))
+
+			(if file.ltz?
+				(@doc "An owner lacking an authored span still requires its original native context.")
+				(then (return true)))
+
 			(let base files[file.to-u32]/source_start)
 			(let site (call plan_span file base node))
 			(let owner (call native_owner_contract &source &nodes type))
 			(let spelling nodes[owner/native.to-u32])
-			(call capture_use owner_use index body_use/row body_use/site site spelling/start spelling/end
+			(call capture_use
+				owner_use index body_use/row body_use/site site spelling/start spelling/end
 				(&mut uses) (&mut cursor) writing)
-			(call collect_header &source &files &nodes
-				body_use index (&mut uses) (&mut cursor) writing)
-			(if
+			(call collect_header
+				&source &files &nodes body_use index (&mut uses) (&mut cursor) writing)
+
+			(if owner/drop.not-ltz?
 				(@doc "The destructor may occur only in an emitted cleanup path or an erased callback.")
-				owner/drop.not-ltz
 				(then
 					(let drop nodes[owner/drop.to-u32])
-					(call capture_use drop_use owner/drop body_use/row body_use/site
-						(call plan_span file base drop) (call native_symbol_start drop) (call native_symbol_end drop)
-						(&mut uses) (&mut cursor) writing)))
+					(call capture_use
+						drop_use owner/drop body_use/row body_use/site
+						(call plan_span file base drop) (call native_symbol_start drop)
+						(call native_symbol_end drop) (&mut uses) (&mut cursor) writing)))
+
 			(return true)))
 
-	(fn collect_shared_owner_type
+	(fn collect_shared_owner_type (params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (body_use BodySite) (type u32) (uses (mut []NativeUse)) (cursor (mut []i32)) (writing bool)) (returns bool)
 		(@doc "A nonowning carrier needs the original declared pointer type and header, while its existence grants no generated cleanup or destructor use.")
-		(params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode)
-			(body_use BodySite) (type u32) (uses (mut []NativeUse)) (cursor (mut []i32)) (writing bool)) (returns bool)
 		(body
 			(let index (call native_owner_declaration type))
 			(let node nodes[index.to-u32])
 			(let file (call defining_file &files node))
-			(if file.ltz (then (return false)))
+
+			(if file.ltz?
+				(@doc "A shared owner without a defining file supplies no authored native declaration use.")
+				(then (return false)))
+
 			(let base files[file.to-u32]/source_start)
 			(let contract (call native_owner_contract &source &nodes type))
 			(let spelling nodes[contract/native.to-u32])
-			(call capture_use type_use index body_use/row body_use/site (call plan_span file base node)
+			(call capture_use
+				type_use index body_use/row body_use/site (call plan_span file base node)
 				spelling/start spelling/end (&mut uses) (&mut cursor) writing)
-			(call collect_header &source &files &nodes body_use index (&mut uses) (&mut cursor) writing)
+			(call collect_header
+				&source &files &nodes body_use index (&mut uses) (&mut cursor) writing)
 			(return false)))
 
-	(fn collect_layout
+	(fn collect_layout (params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (field_offsets &[]i32) (field_values (mut []FieldType)) (body_use BodySite) (type u32) (marks (mut []i32)) (owners (mut []i32)) (uses (mut []NativeUse)) (cursor (mut []i32)) (writing bool)) (returns bool)
 		(@doc "Visit each distinct checked layout once per body, including nested fields and array elements.")
-		(params (source &[]u8) (files &[]SuppliedFile) (nodes &[]SourceNode)
-			(records &[]ScalarRecord) (bindings (mut BindingView))
-			(field_offsets &[]i32) (field_values (mut []FieldType)) (body_use BodySite) (type u32) (marks (mut []i32)) (owners (mut []i32))
-			(uses (mut []NativeUse)) (cursor (mut []i32)) (writing bool)) (returns bool)
 		(body
 			(let value (call layout_type &records type))
-			(if
+
+			(if (call is_native_owner value)
 				(@doc "A native owner is keyed by its defining source row.")
-				(call is_native_owner value)
-				(then (return (call collect_owner &source &files
-							&nodes body_use value (&mut owners)
-							(&mut uses) (&mut cursor) writing))))
-			(if
+				(then
+					(return
+						(call collect_owner
+							&source &files &nodes body_use value (&mut owners) (&mut uses)
+							(&mut cursor) writing))))
+
+			(if (call is_callable_type value)
 				(@doc "A callable typedef requires the exact native leaves of its retained parameter and result types even when no native target is directly called.")
-				(call is_callable_type value)
 				(then
 					(let row (call callable_index value))
-					(if (i32:eq marks[row.to-u32] body_use/row.inc) (then (return false)))
-					(marks.set row.to-u32 body_use/row.inc)
+
+					(if (:eq? marks[row.to-u32] body_use/row.inc)
+						(@doc "A layout already visited in this body contributes no duplicate traversal.")
+						(then (return false)))
+
+					(:set marks row.to-u32 body_use/row.inc)
 					(let shape (call callable_layout_shape records[row.to-u32]))
-					(let-mut retained (call collect_layout &source &files &nodes &records (&mut bindings)
-						&field_offsets (&mut field_values) body_use shape/result (&mut marks) (&mut owners) (&mut uses) (&mut cursor) writing))
+					(let-mut retained
+						(call collect_layout
+							&source &files &nodes &records (&mut bindings) &field_offsets
+							(&mut field_values) body_use shape/result (&mut marks) (&mut owners)
+							(&mut uses) (&mut cursor) writing))
 					(let-mut leaf shape/leaves)
-					(while
+
+					(while leaf.not-ltz?
 						(@doc "Already checked leaves retain their original declaring bridge and native spelling through ordinary dependency collection.")
-						leaf.not-ltz
 						(body
-							(retained.set ((call collect_layout &source &files &nodes &records (&mut bindings)
-								&field_offsets (&mut field_values) body_use (call callable_leaf_type &records leaf)
-								(&mut marks) (&mut owners) (&mut uses) (&mut cursor) writing).or retained))
-							(leaf.set (call callable_leaf_next &records leaf))))
+							(:set
+								retained
+								(:or?
+									(call collect_layout
+										&source &files &nodes &records (&mut bindings)
+										&field_offsets (&mut field_values) body_use
+										(call callable_leaf_type &records leaf) (&mut marks)
+										(&mut owners) (&mut uses) (&mut cursor) writing)
+									retained))
+							(:set leaf (call callable_leaf_next &records leaf))))
+
 					(return retained)))
+
 			(let-mut index (call native_scalar_index &records value))
-			(if
+
+			(if (:and? index.ltz? (call is_record_type value))
 				(@doc "Native scalar aliases and ordinary record layouts share the defining table through separate type encodings.")
-				(index.ltz.and (call is_record_type value))
-				(then (index.set (call record_index value))))
-			(if index.ltz (then (return false)))
-			(if (i32:eq marks[index.to-u32] (i32:inc body_use/row)) (then (return false)))
-			(marks.set index.to-u32 (i32:inc body_use/row))
+				(then (:set index (call record_index value))))
+
+			(if index.ltz?
+				(@doc "An unavailable nested layout row contributes no checked layout dependency.")
+				(then (return false)))
+
+			(if (:eq? marks[index.to-u32] body_use/row.inc)
+				(@doc "A nested layout already visited in this body contributes no duplicate native use.")
+				(then (return false)))
+
+			(:set marks index.to-u32 body_use/row.inc)
 			(let layout records[index.to-u32])
 			(let borrowed_owner (call shared_native_owner_borrow_owner &records value))
-			(if
+
+			(if borrowed_owner.nez?
 				(@doc "A shared native result retains its exact native type dependency without inheriting owning-layout cleanup.")
-				borrowed_owner.not-eqz
-				(then (return (call collect_shared_owner_type &source &files &nodes body_use borrowed_owner
-					(&mut uses) (&mut cursor) writing))))
-			(if
+				(then
+					(return
+						(call collect_shared_owner_type
+							&source &files &nodes body_use borrowed_owner (&mut uses) (&mut cursor)
+							writing))))
+
+			(if (call is_native_owner_layout layout)
 				(@doc "Resolve a native handle layout to its defining ownership contract.")
-				(call is_native_owner_layout layout)
-				(then (return (call collect_owner &source &files
-							&nodes body_use (call native_owner_type layout/first) (&mut owners)
-							(&mut uses) (&mut cursor) writing))))
-			(if
+				(then
+					(return
+						(call collect_owner
+							&source &files &nodes body_use (call native_owner_type layout/first)
+							(&mut owners) (&mut uses) (&mut cursor) writing))))
+
+			(if (call is_fixed_array layout)
 				(@doc "The array layout inherits its element's native requirements.")
-				(call is_fixed_array layout)
-				(then (return (call collect_layout &source &files &nodes
-							&records (&mut bindings) &field_offsets (&mut field_values) body_use (call fixed_array_element &records layout)
+				(then
+					(return
+						(call collect_layout
+							&source &files &nodes &records (&mut bindings) &field_offsets
+							(&mut field_values) body_use (call fixed_array_element &records layout)
 							(&mut marks) (&mut owners) (&mut uses) (&mut cursor) writing))))
+
 			(let base layout/source_base)
 			(let file layout/file)
-			(if
+
+			(if layout/native.gtz?
 				(@doc "Keep compiler-facing type spelling separate from the Wove name and layout identity.")
-				layout/native.gtz
 				(then
 					(let literal nodes[layout/native.to-u32])
-					(call capture_use type_use index body_use/row body_use/site
-						(call plan_span file base nodes[layout/name.to-u32]) literal/start literal/end
-						(&mut uses) (&mut cursor) writing)
-					(call collect_header &source &files &nodes
-						body_use layout/name (&mut uses) (&mut cursor) writing)))
-			(if (call is_fieldless_enum layout) (then (return false)))
+					(call capture_use
+						type_use index body_use/row body_use/site
+						(call plan_span file base nodes[layout/name.to-u32]) literal/start
+						literal/end (&mut uses) (&mut cursor) writing)
+					(call collect_header
+						&source &files &nodes body_use layout/name (&mut uses) (&mut cursor)
+						writing)))
+
+			(if (call is_fieldless_enum layout)
+				(@doc "A fieldless enum layout requires no nested field traversal.")
+				(then (return false)))
+
 			(let-mut field layout/first)
 			(let-mut ordinal 0i32)
 			(let-mut retained false)
 			(let native (call is_native_record layout))
-			(while
+
+			(while (:lt? ordinal layout/count)
 				(@doc "Record the field witnesses and recurse using the same type resolver as C emission.")
-				(ordinal.lt layout/count)
 				(body
 					(let node nodes[field.to-u32])
 					(let-mut member 0u32)
-					(if
+
+					(if native
 						(@doc "Native members carry original C field witnesses and Wove fields carry resolved types.")
-						native
 						(then
-							(member.set (call native_field_type &source &nodes
-									&records layout field))
-							(call capture_use field_use field body_use/row body_use/site
-								(call plan_span file base node) node/start node/end
-								(&mut uses) (&mut cursor) writing))
+							(:set
+								member
+								(call native_field_type &source &nodes &records layout field))
+							(call capture_use
+								field_use field body_use/row body_use/site
+								(call plan_span file base node) node/start node/end (&mut uses)
+								(&mut cursor) writing))
 						(else
-							(member.set (call checked_member_type &source &nodes
-									&records (&mut bindings) &field_offsets (&mut field_values) index ordinal layout node))))
-					(retained.set ((call collect_layout &source &files
-								&nodes &records (&mut bindings) &field_offsets (&mut field_values) body_use member
-								(&mut marks) (&mut owners) (&mut uses) (&mut cursor) writing).or retained))
-					(field.set node/next_sibling)
-					(ordinal.set ordinal.inc)))
-			(return retained)))
-)
+							(:set
+								member
+								(call checked_member_type
+									&source &nodes &records (&mut bindings) &field_offsets
+									(&mut field_values) index ordinal layout node))))
+
+					(:set
+						retained
+						(:or?
+							(call collect_layout
+								&source &files &nodes &records (&mut bindings) &field_offsets
+								(&mut field_values) body_use member (&mut marks) (&mut owners)
+								(&mut uses) (&mut cursor) writing)
+							retained))
+					(:set field node/next_sibling)
+					(:set ordinal ordinal.inc)))
+
+			(return retained))))

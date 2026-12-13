@@ -3,14 +3,14 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve native job budgets and recognize Clang options safe to repeat per object.")
 
-	(use wove-file "../generation/plan.wove" (only native_policy (type NativePolicy)))
-	(use wove-file "../../cli/command/resolve.wove" (only command_setting (type CommandInvocation)))
+	(use c-header "<unistd.h>" (only sysconf _SC_NPROCESSORS_ONLN))
 	(use wove-file "../../cli/command/args.wove" (only (type CommandArgument)))
+	(use wove-file "../../cli/command/resolve.wove" (only command_setting (type CommandInvocation)))
 	(use wove-file "../../config/project.wove" (only (type ProjectSetting)))
 	(use wove-file "../../json/reader.wove" (only (type JsonNode)))
-	(use wove-file "../../text/packed.wove" (only starts_with argument_end list_matches))
 	(use wove-file "../../text/equal.wove" (only equal_bytes))
-	(use c-header "<unistd.h>" (only sysconf _SC_NPROCESSORS_ONLN))
+	(use wove-file "../../text/packed.wove" (only starts_with argument_end list_matches))
+	(use wove-file "../generation/plan.wove" (only native_policy (type NativePolicy)))
 
 	(let compiler_prefixes "-D\0-U\0-I\0-W\0-std=\0--target=\0--sysroot=\0-flto=\0-fsanitize=\0-fno-sanitize=\0-mmacosx-version-min=\0--gcc-toolchain=\0--ld-path=\0-fuse-ld=\0-march=\0-mcpu=\0-mabi=\0-L\0")
 	(let operand_options "-I\0-D\0-U\0-isystem\0-iquote\0-idirafter\0-isysroot\0--target\0-target\0--sysroot\0-L\0")
@@ -20,67 +20,82 @@
 	(let c_standard "-std=")
 	(let response_file "@")
 
-	(fn repeatable_flag
+	(fn repeatable_flag (params (option &[]u8)) (returns bool)
 		(@doc "Recognize ordinary compiler settings without shared output filenames.")
-		(params (option &[]u8)) (returns bool)
 		(body
-			(return (((call list_matches &option &unsafe_warning_prefixes true).not).and
-				((call list_matches &option &repeatable_options false).or
-					(call list_matches &option &compiler_prefixes true))))))
+			(return
+				(:and?
+					(:not? (call list_matches &option &unsafe_warning_prefixes true))
+					(:or?
+						(call list_matches &option &repeatable_options false)
+						(call list_matches &option &compiler_prefixes true))))))
 
-	(fn repeatable_compiler_options
+	(fn repeatable_compiler_options (params (packed &[]u8)) (returns bool)
 		(@doc "Keep opaque response files, shared depfiles and other unknown effects in one generated translation unit at every runner width.")
-		(params (packed &[]u8)) (returns bool)
 		(body
 			(let-mut cursor 0u32)
 			(let length packed.len)
-			(while
+
+			(while (:lt? cursor length)
 				(@doc "Walk full argument words because separate option operands may begin with a dash or @.")
-				(cursor.lt length)
 				(body
 					(let end (call argument_end &packed cursor))
-					(if (end.eq length) (then (return false)))
+
+					(if (:eq? end length)
+						(@doc "An unterminated packed compiler word cannot authorize repeated execution.")
+						(then (return false)))
+
 					(let option &packed[cursor..end])
-					(cursor.set end.inc)
+					(:set cursor end.inc)
 					(let frontend (call equal_bytes &option &frontend_arg))
-					(if
+
+					(if (:or? frontend (call list_matches &option &operand_options false))
 						(@doc "Explicit frontend standard flags and ordinary option operands may be repeated without shared output state.")
-						(frontend.or (call list_matches &option &operand_options false))
 						(then
 							(let last (call argument_end &packed cursor))
-							(if ((cursor.eq last).or (last.eq length)) (then (return false)))
-							(let operand &packed[cursor..last])
-							(if
-								(@doc "Clang expands response files before consuming option values.")
-								((call starts_with &operand &response_file).or
-									(frontend.and ((call starts_with &operand &c_standard).not)))
+
+							(if (:or? (:eq? cursor last) (:eq? last length))
+								(@doc "An operand-taking option needs a nonempty complete following argument.")
 								(then (return false)))
-							(cursor.set last.inc))
-						(else
-							(if (@doc "A flag outside the repeatable set requires one generated translation unit.") ((call repeatable_flag &option).not)
-								(then (return false)))))))
+
+							(let operand &packed[cursor..last])
+
+							(if
+								(:or?
+									(call starts_with &operand &response_file)
+									(:and? frontend (:not? (call starts_with &operand &c_standard))))
+								(@doc "Clang expands response files before consuming option values.")
+								(then (return false)))
+
+							(:set cursor last.inc))
+						(else (if (:not? (call repeatable_flag &option))
+							(@doc "A flag outside the repeatable set requires one generated translation unit.")
+							(then (return false)))))))
+
 			(return true)))
 
-	(fn native_build_policy
+	(fn native_build_policy (params (invocation CommandInvocation) (arguments &[]CommandArgument) (nodes &[]JsonNode) (settings &[]ProjectSetting) (drivers &[]u8)) (returns NativePolicy)
 		(@doc "Resolve one host observation into an independent layout capability and live-runner budget.")
-		(params (invocation CommandInvocation) (arguments &[]CommandArgument)
-			(nodes &[]JsonNode) (settings &[]ProjectSetting) (drivers &[]u8))
-		(returns NativePolicy)
 		(body
-			(let limit (call command_setting invocation &arguments
-				&nodes &settings 1u32 7i32))
-			(let links (call command_setting invocation &arguments
-				&nodes &settings 3u32 17i32))
-			(let config_links ((links/origin.eq 1u32).and
-				(i32:not-ltz nodes[links/row.to-u32]/first_child)))
+			(let limit (call command_setting invocation &arguments &nodes &settings 1u32 7i32))
+			(let links (call command_setting invocation &arguments &nodes &settings 3u32 17i32))
+			(let config_links
+				(:and? (:eq? links/origin 1u32) nodes[links/row.to-u32]/first_child.not-ltz?))
 			(let-mut cpus 0i32)
-			(let available ((call sysconf _SC_NPROCESSORS_ONLN).to-i64))
-			(if
+			(let available (:to-i64 (call sysconf _SC_NPROCESSORS_ONLN)))
+
+			(if available.gtz?
 				(@doc "Every layout uses the host policy even when its runner width was explicit.")
-				available.gtz
 				(then
-					(cpus.set (if (@doc "Saturate before narrowing to the existing automatic-budget ABI.") (available.gt i64:MAX-I32)
-						(then i32:MAX) (else available.to-i32)))))
-			(return (call native_policy limit/scalar cpus (invocation/mode.eq 1u32)
-				(call repeatable_compiler_options &drivers) (links/count.gtz.or config_links)))))
-)
+					(:set
+						cpus
+						(if (:gt? available i64:MAX-I32)
+							(@doc "Saturate before narrowing to the existing automatic-budget ABI.")
+							(then i32:MAX)
+							(else available.to-i32)))))
+
+			(return
+				(call native_policy
+					limit/scalar cpus (:eq? invocation/mode 1u32)
+					(call repeatable_compiler_options &drivers)
+					(:or? links/count.gtz? config_links))))))
