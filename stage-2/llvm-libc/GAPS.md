@@ -107,6 +107,13 @@ Plain native `Char` is defined once in `stddef.h`; the existing stdio and unistd
 names, and the supported Linux dirent name, explicitly forward that identity.
 Independent user declarations remain nominally distinct.
 
+`strcpy` and independently optional `stpcpy` copy original canonical `Char`
+views through the source's first NUL. The complete NUL-inclusive prefix must
+fit the nonoverlapping writable destination, which need not initially terminate.
+The actual destination-start or copied-NUL result retains only the destination;
+the source loan ends with the call. Both native operands and header-selected
+availability remain unchanged.
+
 The shared scoped `char *` pointer identity is declared in `stddef.h` and reused by
 the string, stdlib and inttypes providers. Secondary search inputs are
 call-scoped; the result retains the searched text. These declarations require
