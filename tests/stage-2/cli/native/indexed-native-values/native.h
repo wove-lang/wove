@@ -39,6 +39,19 @@ static inline bool fixture_builtin(uint32_t *target, uint32_t value) { *target =
 static inline bool fixture_pair(NativeNumber *left, const NativeNumber *right) { *left = *right; return true; }
 // An original bounds guard must reject before this observer enters C.
 static inline int fixture_forbidden(NativeRecord *value) { (void)value; fputs("forbidden native entry\n", stderr); return 42; }
-// Return the original native record pointer under the authored retained-alias contract.
-static inline NativeRecord *fixture_alias(NativeRecord *value) { return value; }
+// Mutate private native bytes and return the original pointer under the authored retained-alias contract.
+static inline NativeRecord *fixture_alias(NativeRecord *value) {
+    value->alignment = 21.0L;
+    value->value = 31;
+    return value;
+}
+// Observe original alignment and private native bytes through the retained opaque result, without Wove pointee authority.
+static inline bool fixture_alias_matches(NativeRecord *value) {
+    return value && (uintptr_t)value % _Alignof(NativeRecord) == 0
+        && value->alignment == 21.0L && value->value == 31;
+}
+// A caller read after the alias scope ends must observe the original complete native slot, not a copied address.
+static inline bool fixture_alias_backing(NativeRecord value) {
+    return value.alignment == 21.0L && value.value == 31;
+}
 #endif
