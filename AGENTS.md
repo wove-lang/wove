@@ -154,6 +154,12 @@ A direct filtered invocation must preserve that exact resolved contract. Reprodu
 a reported harness failure through the stock target before classifying it as a
 compiler or ledger defect.
 
+When adding a diagnostic cause, inventory existing generic and exclusion
+expectations that can reach the same rejecting guard. Run their owning existing
+targets with the candidate compiler and verify that each negative fixture reaches
+its intended failure boundary. Reuse existing staging and runners; do not add a
+second parser or framework or require a full-suite run for every cause.
+
 Dedicated diagnostic fixtures keep exact JSON and human output when wording,
 serialization or explanatory evidence is their stated contract. Feature rejection
 fixtures may opt into focused assertions for their intended boundary: retain the
