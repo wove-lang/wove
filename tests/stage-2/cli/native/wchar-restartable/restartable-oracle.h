@@ -58,4 +58,55 @@ static inline bool fixture_anonymous(const size_t *results, const int32_t *error
     return partial == partial_expected && before == reference[0]
         && value == reference[1] && after == reference[2];
 }
+// Compare the complete caller buffer, raw result and errno with independent original native state.
+static inline bool fixture_encode(const char *actual, size_t visible, wchar_t character,
+        mbstate_t *reference, bool absent, size_t result, int actual_errno, int initial) {
+    if (visible != (size_t)MB_CUR_MAX + 2) return false;
+    char *expected = malloc(visible);
+    if (!expected) return false;
+    memset(expected, 85, visible);
+    errno = EDOM;
+    size_t converted = wcrtomb(absent ? NULL : expected + 1, character, reference);
+    int expected_errno = errno;
+    bool same = result == converted && actual_errno == expected_errno;
+    if (converted != (size_t)-1) {
+        same = same && (initial != 0) == (mbsinit(reference) != 0)
+            && memcmp(actual, expected, visible) == 0;
+    }
+    // Error leaves output/state unspecified; the byte beyond the maximum native write remains guarded.
+    same = same && actual[0] == 85 && actual[visible - 1] == 85;
+    free(expected);
+    return same;
+}
+
+// Replay anonymous encoding only after the actual Wove sequence is complete, including explicit reset operations.
+static inline bool fixture_encode_anonymous(const char *first, const char *second,
+        size_t visible, wchar_t character, const size_t *results, const int32_t *errors) {
+    if (visible != (size_t)MB_CUR_MAX + 2) return false;
+    char *expected_first = malloc(visible), *expected_second = malloc(visible);
+    if (!expected_first || !expected_second) { free(expected_first); free(expected_second); return false; }
+    memset(expected_first, 85, visible);
+    memset(expected_second, 85, visible);
+    size_t expected[4];
+    int expected_errno[4];
+    errno = EDOM;
+    expected[0] = wcrtomb(NULL, character, NULL); expected_errno[0] = errno;
+    errno = EDOM;
+    expected[1] = wcrtomb(expected_first + 1, character, NULL); expected_errno[1] = errno;
+    errno = EDOM;
+    expected[2] = wcrtomb(expected_second + 1, 0, NULL); expected_errno[2] = errno;
+    errno = EDOM;
+    expected[3] = wcrtomb(NULL, character, NULL); expected_errno[3] = errno;
+    bool same = true;
+    // Keep every native result and errno full-width and compare all successfully written bytes and guards.
+    for (size_t i = 0; i < 4; ++i) {
+        if (results[i] != expected[i] || errors[i] != expected_errno[i]) same = false;
+    }
+    same = same && expected[1] != (size_t)-1 && expected[2] != (size_t)-1
+        && memcmp(first, expected_first, visible) == 0
+        && memcmp(second, expected_second, visible) == 0;
+    free(expected_first);
+    free(expected_second);
+    return same;
+}
 #endif
