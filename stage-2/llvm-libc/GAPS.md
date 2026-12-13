@@ -359,6 +359,10 @@ The following boundaries remain relevant to future native API work:
   buffer loans must preserve the target layout and real storage extent.
 - Original `mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` retain opaque caller-supplied
   `mbstate_t`, native zero initialization and exact nullable operands.
+  `mbrlen` and `mbrtowc`, like `mblen` and `mbtowc`, use canonical
+  `ConstCharCursor` input and preserve the complete native maximum count.
+  Callers keep the original backing readable through the next complete character
+  or that maximum; no full-count source-view minimum is imposed.
   `wcrtomb` uses the ordinary imported live `MB_CUR_MAX` for its original
   mutable output bound; restartable string
   conversions retain their separate pointer-output and termination gaps.
@@ -515,6 +519,15 @@ and result-validation gaps. Original
 zero construction and shared/exclusive native loans. The `wchar-restartable`
 group compares real native results, errno, state continuation, independent states
 and output guards, including explicit null state and nonzero-count null reset.
+Original `mbrlen`, `mbrtowc`, `mblen` and `mbtowc` input uses canonical
+`ConstCharCursor`: each native count remains a maximum, rather than a source-view
+minimum. Callers keep the original backing readable until the next complete
+character or the maximum. A typed null cursor retains each native reset operation
+with the original ignored count. Both declaration origins test actual one-element
+ASCII/NUL backing at count two and SIZE_MAX under strict optimized sanitizers,
+alongside partial/error/state and source-lender contracts. See C11 sections
+7.29.6.3.1, 7.29.6.3.2, 7.22.7.1 and 7.22.7.2 in
+[N1570](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
 The original `wcrtomb` output uses the current imported live `MB_CUR_MAX`
 bound, including across C/UTF-8 locale changes and for equivalent user bridges.
 

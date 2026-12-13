@@ -11,7 +11,20 @@ Bundled and equivalent user declarations run the same C11/C17/C23 profile contex
 
 Encoding compares original bytes, full native results, errno and the guard beyond the current live `MB_CUR_MAX`, imported through the ordinary declaring module in both providers. The same helper runs in C, UTF-8 and C again. ASCII, NUL, multibyte and invalid characters use independent explicit native states; invalid states are replaced before reuse. Null-output reset retains its ignored character argument. Anonymous encoding finishes before a separate native reset/replay.
 
-Exact negative controls retain writable state/output, canonical nominal identity, same-operation alias conflicts and original non-null bounds. The encoding short-buffer case uses one byte less than the actual UTF-8 `MB_CUR_MAX` with ASCII input, proving the declared bound is checked even when that character would fit. The existing multibyte group's exit observer verifies no native write occurred before the fatal precondition.
+Original `mbrlen` and `mbrtowc` source operands are canonical `ConstCharCursor`
+values over the original backing. Their complete native Size count is a maximum,
+without a full-count source-view minimum. The caller keeps input readable until
+the next complete character or that maximum. Actual one-element ASCII/NUL backing
+with count two and SIZE_MAX is compared with native calls under the same strict
+optimized sanitizers. Logical empty views over real storage keep present count-zero
+input distinct from typed-null reset.
+
+Exact negative controls retain writable state/output, canonical nominal identity,
+same-operation alias conflicts and named source write/retirement restrictions.
+The encoding short-buffer case uses one byte less than the actual UTF-8
+`MB_CUR_MAX` with ASCII input, proving the declared bound is checked even when
+that character would fit. The existing multibyte group's exit observer verifies
+no native write occurred before the fatal output precondition.
 
 The original four-operand `mbsrtowcs` and `wcsrtombs` calls use canonical const
 Char/WChar cursors constructed directly from initialized original terminated
@@ -34,10 +47,10 @@ rather than producing the expected fatal diagnostic.
 The manifest now uses the runner's existing profile-only rows to exercise all
 original negative/runtime controls as well as the separate optimized sanitizer
 positive probes. Explicit positive variants previously bypassed those profile
-rows. Runtime byte anchors use exact provider-specific copies of their original
-staged source; the existing short mbrlen guard anchors its actual &input operand,
-without including the preceding space. Original sources, flags, error codes,
-reason checks and execution behavior are retained. The runner is unchanged.
+rows. Genuine output-bound runtime byte anchors use exact provider-specific
+copies of their staged source. The artificial full-count mbrlen input refusal
+is replaced by the larger-count native positives above. All other flags, error
+codes, reason checks and execution behavior are retained. The runner is unchanged.
 
 The full-string output-bound controls use a native record containing the original
 `A, NUL` byte/wide arrays. The fixture returns this record by value and lends its
