@@ -341,26 +341,25 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 		wvrt_check_c_array((view), (element_size), wvrt_extent, (file), (start), (end)); \
 	})
 
+// Validate original typed source storage before a bounded zero search.
+void wvrt_check_c_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+// Require a zero inside the captured source and include that element without overflowing.
+uint32_t wvrt_c_zero_prefix(uint32_t wvrt_prefix, uint32_t wvrt_length,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+
 // Search original typed elements once, returning the first zero-inclusive element requirement.
 #define WVRT_C_THROUGH_ZERO(type, view, file, start, end) \
  __extension__ ({ \
   const wvrt_slice wvrt_zero_view = (view); \
-  wvrt_check_c_array(wvrt_zero_view, sizeof(type), wvrt_zero_view.wvrt_length, (file), (start), (end)); \
-  /* Validate byte-address representability before any typed pointer arithmetic. */ \
-  if ((uintmax_t)wvrt_zero_view.wvrt_length > SIZE_MAX / sizeof(type)) { \
-   wvrt_trap_at_span((file), (start), (end), "invalid C zero-terminated array"); \
-  } \
+  wvrt_check_c_zero_source(wvrt_zero_view, sizeof(type), (file), (start), (end)); \
   const type *wvrt_zero_items = (const type *)wvrt_zero_view.wvrt_items; \
   uint32_t wvrt_zero_count = 0; \
   /* Element equality is intentional: nonzero wide values may contain zero bytes. */ \
   while (wvrt_zero_count < wvrt_zero_view.wvrt_length && wvrt_zero_items[wvrt_zero_count] != 0) { \
    ++wvrt_zero_count; \
   } \
-  /* No storage beyond the captured source view contributes a terminator. */ \
-  if (wvrt_zero_count == wvrt_zero_view.wvrt_length) { \
-   wvrt_trap_at_span((file), (start), (end), "missing zero in C array view"); \
-  } \
-  wvrt_zero_count + UINT32_C(1); \
+  wvrt_c_zero_prefix(wvrt_zero_count, wvrt_zero_view.wvrt_length, (file), (start), (end)); \
  })
 
 // Cap possible access in the descriptor domain; negative requests explicitly require the full cap.

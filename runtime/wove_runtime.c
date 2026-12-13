@@ -498,6 +498,26 @@ void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wv
 	}
 }
 
+// Validate the full captured source before performing any typed pointer arithmetic or element load.
+void wvrt_check_c_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+ wvrt_check_c_array(wvrt_view, wvrt_element_size, wvrt_view.wvrt_length, wvrt_file, wvrt_start, wvrt_end);
+ // The complete byte window must be representable even on a narrower native address space.
+ if (wvrt_element_size == 0 || (uintmax_t)wvrt_view.wvrt_length > SIZE_MAX / wvrt_element_size) {
+  wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid C zero-terminated array");
+ }
+}
+
+// A fitting zero position leaves room for its inclusive count in the same descriptor domain.
+uint32_t wvrt_c_zero_prefix(uint32_t wvrt_prefix, uint32_t wvrt_length,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+ // Only an element inside the original source view can supply the terminator.
+ if (wvrt_prefix >= wvrt_length) {
+  wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing zero in C array view");
+ }
+ return wvrt_prefix + UINT32_C(1);
+}
+
 // Preserve the original prefix while requiring already initialized writable elements inside the supplied view.
 void wvrt_check_c_array_spare(wvrt_slice wvrt_view, uint32_t wvrt_count, uint32_t wvrt_spare,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {

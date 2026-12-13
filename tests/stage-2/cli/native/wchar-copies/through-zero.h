@@ -33,4 +33,10 @@ static inline wchar_t *zero_copy(wchar_t *destination, const wchar_t *source, ui
 static inline int32_t zero_observe(wchar_t *result) {
  return result == zero_destination && errno == 73 ? 42 : 1;
 }
+// Source-before-destination order and two relations reuse the same original typed source requirement.
+static inline int32_t zero_pair(const wchar_t *source, wchar_t *first, wchar_t *second) {
+ if (first == second || source[0] != (wchar_t)65536 || source[1] != 0) { return 1; }
+ (void)wcscpy(first, source); (void)wcscpy(second, source);
+ return first[0] == source[0] && first[1] == 0 && second[0] == source[0] && second[1] == 0 ? 42 : 2;
+}
 #endif
