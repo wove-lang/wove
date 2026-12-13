@@ -29,8 +29,10 @@ indexed access, native terminal behavior and cleanup.
 
 The shared installed-compiler runner retains C11/C17/C23 and all four feature
 profiles, and compares real executables outside the source checkout. The three
-negative fixtures reject interchanging Speed, TcFlag and index values through
-both origins. The fixture selects each macro explicitly; an unsupported native
+negative fixtures pass each unchanged macro to a Wove function parameter from
+a different declared family, checking Speed, TcFlag and index values at the
+macro argument through both origins. Referenced native types remain explicitly
+imported so the failure tests the parameter contract. The fixture selects each macro explicitly; an unsupported native
 context must retain Clang's failure rather than substituting a common value.
 
 The separate `delays.wove` uses a selectively renamed `TcFlag` and compares
