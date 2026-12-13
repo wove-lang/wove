@@ -24,6 +24,7 @@ static inline uint32_t zero_index(uint32_t ordinal) {
 // Native entry is observable and receives the original addresses and operands after typed admission.
 static inline wchar_t *zero_copy(wchar_t *destination, const wchar_t *source, uint32_t marker) {
  (void)putchar('N');
+ // A failed original-address, argument-effect or errno witness must fail the native result check.
  if (destination != zero_destination || source != zero_source || marker != 1 || zero_effect != 3 || errno != 73) {
   return NULL;
  }
