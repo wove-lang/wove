@@ -511,7 +511,9 @@ both provider origins, with native sanitizer execution. See the native
 [wmemset](https://man7.org/linux/man-pages/man3/wmemset.3.html) contracts.
 Restartable string conversions and mutable terminated wide-string writers retain
 their separate pointer-output, termination and result-validation gaps. Original
-`mbsinit`, `mbrlen` and `mbrtowc` use the existing opaque native record value,
+`mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` use the existing opaque native record value,
 zero construction and shared/exclusive native loans. The `wchar-restartable`
 group compares real native results, errno, state continuation, independent states
 and output guards, including explicit null state and nonzero-count null reset.
+The original `wcrtomb` output uses the current imported live `MB_CUR_MAX`
+bound, including across C/UTF-8 locale changes and for equivalent user bridges.
