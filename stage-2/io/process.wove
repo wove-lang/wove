@@ -10,12 +10,12 @@
 	The caller owns the output view. Only its populated prefix changes.
 	Stderr and stdin are inherited, and the tool is reaped before return.`)
 
-	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
-	(use wove-file "./capture/descriptors.wove" (only open_capture_descriptors))
-	(use wove-file "./capture/child.wove" (only spawn_capture_child_in reap_capture_child))
-	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use c-header "<errno.h>" (only errno EINTR))
 	(use c-header "<unistd.h>" (only read close (type Size)))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
+	(use wove-file "./capture/child.wove" (only spawn_capture_child_in reap_capture_child))
+	(use wove-file "./capture/descriptors.wove" (only open_capture_descriptors))
 
 	(struct ProcessCapture
 		(@doc `Keep the legacy status, captured prefix and overflow alongside independent host and child outcomes.
@@ -23,248 +23,269 @@
 		Error is zero on success, one for argument packing, two for descriptor setup,
 		three for launch, four for capture I/O, and five for reaping. Child status is
 		the exit code or 128 plus the signal, and -1 when no outcome was obtained.`)
-		(fields (status i32) (length u32) (overflow bool) (error u8)
-			(child_status i32) (child_status_valid bool)))
+		(fields
+			(status i32)
+			(length u32)
+			(overflow bool)
+			(error u8)
+			(child_status i32)
+			(child_status_valid bool)))
 
 	(struct CaptureDrain
 		(@doc "Report bytes saved while draining a child stream and whether any bytes exceeded capacity.")
-		(fields (ok bool) (length u32) (overflow bool)))
+		(fields
+			(ok bool)
+			(length u32)
+			(overflow bool)))
 
-	(fn capture_failure
-		(@doc `Report a failure before a child or captured prefix exists.`)
-		(params) (returns ProcessCapture)
-		(body (return (call capture_host_failure 1u8))))
+	(fn capture_failure (params) (returns ProcessCapture)
+		(@doc "Report a failure before a child or captured prefix exists.")
+		(body
+			(return (call capture_host_failure 1u8))))
 
-	(fn capture_host_failure
+	(fn capture_host_failure (params (error u8)) (returns ProcessCapture)
 		(@doc "Retain the host failure phase when no child outcome or captured prefix exists.")
-		(params (error u8)) (returns ProcessCapture)
-		(body (return (ProcessCapture:new (status -1i32) (length 0u32)
-			(overflow false) (error error) (child_status -1i32) (child_status_valid false)))))
+		(body
+			(return
+				(ProcessCapture:new
+					(status -1i32) (length 0u32) (overflow false) (error error) (child_status -1i32)
+					(child_status_valid false)))))
 
-	(fn valid_program
-		(@doc `Reject empty program names and embedded NUL bytes before calling C.`)
-		(params (program &[]u8)) (returns bool)
+	(fn valid_program (params (program &[]u8)) (returns bool)
+		(@doc "Reject empty program names and embedded NUL bytes before calling C.")
 		(body
 			(let length program.len)
 			(let-mut index 0u32)
-			(while
-				(@doc "An embedded NUL would change the executable name seen by C.")
-				(index.lt length)
-				(body
-					(if
-						(@doc "Reject the invalid program with a host failure status instead of a bridge trap.")
-						program[index].eqz
-						(then (return false)))
-					(index.set index.inc)))
-			(return length.gtz)))
 
-	(fn count_arguments
-		(@doc `Count argv[0] and each terminated user argument, including each empty row.`)
-		(params (packed &[]u8)) (returns BytePosition)
+			(while (:lt? index length)
+				(@doc "An embedded NUL would change the executable name seen by C.")
+				(body
+					(if program[index].eqz?
+						(@doc "Reject the invalid program with a host failure status instead of a bridge trap.")
+						(then (return false)))
+
+					(:set index index.inc)))
+
+			(return length.gtz?)))
+
+	(fn count_arguments (params (packed &[]u8)) (returns BytePosition)
+		(@doc "Count argv[0] and each terminated user argument, including each empty row.")
 		(body
 			(let length packed.len)
-			(if
+
+			(if length.eqz?
 				(@doc "An empty packed view represents no user arguments.")
-				length.eqz
 				(then (return (call byte_position 1u32))))
-			(if
+
+			(if packed[length.dec].nez?
 				(@doc "Every nonempty packed view must end with its final argument's terminator.")
-				packed[length.dec].not-eqz
 				(then (return (call no_byte_position))))
+
 			(let-mut index 0u32)
 			(let-mut count 1u32)
-			(while
+
+			(while (:lt? index length)
 				(@doc "Count separators without changing any embedded UTF-8 or raw argument bytes.")
-				(index.lt length)
 				(body
-					(if
+					(if packed[index].eqz?
 						(@doc "Each NUL ends a row, including when consecutive NUL bytes occur.")
-						packed[index].eqz
 						(then
-							(if
+							(if (:eq? count u32:MAX)
 								(@doc "The argv owner includes its executable row and must fit the unsigned array domain.")
-								(count.eq u32:MAX)
 								(then (return (call no_byte_position))))
-							(count.set count.inc)))
-					(index.set index.inc)))
+
+							(:set count count.inc)))
+
+					(:set index index.inc)))
+
 			(return (call byte_position count))))
 
-	(fn copy_argument
-		(@doc `Give each argument a distinct byte owner, including empty arguments.`)
-		(params (value &[]u8)) (returns []u8)
+	(fn copy_argument (params (value &[]u8)) (returns []u8)
+		(@doc "Give each argument a distinct byte owner, including empty arguments.")
 		(body
 			(let-mut owned ([]u8:alloc value.len))
 			(let end (call append_bytes &value (&mut owned) 0u32))
 			(return (move owned))))
 
-	(fn argument_vector
-		(@doc `Split the validated packed view into the owner rows expected by c-ext-cstrs.`)
-		(params (program &[]u8) (packed &[]u8) (count u32))
-		(returns [][]u8)
+	(fn argument_vector (params (program &[]u8) (packed &[]u8) (count u32)) (returns [][]u8)
+		(@doc "Split the validated packed view into the owner rows expected by c-ext-cstrs.")
 		(body
-			(let-mut rows ([][]u8:alloc count))
-			(rows.set 0 (call copy_argument &program))
+			(let-mut rows ([]([] u8):alloc count))
+			(:set rows 0u32 (call copy_argument &program))
 			(let-mut begin 0u32)
 			(let-mut index 0u32)
 			(let-mut row 1u32)
-			(while
+
+			(while (:lt? index packed.len)
 				(@doc "Preserve argument boundaries as separate owners without copying the delimiters.")
-				(index.lt packed.len)
 				(body
-					(if
+					(if packed[index].eqz?
 						(@doc "At each terminator the complete row occupies the checked output slot.")
-						packed[index].eqz
 						(then
-							(rows.set row (call copy_argument
-								&packed[begin..index]))
-							(row.set row.inc)
-							(begin.set index.inc)))
-					(index.set index.inc)))
+							(:set rows row (call copy_argument &packed[begin..index]))
+							(:set row row.inc)
+							(:set begin index.inc)))
+
+					(:set index index.inc)))
+
 			(return (move rows))))
 
-	(fn drain_capture
-		(@doc `Drain stdout to EOF while copying only the prefix that fits the output view.`)
-		(params (reader i32) (output (mut []u8)) (scratch (mut []u8)))
-		(returns CaptureDrain)
+	(fn drain_capture (params (reader i32) (output (mut []u8)) (scratch (mut []u8))) (returns CaptureDrain)
+		(@doc "Drain stdout to EOF while copying only the prefix that fits the output view.")
 		(body
 			(let capacity output.len)
 			(let width (int:convert Size scratch.len))
 			(let-mut written 0u32)
 			(let-mut overflow false)
-			(while
+
+			(while true
 				(@doc "Keep reading after filling the prefix so the child can always finish writing.")
-				true
 				(body
-					(let count ((call read reader (&mut scratch) width).to-i32))
-					(if
+					(let count (:to-i32 (call read reader (&mut scratch) width)))
+
+					(if count.ltz?
 						(@doc "An interrupted read leaves the prefix unchanged and can be retried.")
-						count.ltz
 						(then
-							(if
+							(if (:ne? errno EINTR)
 								(@doc "Keep an already captured prefix when the native read reports a different failure.")
-								(errno.not-eq EINTR)
-								(then (return (CaptureDrain:new (ok false) (length written) (overflow overflow))))))
+								(then
+									(return
+										(CaptureDrain:new
+											(ok false) (length written) (overflow overflow))))))
 						(else
-							(if
+							(if count.eqz?
 								(@doc "EOF completes the capture, including an exactly full prefix without overflow.")
-								count.eqz
-								(then (return (CaptureDrain:new (ok true) (length written) (overflow overflow)))))
-							(let room (capacity.sub written))
+								(then
+									(return
+										(CaptureDrain:new
+											(ok true) (length written) (overflow overflow)))))
+
+							(let room (:sub capacity written))
 							(let received count.to-u32)
 							(let-mut keep received)
-							(if
-								(@doc "Discard only the part of this read that exceeds the remaining capacity.")
-								(room.lt received)
-								(then
-									(keep.set room)
-									(overflow.set true)))
-							(let-mut index 0u32)
-							(while
-								(@doc "Copy the part of this read that fits, advancing the output cursor once per byte.")
-								(index.lt keep)
-								(body
-									(output.set written scratch[index])
-									(written.set written.inc)
-									(index.set index.inc)))))))))
 
-	(fn finish_capture
-		(@doc `Close the parent reader and reap the child even if an earlier capture operation failed.`)
-		(params (child i32) (reader i32) (writer_closed bool) (output (mut []u8)) (scratch (mut []u8)))
-		(returns ProcessCapture)
+							(if (:lt? room received)
+								(@doc "Discard only the part of this read that exceeds the remaining capacity.")
+								(then
+									(:set keep room)
+									(:set overflow true)))
+
+							(let-mut index 0u32)
+
+							(while (:lt? index keep)
+								(@doc "Copy the part of this read that fits, advancing the output cursor once per byte.")
+								(body
+									(:set output written scratch[index])
+									(:set written written.inc)
+									(:set index index.inc)))))))))
+
+	(fn finish_capture (params (child i32) (reader i32) (writer_closed bool) (output (mut []u8)) (scratch (mut []u8))) (returns ProcessCapture)
+		(@doc "Close the parent reader and reap the child even if an earlier capture operation failed.")
 		(body
-			(if
+			(if writer_closed.not?
 				(@doc "A failed writer close can leave the parent unable to observe EOF.")
-				writer_closed.not
 				(then
 					(let closed (call close reader))
 					(let status (call reap_capture_child child))
-					(return (ProcessCapture:new (status -1i32) (length 0u32)
-						(overflow false) (error 4u8) (child_status status) (child_status_valid status.not-ltz)))))
+					(return
+						(ProcessCapture:new
+							(status -1i32) (length 0u32) (overflow false) (error 4u8)
+							(child_status status) (child_status_valid status.not-ltz?)))))
+
 			(let result (call drain_capture reader (&mut output) (&mut scratch)))
 			(let closed (call close reader))
 			(let child_status (call reap_capture_child child))
 			(let-mut status child_status)
 			(let-mut error 0u8)
-			(if child_status.ltz (then (error.set 5u8)))
-			(if
+
+			(if child_status.ltz?
+				(@doc "A failed reap has no valid child outcome and records the wait phase.")
+				(then (:set error 5u8)))
+
+			(if (:and?.not? result/ok closed.eqz?)
 				(@doc "A host I/O failure takes precedence over the child's status and keeps the captured prefix.")
-				((result/ok.and closed.eqz).not)
-				(then (status.set -1i32) (error.set 4u8)))
-			(return (ProcessCapture:new (status status)
-				(length result/length) (overflow result/overflow) (error error)
-				(child_status child_status) (child_status_valid child_status.not-ltz)))))
+				(then
+					(:set status -1i32)
+					(:set error 4u8)))
+
+			(return
+				(ProcessCapture:new
+					(status status) (length result/length) (overflow result/overflow) (error error)
+					(child_status child_status) (child_status_valid child_status.not-ltz?)))))
 
 	(let inherited_directory "")
 
-	(fn capture_process_in_at
+	(fn capture_process_in_at (params (executable &[]u8) (program &[]u8) (arguments &[]u8) (diagnostics i32) (merge_stderr bool) (output (mut []u8)) (directory &[]u8)) (returns ProcessCapture)
 		(@doc `Launch the selected executable with the original program as argv0 and capture at most output.len bytes.
 
 		Allocate the drain buffer before launch so every started child reaches the wait.`)
-		(params (executable &[]u8) (program &[]u8) (arguments &[]u8) (diagnostics i32) (merge_stderr bool) (output (mut []u8)) (directory &[]u8))
-		(returns ProcessCapture)
 		(body
 			(if
+				(:and?.not?
+					(call valid_program &program)
+					(call valid_program &executable)
+					(:or? directory.len.eqz? (call valid_program &directory)))
 				(@doc "An invalid program returns before allocating process resources.")
-				(((call valid_program &program).and ((call valid_program &executable).and
-					(directory.len.eqz.or (call valid_program &directory)))).not)
 				(then (return (call capture_failure))))
+
 			(let count (call count_arguments &arguments))
-			(if
+
+			(if count/known.not?
 				(@doc "Reject a truncated or oversized packed argument list before opening descriptors.")
-				count/known.not
 				(then (return (call capture_failure))))
+
 			(let vector (call argument_vector &program &arguments count/value))
-			(let-mut scratch ([]u8:alloc 4096))
+			(let-mut scratch ([]u8:alloc 4096u32))
 			(let ends (call open_capture_descriptors))
 			(let reader ends/reader)
-			(if
+
+			(if reader.ltz?
 				(@doc "A failed descriptor setup owns neither endpoint and leaves no child.")
-				reader.ltz
 				(then (return (call capture_host_failure 2u8))))
-			(let child (call spawn_capture_child_in &executable &vector
-				ends diagnostics merge_stderr &directory))
+
+			(let child
+				(call spawn_capture_child_in
+					&executable &vector ends diagnostics merge_stderr &directory))
 			(let writer_status (call close ends/writer))
-			(if
+
+			(if child.ltz?
 				(@doc "If spawn failed, release the reader without waiting for a child.")
-				child.ltz
 				(then
 					(let closed (call close reader))
 					(return (call capture_host_failure 3u8))))
-			(return (call finish_capture child reader
-				writer_status.eqz (&mut output) (&mut scratch)))))
 
-	(fn capture_process_at
+			(return
+				(call finish_capture child reader writer_status.eqz? (&mut output) (&mut scratch)))))
+
+	(fn capture_process_at (params (executable &[]u8) (program &[]u8) (arguments &[]u8) (diagnostics i32) (merge_stderr bool) (output (mut []u8))) (returns ProcessCapture)
 		(@doc "Preserve inherited-directory capture for callers outside the explicit native execution pipeline.")
-		(params (executable &[]u8) (program &[]u8) (arguments &[]u8) (diagnostics i32) (merge_stderr bool) (output (mut []u8)))
-		(returns ProcessCapture)
-		(body (return (call capture_process_in_at &executable &program &arguments diagnostics merge_stderr (&mut output) &inherited_directory))))
-
-	(fn capture_process
-		(@doc "Keep ordinary PATH launch and configured argv[0] identical for existing capture callers.")
-		(params (program &[]u8) (arguments &[]u8) (diagnostics i32) (merge_stderr bool) (output (mut []u8)))
-		(returns ProcessCapture)
-		(body (return (call capture_process_at &program &program &arguments
-			diagnostics merge_stderr (&mut output)))))
-
-	(fn run_process_capture_to_stderr
-		(@doc "Capture stdout while redirecting stderr to the supplied descriptor when present.")
-		(params (program &[]u8) (arguments &[]u8) (diagnostics i32) (output (mut []u8)))
-		(returns ProcessCapture)
-		(body (return (call capture_process &program &arguments
-			diagnostics false (&mut output)))))
-
-	(fn run_process_capture_merged
-		(@doc "Capture stdout and stderr together in the same bounded byte view.")
-		(params (program &[]u8) (arguments &[]u8) (output (mut []u8)))
-		(returns ProcessCapture)
-		(body (return (call capture_process &program &arguments
-			-1i32 true (&mut output)))))
-
-	(fn run_process_capture
-		(@doc "Capture bounded stdout and inherit the caller's standard error stream.")
-		(@expect (tests "stage-2/process/cases.tsv") (issues "gh:wove-lang/wove:175" "gh:wove-lang/wove:283"))
-		(params (program &[]u8) (arguments &[]u8) (output (mut []u8))) (returns ProcessCapture)
 		(body
-			(return (call run_process_capture_to_stderr &program &arguments
-				-1i32 (&mut output)))))
-)
+			(return
+				(call capture_process_in_at
+					&executable &program &arguments diagnostics merge_stderr (&mut output)
+					&inherited_directory))))
+
+	(fn capture_process (params (program &[]u8) (arguments &[]u8) (diagnostics i32) (merge_stderr bool) (output (mut []u8))) (returns ProcessCapture)
+		(@doc "Keep ordinary PATH launch and configured argv[0] identical for existing capture callers.")
+		(body
+			(return
+				(call capture_process_at
+					&program &program &arguments diagnostics merge_stderr (&mut output)))))
+
+	(fn run_process_capture_to_stderr (params (program &[]u8) (arguments &[]u8) (diagnostics i32) (output (mut []u8))) (returns ProcessCapture)
+		(@doc "Capture stdout while redirecting stderr to the supplied descriptor when present.")
+		(body
+			(return (call capture_process &program &arguments diagnostics false (&mut output)))))
+
+	(fn run_process_capture_merged (params (program &[]u8) (arguments &[]u8) (output (mut []u8))) (returns ProcessCapture)
+		(@doc "Capture stdout and stderr together in the same bounded byte view.")
+		(body
+			(return (call capture_process &program &arguments -1i32 true (&mut output)))))
+
+	(fn run_process_capture (params (program &[]u8) (arguments &[]u8) (output (mut []u8))) (returns ProcessCapture)
+		(@doc "Capture bounded stdout and inherit the caller's standard error stream.")
+		(@expect
+			(tests "stage-2/process/cases.tsv")
+			(issues "gh:wove-lang/wove:175" "gh:wove-lang/wove:283"))
+		(body
+			(return (call run_process_capture_to_stderr &program &arguments -1i32 (&mut output))))))
