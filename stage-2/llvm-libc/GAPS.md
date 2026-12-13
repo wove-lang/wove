@@ -564,9 +564,19 @@ unspecified and must be replaced before independent reuse. The separate
 decoder executable compares independent C calls, valid state continuations and
 copies, partial UTF-8 input, additional units, original consumed-prefix writes,
 non-null zero-count backing and C/UTF-8/C locale cleanup for both providers.
-C23 `mbrtoc8`/`c8rtomb` retain separate native
-member/profile coverage. Darwin SDK and inspected compiler resource roots have
-no `uchar.h`.
+Optional C23 `mbrtoc8` and `c8rtomb` use the existing native `Char8` identity,
+canonical `MbState`, original cursor/full maximum input and live `MB_CUR_MAX`
+output bound. Each actual native member selects its own profile coverage;
+neither function changes the default C standard. The UTF-8 decoder can publish
+successive additional units without consuming more source; the encoder can
+accept prefix units without writing output. Both preserve native Size outcomes,
+errno, null/reset behavior and explicit or anonymous state. Error states remain
+unspecified and must be replaced before independent reuse. The existing uchar
+owner compares native continuations, copied pending states, original guards and
+backing, while member-gated negative checks preserve writable/type/source-loan
+boundaries. See C23 sections 7.30.1.1-.2 in
+[N3220](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf).
+Darwin SDK and inspected compiler resource roots have no `uchar.h`.
 
 ## Original counted wide-string copies
 

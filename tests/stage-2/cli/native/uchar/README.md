@@ -31,7 +31,8 @@ observers verify rejection before a native write. Native and fatal controls
 retain O3, strict warnings, ASan and UBSan.
 
 The provider remains Linux selected: the current Darwin frontend reports
-`uchar.h` absent. C23 `mbrtoc8`/`c8rtomb` need separate member/profile coverage.
+`uchar.h` absent. Optional C23 UTF-8 conversions use the separate member/profile
+coverage described below.
 
 # Native code-unit decoding
 
@@ -57,3 +58,27 @@ nominal code-unit identity. Named source cursors continue to prevent backing
 writes and retirement after a scalar native result. There are no artificial
 short-source or decoder output-view bounds controls. Original encoder, typedef,
 optional query and runtime bounds cases remain preserved.
+
+# Native C23 UTF-8 code-unit conversion
+
+`mbrtoc8` and `c8rtomb` retain their full original pointer/value/count/state
+operands with canonical native Char8 and MbState. Each member selects its own
+existing native availability gate under the unchanged standard/feature profiles;
+C23 and GNU exposure follow the actual native header. Separate native replay
+headers avoid requiring one optional function to test the other.
+
+Each decoder/encoder executable owns C/UTF-8/C locale scopes. Native calls compare
+specified outputs, guards, full Size results, errno and semantic state
+continuations without reading state padding. The decoder tests real one-element
+ASCII/NUL backing at counts two and SIZE_MAX, partial input and consumed-prefix
+writes, copied partial and pending-output states, and every additional unit of
+two-, three- and four-unit UTF-8 characters. The encoder tests prefix units with
+no output, completing units, native live output bounds and copied pending states.
+Both retain null/reset/anonymous operations and replace explicit error state
+before independent reuse. Anonymous paths use valid continuations only.
+
+Member-gated `check-present` cases preserve exact readonly output/state, nominal
+code-unit and source-lender failures for both provider origins. Fatal encoder
+controls use the unchanged native exit observer and one byte less than the live
+UTF-8 output requirement, proving rejection before native entry. All existing
+C16/C32 source, oracle, profile and case rows remain intact.
