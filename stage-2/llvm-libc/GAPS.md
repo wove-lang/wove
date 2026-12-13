@@ -114,6 +114,17 @@ The actual destination-start or copied-NUL result retains only the destination;
 the source loan ends with the call. Both native operands and header-selected
 availability remain unchanged.
 
+`strncpy(destination, source, count)` and independently optional `stpncpy` keep
+all three original native operands. The mutable canonical `Char` destination
+has a checked count-sized prefix; canonical `ConstCharCursor` source remains
+readable through its first NUL or all count characters. Early NUL with a larger
+count and nonterminated count-limited input remain valid. No source-view minimum,
+scan, replacement string or pointer-validity exception at zero count is added.
+Both write exactly count characters, padding after an early NUL. The actual
+destination-start or first-NUL/one-past-count result retains only destination;
+source cursors retain their own lenders. See [strncpy](https://man7.org/linux/man-pages/man3/strncpy.3.html)
+and [stpncpy](https://man7.org/linux/man-pages/man3/stpncpy.3.html).
+
 The shared scoped `char *` pointer identity is declared in `stddef.h` and reused by
 the string, stdlib and inttypes providers. Secondary search inputs are
 call-scoped; the result retains the searched text. These declarations require
