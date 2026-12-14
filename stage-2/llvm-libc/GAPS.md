@@ -115,9 +115,7 @@ native base. The input must remain readable through a genuine native wide NUL;
 a cursor does not certify that precondition. No copy, appended terminator,
 embedded-zero rejection or stopping-index adapter is supplied. Both prior and
 input lenders survive in copied end cursors, without an unconditional interior
-relation. Full canonical integer values and errno are preserved. The remaining
-wide floating conversions still use staged offset contracts and require separate
-normalization before related additions.
+relation. Full canonical integer values and errno are preserved.
 
 `wcstoimax` and `wcstoumax` expose original `ConstWCharCursor` input,
 a nullable initialized mutable `WCharCursor` end slot and the full native base.
@@ -127,7 +125,22 @@ staging, appended terminator, embedded-zero rejection or stopping-index adapter.
 Both prior-slot and source lenders remain in copied output cursors. As for the
 narrow integer conversions, invalid-base output must not be read or projected,
 and no unconditional interior relation is promised. Scalar results retain no
-input loan. The three wide floating conversions require their own later slice.
+input loan.
+
+`wcstof`, `wcstod` and `wcstold` forward original caller-terminated wide input
+and a nullable initialized mutable `WCharCursor` end slot. Results preserve the
+exact native float/double/canonical `LongDouble` values, including precision,
+signed zero, NaNs, native range behavior and errno. Every normal return writes
+a present slot, including no conversion. The current cursor captures the input
+lenders; old copies and enclosing-block loan history keep their restrictions.
+The caller supplies readability through a real wide NUL and coordinates
+LC_NUMERIC changes. Raw cursors do not certify a checked view extent, so no
+unconditional Wove position or element authority is added.
+
+The generic `c-ext-terminated-array-offset` adapter remains supported for
+explicit user-bridge contracts. Dedicated typed endpoint, null output,
+invalid-pointer, vocabulary and byte-span fixtures retain that separate
+checked-index contract; removing bundled uses does not remove compiler support.
 
 The explicit-locale `strtol_l`, `strtoll_l`, `strtoul_l` and `strtoull_l`
 use the same contract through Darwin `xlocale.h` and Linux `stdlib.h` where
