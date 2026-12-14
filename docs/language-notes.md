@@ -2612,8 +2612,9 @@ declaration scopes stay distinct; declarations split import blocks.
 independently. Import grouping remains a separate layout setting.
 
 `format.sortImports` is enabled by default. It stably orders each consecutive
-sibling import block by provider, then quoted source spelling, using bytewise
-lexical order. Metadata travels with its complete declaration; equal keys retain
+sibling import block with `c-header` first, `wove-lib` second, and `wove-file`
+third. Within each provider kind, quoted source names use bytewise lexical order.
+Metadata travels with its complete declaration; equal keys retain
 their relative order. It does not sort `only` lists or cross declarations and
 container scopes. `--no-sort-imports` disables it; `--no-defaults --sort-imports`
 selects sorting without merging or other default rules. Both settings can be
