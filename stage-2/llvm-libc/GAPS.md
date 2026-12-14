@@ -566,6 +566,14 @@ alongside partial/error/state and source-lender contracts. See C11 sections
 The original `wcrtomb` output uses the current imported live `MB_CUR_MAX`
 bound, including across C/UTF-8 locale changes and for equivalent user bridges.
 
+Optional `wmempcpy(destination, source, count)` preserves all three operands
+and both original typed prefixes. Its actual cursor points immediately after
+the copied destination elements, including the original destination at zero
+count, and retains only destination. Native pointer validity and nonoverlap
+remain caller obligations. Whole elements, embedded NUL, native Size and errno
+are preserved; availability follows the native header and feature profile. See
+[the GNU contract](https://man7.org/linux/man-pages/man3/wmempcpy.3.html).
+
 ## Original C11 code-unit conversions
 
 Linux `c16rtomb(output, character, state)` and `c32rtomb(output, character, state)`
