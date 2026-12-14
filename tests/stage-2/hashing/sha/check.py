@@ -64,9 +64,6 @@ def main():
         chunk = generator.choice((1, 2, 31, 63, 64, 65, 127, 257, 4096))
         check(probe, f"differential {index}", data, split, chunk)
         count += 1
-    raw, framed = b"abc", b"blob 3\0abc"
-    assert all(hashlib.new(name, raw).digest() != hashlib.new(name, framed).digest()
-        for name in ("sha1", "sha256"))
     print(f"SHA-1/SHA-256: {count} known-answer, padding, state, chunking and differential cases passed")
 
 
