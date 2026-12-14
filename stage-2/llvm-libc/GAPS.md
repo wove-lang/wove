@@ -261,6 +261,19 @@ responsibility.
 
 ## Calendar records and caller-owned text
 
+Optional `strftime_l` and `wcsftime_l` preserve their five original native
+arguments, canonical character/count/calendar identities and live explicit
+`Locale`. Linux exposes them through `time.h` and `wchar.h`; Darwin uses
+`xlocale.h`. They check the original output capacity and stage the appropriate
+zero-free format terminator. Keep original output backing native-valid even at
+zero capacity. Native zero can mean empty output or insufficient capacity and
+grants no output contents; a nonzero result excludes the terminating NUL.
+Calendar fields, LC_TIME data, timezone interpretation and errno remain native
+behavior. All call-scoped leases end with the scalar result; callers coordinate
+locale/timezone changes and preserve valid calendar fields. See the
+[POSIX byte formatting](https://man7.org/linux/man-pages/man3/strftime.3p.html)
+and [Darwin wide formatting](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/wcsftime_l.3.html) contracts.
+
 `time.h` exposes the nine standard integer members of `struct tm` as
 `Calendar`, retaining the complete native allocation and layout. `mktime`
 normalizes that original record and returns native `Time`; callers preserve
