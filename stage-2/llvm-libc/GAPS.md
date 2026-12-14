@@ -109,6 +109,16 @@ the required conditional output validity over the full native base/errno
 domain, and errno/return tests do not refine it. These declarations remain
 unchanged without an interior-output promise; no native argument is narrowed.
 
+`wcstol`, `wcstoll`, `wcstoul` and `wcstoull` likewise expose the original
+`ConstWCharCursor`, nullable initialized mutable `WCharCursor` end slot and
+native base. The input must remain readable through a genuine native wide NUL;
+a cursor does not certify that precondition. No copy, appended terminator,
+embedded-zero rejection or stopping-index adapter is supplied. Both prior and
+input lenders survive in copied end cursors, without an unconditional interior
+relation. Full canonical integer values and errno are preserved. The remaining
+wide floating conversions and `wcstoimax`/`wcstoumax` still use staged offset
+contracts and require separate normalization before related additions.
+
 The explicit-locale `strtol_l`, `strtoll_l`, `strtoul_l` and `strtoull_l`
 use the same contract through Darwin `xlocale.h` and Linux `stdlib.h` where
 native headers expose them. All four original operands remain caller supplied,

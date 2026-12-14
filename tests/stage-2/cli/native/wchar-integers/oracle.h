@@ -23,7 +23,7 @@ static inline uint32_t fixture_input(uint32_t kind, uint32_t test, wchar_t *outp
     if (kind >= 4 || test >= sizeof inputs / sizeof *inputs || count < 5) {
         return UINT32_MAX;
     }
-    // Keep an embedded zero plus following data inside the supplied logical view for rejection tests.
+    // Native parsing stops at the original first NUL and preserves later original elements.
     if (test == 5) {
         output[0] = L'1'; output[1] = L'2'; output[2] = 0; output[3] = L'9'; output[4] = 0;
         return 4;
@@ -49,75 +49,83 @@ static inline uint32_t fixture_input(uint32_t kind, uint32_t test, wchar_t *outp
     return (uint32_t)length;
 }
 
-// Confirm the caller's whole logical input survived both staged conversion calls unchanged.
+// Confirm original input including its terminator and data after an early NUL remains unchanged.
 static inline bool fixture_source(uint32_t kind, uint32_t test, const wchar_t *source, size_t count) {
     wchar_t reference[128];
     uint32_t length = fixture_input(kind, test, reference, 128);
-    return length != UINT32_MAX && length == count && memcmp(source, reference, count * sizeof *source) == 0;
+    return length != UINT32_MAX && length == count && memcmp(source, reference, (count + 1) * sizeof *source) == 0;
 }
 
-// Compare wcstol's exact native result, errno and checked element position using separate storage.
+// Compare wcstol's full native value, errno and original stopping pointer against separate native storage.
 static inline bool fixture_long(uint32_t test, int32_t base, long value,
-    uint32_t position, int32_t error, bool omitted) {
+    wchar_t *actual_end, const wchar_t *source, size_t count, int32_t error, bool omitted) {
     wchar_t reference[128];
     uint32_t length = fixture_input(0, test, reference, 128);
-    // The oracle never parses an invalid or unterminated fixture-owned reference.
-    if (length == UINT32_MAX) {
+    // Both reference and original fixture inputs contain a real native terminator.
+    if (length == UINT32_MAX || count != (size_t)length + 1) {
         return false;
     }
     wchar_t *end = NULL;
     errno = EDOM;
     long expected = wcstol(reference, omitted ? NULL : &end, base);
-    return value == expected && error == errno &&
-        (omitted ? position == UINT32_MAX : position == (uint32_t)(end - reference));
+    int expected_error = errno;
+    return value == expected && error == expected_error &&
+        (omitted ? actual_end == NULL : actual_end == source + (end - reference)) &&
+        memcmp(source, reference, count * sizeof *source) == 0;
 }
 
-// Compare wcstoll's exact native result, errno and checked element position using separate storage.
+// Compare wcstoll's full native value, errno and original stopping pointer against separate native storage.
 static inline bool fixture_long_long(uint32_t test, int32_t base, long long value,
-    uint32_t position, int32_t error, bool omitted) {
+    wchar_t *actual_end, const wchar_t *source, size_t count, int32_t error, bool omitted) {
     wchar_t reference[128];
     uint32_t length = fixture_input(1, test, reference, 128);
-    // The oracle never parses an invalid or unterminated fixture-owned reference.
-    if (length == UINT32_MAX) {
+    // Both reference and original fixture inputs contain a real native terminator.
+    if (length == UINT32_MAX || count != (size_t)length + 1) {
         return false;
     }
     wchar_t *end = NULL;
     errno = EDOM;
     long long expected = wcstoll(reference, omitted ? NULL : &end, base);
-    return value == expected && error == errno &&
-        (omitted ? position == UINT32_MAX : position == (uint32_t)(end - reference));
+    int expected_error = errno;
+    return value == expected && error == expected_error &&
+        (omitted ? actual_end == NULL : actual_end == source + (end - reference)) &&
+        memcmp(source, reference, count * sizeof *source) == 0;
 }
 
-// Compare wcstoul's exact native result, errno and checked element position using separate storage.
+// Compare wcstoul's full native value, errno and original stopping pointer against separate native storage.
 static inline bool fixture_ulong(uint32_t test, int32_t base, unsigned long value,
-    uint32_t position, int32_t error, bool omitted) {
+    wchar_t *actual_end, const wchar_t *source, size_t count, int32_t error, bool omitted) {
     wchar_t reference[128];
     uint32_t length = fixture_input(2, test, reference, 128);
-    // The oracle never parses an invalid or unterminated fixture-owned reference.
-    if (length == UINT32_MAX) {
+    // Both reference and original fixture inputs contain a real native terminator.
+    if (length == UINT32_MAX || count != (size_t)length + 1) {
         return false;
     }
     wchar_t *end = NULL;
     errno = EDOM;
     unsigned long expected = wcstoul(reference, omitted ? NULL : &end, base);
-    return value == expected && error == errno &&
-        (omitted ? position == UINT32_MAX : position == (uint32_t)(end - reference));
+    int expected_error = errno;
+    return value == expected && error == expected_error &&
+        (omitted ? actual_end == NULL : actual_end == source + (end - reference)) &&
+        memcmp(source, reference, count * sizeof *source) == 0;
 }
 
-// Compare wcstoull's exact native result, errno and checked element position using separate storage.
+// Compare wcstoull's full native value, errno and original stopping pointer against separate native storage.
 static inline bool fixture_ulong_long(uint32_t test, int32_t base, unsigned long long value,
-    uint32_t position, int32_t error, bool omitted) {
+    wchar_t *actual_end, const wchar_t *source, size_t count, int32_t error, bool omitted) {
     wchar_t reference[128];
     uint32_t length = fixture_input(3, test, reference, 128);
-    // The oracle never parses an invalid or unterminated fixture-owned reference.
-    if (length == UINT32_MAX) {
+    // Both reference and original fixture inputs contain a real native terminator.
+    if (length == UINT32_MAX || count != (size_t)length + 1) {
         return false;
     }
     wchar_t *end = NULL;
     errno = EDOM;
     unsigned long long expected = wcstoull(reference, omitted ? NULL : &end, base);
-    return value == expected && error == errno &&
-        (omitted ? position == UINT32_MAX : position == (uint32_t)(end - reference));
+    int expected_error = errno;
+    return value == expected && error == expected_error &&
+        (omitted ? actual_end == NULL : actual_end == source + (end - reference)) &&
+        memcmp(source, reference, count * sizeof *source) == 0;
 }
 
 #endif
