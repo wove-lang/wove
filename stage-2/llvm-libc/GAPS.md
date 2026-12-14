@@ -557,7 +557,7 @@ narrowed `newlocale` initializer. Full locale acquisition and ambient-locale
 invalidation remain separate native contracts.
 
 Darwin synchronous `_l` convenience calls accept an explicit null locale to
-select C, independently of the ambient locale. The 73 supported fixed-function
+select C, independently of the ambient locale. The supported fixed-function
 bindings use the existing nullable owner-loan contract: supplied owners stay
 live and unmutated through the call, while scalar results and caller-owned output
 retain no locale loan. Numeric end pointers retain only their existing original
@@ -570,8 +570,8 @@ loan. Preserve the producing-owner association rather than fabricating a locale.
 Variadic `strfmon_l` separately needs nullable owner borrowing in its fixed prefix;
 existing support admits fixed native functions only. Neither gap changes these
 native APIs' documented null/C behavior. The [per-function nullability audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7716717274)
-records all 78 bindings, the 77 fixed-function native comparisons and the separate
-incomplete monetary control. Acquisition/release exceptions remain distinct.
+records the 78 bindings examined at that time, the 77 fixed-function native
+comparisons and the separate incomplete monetary control. Acquisition/release exceptions remain distinct.
 
 Darwin `newlocale(mask, name, base)` and `duplocale(source)` preserve all
 native arguments, including null/current and the borrowed global sentinel,
