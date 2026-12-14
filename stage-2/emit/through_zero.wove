@@ -17,9 +17,11 @@
 	(use wove-file "./records.wove" (only write_value_type write_array_layout_argument))
 	(use wove-file "./runtime.wove" (only close_runtime_call))
 	(use wove-file "./template_parts.wove" (only write_template_part))
-	(use wove-file "./text.wove" (only c_byte c_literal_text get_name scoped_name_role scoped_name_ordinal (type CNameSpelling)))
+	(use wove-file "./text.wove" (only c_byte c_literal_text get_name write_temporary_name scoped_name_role scoped_name_ordinal (type CNameSpelling)))
 
 	(let capture_template (embed "../../runtime/templates/emit/through_zero.tmpl.c"))
+	(let bounded_template (embed "../../runtime/templates/emit/bounded_zero.tmpl.c"))
+	(let count_marker "@count@")
 	(let begin_marker "@begin@")
 	(let name_marker "@name@")
 	(let type_marker "@type@")
@@ -28,6 +30,8 @@
 	(let end_marker "@end@")
 	(let empty_name "")
 	(let array_check "wvrt_check_c_array(")
+	(let spare_check "wvrt_check_c_array_spare(")
+	(let without_zero "-1u")
 
 	(fn write_zero_count_name (params (nodes &[]SourceNode) (argument i32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Use the captured source argument's body ordinal with an independent count suffix, never a source spelling or another formal's identity.")
@@ -54,11 +58,17 @@
 							(if (:eq? earlier source)
 								(@doc "A prior destination emitted the shared source snapshot before its own bound.")
 								(then (return false))))
+						(case AppendZeroArray
+							(let earlier)
+
+							(if (:eq? earlier source)
+								(@doc "A prior destination emitted the shared source snapshot before its own bound.")
+								(then (return false))))
 						(case _))))
 
 			(return true)))
 
-	(fn write_zero_snapshot (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (input CActual) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_zero_snapshot (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (input CActual) (mutable bool) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Validate and search the captured shared source in its exact integer element type, retaining its original source span on failure.")
 		(body
 			(let-mut cursor
@@ -82,7 +92,8 @@
 					&capture_template &type_marker &view_marker (&mut output) cursor writing))
 			(set
 				cursor
-				(call write_extent_view &nodes input/node false (&mut output) cursor &names writing))
+				(call write_extent_view
+					&nodes input/node mutable (&mut output) cursor &names writing))
 			(set
 				cursor
 				(call write_template_part
@@ -96,6 +107,117 @@
 			(return
 				(call write_template_part
 					&capture_template &location_marker &end_marker (&mut output) cursor writing))))
+
+	(fn write_bounded_zero_snapshot (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (input CActual) (count CActual) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Search the original shared view up to the captured native count, keeping count and source failures at their own authored operands.")
+		(body
+			(let-mut cursor
+				(call write_template_part
+					&bounded_template &begin_marker &name_marker (&mut output) offset writing))
+			(set
+				cursor
+				(call write_zero_count_name &nodes input/node (&mut output) cursor &names writing))
+			(set
+				cursor
+				(call write_template_part
+					&bounded_template &name_marker &type_marker (&mut output) cursor writing))
+			(set
+				cursor
+				(call write_value_type
+					&source &nodes &records (call slice_element_type &records input/type)
+					(&mut output) cursor &names writing))
+			(set
+				cursor
+				(call write_template_part
+					&bounded_template &type_marker &view_marker (&mut output) cursor writing))
+			(set
+				cursor
+				(call write_extent_view &nodes input/node false (&mut output) cursor &names writing))
+			(set
+				cursor
+				(call write_template_part
+					&bounded_template &view_marker &count_marker (&mut output) cursor writing))
+			(set
+				cursor
+				(call write_temporary_name &nodes count/node (&mut output) cursor &names writing))
+			(set
+				cursor
+				(call write_template_part
+					&bounded_template &count_marker &location_marker (&mut output) cursor writing))
+			(let count_node nodes[count/node.to-u32])
+			(set
+				cursor
+				(call close_runtime_call
+					(&mut output) cursor caller/file (:sub count_node/start caller/source_base)
+					(:sub count_node/end caller/source_base) writing))
+			(let node nodes[input/node.to-u32])
+			(set
+				cursor
+				(call close_runtime_call
+					(&mut output) cursor caller/file (:sub node/start caller/source_base)
+					(:sub node/end caller/source_base) writing))
+			(return
+				(call write_template_part
+					&bounded_template &location_marker &end_marker (&mut output) cursor writing))))
+
+	(fn write_append_zero_check (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (actuals &[]CActual) (caller ScalarFunction) (callee ScalarFunction) (position i32) (source_formal i32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Validate destination termination first, capture the source at its first use, then prove combined capacity without summing in the descriptor domain.")
+		(body
+			(let destination actuals[position.to-u32])
+			(let input actuals[source_formal.to-u32])
+			(let-mut cursor
+				(call write_zero_snapshot
+					&source &nodes &records destination true caller (&mut output) offset &names
+					writing))
+			(let input_mode parameters[(:add.to-u32 callee/params source_formal)]/c_mode)
+
+			(if (call first_zero_source_use &parameters callee position source_formal)
+				(@doc "Several destinations sharing the same reserved source reuse exactly one policy and count snapshot.")
+				(then
+					(match input_mode
+						(@doc "The source's canonical argument mode alone owns whether the typed search is count bounded.")
+						(case BoundedZeroArray
+							(let count)
+							(set
+								cursor
+								(call write_bounded_zero_snapshot
+									&source &nodes &records input actuals[count.to-u32] caller
+									(&mut output) cursor &names writing)))
+						(case _
+							(set
+								cursor
+								(call write_zero_snapshot
+									&source &nodes &records input false caller (&mut output) cursor
+									&names writing))))))
+
+			(set cursor (call c_literal_text &spare_check (&mut output) cursor writing))
+			(set
+				cursor
+				(call write_extent_view
+					&nodes destination/node true (&mut output) cursor &names writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set
+				cursor
+				(call write_zero_count_name
+					&nodes destination/node (&mut output) cursor &names writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set
+				cursor
+				(call write_zero_count_name &nodes input/node (&mut output) cursor &names writing))
+
+			(match input_mode
+				(@doc "Unbounded scans include their terminator; append capacity consumes only the source's nonzero prefix.")
+				(case OriginalZeroArray
+					(set cursor (call c_literal_text &without_zero (&mut output) cursor writing)))
+				(case _))
+
+			(let node nodes[destination/node.to-u32])
+			(set
+				cursor
+				(call close_runtime_call
+					(&mut output) cursor caller/file (:sub node/start caller/source_base)
+					(:sub node/end caller/source_base) writing))
+			(return (call c_byte (&mut output) cursor 59u8 writing))))
 
 	(fn write_through_zero_check (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (actuals &[]CActual) (caller ScalarFunction) (callee ScalarFunction) (position i32) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "At a destination's existing formal-order frontier, obtain its shared source count once, then apply the ordinary original destination element-capacity check.")
@@ -115,8 +237,8 @@
 							(set
 								cursor
 								(call write_zero_snapshot
-									&source &nodes &records input caller (&mut output) cursor &names
-									writing))))
+									&source &nodes &records input false caller (&mut output) cursor
+									&names writing))))
 
 					(let argument actuals[position.to-u32]/node)
 					(set cursor (call c_literal_text &array_check (&mut output) cursor writing))
@@ -142,4 +264,10 @@
 							(&mut output) cursor caller/file (:sub node/start caller/source_base)
 							(:sub node/end caller/source_base) writing))
 					(return (call c_byte (&mut output) cursor 59u8 writing)))
+				(case AppendZeroArray
+					(let source_formal)
+					(return
+						(call write_append_zero_check
+							&source &nodes &records &parameters &actuals caller callee position
+							source_formal (&mut output) offset &names writing)))
 				(case _ (return offset))))))
