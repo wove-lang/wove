@@ -1,0 +1,116 @@
+(module library_paths
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Keep invocation-owned local library aliases separate from ordinary filesystem import spellings.")
+
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+
+	(struct LibraryAlias
+		(@doc "Index one decoded alias and its absolute root in the same immutable library byte arena.")
+		(fields
+			(name_start u32)
+			(name_end u32)
+			(root_start u32)
+			(root_end u32)))
+
+	(struct LibraryPaths
+		(@doc "Own the configured alias rows and decoded absolute roots for one command invocation.")
+		(fields
+			(bytes []u8)
+			(aliases []LibraryAlias)))
+
+	(fn empty_library_paths (params) (returns LibraryPaths)
+		(@doc "Keep existing commands and standalone callers on an explicit empty alias context.")
+		(body
+			(return
+				(LibraryPaths:new (bytes ([]u8:alloc 0u32)) (aliases ([]LibraryAlias:alloc 0u32))))))
+
+	(enum LibraryRequest
+		(@doc "A found row certifies an exact alias prefix followed by a nonempty relative module path.")
+		(variants
+			(Invalid)
+			(UnknownAlias)
+			(Found u32)))
+
+	(fn valid_library_alias (params (bytes &[]u8)) (returns bool)
+		(@doc "Accept nonempty decoded names without namespace/path separators, NUL or line breaks.")
+		(body
+			(if bytes.len.eqz?
+				(@doc "An empty name cannot precede the namespace colon.")
+				(then (return false)))
+
+			(for (let index) (range 0u32 bytes.len)
+				(@doc "Retain Unicode and punctuation while excluding actual namespace and path delimiters.")
+				(body
+					(let byte bytes[index])
+
+					(if
+						(:or?
+							byte.eqz?
+							(:eq? byte 58u8)
+							(:eq? byte 47u8)
+							(:eq? byte 92u8)
+							(:eq? byte 10u8)
+							(:eq? byte 13u8))
+						(@doc "A configured alias must remain one unambiguous prefix and diagnostic line.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn read_library_request (params (bytes &[]u8) (aliases &[]LibraryAlias) (request &[]u8)) (returns LibraryRequest)
+		(@doc "Resolve the first colon's exact alias without parsing configuration or changing relative path components.")
+		(body
+			(let-mut colon 0u32)
+
+			(while (:and? (:lt? colon request.len) (:ne? request[colon] 58u8))
+				(@doc "Only the first colon separates the alias; later colons remain literal module filename bytes.")
+				(body
+					(:set colon colon.inc)))
+
+			(if
+				(:or?
+					(:eq? colon request.len)
+					(:not? (call valid_library_alias &request[0u32..colon])))
+				(@doc "The namespace prefix must be present and valid before looking up its configured root.")
+				(then (return LibraryRequest:Invalid)))
+
+			(let module_start colon.inc)
+
+			(if (:or? (:eq? module_start request.len) (:eq? request[module_start] 47u8))
+				(@doc "A library module is a nonempty relative filesystem path rather than an absolute path override.")
+				(then (return LibraryRequest:Invalid)))
+
+			(let-mut index 0u32)
+
+			(while (:lt? index aliases.len)
+				(@doc "Compare only the immutable decoded alias bytes; path normalization remains the filesystem resolver's job.")
+				(body
+					(let alias aliases[index])
+
+					(if (call same_bytes &bytes alias/name_start alias/name_end &request 0u32 colon)
+						(@doc "The matched row also proves the exact module-prefix width for the consumer.")
+						(then (return (LibraryRequest:Found index))))
+
+					(:set index index.inc)))
+
+			(return LibraryRequest:UnknownAlias)))
+
+	(fn library_path_width (params (alias LibraryAlias) (request_width u32)) (returns u64)
+		(@doc "Measure one separator and the validated module tail without truncating the root-plus-module capacity.")
+		(body
+			(return
+				(:add
+					(:sub.to-u64 alias/root_end alias/root_start)
+					1u64
+					(:sub.to-u64 request_width (:sub.inc alias/name_end alias/name_start))))))
+
+	(fn write_library_path (params (bytes &[]u8) (alias LibraryAlias) (request &[]u8) (output (mut []u8))) (returns void)
+		(@doc "Copy the matched absolute root and module tail literally; the existing filesystem or supplied-path resolver owns dot and parent components.")
+		(body
+			(let root_end
+				(call append_bytes &bytes[alias/root_start..alias/root_end] (&mut output) 0u32))
+			(:set output root_end 47u8)
+			(let start (:sub.inc alias/name_end alias/name_start))
+			(let end (call append_bytes &request[start..request.len] (&mut output) root_end.inc))
+			(return))))

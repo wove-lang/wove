@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc `Resolve active Wove and C header imports from a supplied Stage 2 source graph.
 
-	Walk Wove-file edges in depth-first order and visit each reached identity once.
+	Walk local Wove edges in depth-first order and visit each reached identity once.
 	Keep declarations and local spellings as references into the original views.
 	The caller supplies file ranges inside an immutable byte arena and separate
 	writable storage for module rows, local bindings, edges, and selectors.`)
@@ -25,6 +25,7 @@
 	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure admission_reason_context (type SourceFailure)))
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword is_import_name read_import read_selector))
+	(use wove-file "./library_paths.wove" (only (type LibraryPaths) empty_library_paths read_library_request library_path_width write_library_path))
 	(use wove-file "./module.wove" (only form_parts (type SelectedDeclaration) (type FormParts)))
 	(use wove-file "./namespace.wove" (only (type DeclarationNamespace) (type NamespaceRequest) (type NamespaceHeads)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
@@ -310,6 +311,13 @@
 			(namespace NamespaceRequest)
 			(local_node i32)))
 
+	(enum GraphPathState
+		(@doc "Distinguish a normal result, an actual authored disk request and a checkpointed recoverable diagnostic.")
+		(variants
+			(None)
+			(Requested UseKind)
+			(Recovered)))
+
 	(struct GraphResult
 		(@doc "A graph result with view-relative error spans. A missing Wove export retains its importing use row.")
 		(fields
@@ -329,11 +337,13 @@
 			(failure SourceFailure)
 			(conflict DeclarationConflict)
 			(dependency_entry SourceLocation)
-			(path_state u8)))
+			(path_state GraphPathState)))
 
 	(struct DiskEdge
 		(@doc "A disk edge caches either its provider identity or an original host read diagnostic. Optional read-path bounds name retained owned-arena bytes, independently of the original source-literal bounds.")
 		(fields
+			(provider UseKind)
+			(reason DiagnosticReason)
 			(file i32)
 			(start u32)
 			(target i32)
@@ -501,7 +511,8 @@
 					(deployment context/deployment) (path_start 0u32) (path_end 0u32)
 					(provider_use -1i32) (failure (call no_source_failure))
 					(conflict (call no_declaration_conflict))
-					(dependency_entry (call no_source_location)) (path_state 0u8)))))
+					(dependency_entry (call no_source_location))
+					(path_state GraphPathState:None)))))
 
 	(fn graph_with_source_failure (params (result GraphResult) (failure SourceFailure) (conflict DeclarationConflict)) (returns GraphResult)
 		(@doc "Keep captured declaration, lexical and selection facts with the resolver's original recovery state and source identity.")
@@ -1175,6 +1186,13 @@
 			(return (call retain_file_form collected checked))))
 
 	(fn resolve_edge (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (path i32) (edge GraphUse)) (returns GraphRead)
+		(@doc "Standalone supplied edges retain filesystem paths and use an explicit empty configured-library context.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call resolve_edge_with_libraries &library_paths &arena &files &source path edge))))
+
+	(fn resolve_edge_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (path i32) (edge GraphUse)) (returns GraphRead)
 		(@doc "Decode the checked use path and resolve it from the importer's reached path.")
 		(body
 			(let edge_error edge/error)
@@ -1200,8 +1218,46 @@
 				(@doc "Decoder errors keep the precise offending escape span.")
 				(then (return (call graph_read -1i32 result/start result/end error))))
 
-			(let target
-				(call resolve_path &arena &files files[path.to-u32] &decoded[0u32..result/written]))
+			(let-mut target -1i32)
+
+			(match (call graph_use_kind edge)
+				(@doc "Expand only explicit library requests before the same supplied-path normalization and identity lookup.")
+				(case WoveLibrary
+					(let bytes &library_paths/bytes)
+					(let aliases &library_paths/aliases)
+
+					(match
+						(call read_library_request
+							&bytes &aliases &decoded[0u32..result/written])
+						(@doc "Unknown or malformed library prefixes never acquire literal filesystem fallback behavior.")
+						(case Found
+							(let index)
+							(let alias aliases[index])
+							(let width (call library_path_width alias result/written))
+
+							(if (:gt? width u64:MAX-U32)
+								(@doc "An unrepresentable joined path retains the original capacity failure without partial publication.")
+								(then (return (call graph_read -1i32 edge/start edge/end 16u32))))
+
+							(let-mut expanded ([]u8:alloc width.to-u32))
+							(call write_library_path
+								&bytes alias &decoded[0u32..result/written] (&mut expanded))
+							(:set target
+								(call resolve_path &arena &files files[path.to-u32] &expanded)))
+						(case Invalid
+							(return
+								(call graph_read_with_reason
+									(call graph_read -1i32 start end 26u32)
+									DiagnosticReason:ImportLibraryRequestInvalid)))
+						(case UnknownAlias
+							(return
+								(call graph_read_with_reason
+									(call graph_read -1i32 start end 26u32)
+									DiagnosticReason:ImportLibraryAliasUnknown)))))
+				(case _
+					(:set target
+						(call resolve_path
+							&arena &files files[path.to-u32] &decoded[0u32..result/written]))))
 
 			(if target.ltz?
 				(@doc "A nonexistent path or a scratch limit points at the importing use.")
@@ -1264,7 +1320,7 @@
 										(GraphRead:new
 											(module_scope CModuleScope:Ready)
 											(argument_reference (call no_c_argument_reference))
-											(reason DiagnosticReason:None) (next -1i32)
+											(reason target/reason) (next -1i32)
 											(start target/error_start) (end target/error_end)
 											(error target/error) (file file)
 											(conflict (call no_declaration_conflict))))))
@@ -1284,14 +1340,23 @@
 
 			(return (call resolve_edge &arena &files &source path edge))))
 
-	(fn resolve_graph_edge_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (file i32) (path i32) (edge GraphUse) (disk bool) (edges &[]DiskEdge) (hint (mut i32))) (returns GraphRead)
+	(fn resolve_graph_edge_with_hint (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (file i32) (path i32) (edge GraphUse) (disk bool) (edges &[]DiskEdge) (hint (mut i32))) (returns GraphRead)
 		(@doc "Resolve a loader-owned edge through the local cursor while retaining ordinary virtual-path resolution.")
 		(body
 			(if disk
 				(@doc "Disk targets are keyed by the original use within the importing file.")
 				(then (return (call resolve_disk_edge_with_hint file edge &edges (&mut hint)))))
 
-			(return (call resolve_edge &arena &files &source path edge))))
+			(return
+				(call resolve_edge_with_libraries &library_paths &arena &files &source path edge))))
+
+	(fn requested_use_kind (params (request GraphResult)) (returns UseKind)
+		(@doc "Read the provider carried by an actual disk request without deriving it from the path spelling.")
+		(body
+			(match request/path_state
+				(@doc "Standalone supplied results have no authored disk request provider.")
+				(case Requested (let kind) (return kind))
+				(case _ (return UseKind:Unknown)))))
 
 	(fn disk_request (params (context SelectionContext) (modules i32) (bindings i32) (file i32) (edge GraphUse)) (returns GraphResult)
 		(@doc "Keep the unresolved use's full span and the literal range to decode before touching disk.")
@@ -1303,7 +1368,8 @@
 					(start edge/start) (end edge/end) (error 27u32) (path_start edge/path_start)
 					(path_end edge/path_end) (provider_use -1i32) (failure (call no_source_failure))
 					(conflict (call no_declaration_conflict))
-					(dependency_entry (call no_source_location)) (path_state 1u8)))))
+					(dependency_entry (call no_source_location))
+					(path_state (GraphPathState:Requested (call graph_use_kind edge)))))))
 
 	(fn publish_binding (params (source &[]u8) (selector GraphSelector) (importer i32) (target GraphBinding) (bindings (mut []GraphBinding)) (index i32)) (returns GraphRead)
 		(@doc "Publish an alias without assuming any prior owner/namespace interval fact.")
@@ -2742,7 +2808,10 @@
 	(fn graph_recoverable (params (result GraphResult)) (returns bool)
 		(@doc "Distinguish a checkpointed diagnostic from a disk request or fatal graph error.")
 		(body
-			(return (:eq? result/path_state 2u8))))
+			(match result/path_state
+				(@doc "Only an explicit recovered diagnostic resumes the graph walk after reporting.")
+				(case Recovered (return true))
+				(case _ (return false)))))
 
 	(fn recovered_graph_error (params (context SelectionContext) (modules i32) (bindings i32) (file i32) (start u32) (end u32) (error u32)) (returns GraphResult)
 		(@doc "Publish one primary diagnostic after advancing past its failed input.")
@@ -2754,7 +2823,8 @@
 					(deployment context/deployment) (path_start 0u32) (path_end 0u32)
 					(provider_use -1i32) (failure (call no_source_failure))
 					(conflict (call no_declaration_conflict))
-					(dependency_entry (call no_source_location)) (path_state 2u8)))))
+					(dependency_entry (call no_source_location))
+					(path_state GraphPathState:Recovered)))))
 
 	(fn resolve_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (mode u32) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector))) (returns GraphResult)
 		(@doc "Resolve a source graph for a caller that supplies only the compilation mode.")
@@ -2765,28 +2835,48 @@
 					(&mut uses) (&mut selectors) &no_cfg_flags))))
 
 	(fn resolve_graph_for_target (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (flags &[]u8)) (returns GraphResult)
+		(@doc "Standalone supplied graphs use filesystem spellings without configured library roots.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call resolve_graph_for_target_with_libraries
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) &flags))))
+
+	(fn resolve_graph_for_target_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (flags &[]u8)) (returns GraphResult)
 		(@doc "Resolve a virtual graph using the lexical paths supplied by its caller.")
 		(body
 			(let edges ([]DiskEdge:alloc 0u32))
 			(let-mut progress ([]GraphProgress:alloc 1u32))
 			(let-mut facts (call new_source_facts files.len))
 			(return
-				(call walk_graph
-					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
-					(&mut selectors) false false false &edges (&mut progress) (&mut facts)
-					&flags))))
+				(call walk_graph_with_libraries
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) false false false &edges (&mut progress)
+					(&mut facts) &flags))))
 
 	(fn resolve_disk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8)) (returns GraphResult)
 		(@doc "Resolve externally supplied edge prefixes with unchanged full-prefix first-match semantics.")
 		(body
+			(let library_paths (call empty_library_paths))
 			(let-mut hint -1i32)
 			(return
 				(call resolve_disk_graph_with_hint
-					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
-					(&mut selectors) &edges (&mut progress) (&mut facts) recover &flags
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) &edges (&mut progress) (&mut facts) recover &flags
 					(&mut hint)))))
 
 	(fn resolve_loader_disk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8)) (returns GraphResult)
+		(@doc "Standalone disk resolvers use the common graph machinery with no configured library context.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call resolve_loader_disk_graph_with_libraries
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) &edges (&mut progress) (&mut facts) recover
+					&flags))))
+
+	(fn resolve_loader_disk_graph_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8)) (returns GraphResult)
 		(@doc "Borrow the canonical loader's unique append-only edge prefix with a cursor that cannot survive this call. Discovery starts at the last appended request; a new binding pass starts at zero.")
 		(body
 			(let-mut hint 0i32)
@@ -2797,17 +2887,17 @@
 
 			(return
 				(call resolve_disk_graph_with_hint
-					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
-					(&mut selectors) &edges (&mut progress) (&mut facts) recover &flags
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) &edges (&mut progress) (&mut facts) recover &flags
 					(&mut hint)))))
 
-	(fn resolve_disk_graph_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
+	(fn resolve_disk_graph_with_hint (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (recover bool) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
 		(@doc `Continue the depth-first disk walk or request the first active use with no cached target.
 
 		The caller keeps the progress cell and initialized rows across requests and
 		workspace growth, appending files and edges without changing older rows.
 		Once every Wove edge is known, a header-aware walk publishes the final
-		bindings in their original order. Path state one marks a request
+		bindings in their original order. Requested carries the authored provider for a disk request
 		and the diagnostic span covers the complete importing use. In recovery
 		mode a checkpointed diagnostic resumes after the failed operation.`)
 		(body
@@ -2816,9 +2906,9 @@
 				(then
 					(let loaded
 						(call walk_graph_with_hint
-							&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
-							(&mut selectors) true true recover &edges (&mut progress) (&mut facts)
-							&flags (&mut hint)))
+							&library_paths &arena &files entry context (&mut modules)
+							(&mut bindings) (&mut uses) (&mut selectors) true true recover &edges
+							(&mut progress) (&mut facts) &flags (&mut hint)))
 
 					(if loaded/error.gtz?
 						(@doc "The resolver can resume after the driver appends the requested edge or reserves space.")
@@ -2833,9 +2923,9 @@
 
 			(return
 				(call walk_graph_with_hint
-					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
-					(&mut selectors) true false recover &edges (&mut progress) (&mut facts) &flags
-					(&mut hint)))))
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) true false recover &edges (&mut progress)
+					(&mut facts) &flags (&mut hint)))))
 
 	(fn save_graph_progress (params (progress (mut []GraphProgress)) (files i32) (binding bool) (current i32) (pending_path i32) (pending_parent i32) (modules i32) (bindings i32) (uses i32) (selectors i32)) (returns void)
 		(@doc "Checkpoint table prefixes and the current operation so a short attempt can be retried in place.")
@@ -2863,16 +2953,26 @@
 			(return (call graph_result context reached partial file start end error))))
 
 	(fn walk_graph (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (disk bool) (loading bool) (recover bool) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (flags &[]u8)) (returns GraphResult)
+		(@doc "Standalone graph walkers use the same traversal with no configured aliases.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call walk_graph_with_libraries
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) disk loading recover &edges (&mut progress)
+					(&mut facts) &flags))))
+
+	(fn walk_graph_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (disk bool) (loading bool) (recover bool) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (flags &[]u8)) (returns GraphResult)
 		(@doc "Preserve standalone supplied-graph traversal without asserting unique disk-edge provenance.")
 		(body
 			(let-mut hint -1i32)
 			(return
 				(call walk_graph_with_hint
-					&arena &files entry context (&mut modules) (&mut bindings) (&mut uses)
-					(&mut selectors) disk loading recover &edges (&mut progress) (&mut facts) &flags
-					(&mut hint)))))
+					&library_paths &arena &files entry context (&mut modules) (&mut bindings)
+					(&mut uses) (&mut selectors) disk loading recover &edges (&mut progress)
+					(&mut facts) &flags (&mut hint)))))
 
-	(fn walk_graph_with_hint (params (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (disk bool) (loading bool) (recover bool) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
+	(fn walk_graph_with_hint (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (entry i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (disk bool) (loading bool) (recover bool) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (facts (mut SourceFacts)) (flags &[]u8) (hint (mut i32))) (returns GraphResult)
 		(@doc `Resolve the reachable graph and publish file-local function bindings.
 
 		Entry is a supplied path row. The module table has room for every supplied
@@ -2881,7 +2981,7 @@
 		order. A failed frame still keeps its identity and remaining edge cursor.
 		Binding names are byte spans in the owner's view. Their targets
 		are a defining identity and the declaration's node index in that file's
-		checked tree. Provider kind 3 identifies Wove definitions. Kind 8 identifies
+		checked tree. BindingOrigin:Wove identifies Wove definitions; CHeader identifies
 		C targets with original member, header, and native type identities. Those
 		components can come from different files in an overlaid header.
 		The caller owns immutable syntax and exact-context local selection facts
@@ -3146,11 +3246,19 @@
 											(:set pending_path layout_provider)
 											(:set current files[layout_provider.to-u32]/identity))))
 								(else
-									(let disk_edge (:and? disk file/bundled.not?))
+									(let disk_edge
+										(:and?
+											disk
+											(:or?
+												file/bundled.not?
+												(:eq?
+													(call graph_use_kind edge)
+													UseKind:WoveLibrary))))
 									(let resolved
 										(call resolve_graph_edge_with_hint
-											&arena &files &arena[source_start..source_end] current
-											frame/path edge disk_edge &edges (&mut hint)))
+											&library_paths &arena &files
+											&arena[source_start..source_end] current frame/path edge
+											disk_edge &edges (&mut hint)))
 
 									(if
 										(:and?

@@ -8,12 +8,14 @@
 
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../source/c_header_candidates.wove" (only source_header_candidates))
-	(use wove-file "../source/graph.wove" (only (type GraphResult) (type DiskEdge)))
+	(use wove-file "../source/graph.wove" (only (type GraphResult) (type DiskEdge) requested_use_kind))
+	(use wove-file "../source/library_paths.wove" (only (type LibraryPaths) read_library_request empty_library_paths library_path_width write_library_path))
 	(use wove-file "../source/paths.wove" (only append_component (value disk_source_kind) (type SuppliedFile)))
 	(use wove-file "../source/prepared.wove" (only retain_source_admission (type FileFacts)))
 	(use wove-file "../source/scan.wove" (only (type Token)))
 	(use wove-file "../source/strings.wove" (only decode_string (type DecodeResult)))
 	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
+	(use wove-file "../source/use_kind.wove" (only (type UseKind)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "./files.wove" (only canonical_path empty_path file_stamp read_file_range same_file_stamp (type FileStamp)))
@@ -37,6 +39,7 @@
 	(struct DiskRead
 		(@doc "Report graph loading progress, the need for more workspace, or the originating I/O and source error.")
 		(fields
+			(reason DiagnosticReason)
 			(space DiskSpace)
 			(start u32)
 			(end u32)
@@ -56,13 +59,21 @@
 		(body
 			(return
 				(DiskRead:new
-					(read_path_start 0u32) (read_path_end 0u32) (space space) (start start)
-					(end end) (error error) (grow grow) (exit_status 0i32)))))
+					(reason DiagnosticReason:None) (read_path_start 0u32) (read_path_end 0u32)
+					(space space) (start start) (end end) (error error) (grow grow)
+					(exit_status 0i32)))))
 
 	(fn disk_edge_error (params (used DiskSpace) (request GraphResult) (code u32)) (returns DiskRead)
 		(@doc "Report an unavailable or unrepresentable target at its full importing use.")
 		(body
 			(return (call disk_read used request/start request/end code false))))
+
+	(fn disk_library_error (params (used DiskSpace) (request GraphResult) (reason DiagnosticReason)) (returns DiskRead)
+		(@doc "Retain the original decoded library rejector and authored literal span for immediate reporting or cached replay.")
+		(body
+			(let-mut rejected (call disk_read used request/path_start request/path_end 26u32 false))
+			(:set rejected/reason reason)
+			(return rejected)))
 
 	(fn find_disk_file (params (files &[]DiskFile) (count i32) (stamp FileStamp)) (returns i32)
 		(@doc "Look up a native identity among completed snapshots.")
@@ -85,10 +96,10 @@
 	(fn store_disk_edge (params (edges (mut []DiskEdge)) (index i32) (request GraphResult) (provider i32)) (returns void)
 		(@doc "Associate this exact active use with the provider's canonical row.")
 		(body
-			(:set
-				edges
+			(:set edges
 				index.to-u32
 				(DiskEdge:new
+					(provider (call requested_use_kind request)) (reason DiagnosticReason:None)
 					(read_path_start 0u32) (read_path_end 0u32) (file request/file)
 					(start request/start) (target provider) (path_start 0u32) (path_end 0u32)
 					(error_start 0u32) (error_end 0u32) (error 0u32)))))
@@ -151,8 +162,7 @@
 			(let candidates (call source_header_candidates &arena[copy_path..finish]))
 			(call retain_source_admission
 				(&mut facts) index.to-u32 copy_path finish candidates/admission)
-			(:set
-				files
+			(:set files
 				index.to-u32
 				(DiskFile:new
 					(source
@@ -185,7 +195,25 @@
 					used request protection (&mut arena) (&mut files) (&mut edges) human
 					(&mut facts)))))
 
+	(fn load_project_disk_edge (params (library_paths &LibraryPaths) (kind UseKind) (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool)) (returns DiskRead)
+		(@doc "Use the invocation's immutable aliases with the ordinary edge loader and no retained source facts.")
+		(body
+			(let-mut facts ([]FileFacts:alloc 0u32))
+			(return
+				(call load_disk_edge_with_libraries
+					&library_paths kind used request protection (&mut arena) (&mut files)
+					(&mut edges) human (&mut facts)))))
+
 	(fn load_disk_edge_with_facts (params (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool) (facts (mut []FileFacts))) (returns DiskRead)
+		(@doc "Keep standalone requests on the shared loader with no configured aliases, retaining their actual authored provider.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call load_disk_edge_with_libraries
+					&library_paths (call requested_use_kind request) used request protection
+					(&mut arena) (&mut files) (&mut edges) human (&mut facts)))))
+
+	(fn load_disk_edge_with_libraries (params (library_paths &LibraryPaths) (kind UseKind) (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool) (facts (mut []FileFacts))) (returns DiskRead)
 		(@doc "Decode the selected use, canonicalize it, and load a new identity only when needed.")
 		(body
 			(let edge used/edges)
@@ -212,7 +240,40 @@
 				(@doc "Report an invalid escape at the literal before calling libc.")
 				(then (return (call disk_read used value/start value/end value/error false))))
 
-			(let joined (call join_disk_path &arena importer &decoded[0u32..value/written]))
+			(let-mut joined ([]u8:alloc 0u32))
+
+			(match kind
+				(@doc "Only authored library imports expand a configured alias; filesystem imports keep literal colon bytes.")
+				(case WoveLibrary
+					(let bytes &library_paths/bytes)
+					(let aliases &library_paths/aliases)
+
+					(match (call read_library_request &bytes &aliases &decoded[0u32..value/written])
+						(@doc "A matched decoded alias supplies the sole root; invalid or unknown aliases cannot fall back to a filename.")
+						(case Found
+							(let index)
+							(let alias aliases[index])
+							(let width (call library_path_width alias value/written))
+
+							(if (:gt? width u64:MAX-U32)
+								(@doc "Reject unrepresentable joined bytes before allocation and any filesystem operation.")
+								(then (return (call disk_edge_error used request 16u32))))
+
+							(:set joined ([]u8:alloc width.to-u32))
+							(call write_library_path
+								&bytes alias &decoded[0u32..value/written] (&mut joined)))
+						(case Invalid
+							(return
+								(call disk_library_error
+									used request DiagnosticReason:ImportLibraryRequestInvalid)))
+						(case UnknownAlias
+							(return
+								(call disk_library_error
+									used request DiagnosticReason:ImportLibraryAliasUnknown)))))
+				(case _
+					(:set joined
+						(call join_disk_path &arena importer &decoded[0u32..value/written]))))
+
 			(let canonical (call canonical_path &joined))
 
 			(if (call empty_view &canonical)
@@ -239,8 +300,9 @@
 					(let status (call report_input_collision &canonical human))
 					(return
 						(DiskRead:new
-							(read_path_start 0u32) (read_path_end 0u32) (space used) (start 0u32)
-							(end 0u32) (error 0u32) (grow false) (exit_status status)))))
+							(reason DiagnosticReason:None) (read_path_start 0u32)
+							(read_path_end 0u32) (space used) (start 0u32) (end 0u32) (error 0u32)
+							(grow false) (exit_status status)))))
 
 			(let known (call find_disk_file &files count stamp))
 			(let recorded (call record_source_input protection/inputs &joined human))
@@ -250,8 +312,9 @@
 				(then
 					(return
 						(DiskRead:new
-							(read_path_start 0u32) (read_path_end 0u32) (space used) (start 0u32)
-							(end 0u32) (error 0u32) (grow false) (exit_status recorded)))))
+							(reason DiagnosticReason:None) (read_path_start 0u32)
+							(read_path_end 0u32) (space used) (start 0u32) (end 0u32) (error 0u32)
+							(grow false) (exit_status recorded)))))
 
 			(if (:lt? -1i32 known)
 				(@doc "Alias paths publish an edge to the cached file without reopening its contents.")
@@ -314,6 +377,12 @@
 			(return (move exact))))
 
 	(fn disk_failure_key (params (arena &[]u8) (files &[]SuppliedFile) (edge DiskEdge)) (returns []u8)
+		(@doc "Standalone failure keys use the same path rules with no configured aliases.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return (call disk_failure_key_with_libraries &library_paths &arena &files edge))))
+
+	(fn disk_failure_key_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (edge DiskEdge)) (returns []u8)
 		(@doc "Identify a failed disk target by its physical ancestor and remaining path components.")
 		(body
 			(let importer files[edge/file.to-u32])
@@ -326,7 +395,35 @@
 				(@doc "A malformed import path cannot supply a stable failed-target key.")
 				(then (return (call empty_path))))
 
-			(let joined (call join_disk_path &arena importer &decoded[0u32..parsed/written]))
+			(let-mut joined ([]u8:alloc 0u32))
+
+			(match edge/provider
+				(@doc "Cached library read failures retain their actual provider, so deduplication uses the same expanded local target.")
+				(case WoveLibrary
+					(let bytes &library_paths/bytes)
+					(let aliases &library_paths/aliases)
+
+					(match
+						(call read_library_request
+							&bytes &aliases &decoded[0u32..parsed/written])
+						(@doc "Only a successfully configured alias can supply a filesystem failure identity.")
+						(case Found
+							(let index)
+							(let alias aliases[index])
+							(let width (call library_path_width alias parsed/written))
+
+							(if (:gt? width u64:MAX-U32)
+								(@doc "Unavailable path capacity establishes no duplicate key and never changes the reported failure.")
+								(then (return (call empty_path))))
+
+							(:set joined ([]u8:alloc width.to-u32))
+							(call write_library_path
+								&bytes alias &decoded[0u32..parsed/written] (&mut joined)))
+						(case _ (return (call empty_path)))))
+				(case _
+					(:set joined
+						(call join_disk_path &arena importer &decoded[0u32..parsed/written]))))
+
 			(let length joined.len)
 			(let file (call canonical_path &joined))
 
@@ -361,9 +458,19 @@
 			(return (call failed_path_suffix &empty &joined))))
 
 	(fn duplicate_disk_failure (params (arena &[]u8) (files &[]SuppliedFile) (edges &[]DiskEdge) (current i32)) (returns bool)
+		(@doc "Keep standalone cached-read comparisons explicit about the absence of configured aliases.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call duplicate_disk_failure_with_libraries
+					&library_paths &arena &files &edges current))))
+
+	(fn duplicate_disk_failure_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (edges &[]DiskEdge) (current i32)) (returns bool)
 		(@doc "Report the first importing span for the same unavailable source, even through a different relative spelling.")
 		(body
-			(let key (call disk_failure_key &arena &files edges[current.to-u32]))
+			(let key
+				(call disk_failure_key_with_libraries
+					&library_paths &arena &files edges[current.to-u32]))
 			(let width key.len)
 
 			(if width.eqz?
@@ -380,7 +487,9 @@
 					(if (:eq? earlier/error 27u32)
 						(@doc "Only an earlier unavailable source competes for this diagnostic.")
 						(then
-							(let prior (call disk_failure_key &arena &files earlier))
+							(let prior
+								(call disk_failure_key_with_libraries
+									&library_paths &arena &files earlier))
 
 							(if (call same_bytes &key 0u32 width &prior 0u32 prior.len)
 								(@doc "Equal physical prefixes and unresolved components represent one failed source.")

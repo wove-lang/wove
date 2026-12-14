@@ -1,0 +1,75 @@
+(module project_library_paths
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Validate shared local-library path aliases against their original configuration spans.")
+
+	(use wove-file "../json/kind.wove" (only (type JsonKind)))
+	(use wove-file "../json/reader.wove" (only (type JsonNode) json_decode_string))
+	(use wove-file "../source/library_paths.wove" (only valid_library_alias))
+	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "./compiler.wove" (only (type ConfigResult) config_result))
+
+	(fn validate_library_paths (params (source &[]u8) (nodes &[]JsonNode) (owner i32)) (returns ConfigResult)
+		(@doc "Require nonempty literal roots and unique decoded, separator-free alias names; keep filesystem existence checks at actual imports.")
+		(body
+			(let-mut key ([]u8:alloc source.len))
+			(let-mut prior_key ([]u8:alloc source.len))
+			(let-mut root ([]u8:alloc source.len))
+			(let first nodes[owner.to-u32]/first_child)
+			(let-mut row first)
+
+			(while row.not-ltz?
+				(@doc "Validate each authored alias before the project publishes its shared path setting.")
+				(body
+					(let item nodes[row.to-u32])
+					(let name
+						(call json_decode_string &source item/key_start item/key_end (&mut key)))
+
+					(if
+						(:or?
+							name/error.gtz?
+							(:not? (call valid_library_alias &key[0u32..name/written])))
+						(@doc "An invalid alias belongs to its original JSON key rather than a synthesized source path.")
+						(then (return (call config_result 16u32 item/key_start item/key_end))))
+
+					(let-mut previous first)
+
+					(while (:lt? previous row)
+						(@doc "Escape-equivalent JSON keys name the same alias and cannot override each other silently.")
+						(body
+							(let prior nodes[previous.to-u32])
+							(let decoded
+								(call json_decode_string
+									&source prior/key_start prior/key_end (&mut prior_key)))
+
+							(if
+								(call same_bytes
+									&key 0u32 name/written &prior_key 0u32 decoded/written)
+								(@doc "The later decoded duplicate retains its exact authored key location.")
+								(then
+									(return (call config_result 15u32 item/key_start item/key_end))))
+
+							(:set previous prior/next_sibling)))
+
+					(if (:ne? item/kind JsonKind:String)
+						(@doc "A local library root is a literal string, never an inherited null or nested alias object.")
+						(then (return (call config_result 16u32 item/start item/end))))
+
+					(let path (call json_decode_string &source item/start item/end (&mut root)))
+
+					(if (:or? path/error.gtz? path/written.eqz?)
+						(@doc "An empty or undecodable root cannot locate a library module.")
+						(then (return (call config_result 16u32 item/start item/end))))
+
+					(for (let index) (range 0u32 path/written)
+						(@doc "Literal local paths retain their bytes but cannot contain a native string terminator.")
+						(body
+							(let byte root[index])
+
+							(if byte.eqz?
+								(@doc "Reject embedded NUL at the root value before any filesystem call.")
+								(then (return (call config_result 16u32 item/start item/end))))))
+
+					(:set row item/next_sibling)))
+
+			(return (call config_result 0u32 0u32 0u32)))))
