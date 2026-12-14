@@ -7,10 +7,6 @@
 #include <errno.h>
 #include <math.h>
 #ifdef __APPLE__
-/* Acquire a real explicit character/numeric locale with canonical native cleanup. */
-static inline locale_t extra_locale(const char *name) {
-    return newlocale(LC_CTYPE_MASK | LC_NUMERIC_MASK, name, (locale_t)0);
-}
 /* Seed errno independently before each tested value-only conversion. */
 static inline void extra_prepare(void) {
     errno = E2BIG;
