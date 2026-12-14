@@ -1294,6 +1294,7 @@ test-native-fmt: test-native-fmt-imports test-native-fmt-inferred-operations tes
 test-native-fmt-imports: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/imports/merge.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/imports/sort.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/imports/provider-order.jsonc" --value source_root "$(CURDIR)"
 
 # Verify width-driven expression layout, compact single-child arms and bounded rendering.
 .PHONY: test-native-fmt-line-width
