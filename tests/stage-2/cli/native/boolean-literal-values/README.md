@@ -13,10 +13,10 @@ explicit Bool literals in declared static Boolean arrays.
 
 Missing/multiple values retain literal arity, and earlier metadata/type checks,
 numeric magnitudes/spelling, continue, break and operation failures stay distinct.
-Untyped module-root Boolean bindings fail earlier at numeric-only static-number
-admission; those unchanged controls track capability gap #3101 rather than
-claiming a permanent restriction. Valid runtime Boolean words and typed literals,
-plus contextual static array elements, still check, format, build and return 42.
+Module-root Boolean bindings share scalar admission with numeric constants, so
+invalid explicit Bool values now reach the same exact word guard as runtime and
+static-array values. Valid module and runtime Boolean words and typed literals,
+plus contextual static array elements, check, format, build and return 42.
 The existing static-cstr stock suite protects separate native literal routes.
 
 Failed format preserves all selected bytes, open descriptors, identities, modes

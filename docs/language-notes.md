@@ -289,6 +289,10 @@ and receiver `(left.eq? right)` / `(left.ne? right)` forms. Both operands must
 have exact type `bool`, and the result is `bool`. Both operands evaluate once,
 left to right. Boolean ordering and numeric truthiness conversions are not supplied.
 
+Immutable module constants accept `true`, `false`, `(bool true)` and
+`(bool false)`, with type `bool`. They can be imported and read like numeric
+module constants. This does not permit runtime module initializers.
+
 Boolean `and?`, `or?` and `not?` require Boolean operands. `and?` and `or?`
 retain short-circuit behavior. Integer `and`, `or`, `xor` and `not` keep their
 bitwise meaning. There is no Boolean `xor?`; other predicate families such as

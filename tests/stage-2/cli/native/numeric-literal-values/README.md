@@ -14,8 +14,9 @@ No magnitude evaluation, callee resolution, type/count guess or conversion is
 introduced. The accepted i32/u8 Character paths still return their actual values.
 
 Earlier arity, Boolean, metadata and expected-type checks stay distinct. Integer
-spelling and floating bad Atoms, direct local Strings, embed and untyped static
-Boolean roots retain their failures. Break and continue with non-Atom operands
+spelling and floating bad Atoms, direct local Strings and embed retain their
+failures. Invalid Boolean module literals reach the ordinary Boolean-word guard
+after static scalar admission. Break and continue with non-Atom operands
 still reach generic Source25 at the same frontier: neither statement tags nor
 source kind alone supply numeric namespace proof.
 
