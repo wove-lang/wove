@@ -165,7 +165,7 @@ def diagnostic_expectation(diagnostic, root, compiler, values):
 
 
 # Check statuses and streams independently for compilation and execution.
-def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
+def check_phase_result(label, phase, result, expected, fixtures, diagnostic="-"):
 	assert result.returncode == int(expected["exit"]), (label, phase, result)
 	check_stream(label, phase, "stdout", result.stdout, expected.get("stdout", ""), fixtures)
 	stderr = check_timing(label, result.stderr, expected["timing"]) if "timing" in expected else result.stderr
@@ -186,6 +186,16 @@ def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
 	# A byte-level snapshot can additionally check the original formatting.
 	if diagnostic == "-" or "stderr" in expected:
 		check_stream(label, phase, "stderr", stderr, expected.get("stderr", ""), fixtures)
+
+
+# Keep both raw streams visible when the first failed comparison prevents later checks.
+def check_phase(label, phase, result, expected, fixtures, diagnostic="-"):
+	try:
+		check_phase_result(label, phase, result, expected, fixtures, diagnostic)
+	except Exception as error:
+		raise AssertionError((label, phase, {
+			"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr,
+		})) from error
 
 
 # Execute a published program with its declared arguments, input and child environment.
