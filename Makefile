@@ -1322,6 +1322,11 @@ NATIVE_CLI_WORK += test-native-match-case-pattern-diagnostics
 test-native-match-case-pattern-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/match-case-patterns/cases.jsonc"
 
+.PHONY: test-native-array-length-type-diagnostics
+NATIVE_CLI_WORK += test-native-array-length-type-diagnostics
+test-native-array-length-type-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/array-length-types/cases.jsonc"
+
 .PHONY: test-native-field-read-type-diagnostics
 NATIVE_CLI_WORK += test-native-field-read-type-diagnostics
 test-native-field-read-type-diagnostics: $(TEST_COMPILER)
