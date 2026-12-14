@@ -26,7 +26,9 @@ same-window and incompatible joins, loop meets, failed initialization and retry.
 Non-repeatable readonly ranges retain their exact captured window through copies,
 same-capture joins and nested ranges. Runtime start/end effects occur once.
 Distinct start/extent captures and incompatible joins remain unproved; matching
-owners or pointer bits cannot equate them. Repeated capture sites remain unsupported. A later source mutation remains an
+owners or pointer bits cannot equate them. Dynamic repeated captures remain
+unsupported; literal recurrence requires an independently stable incoming or
+module parent. A later source mutation remains an
 ordinary ownership error. Rejection cases check their exact authored primary
 spans through the stock runner.
 

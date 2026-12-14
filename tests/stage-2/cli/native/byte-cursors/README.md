@@ -39,8 +39,12 @@ boundaries. They do not freeze generated C names, byte lengths or module counts.
 
 Readonly ranges captured outside repeatable regions retain their exact parent
 and once-evaluated bounds. Byte and typed-word controls check original addresses
-and initialized reads through these captures. Loop-body and loop-condition captures
-remain unsupported; an earlier cursor cannot identify a later iteration's view.
+and initialized reads through these captures. Literal loop captures over stable
+incoming or module parents also retain their original site and endpoint proof.
+Finite loop-body and loop-condition controls check original addresses, nested
+stable parents, descriptor copies and equal joins. Bound bindings, dynamic bounds,
+changed owners, unknown parents and distinct capture sites remain unproved; an
+earlier cursor cannot identify a later dynamic capture.
 Ordinary borrowed-result calls lose exact-window identity while retaining lenders.
 
 The typed read-only opt-in is covered by unrelated native integer and observed

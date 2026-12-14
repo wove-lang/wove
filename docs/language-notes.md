@@ -1572,8 +1572,14 @@ the complete parent chain. Later writes to the original bound variables do not
 change an already captured descriptor. Independently captured ranges do not gain
 equality from equal owners, bounds or pointer bits.
 
-Ranges created in loop bodies, conditions or bounds remain unsupported for exact
-window proof. A descriptor captured once before a loop may still be copied in it.
+Ranges created in loop bodies, conditions or bounds can retain exact window proof
+when both checked endpoint expressions are literal u32 values and the parent is
+an incoming or module whole descriptor, optionally narrowed by captures made once
+before the loop. The original site, endpoint rows, canonical type and complete
+parent identity remain part of the proof; different capture sites stay distinct.
+Bounds read from bindings or computations, owner allocation occurrences and
+unknown parents remain unsupported. A descriptor captured once before a loop may
+still be copied in it.
 Mutable range authority, ordinary borrowed-result identity and opaque or null-mixed
 constructor alternatives remain outside this slice.
 An initializer invalidates current member knowledge even after failure; retained
@@ -2125,7 +2131,9 @@ A maybe-write preserves both old and new
 possibilities, so unknown or different prior relations remain unavailable even
 when a pointer happened to be NULL. Lifetime loans remain independent and keep
 all original lenders restricted. Readonly non-repeatable range captures also retain their original window for
-position checks; distinct captures and repeatable capture sites remain unproved.
+position checks. Recurrent captures with literal endpoints over independently
+stable incoming or module parents retain the same proof at their original site;
+distinct sites and dynamic recurring bounds remain unproved.
 Mutable windows, unwitnessed inline/field loans, erased element recovery and
 unproved ordinary helper transfers are outside this slice. An optional position
 is an independent scalar; an ordinary later slice borrow still checks the source's availability and bounds.

@@ -1,9 +1,9 @@
 (module scalar_provenance_source_ranges
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Preserve the actual descriptor captured by a nonrepeatable readonly range without deriving equality from owners, pointer bits or unevaluated bounds.")
+	(@doc "Preserve readonly captures through checked single execution or literal bounds over an independently stable parent, without deriving equality from owners or pointer bits.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value array_range_kind) (value range_view_loan_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value array_range_kind) (value integer_literal_kind) (value range_view_loan_kind)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement) is_loop))
@@ -14,10 +14,18 @@
 	(use wove-file "./source_windows.wove" (only (type ExactSourceWindow) (type CapturedSourceRange) exact_source_window))
 	(use wove-file "./values.wove" (only (type ProvenanceValues) provenance_value provenance_value_count retain_exact_source_window))
 
-	(fn nonrepeatable_source_range (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (body i32) (site i32)) (returns bool)
-		(@doc "Follow checked control ancestry only. Any enclosing loop, including its bounds and condition, conservatively excludes a capture; existing descriptors may still travel through loops.")
+	(enum SourceRangeExecution
+		(@doc "Distinguish validated invocation-local single execution and recurrence from malformed or missing ancestry; failure is never permission to capture.")
+		(variants
+			(Unknown)
+			(Once)
+			(Recurrent)))
+
+	(fn source_range_execution (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (body i32) (site i32)) (returns SourceRangeExecution)
+		(@doc "Validate every checked parent through the containing body, retaining any loop in the path, including bounds and conditions.")
 		(body
 			(let-mut current site)
+			(let-mut execution SourceRangeExecution:Once)
 
 			(while current.not-ltz?
 				(@doc "Original source parents precede their children, so malformed ancestry cannot cycle or establish single execution.")
@@ -27,23 +35,60 @@
 							(:not-lt? current.to-u32 nodes.len)
 							(:not-lt? current.to-u32 statements.len))
 						(@doc "Only complete checked rows can establish control ancestry.")
-						(then (return false)))
+						(then (return SourceRangeExecution:Unknown)))
 
 					(if (call is_loop statements[current.to-u32]/kind)
-						(@doc "One lexical range site cannot stand for different runtime captures on a back edge.")
-						(then (return false)))
+						(@doc "A loop marks recurrence but cannot excuse invalid ancestry above it.")
+						(then (set execution SourceRangeExecution:Recurrent)))
 
 					(if (:eq? current body)
-						(@doc "The containing invocation's original body bounds this nonrepeatable capture.")
-						(then (return true)))
+						(@doc "The containing invocation's checked body completes the ancestry proof for either execution class.")
+						(then (return execution)))
 
 					(let parent nodes[current.to-u32]/parent)
 
 					(if (:not-lt? parent current)
 						(@doc "A cyclic or forward parent supplies no valid control proof.")
-						(then (return false)))
+						(then (return SourceRangeExecution:Unknown)))
 
 					(set current parent)))
+
+			(return SourceRangeExecution:Unknown)))
+
+	(fn recurrence_stable_source_window (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (body i32) (values &ProvenanceValues) (window ExactSourceWindow)) (returns bool)
+		(@doc "Only incoming or module whole descriptors, optionally narrowed by already nonrepeatable captures, independently retain the same parent across a back edge. Owner allocation occurrences remain unproved.")
+		(body
+			(let-mut current window)
+			(let-mut limit (call provenance_value_count &values))
+
+			(while (call exact_source_window current)
+				(@doc "Follow the finite immutable parent chain without treating a recurrent capture as a newly stable parent.")
+				(body
+					(match current
+						(@doc "Only the two independently stable roots establish recurrence; every nested captured parent must have validated single execution.")
+						(case IncomingWhole (let _) (return true))
+						(case ModuleWhole (let _) (return true))
+						(case CapturedRange
+							(let range)
+
+							(match (call source_range_execution &nodes &statements body range/site)
+								(@doc "Unknown control ancestry and already recurrent parent captures remain excluded from this bounded proof.")
+								(case Once)
+								(case _ (return false)))
+
+							(if (:not-lt? range/source limit)
+								(@doc "Missing, forward or cyclic parent links cannot establish stability.")
+								(then (return false)))
+
+							(let parent (call provenance_value &values range/source))
+
+							(if parent/checked_shape.not?
+								(@doc "A parent requires a complete evaluated descriptor, not just matching storage or type.")
+								(then (return false)))
+
+							(set limit range/source)
+							(set current parent/window))
+						(case _ (return false)))))
 
 			(return false)))
 
@@ -114,13 +159,6 @@
 			(if (:eq? row/kind array_range_kind)
 				(@doc "Only the actual checked projection captures new bounds; its outer readonly reborrow forwards that already completed range.")
 				(then
-					(if
-						(:not?
-							(call nonrepeatable_source_range
-								&nodes &statements context/function_body site))
-						(@doc "Repeated captures remain unsupported rather than identifying different bounds by their common lexical site.")
-						(then (return result)))
-
 					(let start nodes[row/first.to-u32]/next_sibling)
 
 					(if (:or? start.ltz? (:not-lt? start.to-u32 nodes.len))
@@ -132,11 +170,31 @@
 					(if
 						(:or?
 							end.ltz?
+							(:not-lt? start.to-u32 expressions.len)
+							(:not-lt? end.to-u32 nodes.len)
 							(:not-lt? end.to-u32 expressions.len)
 							(:ne? expressions[start.to-u32]/type 11u32)
 							(:ne? expressions[end.to-u32]/type 11u32))
 						(@doc "Both original evaluated endpoints retain the range reader's exact u32 contract.")
 						(then (return result)))
+
+					(match
+						(call source_range_execution
+							&nodes &statements context/function_body site)
+						(@doc "Single execution captures its actual endpoints; recurrence additionally requires the same checked literals and an independently stable parent.")
+						(case Unknown (return result))
+						(case Once)
+						(case Recurrent
+							(if
+								(:or?
+									(:ne? expressions[start.to-u32]/kind integer_literal_kind)
+									(:ne? expressions[end.to-u32]/kind integer_literal_kind)
+									(:not?
+										(call recurrence_stable_source_window
+											&nodes &statements context/function_body &context/values
+											parent/window)))
+								(@doc "Local bindings, computed bounds, changed owners and unknown parents never gain literal-capture authority.")
+								(then (return result)))))
 
 					(set
 						window
