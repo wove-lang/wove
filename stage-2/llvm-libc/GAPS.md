@@ -125,6 +125,19 @@ destination-start or first-NUL/one-past-count result retains only destination;
 source cursors retain their own lenders. See [strncpy](https://man7.org/linux/man-pages/man3/strncpy.3.html)
 and [stpncpy](https://man7.org/linux/man-pages/man3/stpncpy.3.html).
 
+`strcat(destination, source)` and `strncat(destination, source, count)` use
+original canonical `Char` views and the generic `append-zero` relation.
+The destination must already terminate within its writable view. Its
+zero-inclusive prefix plus the copied source's nonzero prefix must fit.
+Unbounded source termination must lie within the source view; counted input
+may instead supply exactly count readable nonzero elements. An earlier NUL
+can make a count larger than the source view valid. Count zero reads no source
+element but retains nonnull original backing and destination termination.
+The final destination NUL is written without padding. The original operands,
+native count, destination-start result, errno behavior and nonoverlap rules
+remain intact; only destination is retained by the result. See
+[strcat and strncat](https://man7.org/linux/man-pages/man3/strcat.3.html).
+
 The shared scoped `char *` pointer identity is declared in `stddef.h` and reused by
 the string, stdlib and inttypes providers. Secondary search inputs are
 call-scoped; the result retains the searched text. These declarations require
@@ -647,6 +660,18 @@ controls retain their separate count-limited and padding behavior. See
 [C23 N3220, 7.31.4.2.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf)
 and the native [wcpcpy contract](https://man7.org/linux/man-pages/man3/wcpcpy.3.html).
 
+`wcscat(destination, source)` and `wcsncat(destination, source, count)` use
+the same generic `append-zero` relation over original canonical `WChar`
+views. Termination and copied-prefix bounds count whole wide elements,
+including nonzero values that contain zero bytes. Destination must already
+terminate, and the final NUL must fit after the copied prefix. Counted source
+access stops at an earlier NUL or exactly the original native count; zero
+count retains backing and destination termination. These calls append without
+padding and preserve the original pointers, count, native result/errno and
+exclusive destination lender. Source loans end with the call. See
+[wcscat](https://man7.org/linux/man-pages/man3/wcscat.3.html) and
+[wcsncat](https://man7.org/linux/man-pages/man3/wcsncat.3.html).
+
 ## Unlocked wide streams and restartable string audit
 
 The original `fgetwc_unlocked`, `getwc_unlocked`, `getwchar_unlocked`,
@@ -730,8 +755,8 @@ and no failed-output contents are promised. Locale/timezone coordination and
 valid native calendar fields remain caller obligations. Neither call retains
 input loans after its scalar result. Native headers own extension availability.
 
-Wide concatenation destinations, tokenizers and allocated wide strings
-remain open. The original counted `wcsncpy`/`wcpncpy` pointer-result contracts
+Wide tokenizers, allocated wide strings and writer families beyond the
+original copies and concatenation calls remain open. The counted `wcsncpy`/`wcpncpy` pointer-result contracts
 are documented above, including nonterminated count-limited sources and early
 NUL with a larger count; other writer families retain their separate native
 input/output requirements.
