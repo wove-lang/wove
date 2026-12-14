@@ -255,6 +255,16 @@ no bridge-owned terminated copy supplies a returned alias. Results preserve the
 shared `CharCursor` identity and searched input lenders. A `strcasestr` needle
 is call-scoped. Header and feature-profile availability remains native selected.
 
+Darwin `strcasestr_l(text, needle, locale)` uses that same original-text
+`CharCursor` contract through `xlocale.h`, with all three native operands.
+Both original checked views contain NUL; empty needle returns the original
+text start, a missing match returns native null, and matches keep their original
+readonly text window and lenders. Needle and supplied live-locale loans end
+with the call. Explicit null locale selects C independently of ambient state.
+The [Darwin substring contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/strcasestr.3.html)
+and [xlocale convenience rules](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/xlocale.3.html)
+remain native behavior; no owned snapshot or replacement implementation is added.
+
 Bounded binary searches use independent original-view byte-extent and
 non-null backing contracts. Unannotated user APIs retain their NULL+0 contract.
 Unbounded `rawmemchr` additionally requires a matching byte within the original
