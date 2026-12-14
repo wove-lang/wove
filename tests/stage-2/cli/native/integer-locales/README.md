@@ -1,0 +1,11 @@
+<!-- Copyright (c) 2026 wove contributors -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+
+# Native explicit-locale integer parsers
+
+Preserve all original parser operands, native aliases, original terminated
+input, nullable initialized output and writes-maybe lenders. Both origins compare
+full signed/unsigned results, errno and original end pointers with direct native
+calls under real C and available French locales. Cover no conversion, partial
+conversion, base selection, values beyond 32 bits and native range failures.
+No end-position authority is inferred from errno or the return value.
