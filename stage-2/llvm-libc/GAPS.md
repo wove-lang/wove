@@ -448,6 +448,16 @@ invalidation remain separate native contracts.
 
 ## Destination string follow-ons
 
+Optional `wcsxfrm_l(output, input, count, locale)` retains every native operand
+and the full canonical `Size` required-length result through Linux `wchar.h`
+and Darwin `xlocale.h`. The live explicit locale selects LC_COLLATE. Original
+mutable `WChar` output has a checked count-sized capacity; explicit native null
+is valid at count zero. The zero-free shared input stages a typed terminator.
+Only a result below count guarantees a complete terminated key; insufficient
+capacity leaves the permitted output unspecified. Preserve native errno,
+nonoverlap and locale validity, and keep the locale unmutated through the call.
+The scalar result retains no lender. See the [native transformation contract](https://man7.org/linux/man-pages/man3/wcsxfrm.3p.html).
+
 Optional `strlcpy(destination, source, capacity)` preserves the original mutable
 destination, original terminated source and full native `Size` capacity/result.
 The destination need not initially terminate. Positive capacity terminates the
