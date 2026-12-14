@@ -150,6 +150,16 @@ locale loan ends with the call; output retains only its prior and text lenders.
 Native no-conversion, range and errno behavior is preserved. The same invalid-base
 output restrictions apply; no conditional interior-output authority is invented.
 
+`strtof_l`, `strtod_l` and `strtold_l` retain original checked NUL-terminated
+text, a nullable initialized mutable `CharCursor` end slot and the caller's
+present live locale through Darwin `xlocale.h` and Linux `stdlib.h` where
+native headers expose them. Each present end slot is written on normal return,
+including no-conversion and range cases. Current output keeps the original
+input's checked readonly window; surviving old copies and lexical history keep
+their restrictions. Exact native floating types, sign, range and errno are
+preserved. Neither output nor result keeps the locale loan; no copy or appended
+terminator is added.
+
 `wcstol_l`, `wcstoll_l`, `wcstoul_l` and `wcstoull_l` preserve the same
 original wide-input/end-cursor contract through Darwin `xlocale.h` and Linux
 `wchar.h` where native headers expose them. Input, nullable initialized output,
