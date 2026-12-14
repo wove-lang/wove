@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 wove contributors */
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
-#ifndef WOVE_INTEGER_UNAVAILABLE_SETUP_H
-#define WOVE_INTEGER_UNAVAILABLE_SETUP_H
+#ifndef WOVE_WIDE_INTEGER_UNAVAILABLE_SETUP_H
+#define WOVE_WIDE_INTEGER_UNAVAILABLE_SETUP_H
 #include "user.h"
 /* Provide an ordinary nullable locale setup without requiring a hidden locale_t spelling in strict ISO headers. */
 static inline void *wide_availability_locale(void) {
