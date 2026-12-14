@@ -10,8 +10,9 @@ C11/C17/C23 and four Darwin feature profiles, O3 ASan/UBSan. The independent
 native oracle checks the original pointer, absence, exact original-view offset
 and errno. Cases retain first match, empty needle, absent match, empty input,
 overlapping views, input aliasing and bytes after NUL. NULL selects C under a
-French ambient locale when available; a separate supplied French owner is also
-exercised when installed. Returned pointers alias original checked storage; each terminator is caller
+French Latin-1 ambient locale when available, with UTF-8 fallback. Latin-1
+uppercase/lowercase bytes distinguish NULL/C from ambient rules. Separate
+supplied French owners retain native behavior when installed. Returned pointers alias original checked storage; each terminator is caller
 supplied.
 
 The cursor outlives a locally acquired locale's automatic cleanup; the needle
