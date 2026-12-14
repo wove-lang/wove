@@ -1337,6 +1337,11 @@ NATIVE_CLI_WORK += test-native-conversion-result-type-diagnostics
 test-native-conversion-result-type-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/conversion-result-types/cases.jsonc"
 
+.PHONY: test-native-static-array-element-type-diagnostics
+NATIVE_CLI_WORK += test-native-static-array-element-type-diagnostics
+test-native-static-array-element-type-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/static-array-element-types/cases.jsonc"
+
 .PHONY: test-native-array-load-type-diagnostics
 NATIVE_CLI_WORK += test-native-array-load-type-diagnostics
 test-native-array-load-type-diagnostics: $(TEST_COMPILER)
