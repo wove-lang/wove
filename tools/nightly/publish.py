@@ -139,7 +139,7 @@ class GitHub:
                 break
             page += 1
         run = self.api(f"actions/runs/{run_id}/attempts/{run_attempt}")
-        names = {f"Verify / {platform}" for platform in PLATFORMS}
+        names = {f"Nightly / Verify / {platform}" for platform in PLATFORMS}
         selected = {row["name"]: row for row in jobs if row["name"] in names}
         # Every supported platform must actually complete successfully.
         if set(selected) == names and all(row["conclusion"] == "success" for row in selected.values()):
