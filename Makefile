@@ -1338,6 +1338,11 @@ NATIVE_CLI_WORK += test-native-conversion-result-type-diagnostics
 test-native-conversion-result-type-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/conversion-result-types/cases.jsonc"
 
+.PHONY: test-native-immutable-fixed-borrow-diagnostics
+NATIVE_CLI_WORK += test-native-immutable-fixed-borrow-diagnostics
+test-native-immutable-fixed-borrow-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/immutable-fixed-borrows/cases.jsonc"
+
 .PHONY: test-native-fixed-range-view-diagnostics
 NATIVE_CLI_WORK += test-native-fixed-range-view-diagnostics
 test-native-fixed-range-view-diagnostics: $(TEST_COMPILER)
