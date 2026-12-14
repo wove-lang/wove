@@ -152,7 +152,7 @@ output restrictions apply; no conditional interior-output authority is invented.
 
 `strtof_l`, `strtod_l` and `strtold_l` retain original checked NUL-terminated
 text, a nullable initialized mutable `CharCursor` end slot and the caller's
-present live locale through Darwin `xlocale.h` and Linux `stdlib.h` where
+supplied live locale through Darwin `xlocale.h` and Linux `stdlib.h` where
 native headers expose them. Each present end slot is written on normal return,
 including no-conversion and range cases. Current output keeps the original
 input's checked readonly window; surviving old copies and lexical history keep
@@ -162,7 +162,7 @@ terminator is added.
 
 `wcstof_l`, `wcstod_l` and `wcstold_l` retain original caller-terminated wide
 input, a nullable initialized mutable `WCharCursor` end slot and the caller's
-present live locale through Darwin `xlocale.h` and Linux `wchar.h` where native
+supplied live locale through Darwin `xlocale.h` and Linux `wchar.h` where native
 headers expose them. Exact native floating types, sign, range and errno are
 preserved. Present end slots are written on normal return. Current output keeps
 input lenders, with old copies and lexical history unchanged; neither output
@@ -173,7 +173,7 @@ copy, appended terminator or unconditional Wove position/element authority.
 `wcstol_l`, `wcstoll_l`, `wcstoul_l` and `wcstoull_l` preserve the same
 original wide-input/end-cursor contract through Darwin `xlocale.h` and Linux
 `wchar.h` where native headers expose them. Input, nullable initialized output,
-full native base and the present live LC_CTYPE/LC_NUMERIC locale all remain
+full native base and the supplied LC_CTYPE/LC_NUMERIC locale all remain
 caller supplied. Neither the scalar result nor the end cursor retains the
 locale; both possible input lenders remain attached to copied output cursors.
 Native invalid-base output still grants no unconditional position or element
@@ -516,8 +516,8 @@ its registered groups describe tested contracts, not complete header coverage.
 
 Optional `wcscasecmp_l`, `wcsncasecmp_l` and `wcscoll_l` preserve all original
 native operands and signed results through Linux `wchar.h` and Darwin
-`xlocale.h`. They borrow a present live canonical `Locale`; native null and
-`LC_GLOBAL_LOCALE` are not substitutes. Unbounded comparisons stage checked
+`xlocale.h`. A supplied canonical `Locale` stays live and unmutated through the call.
+Darwin null selects C; Linux still requires a present locale. Unbounded comparisons stage checked
 zero-free `WChar` strings. The counted comparison uses original
 `ConstWCharCursor` inputs readable through NUL or the full native count,
 without imposing a source-view count minimum or copying input. Scalar results
@@ -545,6 +545,23 @@ substitute. The corresponding transformation contracts retain their own locale
 association. These declarations do not supply a replacement for the removed
 narrowed `newlocale` initializer. Full locale acquisition and ambient-locale
 invalidation remain separate native contracts.
+
+Darwin synchronous `_l` convenience calls accept an explicit null locale to
+select C, independently of the ambient locale. The 73 supported fixed-function
+bindings use the existing nullable owner-loan contract: supplied owners stay
+live and unmutated through the call, while scalar results and caller-owned output
+retain no locale loan. Numeric end pointers retain only their existing original
+input lenders and write policies. Linux declarations remain present-only.
+
+Four Darwin descriptor calls (`wctype_l`, `wctrans_l`, `iswctype_l`,
+`towctrans_l`) still require a present locale: the current descriptor `from
+locale` contract cannot represent the static C provenance of an absent owner
+loan. Preserve the producing-owner association rather than fabricating a locale.
+Variadic `strfmon_l` separately needs nullable owner borrowing in its fixed prefix;
+existing support admits fixed native functions only. Neither gap changes these
+native APIs' documented null/C behavior. The [per-function nullability audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7716717274)
+records all 78 bindings, the 77 fixed-function native comparisons and the separate
+incomplete monetary control. Acquisition/release exceptions remain distinct.
 
 Darwin `newlocale(mask, name, base)` and `duplocale(source)` preserve all
 native arguments, including null/current and the borrowed global sentinel,
