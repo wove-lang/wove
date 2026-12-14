@@ -1565,8 +1565,17 @@ An ordinary same-type borrowed return retains its declared lenders, but `(from s
 proves lifetime rather than equal descriptor bounds. Such calls do not retain an
 exact-window witness, even if a particular callee returns its whole input.
 Direct descriptor copies retain their independently established identity.
-Narrowed ranges, different original windows and opaque or null-mixed constructor
-alternatives do not gain pairing from a shared owner, lender or pointer bits.
+Readonly ranges captured in non-repeatable checked regions retain their exact
+original parent descriptor, canonical element and the once-evaluated start and
+end capture. Copies and equal joins preserve that capture; nested ranges retain
+the complete parent chain. Later writes to the original bound variables do not
+change an already captured descriptor. Independently captured ranges do not gain
+equality from equal owners, bounds or pointer bits.
+
+Ranges created in loop bodies, conditions or bounds remain unsupported for exact
+window proof. A descriptor captured once before a loop may still be copied in it.
+Mutable range authority, ordinary borrowed-result identity and opaque or null-mixed
+constructor alternatives remain outside this slice.
 An initializer invalidates current member knowledge even after failure; retained
 source history and ordinary move, replacement and cleanup rules remain in force.
 For example, an authored Darwin `regcomp` bridge may select `re_endp` and
@@ -2115,8 +2124,9 @@ operands undergo their ordinary evaluation, availability and borrowing checks.
 A maybe-write preserves both old and new
 possibilities, so unknown or different prior relations remain unavailable even
 when a pointer happened to be NULL. Lifetime loans remain independent and keep
-all original lenders restricted. Narrowed windows, range-derived local views,
-mutable windows, unwitnessed inline/field loans, erased element recovery and
+all original lenders restricted. Readonly non-repeatable range captures also retain their original window for
+position checks; distinct captures and repeatable capture sites remain unproved.
+Mutable windows, unwitnessed inline/field loans, erased element recovery and
 unproved ordinary helper transfers are outside this slice. An optional position
 is an independent scalar; an ordinary later slice borrow still checks the source's availability and bounds.
 

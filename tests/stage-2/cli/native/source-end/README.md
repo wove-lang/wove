@@ -18,8 +18,10 @@ The suite covers both dynamic flag branches, whole formal/module/owner windows,
 nominal native characters, imported aliases and a separately declared guard,
 one-past endpoints, present and absent emptiness, immutable copies, moves,
 same-window and incompatible joins, loop meets, failed initialization and retry.
-Narrowed views retain their unsupported exact-identity boundary, even when they
-use the same owner and the same bytes. A later source mutation remains an
+Non-repeatable readonly ranges retain their exact captured window through copies,
+same-capture joins and nested ranges. Runtime start/end effects occur once.
+Distinct start/extent captures and incompatible joins remain unproved; matching
+owners or pointer bits cannot equate them. Repeated capture sites remain unsupported. A later source mutation remains an
 ordinary ownership error. Rejection cases check their exact authored primary
 spans through the stock runner.
 

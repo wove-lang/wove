@@ -1,0 +1,150 @@
+(module scalar_provenance_source_ranges
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Preserve the actual descriptor captured by a nonrepeatable readonly range without deriving equality from owners, pointer bits or unevaluated bounds.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value array_range_kind) (value range_view_loan_kind)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement) is_loop))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_readable_slice is_writable_slice slice_element_type))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer))
+	(use wove-file "./source_windows.wove" (only (type ExactSourceWindow) (type CapturedSourceRange) exact_source_window))
+	(use wove-file "./values.wove" (only (type ProvenanceValues) provenance_value provenance_value_count retain_exact_source_window))
+
+	(fn nonrepeatable_source_range (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (body i32) (site i32)) (returns bool)
+		(@doc "Follow checked control ancestry only. Any enclosing loop, including its bounds and condition, conservatively excludes a capture; existing descriptors may still travel through loops.")
+		(body
+			(let-mut current site)
+
+			(while current.not-ltz?
+				(@doc "Original source parents precede their children, so malformed ancestry cannot cycle or establish single execution.")
+				(body
+					(if
+						(:or?
+							(:not-lt? current.to-u32 nodes.len)
+							(:not-lt? current.to-u32 statements.len))
+						(@doc "Only complete checked rows can establish control ancestry.")
+						(then (return false)))
+
+					(if (call is_loop statements[current.to-u32]/kind)
+						(@doc "One lexical range site cannot stand for different runtime captures on a back edge.")
+						(then (return false)))
+
+					(if (:eq? current body)
+						(@doc "The containing invocation's original body bounds this nonrepeatable capture.")
+						(then (return true)))
+
+					(let parent nodes[current.to-u32]/parent)
+
+					(if (:not-lt? parent current)
+						(@doc "A cyclic or forward parent supplies no valid control proof.")
+						(then (return false)))
+
+					(set current parent)))
+
+			(return false)))
+
+	(fn exact_captured_source_window (params (values &ProvenanceValues) (window ExactSourceWindow)) (returns bool)
+		(@doc "Validate the complete immutable parent chain of a captured range. A missing, incomplete, cyclic or unknown parent can never become exact through a child.")
+		(body
+			(let-mut current window)
+			(let-mut limit (call provenance_value_count &values))
+
+			(while (call exact_source_window current)
+				(@doc "Each range points to a source value interned before its own result, keeping nested ancestry finite independently of solver visits.")
+				(body
+					(match current
+						(@doc "Whole alternatives already contain their complete original descriptor identity; ranges additionally require their captured parent.")
+						(case CapturedRange
+							(let range)
+
+							(if (:not-lt? range/source limit)
+								(@doc "Out-of-domain or cyclic value links fail closed.")
+								(then (return false)))
+
+							(let parent (call provenance_value &values range/source))
+
+							(if parent/checked_shape.not?
+								(@doc "A type or storage summary alone cannot stand for an evaluated descriptor.")
+								(then (return false)))
+
+							(set limit range/source)
+							(set current parent/window))
+						(case _ (return true)))))
+
+			(return false)))
+
+	(fn completed_source_range (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (result ProvenanceTransfer)) (returns ProvenanceTransfer)
+		(@doc "Attach a readonly capture only after the actual legacy or raw descriptor transfer. Existing access, bounds, loan and backing checks remain authoritative.")
+		(body
+			(let row expressions[site.to-u32])
+
+			(if
+				(:or?
+					result/known.not?
+					result/normal.not?
+					(:not? (call is_readable_slice row/type))
+					(call is_writable_slice row/type)
+					(:and? (:ne? row/kind array_range_kind) (:ne? row/kind range_view_loan_kind)))
+				(@doc "Unrelated values and mutable ranges retain their original complete transfer and authority.")
+				(then (return result)))
+
+			(let source (call evaluated_provenance &context/evaluation row/first))
+			(let parent (call provenance_value &context/values source))
+			(let fact (call provenance_value &context/values result/value))
+			(let element (call slice_element_type &records row/type))
+
+			(if
+				(:or?
+					parent/checked_shape.not?
+					fact/checked_shape.not?
+					(:ne? fact/type row/type)
+					element.eqz?
+					(:not? (call is_readable_slice parent/type))
+					(:ne? element (call slice_element_type &records parent/type))
+					(:not? (call exact_captured_source_window &context/values parent/window)))
+				(@doc "Only a complete original descriptor with the same canonical element can supply exact captured ancestry.")
+				(then (return result)))
+
+			(let-mut window parent/window)
+
+			(if (:eq? row/kind array_range_kind)
+				(@doc "Only the actual checked projection captures new bounds; its outer readonly reborrow forwards that already completed range.")
+				(then
+					(if
+						(:not?
+							(call nonrepeatable_source_range
+								&nodes &statements context/function_body site))
+						(@doc "Repeated captures remain unsupported rather than identifying different bounds by their common lexical site.")
+						(then (return result)))
+
+					(let start nodes[row/first.to-u32]/next_sibling)
+
+					(if (:or? start.ltz? (:not-lt? start.to-u32 nodes.len))
+						(@doc "The retained receiver must link to the original checked start operand.")
+						(then (return result)))
+
+					(let end nodes[start.to-u32]/next_sibling)
+
+					(if
+						(:or?
+							end.ltz?
+							(:not-lt? end.to-u32 expressions.len)
+							(:ne? expressions[start.to-u32]/type 11u32)
+							(:ne? expressions[end.to-u32]/type 11u32))
+						(@doc "Both original evaluated endpoints retain the range reader's exact u32 contract.")
+						(then (return result)))
+
+					(set
+						window
+						(ExactSourceWindow:CapturedRange
+							(CapturedSourceRange:new
+								(source source) (site site) (start start) (end end) (type row/type)
+								(element element))))))
+
+			(let captured
+				(call retain_exact_source_window (&mut context/values) result/value window))
+			(return (call known_origin_transfer &context captured)))))
