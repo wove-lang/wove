@@ -127,6 +127,15 @@ locale loan ends with the call; output retains only its prior and text lenders.
 Native no-conversion, range and errno behavior is preserved. The same invalid-base
 output restrictions apply; no conditional interior-output authority is invented.
 
+`wcstol_l`, `wcstoll_l`, `wcstoul_l` and `wcstoull_l` preserve the same
+original wide-input/end-cursor contract through Darwin `xlocale.h` and Linux
+`wchar.h` where native headers expose them. Input, nullable initialized output,
+full native base and the present live LC_CTYPE/LC_NUMERIC locale all remain
+caller supplied. Neither the scalar result nor the end cursor retains the
+locale; both possible input lenders remain attached to copied output cursors.
+Native invalid-base output still grants no unconditional position or element
+authority. Bundled and equivalent user declarations use the same rules.
+
 `strchr`, `strrchr`, `strpbrk` and `strstr` return the actual native pointer,
 including native null, as a `CharCursor` borrowed from the original text.
 Plain native `Char` is defined once in `stddef.h`; the existing stdio and unistd
