@@ -24,7 +24,7 @@
 	(use wove-file "./extent.wove" (only immutable_extent_value))
 	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure admission_reason_context (type SourceFailure)))
 	(use wove-file "./flags.wove" (only (value no_cfg_flags)))
-	(use wove-file "./imports.wove" (only import_keyword is_import_name read_import read_selector))
+	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword is_import_name read_import read_selector))
 	(use wove-file "./module.wove" (only form_parts (type SelectedDeclaration) (type FormParts)))
 	(use wove-file "./namespace.wove" (only (type DeclarationNamespace) (type NamespaceRequest) (type NamespaceHeads)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
@@ -56,6 +56,8 @@
 					(known false) (file -1i32) (source_start 0u32) (source_end 0u32)
 					(context (call default_selection 0u32)) (checked (struct:alloc FormCheck))))))
 
+	(use wove-file "./use_kind.wove" (only (type UseKind)))
+
 	(struct GraphModule
 		(@doc "Save traversal and import state with the original-definition publication interval. Collection completes this interval before imports begin; frame updates and capacity resumes preserve its binding ordinals.")
 		(fields
@@ -71,6 +73,14 @@
 			(failed bool)
 			(form GraphForm)))
 
+	(enum BindingOrigin
+		(@doc "Identify a published Wove definition, public C declaration, or private native prerequisite independently of import spelling.")
+		(variants
+			(None)
+			(Wove)
+			(CHeader)
+			(CDependency)))
+
 	(struct GraphBinding
 		(@doc "A published name with a file-local name node in the owner and a declaration in the defining file. Public C members record the binding range of their declared prerequisites. A private intrinsic type has no C header span.")
 		(fields
@@ -80,7 +90,7 @@
 			(file i32)
 			(declaration i32)
 			(namespace DeclarationNamespace)
-			(provider u32)
+			(origin BindingOrigin)
 			(header_start u32)
 			(header_end u32)
 			(native_start u32)
@@ -151,8 +161,7 @@
 
 			(:set bindings index.to-u32 (call binding_with_lookup_buckets binding 0u64))
 			(let head bindings[first.to-u32])
-			(:set
-				bindings
+			(:set bindings
 				first.to-u32
 				(call binding_with_lookup_buckets head (:or head/lookup_buckets bucket)))))
 
@@ -174,7 +183,7 @@
 				(GraphBinding:new
 					(owner binding/owner) (start binding/start) (end binding/end)
 					(file binding/file) (declaration binding/declaration)
-					(namespace binding/namespace) (provider binding/provider)
+					(namespace binding/namespace) (origin binding/origin)
 					(header_start binding/header_start) (header_end binding/header_end)
 					(native_start binding/native_start) (native_end binding/native_end)
 					(signature_start binding/signature_start) (signature_end binding/signature_end)
@@ -220,13 +229,13 @@
 					binding binding/integer_constant binding/constant_bits extent
 					binding/selector_use binding/lookup_buckets))))
 
-	(let c_dependency_provider 10u32)
-
 	(fn references_c_header (params (binding GraphBinding)) (returns bool)
 		(@doc "A public C selection or private dependency can require its provider's Wove declarations.")
 		(body
 			(return
-				(:or? (:eq? binding/provider 8u32) (:eq? binding/provider c_dependency_provider)))))
+				(:or?
+					(:eq? binding/origin BindingOrigin:CHeader)
+					(:eq? binding/origin BindingOrigin:CDependency)))))
 
 	(fn includes_c_header (params (binding GraphBinding)) (returns bool)
 		(@doc "A private intrinsic type keeps its provider identity without an include span.")
@@ -251,6 +260,13 @@
 			(file i32)
 			(node i32)))
 
+	(enum GraphUseOrigin
+		(@doc "Keep authored provider kinds distinct from synthetic bridge-header validation edges.")
+		(variants
+			(Invalid)
+			(Import UseKind)
+			(Bridge)))
+
 	(struct GraphUse
 		(@doc "Keep a provider path and selector interval together with the authored import span.")
 		(fields
@@ -262,8 +278,24 @@
 			(first i32)
 			(limit i32)
 			(error u32)
-			(provider u32)
+			(origin GraphUseOrigin)
 			(path_known bool)))
+
+	(fn graph_use_kind (params (edge GraphUse)) (returns UseKind)
+		(@doc "Project the authored provider kind only from a real import edge.")
+		(body
+			(match edge/origin
+				(@doc "Malformed and bridge-validation rows have no authored import provider.")
+				(case Import (let kind) (return kind))
+				(case _ (return UseKind:Unknown)))))
+
+	(fn bridge_use (params (edge GraphUse)) (returns bool)
+		(@doc "Recognize synthetic bridge-header validation without conflating it with a C-header import.")
+		(body
+			(match edge/origin
+				(@doc "Only the dedicated bridge edge performs declaration-only header validation.")
+				(case Bridge (return true))
+				(case _ (return false)))))
 
 	(struct GraphSelector
 		(@doc "Map an imported spelling to its local alias and namespace without losing their source offsets.")
@@ -409,8 +441,7 @@
 			(if (:not? (call reason_is_none context/reason))
 				(@doc "Only a known admission rejection replaces the otherwise absent metadata failure packet.")
 				(then
-					(:set
-						retained/failure
+					(:set retained/failure
 						(call source_failure context/reason (call no_byte_position)))))
 
 			(return retained)))
@@ -571,8 +602,7 @@
 			(if (:eq? result/error 28u32)
 				(@doc "The call site owns the Wove active-state witness; a numeric error alone never invokes this adapter elsewhere.")
 				(then
-					(:set
-						reported/failure
+					(:set reported/failure
 						(call source_failure DiagnosticReason:ImportCycle (call no_byte_position)))
 					(:set reported/dependency_entry entry)))
 
@@ -673,7 +703,7 @@
 													(:or?
 														locals_only.not?
 														(:and?
-															(:eq? item/provider 3u32)
+															(:eq? item/origin BindingOrigin:Wove)
 															(:eq? item/file owner)))
 													(call same_bytes
 														&names (:add base item/start)
@@ -720,11 +750,13 @@
 				(body
 					(let binding bindings[index.to-u32])
 
-					(if (:and? (:eq? binding/provider 3u32) (:ne? binding/file binding/owner))
+					(if
+						(:and?
+							(:eq? binding/origin BindingOrigin:Wove)
+							(:ne? binding/file binding/owner))
 						(@doc "Local declarations and native providers keep their disabled state.")
 						(then
-							(:set
-								bindings
+							(:set bindings
 								index.to-u32
 								(call binding_with_selector_use binding unreferenced_selector))))
 
@@ -738,8 +770,7 @@
 			(if (:eq? binding/selector_use unreferenced_selector)
 				(@doc "Deferred evidence never supersedes a checked reference or enables tracking.")
 				(then
-					(:set
-						bindings
+					(:set bindings
 						index.to-u32
 						(call binding_with_selector_use binding deferred_selector))))))
 
@@ -762,8 +793,7 @@
 							(:eq? binding/selector_use deferred_selector))
 						(@doc "Ordinary builds leave tracking disabled and perform no extra writes.")
 						(then
-							(:set
-								bindings
+							(:set bindings
 								index.to-u32
 								(call binding_with_selector_use binding referenced_selector))))))
 
@@ -802,14 +832,13 @@
 
 					(if
 						(:and?
-							(:eq? prior/provider 3u32)
+							(:eq? prior/origin BindingOrigin:Wove)
 							(:eq? prior/owner file)
 							(:eq? prior/file file)
 							(:ne? namespace DeclarationNamespace:None))
 						(@doc "Only an earlier ordinary definition in this file and the same closed namespace establishes this declaration conflict.")
 						(then
-							(:set
-								rejected/conflict
+							(:set rejected/conflict
 								(DeclarationConflict:new
 									(kind namespace)
 									(original
@@ -827,8 +856,8 @@
 				(&mut bindings) count
 				(GraphBinding:new
 					(owner file) (start start) (end end) (file file) (declaration declaration)
-					(namespace namespace) (provider 3u32) (header_start 0u32) (header_end 0u32)
-					(native_start 0u32) (native_end 0u32) (signature_start 0u32)
+					(namespace namespace) (origin BindingOrigin:Wove) (header_start 0u32)
+					(header_end 0u32) (native_start 0u32) (native_end 0u32) (signature_start 0u32)
 					(signature_end 0u32) (native_type 0i32) (drop_start 0u32) (drop_end 0u32)
 					(type_start 0u32) (type_end 0u32) (name_node name) (header_file -1i32)
 					(bridge_node -1i32) (default_file -1i32) (default_node -1i32)
@@ -842,7 +871,7 @@
 					(requested_known false)))
 			(return (call graph_read count.inc 0u32 0u32 0u32))))
 
-	(fn collect_wove_definition (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (tag u32) (declaration i32) (file i32) (bindings (mut []GraphBinding)) (count i32) (definition_first i32)) (returns GraphRead)
+	(fn collect_wove_definition (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts) (tag ImportKeyword) (declaration i32) (file i32) (bindings (mut []GraphBinding)) (count i32) (definition_first i32)) (returns GraphRead)
 		(@doc "Publish a selected function, type, or value in its module namespace.")
 		(body
 			(let-mut namespace DeclarationNamespace:Function)
@@ -854,7 +883,7 @@
 
 			(let-mut extent (call no_array_extent))
 
-			(if (:eq? tag 12u32)
+			(if (:eq? tag ImportKeyword:Let)
 				(@doc "Read a module value's initializer from the first ordinary operand after metadata.")
 				(then
 					(:set namespace DeclarationNamespace:Value)
@@ -865,15 +894,19 @@
 					&source &nodes node name declaration file namespace extent (&mut bindings) count
 					definition_first))))
 
-	(fn is_wove_type_definition (params (tag u32)) (returns bool)
+	(fn is_wove_type_definition (params (tag ImportKeyword)) (returns bool)
 		(@doc "Recognize nominal types and aliases when a tag occurs at declaration scope.")
 		(body
-			(return (:or? (:eq? tag 6u32) (:eq? tag 7u32)))))
+			(return (:or? (:eq? tag ImportKeyword:Type) (:eq? tag ImportKeyword:Record)))))
 
-	(fn is_wove_definition (params (tag u32)) (returns bool)
+	(fn is_wove_definition (params (tag ImportKeyword)) (returns bool)
 		(@doc "Recognize the selected root declarations that reserve names.")
 		(body
-			(return (:or? (:eq? tag 1u32) (call is_wove_type_definition tag) (:eq? tag 12u32)))))
+			(return
+				(:or?
+					(:eq? tag ImportKeyword:Function)
+					(call is_wove_type_definition tag)
+					(:eq? tag ImportKeyword:Let)))))
 
 	(fn collect_standalone_bindings (params (source &[]u8) (nodes &[]SourceNode) (selected &[]SelectedDeclaration) (length i32) (file i32) (bindings (mut []GraphBinding))) (returns GraphRead)
 		(@doc "Publish the selected definitions for a single-module consumer that has no graph import pass.")
@@ -928,8 +961,7 @@
 					(if error.gtz?
 						(@doc "Replay a malformed selector only after its edge and preceding selections succeed.")
 						(then
-							(:set
-								selectors
+							(:set selectors
 								count.to-u32
 								(GraphSelector:new
 									(reason selector/reason) (original_start selector/start)
@@ -940,8 +972,7 @@
 
 					(let original nodes[selector/first.to-u32])
 					(let name nodes[selector/second.to-u32])
-					(:set
-						selectors
+					(:set selectors
 						count.to-u32
 						(GraphSelector:new
 							(reason DiagnosticReason:None) (original_start original/start)
@@ -972,13 +1003,12 @@
 			(if error.gtz?
 				(@doc "A malformed use takes its place in edge order with its own diagnostic span.")
 				(then
-					(:set
-						uses
+					(:set uses
 						index.to-u32
 						(GraphUse:new
 							(reason use/reason) (start start) (end end) (path_start 0u32)
 							(path_end 0u32) (first offset) (limit offset) (error error)
-							(provider 0u32) (path_known false)))
+							(origin GraphUseOrigin:Invalid) (path_known false)))
 					(return (call graph_read offset 0u32 0u32 0u32))))
 
 			(let selected
@@ -989,13 +1019,12 @@
 				(then (return selected)))
 
 			(let path nodes[use/first.to-u32])
-			(:set
-				uses
+			(:set uses
 				index.to-u32
 				(GraphUse:new
 					(reason DiagnosticReason:None) (start start) (end end) (path_start path/start)
 					(path_end path/end) (first offset) (limit selected/next) (error 0u32)
-					(provider use/provider) (path_known true)))
+					(origin (GraphUseOrigin:Import use/provider)) (path_known true)))
 			(return selected)))
 
 	(fn collect_module (params (source &[]u8) (nodes &[]SourceNode) (declarations &[]SelectedForm) (length i32) (file i32) (check_headers bool) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (binding_offset i32) (use_offset i32) (selector_offset i32) (definition_first i32)) (returns FileRead)
@@ -1042,7 +1071,7 @@
 
 							(:set binding_count result/next)))
 
-					(if (:eq? tag 2u32)
+					(if (:eq? tag ImportKeyword:Use)
 						(@doc "Keep the provider, key span, and selector interval for an active use.")
 						(then
 							(let use
@@ -1079,13 +1108,12 @@
 											binding_count use_count selector_count true start end
 											16u32))))
 
-							(:set
-								uses
+							(:set uses
 								use_count.to-u32
 								(GraphUse:new
 									(reason DiagnosticReason:None) (start start) (end end)
 									(path_start start) (path_end end) (first 0i32) (limit 0i32)
-									(error 0u32) (provider 9u32) (path_known true)))
+									(error 0u32) (origin GraphUseOrigin:Bridge) (path_known true)))
 							(:set use_count use_count.inc)))
 
 					(:set index index.inc)))
@@ -1323,22 +1351,21 @@
 				(&mut bindings) index
 				(GraphBinding:new
 					(owner importer) (start start) (end end) (file target/file)
-					(declaration target/declaration) (namespace namespace)
-					(provider target/provider) (header_start target/header_start)
-					(header_end target/header_end) (native_start target/native_start)
-					(native_end target/native_end) (signature_start target/signature_start)
-					(signature_end target/signature_end) (native_type target/native_type)
-					(drop_start target/drop_start) (drop_end target/drop_end)
-					(type_start target/type_start) (type_end target/type_end)
-					(name_node selector/local_node) (header_file target/header_file)
-					(bridge_node target/bridge_node) (default_file target/default_file)
-					(default_node target/default_node) (native_file target/native_file)
-					(optional target/optional) (scalar_typedef target/scalar_typedef)
-					(requested_start selector/original_start) (requested_end selector/original_end)
-					(value_macro target/value_macro) (value_lossless target/value_lossless)
-					(null_value target/null_value) (macro_arity target/macro_arity)
-					(extent target/extent) (integer_constant false) (constant_bits 0u32)
-					(prerequisite_start target/prerequisite_start)
+					(declaration target/declaration) (namespace namespace) (origin target/origin)
+					(header_start target/header_start) (header_end target/header_end)
+					(native_start target/native_start) (native_end target/native_end)
+					(signature_start target/signature_start) (signature_end target/signature_end)
+					(native_type target/native_type) (drop_start target/drop_start)
+					(drop_end target/drop_end) (type_start target/type_start)
+					(type_end target/type_end) (name_node selector/local_node)
+					(header_file target/header_file) (bridge_node target/bridge_node)
+					(default_file target/default_file) (default_node target/default_node)
+					(native_file target/native_file) (optional target/optional)
+					(scalar_typedef target/scalar_typedef) (requested_start selector/original_start)
+					(requested_end selector/original_end) (value_macro target/value_macro)
+					(value_lossless target/value_lossless) (null_value target/null_value)
+					(macro_arity target/macro_arity) (extent target/extent) (integer_constant false)
+					(constant_bits 0u32) (prerequisite_start target/prerequisite_start)
 					(prerequisite_end target/prerequisite_end)
 					(wove_result_layout target/wove_result_layout) (selector_use 0u8)
 					(lookup_buckets 0u64) (name_known true) (header_known target/header_known)
@@ -1454,14 +1481,12 @@
 									(return
 										(call graph_read count original_start original_end 26u32))))
 
-							(:set
-								definition
+							(:set definition
 								(call find_binding_from
 									&provider_source &source original_start original_end &bindings
 									limit provider true 0u32 namespace lower)))
 						(case Implicit
-							(:set
-								definition
+							(:set definition
 								(call find_binding_from
 									&provider_source &source original_start original_end &bindings
 									limit provider true 0u32 DeclarationNamespace:Function lower))
@@ -1469,8 +1494,7 @@
 							(if definition.ltz?
 								(@doc "Only an unavailable defining function permits the value fallback.")
 								(then
-									(:set
-										definition
+									(:set definition
 										(call find_binding_from
 											&provider_source &source original_start original_end
 											&bindings limit provider true 0u32
@@ -1625,7 +1649,7 @@
 					(set member/call_bound CCallBoundLookup:Complete)
 					(let target bindings[found.to-u32])
 
-					(if (:ne? target/provider 8u32)
+					(if (:ne? target/origin BindingOrigin:CHeader)
 						(@doc "An ordinary Wove value shadows native imports but cannot provide a native count expression.")
 						(then (return member)))
 
@@ -1647,8 +1671,7 @@
 					(if next.not-ltz?
 						(@doc "The selected value itself retains its defining native type, header and overlay independently of its private prerequisites.")
 						(then
-							(set
-								next
+							(set next
 								(call extend_c_prerequisite_trees
 									&arena &files &selected 1i32 (&mut trees) (&mut syntax) next))))
 
@@ -1691,15 +1714,14 @@
 					(set dependency/owner owner)
 					(set dependency/declaration (:sub site trees[owner.to-u32]/base))
 					(set dependency/namespace DeclarationNamespace:None)
-					(set dependency/provider c_dependency_provider)
+					(set dependency/origin BindingOrigin:CDependency)
 					(set dependency/native_file target/file)
 					(set dependency/native_type target/declaration)
 					(set dependency/name_known false)
 					(call append_graph_binding (&mut bindings) count dependency)
 					(set count count.inc)
 					(set nodes (move expanded))
-					(set
-						member
+					(set member
 						(call find_c_declaration
 							&arena &nodes header/node &source selector/original_start
 							selector/original_end selector/namespace context &flags))))))
@@ -1747,8 +1769,7 @@
 								(case Complete)
 								(case ModuleValue
 									(let site)
-									(set
-										failure/module_scope
+									(set failure/module_scope
 										(CModuleScope:Required (call c_scope_owner &trees site)))))
 
 							(return failure)))
@@ -1778,8 +1799,8 @@
 						(GraphBinding:new
 							(owner importer) (start 0u32) (end 0u32) (file file)
 							(declaration (:sub declaration row_base)) (namespace namespace)
-							(provider 8u32) (header_start header/start) (header_end header/end)
-							(native_start (:sub member/native_start base))
+							(origin BindingOrigin:CHeader) (header_start header/start)
+							(header_end header/end) (native_start (:sub member/native_start base))
 							(native_end (:sub member/native_end base))
 							(signature_start (:sub member/signature_start base))
 							(signature_end (:sub member/signature_end base))
@@ -1837,7 +1858,7 @@
 				(@doc "A malformed use key retains its exact escaped input span.")
 				(then (return (call graph_read offset key/start key/end key/error))))
 
-			(if (:eq? edge/provider 9u32)
+			(if (call bridge_use edge)
 				(@doc "Check project declarations with the same target-aware lookup used for imports.")
 				(then
 					(let header
@@ -1995,7 +2016,7 @@
 				(&mut bindings) count
 				(GraphBinding:new
 					(owner owner) (start 0u32) (end 0u32) (file native_file) (declaration node)
-					(namespace DeclarationNamespace:None) (provider c_dependency_provider)
+					(namespace DeclarationNamespace:None) (origin BindingOrigin:CDependency)
 					(header_start header_start) (header_end header_end) (native_start 0u32)
 					(native_end 0u32) (signature_start 0u32) (signature_end 0u32)
 					(native_type native_type) (drop_start 0u32) (drop_end 0u32) (type_start 0u32)
@@ -2068,8 +2089,8 @@
 			(let edge
 				(GraphUse:new
 					(reason DiagnosticReason:None) (start start) (end end) (path_start start)
-					(path_end end) (first 0i32) (limit 0i32) (error 0u32) (provider 8u32)
-					(path_known true)))
+					(path_end end) (first 0i32) (limit 0i32) (error 0u32)
+					(origin (GraphUseOrigin:Import UseKind:CHeader)) (path_known true)))
 			(let selectors ([]GraphSelector:alloc 0u32))
 			(return
 				(call bind_c_header_scope
@@ -2100,10 +2121,9 @@
 				(GraphUse:new
 					(reason DiagnosticReason:None) (start use/start) (end use/end)
 					(path_start use/start) (path_end use/end) (first 0i32) (limit 1i32) (error 0u32)
-					(provider 8u32) (path_known true)))
+					(origin (GraphUseOrigin:Import UseKind:CHeader)) (path_known true)))
 			(let-mut selectors ([]GraphSelector:alloc 1u32))
-			(:set
-				selectors
+			(:set selectors
 				0u32
 				(GraphSelector:new
 					(reason DiagnosticReason:None) (original_start name/start)
@@ -2156,8 +2176,7 @@
 						(@doc "A failed native prerequisite plan cannot publish a successful dependency range.")
 						(then (return required)))
 
-					(:set
-						ranges
+					(:set ranges
 						index.to-u32
 						(CPrerequisiteRange:new (first count) (limit required/next)))
 					(:set count required/next)
@@ -2175,8 +2194,7 @@
 				(@doc "Private selector owners, definitions and overlays retain their original file and row identities.")
 				(body
 					(let binding prerequisites[index.to-u32])
-					(set
-						next
+					(set next
 						(call extend_c_scope_tree
 							&arena &files (&mut trees) (&mut syntax) binding/file next))
 
@@ -2184,8 +2202,7 @@
 						(@doc "A selected value retains its own declaration file even when its native type is defined elsewhere.")
 						(then (return -1i32)))
 
-					(:set
-						next
+					(:set next
 						(call extend_c_scope_tree
 							&arena &files (&mut trees) (&mut syntax) binding/owner next))
 
@@ -2193,8 +2210,7 @@
 						(@doc "The owner file must fit the temporary provider tree before later dependency files are appended.")
 						(then (return -1i32)))
 
-					(:set
-						next
+					(:set next
 						(call extend_c_scope_tree
 							&arena &files (&mut trees) (&mut syntax) binding/native_file next))
 
@@ -2202,8 +2218,7 @@
 						(@doc "The defining native file must fit the temporary provider tree before header dependencies are appended.")
 						(then (return -1i32)))
 
-					(:set
-						next
+					(:set next
 						(call extend_c_scope_tree
 							&arena &files (&mut trees) (&mut syntax) binding/header_file next))
 
@@ -2211,8 +2226,7 @@
 						(@doc "A header-tree capacity failure prevents an incomplete combined native scope.")
 						(then (return -1i32)))
 
-					(:set
-						next
+					(:set next
 						(call extend_c_scope_tree
 							&arena &files (&mut trees) (&mut syntax) binding/default_file next))
 
@@ -2237,7 +2251,7 @@
 					(if
 						(:and?
 							binding/native_file.not-ltz?
-							(:eq? binding/provider c_dependency_provider))
+							(:eq? binding/origin BindingOrigin:CDependency))
 						(@doc "A linked private selector carries its checked original declaration across temporary tree bases.")
 						(then
 							(call connect_bridge_dependency
@@ -2287,11 +2301,9 @@
 							(if (:lt? binding/prerequisite_start binding/prerequisite_end)
 								(@doc "Nested prerequisite intervals refer to the scratch table until their bindings move into the published graph.")
 								(then
-									(:set
-										binding/prerequisite_start
+									(:set binding/prerequisite_start
 										(:add binding/prerequisite_start shift))
-									(:set
-										binding/prerequisite_end
+									(:set binding/prerequisite_end
 										(:add binding/prerequisite_end shift))))
 
 							(call append_graph_binding (&mut bindings) count binding)
@@ -2369,8 +2381,8 @@
 
 									(let found
 										(call find_c_member
-											&arena &nodes (:add base use/node) 13u32 &arena start
-											end context &flags))
+											&arena &nodes (:add base use/node) ImportKeyword:Value
+											&arena start end context &flags))
 									(:set found_declaration found/declaration))
 								(else
 									(let found
@@ -2407,7 +2419,7 @@
 									(if
 										(:ne?
 											(call import_keyword &arena nodes[parts/head.to-u32])
-											14u32)
+											ImportKeyword:Constant)
 										(@doc "The Wove declaration tag establishes immutable constant identity without interpreting native source.")
 										(then
 											(return
@@ -2469,16 +2481,14 @@
 				(@doc "Reserve each referenced primary and bundled tree once.")
 				(body
 					(let match uses[index.to-u32])
-					(:set
-						next
+					(:set next
 						(call extend_c_scope_tree
 							&arena &files (&mut trees) (&mut syntax) match/file next))
 
 					(if next.not-ltz?
 						(@doc "Append the fallback provider tree only after the primary provider tree was retained successfully.")
 						(then
-							(:set
-								next
+							(:set next
 								(call extend_c_scope_tree
 									&arena &files (&mut trees) (&mut syntax) match/default_file
 									next))))
@@ -2507,8 +2517,7 @@
 							(end planned/end) (error planned/error) (file planned/file)
 							(conflict planned/conflict)))))
 
-			(:set
-				next
+			(:set next
 				(call extend_c_prerequisite_trees
 					&arena &files &prerequisites planned/next (&mut trees) (&mut syntax) next))
 
@@ -2692,8 +2701,7 @@
 						(@doc "Keep the active path inside the same capacity bound as its eventual bindings.")
 						(then (return (call graph_read offset edge/start edge/end 16u32))))
 
-					(:set
-						visiting
+					(:set visiting
 						depth.to-u32
 						(CScopeVisit:new (file header/file) (node header/node)))
 					(return
@@ -2710,8 +2718,7 @@
 	(fn store_frame (params (modules (mut []GraphModule)) (file i32) (frame GraphModule) (state u32) (next i32) (failed bool)) (returns void)
 		(@doc "Store the next traversal operation without changing the file's discovery data.")
 		(body
-			(:set
-				modules
+			(:set modules
 				file.to-u32
 				(GraphModule:new
 					(state state) (path frame/path) (order frame/order) (parent frame/parent)
@@ -2833,8 +2840,7 @@
 	(fn save_graph_progress (params (progress (mut []GraphProgress)) (files i32) (binding bool) (current i32) (pending_path i32) (pending_parent i32) (modules i32) (bindings i32) (uses i32) (selectors i32)) (returns void)
 		(@doc "Checkpoint table prefixes and the current operation so a short attempt can be retried in place.")
 		(body
-			(:set
-				progress
+			(:set progress
 				0u32
 				(GraphProgress:new
 					(files files) (binding binding) (current current) (pending_path pending_path)
@@ -2911,8 +2917,7 @@
 			(while (:lt? index length.to-i32)
 				(@doc "Clear new identities while keeping the previously reached frames and providers.")
 				(body
-					(:set
-						modules
+					(:set modules
 						index.to-u32
 						(GraphModule:new
 							(state 0u32) (path -1i32) (order -1i32) (parent -1i32) (next_use 0i32)
@@ -2980,8 +2985,7 @@
 									(if (:and? recover (:ne? error 16u32))
 										(@doc "A check can resume at the failed frame's parent without requesting the same file again.")
 										(then
-											(:set
-												modules
+											(:set modules
 												current.to-u32
 												(GraphModule:new
 													(state 2u32) (path pending_path)
@@ -3021,8 +3025,7 @@
 											loaded/end 31u32))))
 
 							(let end_use loaded/uses)
-							(:set
-								modules
+							(:set modules
 								current.to-u32
 								(GraphModule:new
 									(state 1u32) (path pending_path) (order module_count)
@@ -3059,7 +3062,10 @@
 						(else
 							(let edge uses[next.to-u32])
 
-							(if (:or? (:eq? edge/provider 8u32) (:eq? edge/provider 9u32))
+							(if
+								(:or?
+									(:eq? (call graph_use_kind edge) UseKind:CHeader)
+									(call bridge_use edge))
 								(@doc "Resolve native declarations and activate any ordinary layout their selected results require.")
 								(then
 									(let-mut layout_provider -1i32)
@@ -3122,8 +3128,7 @@
 																	bound))))
 
 													(let end bound/next)
-													(:set
-														layout_provider
+													(:set layout_provider
 														(call pending_c_layout_provider
 															&files &modules &bindings binding_count
 															end))
@@ -3220,7 +3225,7 @@
 									(call fail_graph_file
 										(&mut modules) importer importer_frame/next_use))
 								(else
-									(if (:eq? edge/provider 8u32)
+									(if (:eq? (call graph_use_kind edge) UseKind:CHeader)
 										(@doc "A C edge activates layouts without importing the provider's ordinary names.")
 										(then
 											(call update_frame
