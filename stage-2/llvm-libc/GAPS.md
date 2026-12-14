@@ -28,7 +28,7 @@ that capability is not a policy for bundled standard header APIs.
 | `glob.h` | Fresh fixed-flag `glob`/`glob64` companions. Raw flags, callbacks, offset state, append/reuse transitions and result ownership must remain consistent. |
 | `langinfo.h`, `xlocale.h` | Fixed-item `nl_langinfo`/`nl_langinfo_l` companions. Arbitrary native items can return binary or non-string data; a general item must not be reinterpreted as a C string. Result representation and locale-associated validity need generic support. |
 | `libproc.h` | Version-specific `proc_pid_rusage` companions. The raw flavor and matching native result layout must be supplied and checked together. |
-| `locale.h` | `newlocale` with a hidden null base. The actual base parameter needs nullable handle representation and correct ownership transitions for existing locales. |
+| `locale.h` | The hidden-null-base `newlocale` specialization stays removed. Full Darwin acquisition is supported through `xlocale.h`; Linux existing-base replacement requires success-dependent ownership transfer. Ambient `uselocale` and Darwin integer/error-preserving explicit release remain blocked. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. Actual-name type-generic declarations need supported native operand/result selection without renamed APIs. |
 | `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. |
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
@@ -545,6 +545,25 @@ substitute. The corresponding transformation contracts retain their own locale
 association. These declarations do not supply a replacement for the removed
 narrowed `newlocale` initializer. Full locale acquisition and ambient-locale
 invalidation remain separate native contracts.
+
+Darwin `newlocale(mask, name, base)` and `duplocale(source)` preserve all
+native arguments, including null/current and the borrowed global sentinel,
+through `xlocale.h`. Their successful results are independent canonical Locale
+owners; failure produces a missing owner. A present Darwin base/source is
+borrowed and remains valid. Linux `duplocale` accepts a live locale or the global
+sentinel, with independent result ownership, and Linux `freelocale` consumes a
+present owner with its actual void result. Native null/global release is
+undefined on Linux. Canonical implicit cleanup skips missing results and
+discards the exact native destructor result, including Darwin's integer result.
+
+Linux `newlocale` remains unsupported: success invalidates a non-null base,
+while failure leaves that base valid and unchanged. An unconditional move or
+shared loan cannot express both outcomes. Darwin explicit `freelocale` remains
+unsupported because its null/global error returns cannot pass through today's
+present consuming-owner endpoint. `uselocale` needs provenance for the previous
+ambient handle and a retained loan lasting until restoration/uninstall, rather
+than an owner result or a loan of its new argument. Minimal reproducers and
+required generic transitions are recorded in [the lifecycle audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7715132380).
 
 [Native member coverage tracker](https://github.com/wove-lang/wove/issues/318)
 
