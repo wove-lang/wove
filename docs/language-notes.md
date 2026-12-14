@@ -1640,6 +1640,28 @@ explicit result lenders remain in force. This initial relation requires fixed
 arity and present, unadapted views; nullable, macro, variadic, byte-string and
 scratch terminated-array compositions retain their separate contracts.
 
+For concatenation, use `(c-ext-array destination (append-zero source))`, or
+`(c-ext-array destination (append-zero source count))` to bound the copied
+source prefix by an original by-value integer formal. The destination must
+already contain a typed zero within its writable view, including when COUNT
+is zero. At each destination's existing extent frontier, its zero-inclusive
+prefix is checked first. The source's nonzero prefix is then captured once
+and reused by other destinations naming the same source formal and policy.
+The remaining destination capacity must fit that copied prefix; the check
+subtracts from capacity rather than adding potentially overflowing counts.
+
+The counted form reads at most COUNT source elements. It accepts an earlier
+typed zero or exactly COUNT nonzero elements, without requiring an extra
+source terminator. Exhausting the source view first fails at the source
+argument. A negative count fails at the count argument. Large unsigned counts
+can succeed when a zero occurs within the source view. COUNT zero performs
+no source element read but still requires original nonnull backing and the
+declared element width. The native pointer and count are forwarded unchanged.
+Source and destination have the same canonical integer element identity;
+existing loans, overlap checks and explicit result lenders remain in force.
+Conflicting source policies or different count formals cannot share a source.
+The fixed, present, unadapted-view restrictions of `through-zero` also apply.
+
 A fixed native function can additionally declare
 `(c-ext-array-spare buffer count N)`. Pair it with the exact existing
 `(c-ext-array buffer count)` relationship, in either metadata order. DATA must
