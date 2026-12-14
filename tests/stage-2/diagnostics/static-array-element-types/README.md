@@ -18,9 +18,9 @@ not a known result type and retains its generic fallback. Explicit scalar
 literal forms require the retained BuiltinType head and corroborated builtin
 name. Existing Boolean and suffixed-literal mismatch facts use the same readonly
 projection. Native/nominal/unknown types, unsupported constant categories,
-characters without retained mismatch facts and plain module Boolean constants
-keep their original errors. This does not implement Boolean module constants
-or full-range initializer count evidence.
+and characters without retained mismatch facts keep their original errors.
+A plain module Boolean constant is accepted independently of array element
+evidence. Full-range initializer count evidence remains separate.
 
 Guard order and acceptance remain unchanged: enclosing result, layout/count,
 ownership, constant category, result type, operand spelling and folding keep

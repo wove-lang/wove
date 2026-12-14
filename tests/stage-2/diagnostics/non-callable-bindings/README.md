@@ -17,9 +17,9 @@ module values and imported aliases, generic-operation lexical shadows,
 imported/generic bodies, metadata, UTF-8/physical CRLF, 4096-byte names,
 closed scalar types and an unnamed owner type. A moved non-callable local
 retains its deliberate earlier rejection without claiming availability.
-Duplicate locals/parameters, duplicate module values, earlier moves, an
-invalid module initializer, unresolved targets/references and inline targets
-retain their prior output. No module/provider declaration is inferred.
+Duplicate locals/parameters, duplicate module values, earlier moves, unresolved targets/references and inline targets retain their prior output.
+A Boolean module constant reaches the ordinary non-callable target guard after
+its valid initializer is admitted. No module/provider declaration is inferred.
 
 The CLI manifest has 68 rows: paired JSON/human checks, a default JSON check,
 nine poisoned check/cc/bin publication controls and two strict native runs
