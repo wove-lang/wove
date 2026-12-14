@@ -429,9 +429,10 @@ native operands and signed results through Linux `wchar.h` and Darwin
 `LC_GLOBAL_LOCALE` are not substitutes. Unbounded comparisons stage checked
 zero-free `WChar` strings. The counted comparison uses original
 `ConstWCharCursor` inputs readable through NUL or the full native count,
-without imposing a source-view count minimum or copying input. All input and
-locale loans end with the scalar result. Preserve native errno and coordinate
-locale mutation; this does not add a public locale acquisition operation.
+without imposing a source-view count minimum or copying input. Scalar results
+retain neither input nor locale; existing cursors keep their original lenders.
+Preserve native errno and coordinate locale mutation; this does not add a public
+locale acquisition operation.
 See the [case comparison](https://man7.org/linux/man-pages/man3/wcscasecmp.3p.html)
 and [collation](https://man7.org/linux/man-pages/man3/wcscoll.3p.html) contracts.
 
