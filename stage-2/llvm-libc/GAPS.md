@@ -85,6 +85,14 @@ Native headers and feature profiles select availability.
 
 ## Actual terminated character APIs
 
+Darwin's `atoi_l`, `atol_l`, `atoll_l` and `atof_l` expose their original text
+and live explicit locale arguments through `xlocale.h`. Checked text stages its
+terminator; native integer and floating results retain their canonical widths
+and errno behavior. Callers provide representable input, as for the existing
+narrow value-only conversions. No stopping pointer, range validation or separate
+status is added. Both bridge origins compare actual native results in real
+locales; scalar results retain no input or locale loan.
+
 `strtol`, `strtoll`, `strtoul`, `strtoull`, `strtof`, `strtod`, `strtold`,
 `strtoimax` and `strtoumax` retain every native argument and numeric result.
 Their nullable end-pointer argument accepts either `null` or an initialized
