@@ -508,6 +508,26 @@ void wvrt_check_c_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
  }
 }
 
+// Preserve the original count's sign before any source access or descriptor-domain comparison.
+int64_t wvrt_c_zero_count(int64_t wvrt_count, int32_t wvrt_file,
+ uint32_t wvrt_start, uint32_t wvrt_end) {
+ // Negative counts fail at the count argument rather than a related source or destination.
+ if (wvrt_count < 0) {
+  wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "negative C array extent");
+ }
+ return wvrt_count;
+}
+
+// Retain nonnull original backing and exact element width even for a zero-length counted source.
+void wvrt_check_c_bounded_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+ wvrt_check_c_zero_source(wvrt_view, wvrt_element_size, wvrt_file, wvrt_start, wvrt_end);
+ // A zero count suppresses reads, not the native pointer's declared backing obligation.
+ if (wvrt_view.wvrt_items == NULL || wvrt_view.wvrt_element_size != wvrt_element_size) {
+  wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid C array slice");
+ }
+}
+
 // A fitting zero position leaves room for its inclusive count in the same descriptor domain.
 uint32_t wvrt_c_zero_prefix(uint32_t wvrt_prefix, uint32_t wvrt_length,
  int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {

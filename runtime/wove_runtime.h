@@ -348,18 +348,52 @@ void wvrt_check_c_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
 uint32_t wvrt_c_zero_prefix(uint32_t wvrt_prefix, uint32_t wvrt_length,
  int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
+// Reject a negative count at its authored operand without narrowing a large positive native value.
+int64_t wvrt_c_zero_count(int64_t wvrt_count, int32_t wvrt_file,
+ uint32_t wvrt_start, uint32_t wvrt_end);
+#define WVRT_C_ZERO_COUNT(count, file, start, end) \
+ wvrt_c_zero_count(WVRT_INTEGER_EXTENT(count), (file), (start), (end))
+
+// Counted access still requires original nonnull storage, even when it reads no elements.
+void wvrt_check_c_bounded_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
+ int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+
+// Search typed elements within an already validated window; zero bytes inside wide values do not terminate it.
+#define WVRT_C_ZERO_SEARCH(type, view, limit) \
+ __extension__ ({ \
+  const type *wvrt_search_items = (const type *)(view).wvrt_items; \
+  const uint32_t wvrt_search_limit = (limit); \
+  uint32_t wvrt_search_count = 0; \
+  /* The short circuit also guarantees that a zero limit performs no element load. */ \
+  while (wvrt_search_count < wvrt_search_limit && wvrt_search_items[wvrt_search_count] != 0) { \
+   ++wvrt_search_count; \
+  } \
+  wvrt_search_count; \
+ })
+
 // Search original typed elements once, returning the first zero-inclusive element requirement.
 #define WVRT_C_THROUGH_ZERO(type, view, file, start, end) \
  __extension__ ({ \
   const wvrt_slice wvrt_zero_view = (view); \
   wvrt_check_c_zero_source(wvrt_zero_view, sizeof(type), (file), (start), (end)); \
-  const type *wvrt_zero_items = (const type *)wvrt_zero_view.wvrt_items; \
-  uint32_t wvrt_zero_count = 0; \
-  /* Element equality is intentional: nonzero wide values may contain zero bytes. */ \
-  while (wvrt_zero_count < wvrt_zero_view.wvrt_length && wvrt_zero_items[wvrt_zero_count] != 0) { \
-   ++wvrt_zero_count; \
-  } \
+  const uint32_t wvrt_zero_count = WVRT_C_ZERO_SEARCH(type, wvrt_zero_view, wvrt_zero_view.wvrt_length); \
   wvrt_c_zero_prefix(wvrt_zero_count, wvrt_zero_view.wvrt_length, (file), (start), (end)); \
+ })
+
+// Bound the search by the original count, accepting either an earlier zero or exactly that many elements.
+#define WVRT_C_BOUNDED_ZERO(type, view, count, file, start, end) \
+ __extension__ ({ \
+  const wvrt_slice wvrt_bounded_view = (view); \
+  const int64_t wvrt_bounded_count = (count); \
+  wvrt_check_c_bounded_zero_source(wvrt_bounded_view, sizeof(type), (file), (start), (end)); \
+  const uint32_t wvrt_bounded_limit = wvrt_bounded_count < (int64_t)wvrt_bounded_view.wvrt_length \
+   ? (uint32_t)wvrt_bounded_count : wvrt_bounded_view.wvrt_length; \
+  const uint32_t wvrt_bounded_prefix = WVRT_C_ZERO_SEARCH(type, wvrt_bounded_view, wvrt_bounded_limit); \
+  /* Exhaustion is invalid only when neither a zero nor the original count stopped the search. */ \
+  if ((int64_t)wvrt_bounded_prefix < wvrt_bounded_count) { \
+   (void)wvrt_c_zero_prefix(wvrt_bounded_prefix, wvrt_bounded_view.wvrt_length, (file), (start), (end)); \
+  } \
+  wvrt_bounded_prefix; \
  })
 
 // Cap possible access in the descriptor domain; negative requests explicitly require the full cap.
