@@ -29,3 +29,9 @@ fallback without preparation. Missing direct constant references and defined
 noninteger macros remain native compiler failures; malformed Wove field metadata
 is rejected even under the absent-macro context. Required enum predicates retain
 the existing native behavior.
+
+The returned-window control distinguishes ordinary borrowing from exact identity.
+Both a narrowed and a whole ordinary return lose pairing because `from` promises
+a lender, not equal bounds. The flag-off whole return still executes normally;
+bounded calls stop before native entry or a destructor obligation. Direct copies
+continue to exercise the supported same-window path.
