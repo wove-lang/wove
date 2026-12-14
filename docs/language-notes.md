@@ -1561,6 +1561,10 @@ the actual native return updates existing initialization and cleanup state.
 
 This slice recognizes existing exact whole immutable formal, module and current
 owner descriptors, including supported immutable copies and same-window joins.
+An ordinary same-type borrowed return retains its declared lenders, but `(from source)`
+proves lifetime rather than equal descriptor bounds. Such calls do not retain an
+exact-window witness, even if a particular callee returns its whole input.
+Direct descriptor copies retain their independently established identity.
 Narrowed ranges, different original windows and opaque or null-mixed constructor
 alternatives do not gain pairing from a shared owner, lender or pointer bits.
 An initializer invalidates current member knowledge even after failure; retained
