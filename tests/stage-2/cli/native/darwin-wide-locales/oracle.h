@@ -7,10 +7,6 @@
 #include <stdint.h>
 #ifdef __APPLE__
 
-/* Acquire an actual named native character locale with ordinary canonical freelocale cleanup. */
-static inline locale_t extra_locale(const char *name) {
-    return newlocale(LC_CTYPE_MASK, name, (locale_t)0);
-}
 
 /* Preserve the complete signed native display-width result in the same explicit locale. */
 static inline bool extra_scalar_width(wchar_t input, locale_t locale, int actual) {
