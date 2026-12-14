@@ -140,6 +140,11 @@ static inline bool fixture_long_double(uint32_t test, long double value, wchar_t
         memcmp(source, reference, count * sizeof *source) == 0;
 }
 
+// Observe the actual native stopping pointer at the caller's original complete numeric input terminator.
+static inline bool fixture_end(wchar_t *end, const wchar_t *input, size_t count, uint32_t position) {
+    return position < count && input[position] == 0 && end == input + position;
+}
+
 // Compare copied native opaque pointers without granting position or element authority.
 static inline bool fixture_same(wchar_t *left, wchar_t *right) {
     return left == right;
