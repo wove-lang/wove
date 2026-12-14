@@ -116,8 +116,18 @@ a cursor does not certify that precondition. No copy, appended terminator,
 embedded-zero rejection or stopping-index adapter is supplied. Both prior and
 input lenders survive in copied end cursors, without an unconditional interior
 relation. Full canonical integer values and errno are preserved. The remaining
-wide floating conversions and `wcstoimax`/`wcstoumax` still use staged offset
-contracts and require separate normalization before related additions.
+wide floating conversions still use staged offset contracts and require separate
+normalization before related additions.
+
+`wcstoimax` and `wcstoumax` expose original `ConstWCharCursor` input,
+a nullable initialized mutable `WCharCursor` end slot and the full native base.
+The canonical `IntMax` and `UIntMax` aliases remain defined by `stdint.h`.
+The caller keeps input readable through a real native wide NUL; there is no
+staging, appended terminator, embedded-zero rejection or stopping-index adapter.
+Both prior-slot and source lenders remain in copied output cursors. As for the
+narrow integer conversions, invalid-base output must not be read or projected,
+and no unconditional interior relation is promised. Scalar results retain no
+input loan. The three wide floating conversions require their own later slice.
 
 The explicit-locale `strtol_l`, `strtoll_l`, `strtoul_l` and `strtoull_l`
 use the same contract through Darwin `xlocale.h` and Linux `stdlib.h` where
