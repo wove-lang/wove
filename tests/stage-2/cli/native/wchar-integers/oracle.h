@@ -17,7 +17,7 @@ static inline uint32_t fixture_input(uint32_t kind, uint32_t test, wchar_t *outp
     static const wchar_t *const inputs[] = {
         L" -?", L" -0x2a!", L"42", L"-1", L"", L"",
         L"", L"", L"-9999999999999999999999999999999999999999!",
-        L"9999999999999999999999999999999999999999!", L"0b101!", L"077!"
+        L"9999999999999999999999999999999999999999!", L"0b101!", L"077!", L"101010!", L"Z!", L"\u200342!"
     };
     // Every successful fixture input fits together with its own native terminator.
     if (kind >= 4 || test >= sizeof inputs / sizeof *inputs || count < 5) {
