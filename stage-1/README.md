@@ -103,3 +103,8 @@ at least two operands. Their family resolves once, then they normalize to typed 
 `(:sub a b c)` means `(:sub (:sub a b) c)`. This preserves operand evaluation,
 intermediate arithmetic, and Boolean short-circuit order. Metadata belongs to
 the authored outer operation. Existing type and operation coverage is unchanged.
+
+The compiler-used copyable unsigned scalar option, (optional u32), retains a
+separate presence bit in fields, parameters, results and temporaries. Known zero
+and 4294967295 remain values; other scalar option payloads stay outside this
+seed slice. Existing enum, borrowed-view and owner option contracts are unchanged.
