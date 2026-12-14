@@ -421,7 +421,20 @@ source diagnostics in meaningful tests. Equivalent user bridges obey the same
 language rules. The header test harness exercises bundled and project providers;
 its registered groups describe tested contracts, not complete header coverage.
 
-## Explicit-locale integer classification descriptors
+## Explicit-locale wide operations
+
+Optional `wcscasecmp_l`, `wcsncasecmp_l` and `wcscoll_l` preserve all original
+native operands and signed results through Linux `wchar.h` and Darwin
+`xlocale.h`. They borrow a present live canonical `Locale`; native null and
+`LC_GLOBAL_LOCALE` are not substitutes. Unbounded comparisons stage checked
+zero-free `WChar` strings. The counted comparison uses original
+`ConstWCharCursor` inputs readable through NUL or the full native count,
+without imposing a source-view count minimum or copying input. Scalar results
+retain neither input nor locale; existing cursors keep their original lenders.
+Preserve native errno and coordinate locale mutation; this does not add a public
+locale acquisition operation.
+See the [case comparison](https://man7.org/linux/man-pages/man3/wcscasecmp.3p.html)
+and [collation](https://man7.org/linux/man-pages/man3/wcscoll.3p.html) contracts.
 
 The existing actual-name `wctype_l` and `iswctype_l` contracts preserve the
 producing locale association of `Class` descriptors. A descriptor must remain
