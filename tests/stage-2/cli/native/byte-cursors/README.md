@@ -34,8 +34,14 @@ source refusal even when a checked identity helper forwards that source.
 Focused static cases preserve exact primary authored spans, diagnostic framing,
 messages and ownership reasons. They check explicit opt-in, marker validity,
 exact index/element/nominal types, source authority, retained loans and escape,
-and conservative range, different-window, ambiguous-join and helper-window
+and conservative repeated-range, different-window, ambiguous-join and helper-window
 boundaries. They do not freeze generated C names, byte lengths or module counts.
+
+Readonly ranges captured outside repeatable regions retain their exact parent
+and once-evaluated bounds. Byte and typed-word controls check original addresses
+and initialized reads through these captures. Loop-body and loop-condition captures
+remain unsupported; an earlier cursor cannot identify a later iteration's view.
+Ordinary borrowed-result calls lose exact-window identity while retaining lenders.
 
 The typed read-only opt-in is covered by unrelated native integer and observed
 floating aliases plus canonical WChar backing. Original addresses, element stride
@@ -50,5 +56,5 @@ controls inject fixture-owned malformed descriptors to check stride, alignment,
 extent multiplication and address overflow before arithmetic. They neither
 provide Wove source facts nor expose a pointer construction workaround. Static
 cases retain exact primary spans and meaningful named-loan reasons for mutation,
-move and old-copy history; type/marker/index/range/escape and byte-position
+move and old-copy history; type/marker/index/repeated-range/escape and byte-position
 boundaries remain explicit. Construction supplies no NUL-termination certificate.
