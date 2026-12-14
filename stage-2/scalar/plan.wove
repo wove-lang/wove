@@ -98,14 +98,16 @@
 	(use wove-file "./array/capacity_types.wove" (only array_reserve_capacity_type_context))
 	(use wove-file "./array/extents.wove" (only extent_check))
 	(use wove-file "./array/index_types.wove" (only array_index_type_context))
-	(use wove-file "./array/length_types.wove" (only array_length_result_mismatch_at))
 	(use wove-file "./array/list_types.wove" (only array_list_element_type_context))
 	(use wove-file "./array/literals.wove" (only array_u32_operand_seed (value array_u32_literal_request)))
 	(use wove-file "./array/mutation_types.wove" (only array_mutation_operand_type_context))
+	(use wove-file "./array/pending_results.wove" (only pending_array_result_index pending_array_result_context))
 	(use wove-file "./array/push_types.wove" (only array_push_value_type_context))
 	(use wove-file "./array/range_types.wove" (only array_range_bound_type_context))
 	(use wove-file "./array/ranges.wove" (only is_range_element))
+	(use wove-file "./array/receiver_results.wove" (only pending_receiver_getter_index pending_receiver_getter_context))
 	(use wove-file "./array/repeat_types.wove" (only array_repeat_value_type_context))
+	(use wove-file "./array/result_types.wove" (only array_result_mismatch_at))
 	(use wove-file "./array/store_types.wove" (only array_store_value_type_context))
 	(use wove-file "./array/types.wove" (only is_array_storage_owner is_array_owner array_slot_code optional_byte_owner_type is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./assignments/calls.wove" (only direct_call_assignment_mismatch))
@@ -6457,9 +6459,7 @@
 				(then
 					(if length
 						(@doc "Only this existing failed length contract supplies the known u32 result; preserve its earlier grammar and receiver precedence.")
-						(then
-							(return
-								(call array_length_result_mismatch_at node index expected 11u32))))
+						(then (return (call array_result_mismatch_at node index expected 11u32))))
 
 					(return (call entry_at node -1i32 24u32))))
 
@@ -6797,7 +6797,9 @@
 										(call shared_row_value_context
 											&source &nodes node expected statement)))
 								(@doc "Check the exact element type or the context of a borrowed byte row.")
-								(then (return (call entry_at node -1i32 24u32))))
+								(then
+									(return
+										(call array_result_mismatch_at node index expected element))))
 
 							(:set result element)))))
 
@@ -10954,13 +10956,24 @@
 							(if checked/error.gtz?
 								(@doc "Keep the target or argument span reported while checking the call signature.")
 								(then
+									(let getter_index
+										(call pending_array_result_index
+											&source &nodes checked root &expressions))
+									(let receiver_getter_index
+										(call pending_receiver_getter_index
+											&source &nodes checked checked/mismatch/node root
+											&expressions))
+
 									(if
 										(:and?
 											(:eq? control 7u32)
-											(:eq?
-												expressions[root.to-u32]/kind
-												pending_indirect_call))
-										(@doc "Only a pending indirect return may expose this retained result proof; other deferred expression kinds keep their existing paths.")
+											(:or?
+												(:eq?
+													expressions[root.to-u32]/kind
+													pending_indirect_call)
+												getter_index.not-ltz?
+												receiver_getter_index.not-ltz?))
+										(@doc "Only a genuine pending indirect return or independently admitted pending getter may expose this retained result proof.")
 										(then
 											(let returned
 												(call return_type_context
@@ -10976,6 +10989,34 @@
 														(call body_error_with_context
 															caller checked/start checked/end
 															checked/error returned))))))
+
+									(let getter_context
+										(call pending_array_result_context
+											&source &nodes checked root caller statement control
+											local_assignment &functions &parameters &records
+											&statements &expressions))
+
+									(if (:not? (call reason_is_none getter_context/reason))
+										(@doc "Only the separately admitted pending getter reuses existing receiving roles; publish its original physical primary without narrowing or widening it.")
+										(then
+											(return
+												(call body_error_with_context
+													caller checked/start checked/end checked/error
+													getter_context))))
+
+									(let receiver_getter_context
+										(call pending_receiver_getter_context
+											&source &nodes checked checked/mismatch/node root caller
+											statement control local_assignment &functions
+											&parameters &records &statements &expressions))
+
+									(if (:not? (call reason_is_none receiver_getter_context/reason))
+										(@doc "Only the exact retained re-entered getter root with its positive resolved head fact can forward this unchanged result; another pending kind or child cannot become its parent.")
+										(then
+											(return
+												(call body_error_with_context
+													caller checked/start checked/end checked/error
+													receiver_getter_context))))
 
 									(let typed
 										(call pending_indirect_argument_context
@@ -11038,7 +11079,8 @@
 
 									(let conditioned
 										(call pending_call_condition_context
-											&nodes checked root statement control &expressions))
+											&source &nodes checked root statement control
+											&expressions))
 
 									(if
 										(call reason_is_control_condition_type_mismatch
@@ -11065,7 +11107,7 @@
 
 									(let array_value
 										(call pending_call_array_value_context
-											&nodes checked root &records &expressions))
+											&source &nodes checked root &records &expressions))
 
 									(if (:not? (call reason_is_none array_value/reason))
 										(@doc "Only the captured deferred array index, allocation count, reserve capacity, pushed value or fixed-array value may reuse its already checked parent's existing reason.")
@@ -11091,7 +11133,7 @@
 
 									(let payload
 										(call pending_call_enum_payload_context
-											&nodes checked root &records &expressions))
+											&source &nodes checked root &records &expressions))
 
 									(if (call reason_is_enum_payload_type_mismatch payload/reason)
 										(@doc "Only this captured deferred payload may reuse the completed selected enum's existing reason57, including a scalar variant beside an owning variant.")
@@ -11161,7 +11203,22 @@
 
 							(if checked/error.gtz?
 								(@doc "Preserve the original parent-expression failure after completing its operands.")
-								(then (return (call expression_error caller &nodes checked))))
+								(then
+									(let getter
+										(call pending_receiver_getter_context
+											&source &nodes checked parent root caller statement
+											control local_assignment &functions &parameters &records
+											&statements &expressions))
+
+									(if (:not? (call reason_is_none getter/reason))
+										(@doc "Only this genuine failed parent dispatch can forward its separately retained pending-receiver getter facts; child failures and all physical sites remain unchanged.")
+										(then
+											(return
+												(call body_error_with_context
+													caller checked/start checked/end checked/error
+													getter))))
+
+									(return (call expression_error caller &nodes checked))))
 
 							(:set row expressions[index.to-u32])))
 
@@ -11326,7 +11383,7 @@
 
 											(let operated
 												(call operator_type_context
-													&nodes failed index &expressions))
+													&source &nodes failed index &expressions))
 
 											(if
 												(call reason_is_scalar_operator_operand_type_mismatch
@@ -11340,7 +11397,7 @@
 
 											(let subscript
 												(call array_index_type_context
-													&nodes failed index &expressions))
+													&source &nodes failed index &expressions))
 
 											(if
 												(call reason_is_array_index_type_mismatch
@@ -11354,7 +11411,7 @@
 
 											(let bound
 												(call array_range_bound_type_context
-													&nodes failed index type &expressions))
+													&source &nodes failed index type &expressions))
 
 											(if
 												(call reason_is_array_range_bound_type_mismatch
@@ -11368,7 +11425,7 @@
 
 											(let allocated
 												(call array_allocation_count_type_context
-													&nodes failed index type &expressions))
+													&source &nodes failed index type &expressions))
 
 											(if
 												(call reason_is_array_allocation_count_type_mismatch
@@ -11382,7 +11439,8 @@
 
 											(let repeated
 												(call array_repeat_value_type_context
-													&nodes failed index type &records &expressions))
+													&source &nodes failed index type &records
+													&expressions))
 
 											(if
 												(call reason_is_array_repeat_value_type_mismatch
@@ -11396,7 +11454,8 @@
 
 											(let listed
 												(call array_list_element_type_context
-													&nodes failed index type &records &expressions))
+													&source &nodes failed index type &records
+													&expressions))
 
 											(if
 												(call reason_is_array_list_element_type_mismatch
@@ -11410,7 +11469,7 @@
 
 											(let pushed
 												(call array_push_value_type_context
-													&nodes failed index type &expressions))
+													&source &nodes failed index type &expressions))
 
 											(if
 												(call reason_is_array_push_value_type_mismatch
@@ -11424,7 +11483,7 @@
 
 											(let capacity
 												(call array_reserve_capacity_type_context
-													&nodes failed index type &expressions))
+													&source &nodes failed index type &expressions))
 
 											(if
 												(call reason_is_array_reserve_capacity_type_mismatch
@@ -11438,7 +11497,7 @@
 
 											(let mutation
 												(call array_mutation_operand_type_context
-													&nodes failed index type &expressions))
+													&source &nodes failed index type &expressions))
 
 											(if
 												(:or?
@@ -11455,7 +11514,8 @@
 
 											(let payload
 												(call enum_payload_type_context
-													&nodes failed index type &records &expressions))
+													&source &nodes failed index type &records
+													&expressions))
 
 											(if
 												(call reason_is_enum_payload_type_mismatch
@@ -11469,7 +11529,7 @@
 
 											(let stored
 												(call array_store_value_type_context
-													&nodes failed index type &expressions))
+													&source &nodes failed index type &expressions))
 
 											(if
 												(call reason_is_array_store_value_type_mismatch
@@ -11486,7 +11546,7 @@
 												(then
 													(let field_stored
 														(call struct_field_store_value_type_context
-															&nodes failed index root
+															&source &nodes failed index root
 															statement_form/operands type
 															&expressions))
 
@@ -11521,8 +11581,8 @@
 
 											(let conditioned
 												(call control_condition_type_context
-													&nodes failed index root statement control type
-													&expressions))
+													&source &nodes failed index root statement
+													control type &expressions))
 
 											(if
 												(call reason_is_control_condition_type_mismatch
@@ -11646,11 +11706,20 @@
 			(if finished/error.gtz?
 				(@doc "Retain the offending operand's span when resolving a deferred result.")
 				(then
+					(let getter_index
+						(call pending_array_result_index &source &nodes finished root &expressions))
+					(let receiver_getter_index
+						(call pending_receiver_getter_index
+							&source &nodes finished finished/mismatch/node root &expressions))
+
 					(if
 						(:and?
 							(:eq? control 7u32)
-							(:eq? expressions[root.to-u32]/kind pending_indirect_call))
-						(@doc "An inline call without arguments finishes here; only its pending indirect root may retain this proven return mismatch.")
+							(:or?
+								(:eq? expressions[root.to-u32]/kind pending_indirect_call)
+								getter_index.not-ltz?
+								receiver_getter_index.not-ltz?))
+						(@doc "A genuine pending indirect root or independently admitted pending getter may retain this proven return mismatch.")
 						(then
 							(let returned
 								(call return_type_context
@@ -11663,6 +11732,33 @@
 										(call body_error_with_context
 											caller finished/start finished/end finished/error
 											returned))))))
+
+					(let getter_context
+						(call pending_array_result_context
+							&source &nodes finished root caller statement control local_assignment
+							&functions &parameters &records &statements &expressions))
+
+					(if (:not? (call reason_is_none getter_context/reason))
+						(@doc "Only the separately admitted pending getter reuses existing receiving roles; publish its original physical primary without narrowing or widening it.")
+						(then
+							(return
+								(call body_error_with_context
+									caller finished/start finished/end finished/error
+									getter_context))))
+
+					(let receiver_getter_context
+						(call pending_receiver_getter_context
+							&source &nodes finished finished/mismatch/node root caller statement
+							control local_assignment &functions &parameters &records &statements
+							&expressions))
+
+					(if (:not? (call reason_is_none receiver_getter_context/reason))
+						(@doc "Only the exact retained re-entered getter root with its positive resolved head fact can forward this unchanged result; another pending kind or child cannot become its parent.")
+						(then
+							(return
+								(call body_error_with_context
+									caller finished/start finished/end finished/error
+									receiver_getter_context))))
 
 					(let typed
 						(call pending_indirect_argument_context
@@ -11716,7 +11812,7 @@
 
 					(let conditioned
 						(call pending_call_condition_context
-							&nodes finished root statement control &expressions))
+							&source &nodes finished root statement control &expressions))
 
 					(if (call reason_is_control_condition_type_mismatch conditioned/reason)
 						(@doc "Only the exact retained deferred predicate reuses reason39 after all earlier result contexts decline.")
@@ -11739,7 +11835,7 @@
 
 					(let array_value
 						(call pending_call_array_value_context
-							&nodes finished root &records &expressions))
+							&source &nodes finished root &records &expressions))
 
 					(if (:not? (call reason_is_none array_value/reason))
 						(@doc "Only the captured deferred array index, allocation count, reserve capacity, pushed value or fixed-array value may reuse its already checked parent's existing reason.")
@@ -11763,7 +11859,7 @@
 
 					(let payload
 						(call pending_call_enum_payload_context
-							&nodes finished root &records &expressions))
+							&source &nodes finished root &records &expressions))
 
 					(if (call reason_is_enum_payload_type_mismatch payload/reason)
 						(@doc "Only this captured deferred payload may reuse the completed selected enum's existing reason57, including a scalar variant beside an owning variant.")
