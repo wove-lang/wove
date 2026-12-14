@@ -128,4 +128,9 @@ static inline bool fixture_ulong_long(uint32_t test, int32_t base, unsigned long
         memcmp(source, reference, count * sizeof *source) == 0;
 }
 
+// Compare copied native opaque pointers without granting Wove element or position access.
+static inline bool fixture_same(wchar_t *left, wchar_t *right) {
+    return left == right;
+}
+
 #endif
