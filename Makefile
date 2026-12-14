@@ -2278,6 +2278,11 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 	$(PYTHON) "$(OWNERSHIP_TESTS)/check_strings.py" "$(OWNERSHIP_TESTS)/shared_syntax/strings.tsv"
 	sh "$(OWNERSHIP_TESTS)/check_includes.sh" "$(STAGE1)/imports.c_headers.c" "$(OWNERSHIP_TESTS)/imports/c_headers/includes.txt"
 
+# Verify compiler-used unsigned scalar optional presence and full-range transport.
+.PHONY: test-seed-optional-u32
+test-seed-optional-u32: $(addprefix $(STAGE1)/optional_u32/,main body_only absent)
+	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/optional_u32" "$(OWNERSHIP_TESTS)/optional_u32/cases.tsv"
+
 # Exercise original mutable backing, borrowed native pointer/null results and termination in the seed.
 .PHONY: test-seed-original-cstr
 test-stage-1: test-seed-original-cstr
