@@ -13,6 +13,11 @@ The selector factory records exactly-once evaluation. The exit observer runs
 after ordinary Wove cleanup, distinguishing successful native destruction from
 failed or unattempted initialization. Expected fatal runs disable only leak
 checking at process exit; address and undefined-behavior checks stay enabled.
+Those guards intentionally terminate before Wove can release the live managed
+storage allocation. The prepared owner must remain the original managed object;
+a copyable native record would exercise a different preparation and initialization
+contract. Successful and recoverable executions retain full leak checking. The
+exit observer flushes its record before a later exit handler can terminate.
 
 The suite covers both dynamic flag branches, whole formal/module/owner windows,
 nominal native characters, imported aliases and a separately declared guard,

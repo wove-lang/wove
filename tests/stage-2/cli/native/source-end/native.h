@@ -23,6 +23,8 @@ static inline char source_char(uint8_t value) {
 /* Observe native entry, exactly-once selector effects and successful-object cleanup after Wove returns. */
 static void source_report(void) {
 	printf("entries=%u drops=%u selectors=%u\n", source_entries, source_drops, source_selectors);
+	/* Publish the observation before a later exit handler can terminate the process. */
+	fflush(stdout);
 }
 
 /* Keep the caller's full native flags and record each authored selector evaluation. */
