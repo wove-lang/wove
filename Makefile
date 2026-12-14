@@ -1338,6 +1338,11 @@ NATIVE_CLI_WORK += test-native-conversion-result-type-diagnostics
 test-native-conversion-result-type-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/conversion-result-types/cases.jsonc"
 
+.PHONY: test-native-borrow-place-diagnostics
+NATIVE_CLI_WORK += test-native-borrow-place-diagnostics
+test-native-borrow-place-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/borrow-places/cases.jsonc"
+
 .PHONY: test-native-array-initializer-count-diagnostics
 NATIVE_CLI_WORK += test-native-array-initializer-count-diagnostics
 test-native-array-initializer-count-diagnostics: $(TEST_COMPILER)
