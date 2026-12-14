@@ -449,6 +449,17 @@ locale acquisition operation.
 See the [case comparison](https://man7.org/linux/man-pages/man3/wcscasecmp.3p.html)
 and [collation](https://man7.org/linux/man-pages/man3/wcscoll.3p.html) contracts.
 
+Darwin `xlocale.h` additionally exposes actual `wcwidth_l`, `wcswidth_l`,
+`iswhexnumber_l`, `iswideogram_l`, `iswnumber_l`, `iswphonogram_l`, `iswrune_l`
+and `iswspecial_l`. Widths retain signed native results; classifiers retain
+complete native int masks for valid `Wint` characters or WEOF. A present live
+Locale supplies LC_CTYPE and remains stable through each scalar call.
+`wcswidth_l` keeps original `ConstWCharCursor` backing and the full native count,
+requiring readability through NUL or count rather than a full-count source-view
+minimum. Keep pointers native-valid at zero count. Copies and relays preserve
+cursor lenders; the scalar result retains none. Header/profile declarations
+determine native availability.
+
 The existing actual-name `wctype_l` and `iswctype_l` contracts preserve the
 producing locale association of `Class` descriptors. A descriptor must remain
 associated with that live locale; a global or unrelated locale is not a
