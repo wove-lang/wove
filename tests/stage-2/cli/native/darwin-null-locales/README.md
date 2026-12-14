@@ -14,6 +14,10 @@ selects a French global locale when installed, so NULL/C must remain independent
 of ambient numeric, case, collation and calendar rules. C11, C17 and C23 run in
 all four feature profiles under O3 ASan/UBSan.
 
+Separate narrow-string fixtures import only the tested header, without the
+oracle or incidental native headers, in both project/import orders. These protect
+the public string.h/strings.h dependencies required by xlocale.
+
 The existing family groups retain present-owner, moved-owner, source lender,
 output policy, type, count and input-preservation cases. Their stricter authored
 project declarations may still reject NULL; Linux declarations also remain
