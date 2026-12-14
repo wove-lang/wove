@@ -101,13 +101,21 @@ The three floating conversions always write a present slot on normal return,
 including no-conversion and range cases, and expose their trusted original
 input relation for `native:position` and ordinary readonly parsing.
 
-The six integer conversions retain `(writes maybe)` and both possible lender
+The integer conversions retain `(writes maybe)` and both possible lender
 sets. Invalid-base output may remain unchanged or be unspecified; it must not
 be read or projected. A known-null prior does not certify the relation of a
 possibly written unspecified pointer. Existing generic contracts cannot express
 the required conditional output validity over the full native base/errno
 domain, and errno/return tests do not refine it. These declarations remain
 unchanged without an interior-output promise; no native argument is narrowed.
+
+The explicit-locale `strtol_l`, `strtoll_l`, `strtoul_l` and `strtoull_l`
+use the same contract through Darwin `xlocale.h` and Linux `stdlib.h` where
+native headers expose them. All four original operands remain caller supplied,
+including the full base and nullable initialized end-pointer slot. The live
+locale loan ends with the call; output retains only its prior and text lenders.
+Native no-conversion, range and errno behavior is preserved. The same invalid-base
+output restrictions apply; no conditional interior-output authority is invented.
 
 `strchr`, `strrchr`, `strpbrk` and `strstr` return the actual native pointer,
 including native null, as a `CharCursor` borrowed from the original text.
