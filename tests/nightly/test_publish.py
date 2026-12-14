@@ -250,7 +250,7 @@ class TransactionTests(unittest.TestCase):
 
     def test_native_results_are_bound_to_actual_workflow_attempt(self):
         remote = publish.GitHub("wove-lang/wove", Path("unused"))
-        rows = [{"name": f"Nightly / Verify / {platform}", "conclusion": "success"}
+        rows = [{"name": f"Verify / {platform}", "conclusion": "success"}
                 for platform in package.PLATFORMS]
         def api(path):
             if path.endswith("/jobs?per_page=100&page=1"):

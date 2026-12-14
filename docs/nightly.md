@@ -51,7 +51,8 @@ and checksums when pinning a downstream run.
 
 ## Build and verification
 
-Publication uses the existing scheduled final `build/wovec` on each native runner
+The existing scheduled build matrix is named `Nightly`; it builds each compiler
+once. Publication uses its final `build/wovec` on each native runner
 and the existing VSIX build. Before the publisher runs, all four matrix entries
 must succeed. Each native entry packages its existing final compiler, extracts
 it under `RUNNER_TEMP` outside the checkout, checks its embedded version against
@@ -59,7 +60,8 @@ the original build asset, checks a standalone Wove source and builds/runs it
 through Clang. That source calls the platform's `abs` from `<stdlib.h>`.
 Tar membership and regular-file modes are checked, including executable mode.
 
-One publisher downloads the complete artifact set, checks all source-commit and
+The dependent `Publish` job uploads releases and the `Verify` matrix downloads
+them; neither builds another compiler. One publisher downloads the complete artifact set, checks all source-commit and
 byte-hash records, and stages every release asset. Only this job has
 `contents: write` (and read access to previous workflow-job results). All build,
 test and post-publication verification jobs retain read-only permissions. Existing
