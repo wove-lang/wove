@@ -3,7 +3,9 @@
 
 """Check native run-phase attribution and isolation using declared host programs."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -83,7 +85,11 @@ def main():
 	# Preserve every original stream/status assertion while recording actual process output.
 	def observed(label, phase, result, *args, **kwargs):
 		observations.append((label, phase, result.stdout))
-		return original(label, phase, result, *args, **kwargs)
+		with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+			try:
+				return original(label, phase, result, *args, **kwargs)
+			finally:
+				assert not stdout.getvalue() and not stderr.getvalue(), (label, phase, "unexpected phase logging")
 
 	runner.check_phase = observed
 	# Each control supplies its program arguments, expectations, and expected failing identity.
@@ -104,6 +110,15 @@ def main():
 					runner.run_program(root, sys.executable, label, fixtures, expected)
 				except AssertionError as error:
 					assert list(error.args[0][:2]) == control["failure"], (label, error)
+					# An early stdout mismatch must still expose the real exit status and arbitrary stderr bytes.
+					if "failure_output" in control:
+						expected_output = control["failure_output"]
+						assert error.args[0][2] == {
+							"returncode": expected_output["returncode"],
+							"stdout": runner.phase_bytes(expected_output["stdout"], fixtures),
+							"stderr": runner.phase_bytes(expected_output["stderr"], fixtures),
+						}, error
+						assert error.__cause__.args[0][2] == "stdout", error
 				else:
 					assert "failure" not in control, label
 				# No run may mutate its parent or supply settings to a later sibling.
