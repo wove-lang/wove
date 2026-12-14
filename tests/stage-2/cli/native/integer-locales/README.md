@@ -9,3 +9,7 @@ full signed/unsigned results, errno and original end pointers with direct native
 calls under real C and available French locales. Cover no conversion, partial
 conversion, base selection, values beyond 32 bits and native range failures.
 No end-position authority is inferred from errno or the return value.
+
+Copied end cursors retain both old and new lenders after the mutable slot dies;
+a still-live end cursor permits transferring the locale owner. Focused failures
+also protect canonical end/result/base types and reject unproven position access.
