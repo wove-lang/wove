@@ -160,6 +160,16 @@ their restrictions. Exact native floating types, sign, range and errno are
 preserved. Neither output nor result keeps the locale loan; no copy or appended
 terminator is added.
 
+`wcstof_l`, `wcstod_l` and `wcstold_l` retain original caller-terminated wide
+input, a nullable initialized mutable `WCharCursor` end slot and the caller's
+present live locale through Darwin `xlocale.h` and Linux `wchar.h` where native
+headers expose them. Exact native floating types, sign, range and errno are
+preserved. Present end slots are written on normal return. Current output keeps
+input lenders, with old copies and lexical history unchanged; neither output
+nor result keeps the locale loan. Raw wide cursors certify no checked view
+extent: callers supply readability through real native NUL, with no scan,
+copy, appended terminator or unconditional Wove position/element authority.
+
 `wcstol_l`, `wcstoll_l`, `wcstoul_l` and `wcstoull_l` preserve the same
 original wide-input/end-cursor contract through Darwin `xlocale.h` and Linux
 `wchar.h` where native headers expose them. Input, nullable initialized output,
