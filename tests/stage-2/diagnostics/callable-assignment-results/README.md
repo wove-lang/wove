@@ -30,8 +30,8 @@ borrowed-result callers and unrelated deferred joins/projections retain their
 existing paths. Owning callable signatures rejected while forming `fn-ref` are
 explicit earlier-rejection controls, not evidence about later moved arguments.
 
-Fifty-three authored programs cover twenty-five explained roots, twenty-four
-byte-exact rejecting controls and four accepted programs. They include aliases,
+The authored programs cover explained roots, rejecting controls and accepted
+programs. They include aliases,
 callable formals and stored targets, inline and conditional targets, scalar
 bool/float/wide families, shadowing and structural interning, imported and generic
 bodies, attached metadata, UTF-8/physical CRLF and result-before-inner-failure
@@ -56,5 +56,10 @@ own nested-operator control retains its incoming reason-35 output.
 The existing field-store and array-store exclusion pairs and graphs are
 subsequently adopted by #2276 as reasons38/37 using their checked nonlocal
 write-value contracts. The local44 helper and all actual local assignment
-observations remain unchanged. Deferred field/conditional projections and
-other non-call or unproved consumers retain their original fallback.
+observations remain unchanged. Deferred conditional projections and other non-call or unproved consumers
+retain their original fallback.
+
+The deferred-field row now receives existing builtin type facts from the
+[ordinary field-read producer](../field-read-types/README.md). Its original
+primary and earlier failures are preserved; callable-result forwarding remains
+separate and does not infer a field or callable declaration.

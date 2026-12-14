@@ -29,11 +29,10 @@ inner result mismatch still precedes later inner missing/extra/bad/unresolved
 arguments. Matching results preserve the existing inner arity/argument error.
 Ordinary direct inner calls and ordinary outer calls retain their prior reason
 45 and reason 12 paths. Native/worker results, nominal/owning signatures,
-borrowed-result callers, other consumer roles and unrelated deferred joins or
-fields retain their existing paths.
+borrowed-result callers, other consumer roles and unrelated deferred joins retain their existing paths.
 
-Fifty-three authored programs cover twenty-six explained roots, twenty-three
-byte-exact rejecting controls and four accepted programs. Bare, alias, formal,
+The authored programs cover explained roots, rejecting controls and accepted
+programs. Bare, alias, formal,
 stored, inline and conditional targets, first/second arguments, structural
 interning, scalar bool/float/wide types, imports, attached metadata and
 UTF-8/physical CRLF are represented. The 123 CLI rows pair JSON/human output,
@@ -51,3 +50,8 @@ contexts adopt only the proven reason-45 facts. Inputs, flags, status, primary
 spans and publication rules stay unchanged. The own operator-root control retains the actual #1805 base reason-35 output;
 the own assignment-root control retains the actual #1808 base reason-44
 output.
+
+The deferred-field row now receives existing builtin type facts from the
+[ordinary field-read producer](../field-read-types/README.md). Its original
+primary and earlier failures are preserved; callable-result forwarding remains
+separate and does not infer a field or callable declaration.
