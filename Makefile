@@ -50,6 +50,9 @@ HASHING_PROGRAMS := $(addprefix $(STAGE2)/hashing/,fnv1a base62 base16)
 HASHING_NATIVE_PROGRAMS := $(addprefix $(STAGE2)/hashing/native/,fnv1a base62 base16)
 BLAKE2B_FIXTURES := $(HASHING_FIXTURES)/blake2b
 BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
+SHA_FIXTURES := $(HASHING_FIXTURES)/sha
+SHA_PROBE := $(STAGE2)/hashing/sha
+SHA_INPUTS := $(wildcard stage-2/hashing/sha*.wove) $(wildcard $(SHA_FIXTURES)/*) tests/support/source_probe/arguments.wove
 # Runtime vector/driver files are consumed after the hashing helpers are built.
 HASHING_DRIVER_INPUTS := $(HASHING_CASES) $(addprefix $(BLAKE2B_FIXTURES)/,cases.tsv check.sh driver.wove driver.jsonc)
 HASHING_FIXTURE_INPUTS := $(HASHING_FIXTURES)/. \
@@ -389,6 +392,7 @@ test: test-stage-1 test-stage-2
 test-stage-2: $(TEST_COMPILER) test-stage-2-language test-stage-2-utilities test-stage-2-native-cli \
 	test-stage-2-interop test-stage-2-runtime test-stage-2-version
 test-stage-2-language: test-stage-2-source test-stage-2-c-ext-vocabulary test-graph-consumer-control $(GRAPH_LANGUAGE_TESTS) $(GRAPH_TRACKED_TESTS)
+UTILITY_WORK += test-stage-2-sha
 UTILITY_WORK += test-inspect-expressions test-inspect-context test-inspect-modules test-inspect-fields test-inspect-native-retry test-inspect-plan test-inspect-bindings test-native-scalar-observation test-native-owned-u32 test-native-owned-bool test-native-record-field-move test-native-inspect test-stage-2-hashing test-stage-2-json test-stage-2-cli test-stage-2-config \
 	test-stage-2-diagnostics test-stage-2-blake2b test-stage-2-byte-spans
 test-stage-2-interop: test-stage-2-interop-headers test-stage-2-interop-native
@@ -2227,6 +2231,10 @@ $(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) Ma
 	$(call build_unit_program,--cflag=-D_XOPEN_SOURCE=700 --cflag=-D_DARWIN_C_SOURCE --cflag=-D_GNU_SOURCE)
 
 # Check incremental hashes and field framing against independent digest vectors.
+.PHONY: test-stage-2-sha
+test-stage-2-sha: $(SHA_PROBE)
+	$(PYTHON) "$(SHA_FIXTURES)/check.py" "$(SHA_PROBE)" "$(SHA_FIXTURES)"
+
 test-stage-2-blake2b: $(BLAKE2B_PROBE)
 	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
 	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) tests/support/native/run.py "$(TEST_COMPILER)" "$(BLAKE2B_FIXTURES)/driver.jsonc"
@@ -2447,6 +2455,9 @@ $(DIAGNOSTIC_PROGRAMS): $(STAGE2)/diagnostics/%: $(DIAGNOSTIC_FIXTURES)/%.wove $
 $(HASHING_NATIVE_PROGRAMS): $(STAGE2)/hashing/native/%: $(HASHING_FIXTURES)/%.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
+$(SHA_PROBE): $(SHA_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(SHA_INPUTS) Makefile
+	$(call build_unit_program)
+
 $(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(HASHING_FIXTURE_INPUTS) $(BLAKE2B_SHARED_INPUTS) Makefile
 	$(call build_unit_program)
 
@@ -2522,7 +2533,7 @@ REQUIRED_BUILD_SOURCES := $(COMPILER_ROOT) $(SOURCE_PROBE_ROOT) $(SOURCE_PROBE_S
 	$(DESCRIPTOR_SHARED_INPUTS) \
 	$(CLI_UNIT_SHARED_INPUTS) \
 	$(CONFIG_FIXTURES)/project.wove $(CLI_FIXTURES)/command.wove $(CONFIG_COMMAND_SHARED_INPUTS) \
-	$(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove \
+	$(AST_FIXTURES)/live.wove $(AST_FIXTURES)/probe.wove $(BLAKE2B_FIXTURES)/probe.wove $(SHA_FIXTURES)/probe.wove \
 	$(patsubst $(STAGE2)/hashing/native/%,$(HASHING_FIXTURES)/%.wove,$(HASHING_NATIVE_PROGRAMS)) \
 	$(patsubst $(STAGE2)/%,tests/stage-2/%.wove,$(UNIT_PROGRAMS)) \
 	$(patsubst $(STAGE1)/%.c,$(OWNERSHIP_TESTS)/%.wove,$(STAGE1_FIXTURE_C)) $(C_HEADER_PROJECT_HEADERS)
