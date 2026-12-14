@@ -197,6 +197,7 @@ matching colon shorthand is ambiguous; use explicit `(enum:new Status new)` or
 
 | Use | Write / rule |
 | --- | --- |
+| Local library | `(use wove-lib "lib:hashing/blake2b.wove" (only blake2b))`; shared `wovec.jsonc` has `"paths": {"lib": "vendor/wove-lib"}`. |
 | Select exports | `(only scan (type Token) (value alphabet))`; paths relative to importing file. |
 | Rename an import | `(as scan_next next)`, `(type (as Token ScanToken))`. |
 | Generic parameters | `(generic (type T) (const N u32))`; constants can also be `i32`, `bool`, fieldless enums. Compile-time operations: `(fn Before)`. |

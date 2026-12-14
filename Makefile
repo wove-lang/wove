@@ -1357,6 +1357,11 @@ NATIVE_CLI_WORK += test-native-field-read-type-diagnostics
 test-native-field-read-type-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/field-read-types/cases.jsonc"
 
+.PHONY: test-native-library-paths
+NATIVE_CLI_WORK += test-native-library-paths
+test-native-library-paths: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/library-paths/cases.jsonc"
+
 .PHONY: test-native-generic-constant-type-diagnostics
 NATIVE_CLI_WORK += test-native-generic-constant-type-diagnostics
 test-native-generic-constant-type-diagnostics: $(TEST_COMPILER)
@@ -2139,11 +2144,12 @@ test-native-config-cause-types: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(TEST_COMPILER)" "$(CONFIG_FIXTURES)/cause_refusals/cases.jsonc" --value source_root "$(CURDIR)"
 
 # Exercise the project loader with the checked-in config and standalone cases.
-test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths $(STAGE2)/config/compiler_kind $(STAGE2)/config/causes
+test-stage-2-config: $(CONFIG_PROGRAM) $(STAGE2)/config/paths $(STAGE2)/config/compiler_kind $(STAGE2)/config/causes $(STAGE2)/config/library_paths
 	$(PYTHON) "$(CONFIG_FIXTURES)/check.py" "$(CONFIG_PROGRAM)" "$(CONFIG_FIXTURES)/cases.tsv"
 	"$(STAGE2)/config/paths"
 	"$(STAGE2)/config/compiler_kind"
 	"$(STAGE2)/config/causes"
+	"$(STAGE2)/config/library_paths"
 
 # Preserve neutral and non-authoritative failures through the actual cause carriers.
 $(STAGE2)/config/causes: $(CONFIG_FIXTURES)/causes.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CONFIG_FIXTURE_INPUTS) Makefile
@@ -2151,6 +2157,10 @@ $(STAGE2)/config/causes: $(CONFIG_FIXTURES)/causes.wove $(TEST_COMPILER) $(COMPI
 
 # Verify shared requirement storage through all compiler, argv, project and diagnostic consumers.
 $(STAGE2)/config/compiler_kind: $(CONFIG_FIXTURES)/compiler_kind.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CONFIG_FIXTURE_INPUTS) Makefile
+	$(call build_unit_program)
+
+# Preserve one immutable alias arena and typed lookup outcomes without parsing config per import.
+$(STAGE2)/config/library_paths: $(CONFIG_FIXTURES)/library_paths.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) $(CONFIG_FIXTURE_INPUTS) Makefile
 	$(call build_unit_program)
 
 # Exercise configured-path expansion against supplied environment snapshots.

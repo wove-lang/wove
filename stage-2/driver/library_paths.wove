@@ -1,0 +1,81 @@
+(module configured_library_paths
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Materialize one validated shared path map into immutable absolute roots for the invocation.")
+
+	(use wove-file "../json/reader.wove" (only (type JsonNode) json_decode_string))
+	(use wove-file "../source/library_paths.wove" (only (type LibraryAlias) (type LibraryPaths) empty_library_paths))
+	(use wove-file "../text/copy.wove" (only append_bytes))
+	(use wove-file "./paths.wove" (only path_directory_width write_file_path))
+
+	(enum LibraryPathsRead
+		(@doc "Publish either the complete owned alias table or an unrepresentable capacity, never a partial table.")
+		(variants
+			(Ready LibraryPaths)
+			(TooLarge)))
+
+	(fn prepare_library_paths (params (config &[]u8) (nodes &[]JsonNode) (owner i32) (config_file &[]u8)) (returns LibraryPathsRead)
+		(@doc "Consume only a successfully validated map and the config's absolute defining path; measure and decode before graph loading, without filesystem reads or environment substitution.")
+		(body
+			(if owner.ltz?
+				(@doc "An absent path map needs no config directory or filesystem observation.")
+				(then (return (LibraryPathsRead:Ready (call empty_library_paths)))))
+
+			(let first nodes[owner.to-u32]/first_child)
+			(let-mut scratch ([]u8:alloc config.len))
+			(let-mut row first)
+			(let-mut count 0u32)
+			(let-mut size 0u64)
+
+			(while row.not-ltz?
+				(@doc "Measure decoded alias bytes and each actually needed config-directory prefix exactly once for allocation.")
+				(body
+					(let item nodes[row.to-u32])
+					(let name
+						(call json_decode_string &config item/key_start item/key_end (&mut scratch)))
+					(:set size (:add size name/written.to-u64))
+					(let root (call json_decode_string &config item/start item/end (&mut scratch)))
+					(let prefix
+						(call path_directory_width &config_file &scratch[0u32..root/written]))
+					(:set size (:add size prefix.to-u64 root/written.to-u64))
+
+					(if (:or? (:gt? size u64:MAX-U32) (:eq? count u32:MAX))
+						(@doc "Refuse unrepresentable arena or row indices before allocating or publishing any aliases.")
+						(then (return LibraryPathsRead:TooLarge)))
+
+					(:set count count.inc)
+					(:set row item/next_sibling)))
+
+			(let capacity size.to-u32)
+			(let-mut bytes ([]u8:alloc capacity))
+			(let-mut aliases ([]LibraryAlias:alloc count))
+			(let-mut index 0u32)
+			(let-mut end 0u32)
+			(:set row first)
+
+			(while row.not-ltz?
+				(@doc "Fill every row from the same immutable validated JSON before lending the completed context to commands.")
+				(body
+					(let item nodes[row.to-u32])
+					(let name
+						(call json_decode_string &config item/key_start item/key_end (&mut scratch)))
+					(let name_start end)
+					(:set end (call append_bytes &scratch[0u32..name/written] (&mut bytes) end))
+					(let name_end end)
+					(let root (call json_decode_string &config item/start item/end (&mut scratch)))
+					(let root_start end)
+					(let joined
+						(call write_file_path
+							&config_file &scratch[0u32..root/written] (&mut bytes[end..capacity])))
+					(:set end (:add end joined/value))
+					(:set aliases
+						index
+						(LibraryAlias:new
+							(name_start name_start) (name_end name_end) (root_start root_start)
+							(root_end end)))
+					(:set index index.inc)
+					(:set row item/next_sibling)))
+
+			(return
+				(LibraryPathsRead:Ready
+					(LibraryPaths:new (bytes (move bytes)) (aliases (move aliases))))))))

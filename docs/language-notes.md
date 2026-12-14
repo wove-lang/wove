@@ -2516,6 +2516,40 @@ this contract infers no relation between an arbitrary native length member and
 a cursor's source extent. Native counts, offsets, results and errors remain
 unchanged, with no sidecar or replacement record.
 
+## Configured local libraries
+
+Shared `wovec.jsonc` configuration may declare local alias roots alongside
+`profiles`, for example `"paths": {"lib": "vendor/wove-lib"}`. Import a module
+with `(use wove-lib "lib:hashing/blake2b.wove" (only blake2b))`. Selectors,
+renaming, metadata and conditional selection behave as for `wove-file`.
+
+Relative roots resolve from the defining configuration file's directory,
+including when `wovec.jsonc` is a symlink. Absolute roots remain absolute.
+Root strings are literal filesystem paths; they do not expand environment
+variables or reference other aliases. The existing optional current-directory
+`wovec.jsonc` discovery is unchanged, with no parent-directory search.
+
+An alias is a nonempty decoded name without `:`, `/`, `\`, NUL or line breaks.
+Unicode, spaces and other punctuation are allowed. A request requires its exact
+configured alias, a colon and a nonempty relative module path. The ordinary
+filesystem handles `.` and `..`; aliases do not create a package sandbox.
+Unknown aliases and malformed requests fail at the authored import literal.
+Invalid names, duplicate decoded aliases and invalid roots fail in configuration.
+
+Expansion feeds the same canonicalization, input protection, dependency inventory
+and graph identity rules as other local imports. Multiple aliases, symlinks,
+hard links or relative spellings of a file reuse its existing loaded identity.
+A library's internal `wove-file` imports resolve from that loaded file's directory.
+`wove-file` itself remains a literal filesystem path, including any colon.
+No network access, package fetching, dependency solver or version selection is
+provided. `wove-pkg` is not an alias for this local feature.
+
+Build, check, test, inspect and semantic formatting share the same invocation's
+validated aliases. `inspect module` includes both local Wove providers in its
+incoming/outgoing inventories. Aggregate `coverage.providers` is
+`["wove-file", "wove-lib"]`; C headers and synthetic operations remain excluded.
+Source spans and authored paths retain their original bytes after expansion.
+
 ## Native build paths
 
 `build` retains generated C, headers and objects together in a flat `modules`

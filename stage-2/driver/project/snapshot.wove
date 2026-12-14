@@ -4,17 +4,18 @@
 	(@doc "Load all discovered project roots and their active imports into one immutable source graph.")
 
 	(use wove-file "../../source/c_header_candidates.wove" (only excluded_c_header_bits))
-	(use wove-file "../../source/graph.wove" (only graph_result (type GraphModule) (type GraphBinding) (type GraphUse) (type GraphSelector) (type GraphResult) (type GraphProgress) (type DiskEdge)))
+	(use wove-file "../../source/graph.wove" (only graph_result graph_with_admission_reason (type GraphModule) (type GraphBinding) (type GraphUse) (type GraphSelector) (type GraphResult) (type GraphProgress) (type DiskEdge)))
+	(use wove-file "../../source/library_paths.wove" (only (type LibraryPaths) empty_library_paths))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile) (value disk_source_kind)))
 	(use wove-file "../../source/prepared.wove" (only grow_file_facts new_source_facts clear_source_facts (type SourceFacts)))
-	(use wove-file "../../source/roots.wove" (only resolve_root_graph (type RootProgress)))
+	(use wove-file "../../source/roots.wove" (only resolve_root_graph_with_libraries (type RootProgress)))
 	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
 	(use wove-file "../../text/bytes.wove" (only same_bytes))
 	(use wove-file "../../text/capacity.wove" (only grow_byte_capacity))
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../bundled.wove" (only measure_bundled_sources write_bundled_sources))
 	(use wove-file "../disk.wove" (only grow_capacity copy_disk_rows seed_disk_rows))
-	(use wove-file "../disk_files.wove" (only find_disk_file load_disk_edge disk_space (type DiskFile) (type DiskSpace)))
+	(use wove-file "../disk_files.wove" (only find_disk_file load_project_disk_edge disk_space (type DiskFile) (type DiskSpace)))
 	(use wove-file "../files.wove" (only canonical_path file_stamp read_source_file))
 	(use wove-file "../graph_storage.wove" (only copy_disk_edges copy_graph_modules copy_graph_imports))
 	(use wove-file "../protection.wove" (only no_destination_protection))
@@ -83,14 +84,15 @@
 		(body
 			(return (call append_bytes &source[0u32..length] (&mut output) 0u32))))
 
-	(fn resolve_project_views (params (arena &[]u8) (used DiskSpace) (files &[]SuppliedFile) (roots &[]i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (root_progress (mut []RootProgress)) (facts (mut SourceFacts)) (flags &[]u8)) (returns GraphResult)
+	(fn resolve_project_views (params (library_paths &LibraryPaths) (arena &[]u8) (used DiskSpace) (files &[]SuppliedFile) (roots &[]i32) (context SelectionContext) (modules (mut []GraphModule)) (bindings (mut []GraphBinding)) (uses (mut []GraphUse)) (selectors (mut []GraphSelector)) (edges &[]DiskEdge) (progress (mut []GraphProgress)) (root_progress (mut []RootProgress)) (facts (mut SourceFacts)) (flags &[]u8)) (returns GraphResult)
 		(@doc "Reborrow initialized byte and edge prefixes and ordinary table descriptors for the shared root resolver.")
 		(body
 			(return
-				(call resolve_root_graph
-					&arena[0u32..used/bytes] &files &roots context (&mut modules) (&mut bindings)
-					(&mut uses) (&mut selectors) true &edges[0u32..used/edges.to-u32]
-					(&mut progress) (&mut root_progress) (&mut facts) &flags))))
+				(call resolve_root_graph_with_libraries
+					&library_paths &arena[0u32..used/bytes] &files &roots context (&mut modules)
+					(&mut bindings) (&mut uses) (&mut selectors) true
+					&edges[0u32..used/edges.to-u32] (&mut progress) (&mut root_progress)
+					(&mut facts) &flags))))
 
 	(fn root_read_result (params (space DiskSpace) (file i32) (error u32) (grow bool)) (returns ProjectRootRead)
 		(@doc "Keep a root's native identity separate from import-edge diagnostic spans.")
@@ -184,8 +186,7 @@
 
 			(let path_end (call append_bytes &canonical (&mut arena) start))
 			(let source_end (call append_bytes &source (&mut arena) path_end))
-			(:set
-				disk
+			(:set disk
 				used/files.to-u32
 				(DiskFile:new
 					(source
@@ -197,7 +198,7 @@
 					(stamp stamp)))
 			(return (call root_read_result needed used/files 0u32 false))))
 
-	(fn load_project_workspace (params (paths &[][]u8) (order &[]i32) (context SelectionContext) (flags &[]u8) (initial DiskSpace) (next_root i32) (storage ProjectWorkspace) (published PublishedFiles) (facts SourceFacts)) (returns ProjectSnapshot)
+	(fn load_project_workspace (params (library_paths &LibraryPaths) (paths &[][]u8) (order &[]i32) (context SelectionContext) (flags &[]u8) (initial DiskSpace) (next_root i32) (storage ProjectWorkspace) (published PublishedFiles) (facts SourceFacts)) (returns ProjectSnapshot)
 		(@doc "Retain published files, root inventory, resolver and syntax owners through growth for the final snapshot or first-check handoff.")
 		(body
 			(let-mut work (move storage))
@@ -245,9 +246,10 @@
 					(call publish_disk_paths &work/disk used/files.to-u32 (&mut files))
 					(let resolved
 						(call resolve_project_views
-							&work/arena used &files/rows &work/roots context (&mut work/modules)
-							(&mut work/bindings) (&mut work/uses) (&mut work/selectors) &work/edges
-							(&mut work/progress) (&mut work/root_progress) (&mut retained) &flags))
+							&library_paths &work/arena used &files/rows &work/roots context
+							(&mut work/modules) (&mut work/bindings) (&mut work/uses)
+							(&mut work/selectors) &work/edges (&mut work/progress)
+							(&mut work/root_progress) (&mut retained) &flags))
 
 					(if resolved/error.eqz?
 						(@doc "A successful forest is ready for exactly one semantic project plan.")
@@ -256,13 +258,14 @@
 								(call retain_project_snapshot
 									(move work) (move files) used resolved (move retained)))))
 
-					(if (:eq? resolved/path_state 1u8)
+					(match resolved/path_state
 						(@doc "A selected import request uses the ordinary native loader and records its canonical provider edge.")
-						(then
+						(case Requested
+							(let provider)
 							(let loaded
-								(call load_disk_edge
-									used resolved protection (&mut work/arena) (&mut work/disk)
-									(&mut work/edges) false))
+								(call load_project_disk_edge
+									&library_paths provider used resolved protection
+									(&mut work/arena) (&mut work/disk) (&mut work/edges) false))
 
 							(if loaded/grow
 								(@doc "Grow the workspace only after the import reader reports its required capacity.")
@@ -276,17 +279,20 @@
 									(return
 										(call retain_project_snapshot
 											(move work) (move files) used
-											(call graph_result
-												context resolved/modules resolved/bindings
-												resolved/file loaded/start loaded/end
-												(if loaded/error.gtz?
-													(@doc "Preserve a specific source-read error before using the generic read-failure fallback.")
-													(then loaded/error)
-													(else 27u32)))
+											(call graph_with_admission_reason
+												(call graph_result
+													context resolved/modules resolved/bindings
+													resolved/file loaded/start loaded/end
+													(if loaded/error.gtz?
+														(@doc "Preserve a specific source-read error before using the generic read-failure fallback.")
+														(then loaded/error)
+														(else 27u32)))
+												loaded/reason)
 											(move retained)))))
 
 							(:set used loaded/space)
-							(continue)))
+							(continue))
+						(case _))
 
 					(if (:ne? resolved/error 16u32)
 						(@doc "Only a short resolver workspace may retry; source and selection diagnostics keep their original span.")
@@ -351,16 +357,33 @@
 			(call grow_file_facts (&mut retained) file_capacity.to-u32)
 			(return
 				(call load_project_workspace
-					&paths &order context &flags used next (move grown) (move files)
+					&library_paths &paths &order context &flags used next (move grown) (move files)
 					(move retained)))))
 
 	(fn load_project_snapshot (params (paths &[][]u8) (order &[]i32) (count i32) (context SelectionContext) (flags &[]u8)) (returns ProjectSnapshot)
+		(@doc "Standalone callers retain literal filesystem imports through an explicit empty library context.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call load_project_snapshot_with_libraries
+					&library_paths &paths &order count context &flags))))
+
+	(fn load_project_snapshot_with_syntax (params (paths &[][]u8) (order &[]i32) (count i32) (context SelectionContext) (flags &[]u8) (retain_syntax bool)) (returns ProjectSnapshot)
+		(@doc "Standalone syntax-retaining callers use the same loader without configured aliases.")
+		(body
+			(let library_paths (call empty_library_paths))
+			(return
+				(call load_project_snapshot_with_syntax_and_libraries
+					&library_paths &paths &order count context &flags retain_syntax))))
+
+	(fn load_project_snapshot_with_libraries (params (library_paths &LibraryPaths) (paths &[][]u8) (order &[]i32) (count i32) (context SelectionContext) (flags &[]u8)) (returns ProjectSnapshot)
 		(@doc "Keep ordinary project navigation from retaining syntax beyond its final graph binding.")
 		(body
 			(return
-				(call load_project_snapshot_with_syntax &paths &order count context &flags false))))
+				(call load_project_snapshot_with_syntax_and_libraries
+					&library_paths &paths &order count context &flags false))))
 
-	(fn load_project_snapshot_with_syntax (params (paths &[][]u8) (order &[]i32) (count i32) (context SelectionContext) (flags &[]u8) (retain_syntax bool)) (returns ProjectSnapshot)
+	(fn load_project_snapshot_with_syntax_and_libraries (params (library_paths &LibraryPaths) (paths &[][]u8) (order &[]i32) (count i32) (context SelectionContext) (flags &[]u8) (retain_syntax bool)) (returns ProjectSnapshot)
 		(@doc "Seed bundled providers once and optionally retain pristine syntax for a consuming first semantic attempt.")
 		(body
 			(if count.eqz?
@@ -418,8 +441,9 @@
 			(:set facts/retain retain_syntax)
 			(return
 				(call load_project_workspace
-					&paths &order context &flags (call disk_space written size/count 0i32) 1i32
-					(move workspace) (move published) (move facts)))))
+					&library_paths &paths &order context &flags
+					(call disk_space written size/count 0i32) 1i32 (move workspace) (move published)
+					(move facts)))))
 
 	(fn project_root_file (params (roots &[]i32) (file i32)) (returns bool)
 		(@doc "Only canonical files in the discovered writable root inventory may receive generated metadata.")
