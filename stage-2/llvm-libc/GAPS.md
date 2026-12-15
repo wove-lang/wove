@@ -1217,3 +1217,10 @@ through errno. The direct binding does not substitute another clock on Linux or
 under hidden native profiles. Its guarded private UInt64 import leaves
 independent time functions usable with incomplete user stdint replacements;
 selected clock members still demand that exact canonical export.
+
+## Darwin process taint query
+
+Darwin's `issetugid()` returns the native `int` for the calling process.
+The bridge preserves the result without comparing process IDs or changing
+credentials. Clang controls visibility under restricted feature profiles.
+The Linux provider does not export this Darwin interface.
