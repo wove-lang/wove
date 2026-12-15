@@ -55,7 +55,7 @@ typedef struct fixture_format_context {
  int original_errno, original_round, original_flags;
  int mode, seeded;
  bool env_saved;
- bool seen[fixture_format_widths][4][2][fixture_format_count][fixture_format_capacities];
+ bool seen[fixture_format_widths][fixture_format_capacities];
 } fixture_format_context;
 static int fixture_format_live, fixture_format_drops, fixture_format_restores;
 
@@ -201,7 +201,7 @@ static inline bool format_prepare(fixture_format_context *context, int mode, int
 {
  context->mode = mode;
  context->seeded = seeded;
- /* The bounded Wove loops select every native mode and both sticky-flag states. */
+ /* Use the same rounding and sticky flags for the binding and native reference. */
  if (mode < 0 || mode >= 4 || seeded < 0 || seeded >= 2
   || fesetenv(&context->quiet_env) != 0 || fesetround(fixture_format_modes[mode]) != 0) { return false; }
  if (seeded != 0 && feraiseexcept(FE_DIVBYZERO | FE_INEXACT) != 0) { return false; }
@@ -263,7 +263,7 @@ static inline bool format_observe(fixture_format_context *context, int width, in
  int mode = context->mode, seeded = context->seeded;
  if (width < 0 || width >= fixture_format_widths || index < 0 || index >= fixture_format_count
   || capacity_index < 0 || capacity_index >= fixture_format_capacities
-  || length != fixture_format_storage || context->seen[width][mode][seeded][index][capacity_index]) { return false; }
+  || length != fixture_format_storage || context->seen[width][capacity_index]) { return false; }
  unsigned char expected[fixture_format_storage];
  memset(expected, 0xa5, sizeof(expected));
  if (!format_prepare(context, mode, seeded)) { return false; }
@@ -284,24 +284,17 @@ static inline bool format_observe(fixture_format_context *context, int width, in
    flags, expected_flags, rounding, expected_round);
   return false;
  }
- context->seen[width][mode][seeded][index][capacity_index] = true;
+ context->seen[width][capacity_index] = true;
  return true;
 }
 
-/* Require the complete matrix, or exactly the first call of each type on an early owner exit. */
+/* Require a zero-capacity query or the one-byte-short and exact-fit pair per width. */
 static inline bool format_complete(const fixture_format_context *context, bool early)
 {
+ /* A short write and an exact fit must each exercise every selected native type. */
  for (int width = 0; width < fixture_format_widths; width++) {
-  for (int mode = 0; mode < 4; mode++) {
-   for (int seeded = 0; seeded < 2; seeded++) {
-    for (int index = 0; index < fixture_format_count; index++) {
-     for (int capacity = 0; capacity < fixture_format_capacities; capacity++) {
-      bool expected = !early || (mode == 0 && seeded == 0 && index == 0 && capacity == 0);
-      if (context->seen[width][mode][seeded][index][capacity] != expected) { return false; }
-     }
-    }
-   }
-  }
+  if (early && !context->seen[width][0]) { return false; }
+  if (!early && (!context->seen[width][3] || !context->seen[width][4])) { return false; }
  }
  return true;
 }

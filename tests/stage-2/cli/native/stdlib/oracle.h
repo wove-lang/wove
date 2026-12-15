@@ -23,10 +23,10 @@ static inline bool fixture_width_matches(fixture_width width)
 	return width == MB_CUR_MAX;
 }
 
-// Query and reset the native conversion state using the header's NULL.
-static inline int fixture_mblen_reset(void)
+// Compare command processor availability without assuming the native nonzero value.
+static inline bool fixture_system_available(int actual)
 {
-	return mblen(NULL, 0);
+	return (actual != 0) == (system(NULL) != 0);
 }
 
 // Try the installed spellings for a UTF-8 locale within this test process.
