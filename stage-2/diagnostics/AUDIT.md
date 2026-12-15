@@ -2887,10 +2887,12 @@ valid module wrapper builds under strict C17 and runs with result42.
 ## Inferred array-owner copies (#3425)
 
 The existing `ownership.implicit_copy` cause also describes an ordinary inferred
-value read of an already resolved array owner when `plan_local` has rejected its
-original contextual match. Expected42 requests a by-value inferred expression;
-explicit borrows, storage/field receivers, callable lookup and moves use other
-roles or expectations. The existing array-owner predicate is retained at its
+local initializer read of an already resolved array owner when `plan_local` has
+rejected its original contextual match. Expected42 alone also serves conditional
+arm inference, so the existing `local_initializer` parent/statement predicate
+restricts this cause to direct let/let-mut values. Conditional arms remain generic;
+explicit borrows, storage/field receivers, callable lookup and moves keep their
+original roles and expectations. The existing array-owner predicate is retained at its
 original evaluation point. The original mismatch result and evidence are built
 once, then only its nominal cause is attached to this proven subset.
 
