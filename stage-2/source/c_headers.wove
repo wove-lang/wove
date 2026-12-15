@@ -15,6 +15,7 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./c_arguments.wove" (only c_byte_slice_type read_c_view_type is_c_callback_type read_c_arguments mark_c_argument_type (type CArgument)))
 	(use wove-file "./c_borrowed.wove" (only read_c_borrowed))
+	(use wove-file "./c_counts.wove" (only is_c_count_request))
 	(use wove-file "./c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
 	(use wove-file "./c_field_scope.wove" (only read_c_field_scope))
 	(use wove-file "./c_formals.wove" (only is_c_fixed_formal read_c_fixed_formal c_formal_name next_c_value_formal find_c_fixed_formal))
@@ -28,7 +29,7 @@
 	(use wove-file "./c_scope.wove" (only read_bridge_policy project_bridge declaring_c_bridge))
 	(use wove-file "./c_snapshots.wove" (only read_c_snapshot read_c_value_snapshot array_snapshot_element))
 	(use wove-file "./c_tokens.wove" (only c_macro_token_mode))
-	(use wove-file "./functions.wove" (only read_return_origin))
+	(use wove-file "./functions.wove" (only read_return_origin collect_function_fields))
 	(use wove-file "./generics.wove" (only function_generic_list))
 	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword import_form))
 	(use wove-file "./module.wove" (only form_parts next_form_operand next_form_metadata source_keyword select_module_root select_form is_declaration_group next_declaration read_module_for_target validate_form_metadata (type FormParts) (type SelectedDeclaration)))
@@ -811,6 +812,105 @@
 
 			(return checked)))
 
+	(fn read_c_callback_dependency_leaf (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (generic i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(@doc "Request private aliases used by existing scalar or readonly-reference callback leaves without changing callable admission or its later diagnostic precedence.")
+		(body
+			(let-mut name node)
+
+			(if (:eq? name/kind SourceNodeKind:Form)
+				(@doc "The existing native callback registry follows only one readonly native pointee; other compound leaves retain their normal callable rejection.")
+				(then
+					(let parts (call form_parts &source &nodes name))
+
+					(if
+						(:or?
+							(:ne? (call reference_mode &source &nodes parts/head) 1u32)
+							parts/operands.ltz?
+							nodes[parts/operands.to-u32]/next_sibling.not-ltz?)
+						(@doc "Unsupported callback forms cannot acquire a new type or borrowing contract here.")
+						(then (return (call c_member_error 0u32 0u32 0u32))))
+
+					(set name nodes[parts/operands.to-u32])))
+
+			(if (:ne? name/kind SourceNodeKind:Atom)
+				(@doc "Only an existing named scalar leaf can demand a private native alias.")
+				(then (return (call c_member_error 0u32 0u32 0u32))))
+
+			(if (call c_generic_type &source &nodes generic name)
+				(@doc "The enclosing function's type parameter shadows an unrelated private alias and stays dependent until specialization.")
+				(then (return (call c_member_error 0u32 0u32 0u32))))
+
+			(let found
+				(call find_c_named_type
+					&source &nodes name bridge context &flags CRecordScope:Prepared
+					&no_c_record_cache 0i32))
+
+			(if (call c_member_pending found)
+				(@doc "The graph completes exactly this canonical alias request before callable leaves enter scalar registration.")
+				(then (return found)))
+
+			(return (call c_member_error 0u32 0u32 0u32))))
+
+	(fn read_c_callback_dependencies (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+		(@doc "Use the shared function-section reader to discover native callback result and input dependencies; the existing callable reader retains complete syntax and ABI admission.")
+		(body
+			(let parts (call form_parts &source &nodes node))
+			(let fields (call collect_function_fields &source &nodes parts/operands false))
+
+			(if (:or? fields/error.gtz? fields/params.ltz? fields/result.ltz? fields/body.not-ltz?)
+				(@doc "Malformed callable sections keep their original later callable-reader failure.")
+				(then (return (call c_member_error 0u32 0u32 0u32))))
+
+			(let-mut generic -1i32)
+			(let-mut ancestor node/parent)
+
+			(while (:and? generic.ltz? ancestor.not-ltz? (:ne? ancestor bridge))
+				(@doc "Recover the original enclosing signature's generic list through parent links without extending the native-reader API or looking outside this bridge.")
+				(body
+					(let enclosing nodes[ancestor.to-u32])
+					(let enclosing_parts (call form_parts &source &nodes enclosing))
+
+					(if
+						(:eq?
+							(call import_keyword &source nodes[enclosing_parts/head.to-u32])
+							ImportKeyword:Function)
+						(@doc "Only the enclosing named function supplies callback type substitutions.")
+						(then (set generic (call function_generic_list &source &nodes enclosing))))
+
+					(set ancestor enclosing/parent)))
+
+			(let result (call form_parts &source &nodes nodes[fields/result.to-u32]))
+
+			(if result/operands.not-ltz?
+				(@doc "Callback registration resolves the result first, so demand the same originating leaf before ordered inputs.")
+				(then
+					(let found
+						(call read_c_callback_dependency_leaf
+							&source &nodes nodes[result/operands.to-u32] generic bridge context
+							&flags))
+
+					(if (call c_member_pending found)
+						(@doc "Keep the exact pending result type rather than recasting it as a generic callback error.")
+						(then (return found)))))
+
+			(let params (call form_parts &source &nodes nodes[fields/params.to-u32]))
+			(let-mut parameter params/operands)
+
+			(while parameter.not-ltz?
+				(@doc "Each original unnamed callback input contributes only its existing canonical native leaf dependency.")
+				(body
+					(let found
+						(call read_c_callback_dependency_leaf
+							&source &nodes nodes[parameter.to-u32] generic bridge context &flags))
+
+					(if (call c_member_pending found)
+						(@doc "Resolve one pending private input alias before retrying this same callback signature.")
+						(then (return found)))
+
+					(set parameter nodes[parameter.to-u32]/next_sibling)))
+
+			(return (call c_member_error 0u32 0u32 0u32))))
+
 	(fn read_c_native_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Choose the native value or reference check from the written parameter form.")
 		(body
@@ -841,8 +941,11 @@
 							&records record_count))))
 
 			(if (call is_c_callback_type &source &nodes node)
-				(@doc "Callback conversion is checked by the function's argument contract.")
-				(then (return (call c_member_error 0u32 0u32 0u32))))
+				(@doc "Complete native callback leaf dependencies before the existing callable contract and scalar registration.")
+				(then
+					(return
+						(call read_c_callback_dependencies
+							&source &nodes node bridge context &flags))))
 
 			(let view (call read_c_view_type &source &nodes node false))
 
@@ -2280,6 +2383,29 @@
 							(let inline
 								(call read_c_inline_field &source &nodes nodes[operand.to-u32]))
 
+							(if
+								(:and?
+									inline/extent_node.not-ltz?
+									(:not?
+										(call is_c_count_request
+											&source &nodes nodes[inline/extent_node.to-u32])))
+								(@doc "A selected record's symbolic extent demands the constant's canonical private type before prepared scalar layout reads it.")
+								(then
+									(let constant
+										(call read_c_extent
+											&source &nodes inline/extent_node bridge context &flags
+											CRecordScope:Demand &memo memo_count))
+
+									(if (call c_member_pending constant)
+										(@doc "Carry the existing extent resolver's exact typed continuation without publishing a partial record memo.")
+										(then
+											(return
+												(CMemberLookup:new
+													(resolution constant/resolution)
+													(reason constant/reason) (declaration -1i32)
+													(start constant/start) (end constant/end)
+													(error constant/error)))))))
+
 							(if inline/native_element
 								(@doc "Inline arrays reach their authored native element identity through the existing inline-field shape reader.")
 								(then (set operand inline/element)))
@@ -2584,6 +2710,23 @@
 									parts (call declaring_c_bridge &source &nodes original) context
 									&flags record_scope &records record_count)))
 						(case _))))
+
+			(if (:and? constant/error.eqz? constant/declaration.ltz?)
+				(@doc "A used extent may name an explicit private type selector in the wrong namespace; resolve that demanded selector before its original missing-export diagnostic is lost at the value use.")
+				(then
+					(match scope
+						(@doc "Module bounds retain their independent value namespace; only a native layout or interval uses this bridge-only extent lookup.")
+						(case Module)
+						(case Bridge
+							(let named
+								(call find_c_type_binding &source &nodes node bridge context &flags))
+
+							(match named/resolution
+								(@doc "Only an unlinked explicit selector requires graph work; a completed native type still cannot supply a constant value.")
+								(case PrivateType
+									(let _)
+									(return (call c_member_lookup_error named)))
+								(case _))))))
 
 			(if (:and? constant/error.eqz? constant/declaration.ltz?)
 				(@doc "Only a clean bridge/private miss may request an ordinary module value; an already linked bound keeps its canonical definition without another name search.")
