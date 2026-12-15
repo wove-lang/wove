@@ -6,11 +6,12 @@
 	Keep a canonical path for relative lookup and compare device and inode
 	to reuse an immutable snapshot reached through any other spelling.`)
 
+	(use c-header "<sys/stat.h>" (only stat S_ISDIR (type Stat)))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../source/c_header_candidates.wove" (only source_header_candidates))
 	(use wove-file "../source/graph.wove" (only (type GraphResult) (type DiskEdge) requested_use_kind))
 	(use wove-file "../source/library_paths.wove" (only (type LibraryPaths) read_library_request empty_library_paths library_path_width write_library_path))
-	(use wove-file "../source/paths.wove" (only append_component (value disk_source_kind) (type SuppliedFile)))
+	(use wove-file "../source/paths.wove" (only append_component directory_module_path (value disk_source_kind) (type SuppliedFile)))
 	(use wove-file "../source/prepared.wove" (only retain_source_admission (type FileFacts)))
 	(use wove-file "../source/scan.wove" (only (type Token)))
 	(use wove-file "../source/strings.wove" (only decode_string (type DecodeResult)))
@@ -108,6 +109,12 @@
 		(@doc "An empty path owner represents a failed canonical lookup.")
 		(body
 			(return bytes.len.eqz?)))
+
+	(fn import_directory (params (canonical &[]u8)) (returns bool)
+		(@doc "Only a directory can supply a module child. Never search beside a missing or special file.")
+		(body
+			(let-mut info (Stat:new))
+			(return (:and? (:eqz? (call stat &canonical (&mut info))) (call S_ISDIR info/st_mode)))))
 
 	(fn join_disk_path (params (arena &[]u8) (importer SuppliedFile) (literal &[]u8)) (returns []u8)
 		(@doc "Join a literal against the canonical importer's directory before letting libc follow symlinks and dot components.")
@@ -274,13 +281,26 @@
 					(:set joined
 						(call join_disk_path &arena importer &decoded[0u32..value/written]))))
 
-			(let canonical (call canonical_path &joined))
+			(let-mut canonical (call canonical_path &joined))
 
 			(if (call empty_view &canonical)
 				(@doc "A missing path points to the source use that requested it.")
 				(then (return (call disk_edge_error used request 27u32))))
 
-			(let stamp (call file_stamp &canonical))
+			(let-mut stamp (call file_stamp &canonical))
+
+			(if (:and? (:ne? stamp/state 1u8) (call import_directory &canonical))
+				(@doc "Expand one directory level before protection, dependency recording and identity lookup.")
+				(then
+					(let entry (call directory_module_path &joined &canonical))
+					(:set joined (move entry))
+					(:set canonical (call canonical_path &joined))
+
+					(if canonical.len.eqz?
+						(@doc "A missing entry is a read error at the original use.")
+						(then (return (call disk_edge_error used request 27u32))))
+
+					(:set stamp (call file_stamp &canonical))))
 
 			(if (:ne? stamp/state 1u8)
 				(@doc "Only a regular file of representable length can be a source input.")
@@ -424,8 +444,16 @@
 					(:set joined
 						(call join_disk_path &arena importer &decoded[0u32..parsed/written]))))
 
+			(let-mut file (call canonical_path &joined))
+
+			(if (:and? file.len.gtz? (call import_directory &file))
+				(@doc "Deduplicate a failed directory import with an explicit request for its entry.")
+				(then
+					(let entry (call directory_module_path &joined &file))
+					(:set joined (move entry))
+					(:set file (call canonical_path &joined))))
+
 			(let length joined.len)
-			(let file (call canonical_path &joined))
 
 			(if file.len.gtz?
 				(@doc "An existing canonical file identity is already a complete failure key.")

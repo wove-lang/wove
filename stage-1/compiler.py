@@ -19,6 +19,7 @@ from bridge_types import (
 )
 from boolean_aliases import boolean_alias, requires_boolean_marker
 from syntax import INDEX_BASE, INDEX_SUFFIX, IDENTIFIER, QUALIFIED_PART, OPERATION_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
+from inputs import module_entry
 from target import compiler_target
 from environment import CompileTimeEnvironment, environment_name
 from workers import WorkerType, POOL, SUBMISSION, PERMIT, C_TYPES as WORKER_C_TYPES, DROPS as WORKER_DROPS
@@ -3891,9 +3892,9 @@ def load_modules(
 			if use_provider(use) == "wove-lib" and not paths:
 				paths = bootstrap_paths()
 			requested, only = read_use(use, paths)
-			candidate = path.parent / requested
 			# Resolve from the file containing the use and collapse path aliases.
 			try:
+				candidate = module_entry(path.parent, requested)
 				target = candidate.resolve(strict=True)
 				target_identity = file_identity(target)
 			except (OSError, RuntimeError, ValueError):

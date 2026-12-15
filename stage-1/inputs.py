@@ -13,6 +13,16 @@ COMPILER_ENTRY = "stage-2/wovec.wove"
 BUNDLED_SOURCE = "stage-2/driver/bundled.wove"
 
 
+# Resolve a directory once and retain the requested spelling for dependency tracking.
+def module_entry(parent: Path, request: str, *, root: Path = Path(".")) -> Path:
+	path = parent / request
+	# A regular or missing file keeps its literal path and ordinary read diagnostics.
+	if request and (root / path).is_dir():
+		name = (root / path).resolve().name
+		return path / (name + ".wove") if name else path
+	return path
+
+
 # Derive the compiler's native provider files from its existing embedded inventory.
 def bundled_provider_inputs(root):
 	sources, assets, _ = collect_inputs(root, [BUNDLED_SOURCE])
@@ -60,7 +70,7 @@ def collect_inputs(root, entries, *, allow_missing_imports=False):
 			if isinstance(provider, Atom) and not provider.quoted and isinstance(operand, Atom) and operand.quoted:
 				# Wove modules and bundled C providers enter the supplied table by different paths.
 				if provider.text == "wove-file":
-					visit(parent / operand.text)
+					visit(module_entry(parent, operand.text, root=root))
 				elif provider.text == "c-header":
 					needs_bundle = True
 		# Embeds contribute asset bytes under the same virtual source-relative path.
