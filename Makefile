@@ -1325,6 +1325,12 @@ NATIVE_CLI_WORK += test-native-statement-cfg-transport
 test-native-statement-cfg-transport: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/statement-cfg-transport/cases.jsonc"
 
+# Explain the checked module-root requirement and preserve lexical/name guards and repair execution.
+.PHONY: test-native-module-root-diagnostics
+NATIVE_CLI_WORK += test-native-module-root-diagnostics
+test-native-module-root-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/module-root-diagnostics/cases.jsonc"
+
 # Explain unsupported cfg placement and retain observable selected/excluded group repairs.
 .PHONY: test-native-cfg-placement-diagnostics
 NATIVE_CLI_WORK += test-native-cfg-placement-diagnostics

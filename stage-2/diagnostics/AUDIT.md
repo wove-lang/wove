@@ -2860,3 +2860,26 @@ already-explained expression controls. Dedicated CLI fixtures cover true and
 unresolved-target placement at both boundaries, imported UTF-8/CRLF defining-file
 transport through check/build/format, and unchanged malformed/test/Source24
 failures. Source, configuration, prior outputs and open descriptors survive.
+
+## Source module root (#3419)
+
+`module.root_form_required` belongs only to `select_module_root`'s existing
+checked head guard, `source_keyword(head) != module`. It preserves Source18 and
+the original head span. Lexical root/tag/unclosed/extra-input errors, module-name
+errors and selected ordinary-declaration errors retain their own causes and
+precedence. No source spelling, module name or declaration is inferred.
+
+The existing ModuleRead/SourceFailure and graph/formatter admission paths carry
+only the captured nominal cause. Closed Source18 normalization clears stale
+related, provider, name, argument and type evidence before both owned renderers.
+Packet controls retain exact JSON/human UTF-8/CRLF snapshots, unavailable-source
+behavior, namespace/bounds exclusions, and exact-fit/short JSON capacities.
+
+The evaluated Make/reader audit includes both header bridge origins, Linux/Darwin
+alternatives and generated standard/feature phases: 146 owners and 48,857 header
+contexts contain no generic Source18 expectation. The source module protocol's
+`wrong module head` row and the conservative formatter code24 control remain
+unchanged. Dedicated CLI controls retain exact output and source/configuration,
+prior artifact and open-descriptor preservation across check/build/format, with
+lexical/name precedence exclusions and an imported UTF-8/CRLF wrong root. The
+valid module wrapper builds under strict C17 and runs with result42.
