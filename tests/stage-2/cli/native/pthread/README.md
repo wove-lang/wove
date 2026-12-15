@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Pthread query and identity fixtures
 
 Identity uses canonical `<pthread.h>` `Thread` for the actual `pthread_t` and
-compares `pthread_self` / raw `i32` `pthread_equal` through bundled and project
+compares `pthread_self` / raw `i32` `pthread_equal` through the bundled
 function declarations. A separate Wove helper imports the same canonical alias
 and returns it unchanged. No integer, pointer or byte surrogate is used.
 
@@ -17,12 +17,10 @@ actual raw C results. Cleanup runs before the Wove fixture reports a comparison
 failure. These private test controls add no installed thread-management API,
 callback or ownership claim.
 
-`field-cases.tsv` runs this behavior for both origins in all twelve C11/C17/C23
-and ISO/POSIX/XOpen/extensions contexts. Explicit extensions-profile cases add
-O3 with ASan/UBSan for each standard and origin. Four source controls protect
-builtin-argument rejection, distinct native alias identity, the native identity
-return type and the raw integer equality return type. The Linux lane runs the
-same native behavior; original local screening is Darwin pointer evidence only.
+The C17 extensions profile exercises live thread identity under O3 with
+ASan and UBSan. Four source controls protect builtin-argument rejection,
+distinct native alias identity, the native identity return type and the
+raw integer equality return type. The POSIX profile exercises hidden names.
 
 Existing scalar query, concurrency, feature visibility, native-reference and
 partial/early cleanup controls keep their existing sources and expectations.
