@@ -2754,3 +2754,20 @@ private include-only uses and native includes remain provider-free. There is
 no new traversal, filesystem operation, provider search in a renderer or native
 validation. Exact owned JSON/human, fallback and graph-provenance controls use
 the existing aggregate diagnostic packet.
+
+## Unavailable ordinary Wove imports and formatter failure transport (#3399)
+
+`source.import_unavailable` is captured only at the existing canonical-path,
+expanded directory-entry and nonregular-source guards for selected `wove-file`
+and `wove-lib` imports. Source27 and its full importing-use primary stay intact.
+The shared message owns the already validated authored request spelling and gives
+conditional path, library-root and directory-entry guidance. It does not claim a
+missing file, permission failure or errno. Unknown aliases retain Source26 and
+actual failed verified reads retain `source.import_read_failed`.
+
+The project snapshot retains the exact completed loader failure in its already
+reserved edge row and advances only the loader's initialized byte prefix. Format
+reports it only after owned-cause precedence, when code, file and both primary
+bounds match the failed plan and edge, without repeating resolver, deduplication
+or filesystem work. Unrelated edges and missing native facts retain their prior
+fallback. No failed provider file is published and no source is rewritten.
