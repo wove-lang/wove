@@ -319,6 +319,13 @@ copy, synthetic backing, narrowed signature or native replacement.
 
 ## Writable binary memory
 
+Optional Darwin `memset_pattern4`, `memset_pattern8` and `memset_pattern16`
+retain their original destination, binary pattern and full native `Size` count.
+The original destination prefix must fit; the original pattern must supply the
+named fixed width. Both require non-null original backing, including zero count.
+Unaligned views and truncated final repetitions remain native behavior. Both
+loans end with the synchronous void call. See the [native pattern-fill contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/memset_pattern.3.html).
+
 The existing optional `bzero(destination, count)` declaration preserves its
 native void result, mutable original destination and native-width count.
 It checks the original view's byte extent and requires non-null backing even
