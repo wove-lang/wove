@@ -949,3 +949,13 @@ original copies and concatenation calls remain open. The counted `wcsncpy`/`wcpn
 are documented above, including nonterminated count-limited sources and early
 NUL with a larger count; other writer families retain their separate native
 input/output requirements.
+
+## Native last-set-bit queries
+
+Optional `strings.h` declarations `fls(value)` and `flsl(value)` preserve the
+original native `int` and canonical `Long` bit patterns and return the native
+one-based most-significant set-bit position, or zero for zero. Negative inputs
+keep their native signed representation; the long operand is never narrowed to
+int. Header and feature-profile availability remain native decisions. Both
+bridge origins compare results and errno against independent native calls for
+zero, separated and multiple bits, extrema and full-width long inputs.
