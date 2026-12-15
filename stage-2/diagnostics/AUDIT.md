@@ -2810,3 +2810,27 @@ The depth63 boundary and simplified repair build with strict C17 flags and run
 to42; the accepted boundary also retains canonical formatting. The bounded
 original-reader audit runs the conservative existing controls before adoption;
 no generic fixture is reclassified solely from its numeric Source21 code.
+
+
+## Cfg placement (#3413)
+
+`cfg.invalid_placement` belongs only to select_directive's existing nonselectable
+owner guard after successful or unresolved-target predicate evaluation. It keeps
+Source21 and the whole original cfg directive. Malformed predicates and test
+markers retain their earlier reasons and spans; a false predicate does not make
+unsupported placement valid. The cause does not claim an owner identity or a
+missing target, including mode-only metadata adapters that lack target facts.
+
+The shared owned packet shows the supported surrounding group spelling. Existing
+selection transport and normalization clear unrelated facts and perform no extra
+selection, target lookup, syntax traversal or validation. Exact JSON/human packet
+controls reuse the established directive ownership, namespace and capacity tests.
+
+The bounded original-reader audit qualifies all91 conservative controls before
+adoption. Only150 proven explanation cells change across27 existing manifests
+(10 native rows and35 host cases); all status, primary locations, framing,
+artifact/input/open-view guarantees and unrelated metadata/test errors remain
+intact. All21 graph and2 source-protocol controls stay unchanged. Dedicated
+check/build/format JSON/human fixtures cover true, false and unresolved-target
+placement. Surrounding-group repairs visibly select a mutation (43) or exclude
+it (42), using strict C17 native builds.
