@@ -317,6 +317,16 @@ storage. Tokenizers still need
 writable retained input/state authority. These gaps do not authorize a hidden
 copy, synthetic backing, narrowed signature or native replacement.
 
+## Bounded native equality comparison
+
+Optional `timingsafe_bcmp(left, right, count)` in its declaring `string.h`
+retains both original binary views, the full native `Size` count and native int
+result: zero for equal prefixes, nonzero for different prefixes, without an
+ordering promise. Both view extents and non-null original backing are checked,
+including at zero count. Shared aliases are allowed; both loans end with the
+scalar result. Functional probes compare native results and errno for equal and
+differing prefixes. See the [native comparison contract](https://man.openbsd.org/timingsafe_bcmp.3).
+
 ## Writable binary memory
 
 Optional Darwin `memset_pattern4`, `memset_pattern8` and `memset_pattern16`
