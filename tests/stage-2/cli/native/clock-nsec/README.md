@@ -20,4 +20,14 @@ stdint dependency and declaration share the macOS 10.12 availability guard.
 The contract, replacement-provider and deployment controls use the ordinary
 CLI/graph readers; hidden native profiles remain Clang-owned.
 
-Run `make test-native-clock-nsec` with the final compiler.
+Incomplete replacement stdint providers allow ordinary time calls and the
+other time-dependent providers. Selecting the nanosecond query requires the
+canonical UInt64 export, including an uncalled selection mixed with difftime
+in either order. The deployment controls exclude that query at macOS 10.11
+and accept it at 10.12; ordinary time calls keep working at 10.11. The header
+reader checks Linux absence and Darwin POSIX/XOPEN native errors in all three
+C standards and through both bridge origins. Provider context checks select
+Linux-only threads and poll declarations on Linux.
+
+Run `make test-native-clock-nsec test-native-clock-nsec-contracts` with the
+final compiler.
