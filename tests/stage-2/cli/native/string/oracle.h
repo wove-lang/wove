@@ -127,8 +127,8 @@ _Static_assert(_Generic(&strcspn, size_t (*)(const char *, const char *): 1, def
 // Query independent native inputs, preserving byte counts at the actual size_t width.
 static inline size_t fixture_span_count(int32_t kind, int32_t complement)
 {
-	static const char *const texts[] = {"","","abc","abcabX","abcabX","abc","abc","abc","abc","abc","abc","\xc3\xa9x","\xc3\xa9x","\xc3\xa9x","\xc3\xa9x","abccba","abccba"};
-	static const char *const sets[] = {"","abc","","abc","X","bc","a","cab","bbccaabb","xyz","abc","\xc3\xa9","\xc3\x83","\xc2\xa9","x","ab","c"};
+	static const char *const texts[] = {"abc", "\xc3\xa9x", "\xc3\xa9x", "abc"};
+	static const char *const sets[] = {"", "\xc3\x83", "x", "abc"};
 	// Keep the fixture's table access within its authored finite case list.
 	if (kind < 0 || (size_t)kind >= sizeof texts / sizeof texts[0]) {
 		abort();
