@@ -15,6 +15,8 @@ trap 'exit 1' HUP INT TERM
 project="$work/project"
 mkdir "$project"
 cp -R Makefile stage-1 stage-2 runtime tools wovec.jsonc "$project/"
+mkdir -p "$project/vendor/wove-lib"
+cp -R vendor/wove-lib/hashing "$project/vendor/wove-lib/"
 # Make reads the seed manifest while loading targets, including for an all build.
 mkdir -p "$project/tests/stage-1"
 cp tests/stage-1/cases.tsv "$project/tests/stage-1/"
@@ -23,7 +25,7 @@ header_groups=tests/stage-2/cli/native/headers/targets.tsv
 mkdir -p "$project/$(dirname "$header_groups")"
 cp "$header_groups" "$project/$header_groups"
 # Keep the independent fixture entries used by the incremental checks.
-for entry in tests/stage-2/hashing/fnv1a.wove tests/stage-2/json/utf8.wove tests/support/ast/live.wove; do
+for entry in tests/stage-2/hashing/base62.wove tests/stage-2/json/utf8.wove tests/support/ast/live.wove; do
 	mkdir -p "$project/$(dirname "$entry")"
 	cp "$entry" "$project/$entry"
 done
@@ -32,7 +34,7 @@ done
 cp -R "$source_root/tests/." "$project/tests/"
 
 output=custom-output
-fixture="$output/stage-2/hashing/fnv1a"
+fixture="$output/stage-2/hashing/base62"
 native_import=stage-2/clang/values.wove
 seed_import=stage-2/source/scan.wove
 asset=runtime/templates/clang/probe_header.tmpl.h
@@ -40,7 +42,7 @@ native_unit=stage-2/.wovec-cache/default/wovec/bin/modules
 full_unit=.wovec-cache/release/wovec/bin/modules
 self_host_unit=stage-2/.wovec-cache/release/wovec-self-hosted/bin/modules
 retained_checks="$source_root/tests/support/native/retained.py"
-products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec $full_unit wovec $self_host_unit stage-2/wovec-self-hosted stage-2/hashing/fnv1a"
+products="stage-1/wovec.c stage-1/wovec $native_unit stage-2/wovec $full_unit wovec $self_host_unit stage-2/wovec-self-hosted stage-2/hashing/base62"
 
 # Keep the version and output paths fixed while changing only source input bytes.
 build() {

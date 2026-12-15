@@ -55,6 +55,10 @@ def stage_files(root, files, fixtures, compiler='', saved=None):
     for name, entry in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Preserve the defining directory for fixture profiles with relative library paths.
+        if 'symlink' in entry:
+            path.symlink_to(fixtures / entry['symlink'])
+            continue
         # Deferred hard links retain the original file's descriptor identity.
         if 'hardlink' in entry:
             continue

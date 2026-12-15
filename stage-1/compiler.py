@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
+import json
 import os
 from pathlib import Path
 import re
@@ -3073,7 +3074,7 @@ def selected_declarations(nodes: tuple[Node, ...], *, skip_host: bool = False) -
 			if declaration.tag == "bridge":
 				continue
 			# Wove edges and C-header includes both participate in bootstrap selection.
-			if declaration.tag == "use" and use_provider(declaration) not in (None, "wove-file", "c-header"):
+			if declaration.tag == "use" and use_provider(declaration) not in (None, "wove-file", "wove-lib", "c-header"):
 				continue
 		# An inactive declaration or group contributes no definitions.
 		if not metadata_enabled(declaration, selectable=True):
@@ -3212,16 +3213,37 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 	module.value_bindings.update((name, declaration.binding) for name, declaration in module.values.items())
 
 
-# Decode the seed's local-file provider and its explicit selection list.
-def read_use(node: Form) -> tuple[str, Form]:
+# Read the repository profile's whole-line comments and trailing commas only for bootstrap.
+def bootstrap_paths() -> dict[str, Path]:
+	config = (Path(__file__).resolve().parents[1] / "wovec.jsonc").resolve()
+	lines = config.read_text(encoding="utf-8").splitlines()
+	data = "\n".join(line for line in lines if not line.lstrip().startswith("//"))
+	# Only a comma at a line boundary can be removed without touching quoted text.
+	try:
+		profile = json.loads(re.sub(r",(?=[ \t]*\n\s*[}\]])", "", data))
+	except json.JSONDecodeError as error:
+		raise OSError(f"{config}: {error}") from None
+	return {name: config.parent / root for name, root in profile.get("paths", {}).items()}
+
+
+# Decode a local Wove provider and its explicit selection list.
+def read_use(node: Form, paths: dict[str, Path]) -> tuple[str, Form]:
 	provider, source, only = form(node, "use", 3).operands
 	# Stage 1 only opens Wove source files.
-	if identifier(provider, WORD) != "wove-file":
+	if identifier(provider, WORD) not in ("wove-file", "wove-lib"):
 		raise SourceError(provider.line)
 	# The path is a quoted string, including when it contains escaped characters.
 	if not isinstance(source, Atom) or not source.quoted:
 		raise SourceError(source.line)
-	return source.text, checked_form(only, "only")
+	requested = source.text
+	# Expand only configured library imports, leaving ordinary file names literal.
+	if provider.text == "wove-lib":
+		alias, _, module = requested.partition(":")
+		# The seed needs a known root and a nonempty relative module path.
+		if alias not in paths or not module or Path(module).is_absolute():
+			raise SourceError(source.line)
+		requested = str(paths[alias] / module)
+	return requested, checked_form(only, "only")
 
 
 # Derive the deduplication key and emitted operand from an active C-header use.
@@ -3845,6 +3867,7 @@ def load_modules(
 	function_index = len(root.function_declarations)
 	value_index = len(root.values)
 	absolute_paths = Path(root.filename).is_absolute()
+	paths = {}
 	# Keep active importers on the stack until their last use has been processed.
 	while stack:
 		identity, path, uses = stack[-1]
@@ -3864,7 +3887,10 @@ def load_modules(
 				headers.setdefault(key, include)
 				pending[identity].append((use, key))
 				continue
-			requested, only = read_use(use)
+			# Standalone seed graphs without library imports need no repository profile.
+			if use_provider(use) == "wove-lib" and not paths:
+				paths = bootstrap_paths()
+			requested, only = read_use(use, paths)
 			candidate = path.parent / requested
 			# Resolve from the file containing the use and collapse path aliases.
 			try:

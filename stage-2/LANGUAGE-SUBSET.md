@@ -309,7 +309,8 @@ to the compiler's `main`.
 
 ## Imports and C headers
 
-Use `wove-file` with a path relative to the importer and an explicit
+Use `wove-file` with a path relative to the importer or `wove-lib` with a
+configured alias such as `lib:hashing/fnv1a.wove`. Both require an explicit
 `(only ...)` list. Select functions, immutable module values, or record
 types by name or alias. An empty list visits the provider without binding
 names. Each function resolves names in its defining file.

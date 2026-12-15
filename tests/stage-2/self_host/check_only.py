@@ -52,7 +52,7 @@ def check(compiler, version):
 	source = Path(__file__).resolve().parents[3]
 	with TemporaryDirectory(prefix="wove-self-host-check-only-") as temporary:
 		root = Path(temporary)
-		for name in ("stage-2", "runtime"):
+		for name in ("stage-2", "runtime", "vendor/wove-lib/hashing"):
 			shutil.copytree(source / name, root / name)
 		shutil.copyfile(source / "wovec.jsonc", root / "wovec.jsonc")
 		products = ["build/wovec", "products/override"]

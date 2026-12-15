@@ -167,9 +167,9 @@ check_missing_scanner_import
 mv "$work/scanner-hardlink" "$scanner_alias"
 
 # Utility executables keep final-bin source inventory and independent unchanged behavior.
-hash=stage-2/hashing/fnv1a
+hash=stage-2/hashing/base62
 json=stage-2/json/utf8
-hash_unit=stage-2/hashing/.wovec-cache/default/fnv1a/bin/modules
+hash_unit=stage-2/hashing/.wovec-cache/default/base62/bin/modules
 json_unit=stage-2/json/.wovec-cache/default/utf8/bin/modules
 hash_products="$hash $hash.d $hash_unit"
 json_products="$json $json.d $json_unit"
@@ -178,29 +178,29 @@ build_fixture "$output/$hash" "$output/$json"
 save_products
 build_fixture "$output/$hash" "$output/$json"
 check_unchanged
-utility_importer=stage-2/hashing/fnv1a.wove
+utility_importer=stage-2/hashing/base62.wove
 utility_provider=stage-2/hashing/incremental/nested/provider.wove
 mkdir -p "$(dirname "$utility_provider")"
 cat > "$utility_provider" <<'WOVE'
-(module incremental_hash_seed
+(module incremental_digest_width
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(let incremental_seed 0x811c9dc5u32))
+	(let incremental_width 43u32))
 WOVE
 cp "$utility_provider" "$work/utility-valid"
 sleep 1
-sed -e '/(let fnv1a_seed/i\
-	(use wove-file "./incremental/nested/provider.wove" (only (value incremental_seed)))
-' -e 's/(let fnv1a_seed 0x811c9dc5u32)/(let fnv1a_seed incremental_seed)/' "$utility_importer" > "$work/utility-importer"
+sed -e '/(let digest_base62_width/i\
+	(use wove-file "./incremental/nested/provider.wove" (only (value incremental_width)))
+' -e 's/(let digest_base62_width 43u32)/(let digest_base62_width incremental_width)/' "$utility_importer" > "$work/utility-importer"
 cp "$work/utility-importer" "$utility_importer"
 build_fixture "$output/$hash" "$output/$json"
 "$output/$hash"
 sleep 1
-sed 's/0x811c9dc5u32/0u32/' "$work/utility-valid" > "$utility_provider"
+sed 's/43u32/42u32/' "$work/utility-valid" > "$utility_provider"
 build_fixture "$output/$hash" "$output/$json"
 status=0
 "$output/$hash" || status=$?
-test "$status" -eq 1
+test "$status" -eq 9
 # An unrelated product reuses its exact retained files, timestamps and executable.
 for product in $json_products; do
 	"$python" "$retained_checks" same "$output/$product" "$work/before/$product"
