@@ -86,6 +86,36 @@ def check_fixture(compiler, fixtures, mode, platform, present):
 	return len(complete), len(probes)
 
 
+# Verify that a selected optional declaration uses just its requested native context.
+def check_optional_context(compiler, root):
+	fixture = root / "selected"
+	fixture.mkdir()
+	manifest = fixture / "cases.tsv"
+	prefix = "bundled\t<sample.h>\t-\t[]\t"
+	(fixture / "optional.tsv").write_text("bundled\tsample.h\t&sample\tprobe.wove\t-\trun\n")
+	(fixture / "profile-cases.tsv").write_text("linux\tiso\tbundled\tcontrol\tcontrol.wove\t[]\t-\t-\t[]\tcheck\t[\"c17\"]\n")
+	manifest.write_text(prefix + "extensions\tc23\n")
+	flags = json.loads(dict(manifest_rows(root / "header-profiles.tsv"))["extensions"])
+	# Availability affects only the optional call, leaving the independent ISO control intact.
+	for present in (False, True):
+		cases, probes = inventory(compiler, fixture, "run", "linux", present, ())
+		assert [(probe[1], probe[-1]) for probe in probes] == [("c23", tuple(flags))], probes
+		selected = [(c["standard"], c["outcomes"]["source"]) for c in map(json.loads, cases)]
+		expected = [("c17", "control.wove")]
+		if present:
+			expected.append(("c23", "probe.wove"))
+		assert selected == expected, selected
+	# A typo must fail even when the member would be absent.
+	for selection in ("extensons\tc23", "extensions\tc32"):
+		manifest.write_text(prefix + selection + "\n")
+		try:
+			inventory(compiler, fixture, "run", "linux", False, ())
+		except ValueError as error:
+			assert "invalid optional context" in str(error), error
+			continue
+		raise AssertionError(selection)
+
+
 # Exercise every registered header under both native platform branches and macro outcomes.
 def main():
 	fixtures = Path(sys.argv[1]).resolve()
@@ -115,6 +145,7 @@ def main():
 		alias_root = stage / "aliases"
 		alias_root.mkdir()
 		shutil.copyfile(fixtures / "header-profiles.tsv", alias_root / "header-profiles.tsv")
+		check_optional_context(compiler, alias_root)
 		shutil.copytree(fixtures / "stdlib", alias_root / "stdlib")
 		_, flags = next(manifest_rows(fixtures / "header-profiles.tsv"))
 		with (alias_root / "stdlib/extra-profiles.tsv").open("a") as stream:
