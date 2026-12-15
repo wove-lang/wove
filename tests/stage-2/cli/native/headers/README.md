@@ -53,6 +53,14 @@ checks trusted Wove declarations only, while `native-error` holds the normal
 native build to the diagnostic contract in that row. This keeps unavailable
 C23 declarations separate from logical Wove admission without adding probes.
 
+An origin in `cases.tsv` with source `-` and flags `[]` can append two
+tab-separated columns to limit its `optional.tsv` rows to one profile and
+standard, for example `extensions` and `c17`. The profile must appear in
+`header-profiles.tsv` or the group's `extra-profiles.tsv`. The standard must
+be `c11`, `c17` or `c23`. The runner rejects unknown or incomplete pairs
+before any native query. Omitting both columns keeps every optional context.
+Field and explicit profile rows retain their own selection.
+
 Optional declaration rows may append a JSON list of runtime outcomes after the
 library-mode column. Those outcomes use the existing program runner only when
 the declaration is available; absent declarations keep their admission control.

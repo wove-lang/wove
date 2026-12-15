@@ -7,8 +7,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Actual original rename/renameat controls and optional Linux renameat2 or Darwin
 renamex_np/renameatx_np calls retain both paths, independent directory descriptors
-and unsigned flags. Both bridge origins and all standards/feature profiles use
-the stock header runner, including strict native absence failures.
+and unsigned flags. The bundled C17 fixtures keep POSIX baselines and native
+absence failures, ISO argument diagnostics and extension availability probes.
 
 Each native reference and Wove call owns separate binary source/destination files
 under one exclusively created fixture root in the staged build directory. Zero
@@ -25,6 +25,6 @@ filesystem-specific modes remain native operations; this suite executes only
 regular-file replacement, no-replace and invalid-flag cases.
 
 Each of the eight public flag constants also has an individually availability-gated
-Wove u32 consumer through both origins, compared with an actual native reference
+bundled Wove u32 consumer, compared with an actual native reference
 value. These checks do no filesystem work and cannot be skipped merely because
 another flag is unavailable in that SDK or feature profile.

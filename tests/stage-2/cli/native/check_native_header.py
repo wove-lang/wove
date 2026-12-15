@@ -154,6 +154,12 @@ def main():
 	# Add profiles specific to one header without changing the shared baseline.
 	if extra_profiles.is_file():
 		profiles.extend((label, json.loads(flags)) for label, flags in manifest_rows(extra_profiles))
+	# Validate optional contexts even on shards and platforms that omit this origin.
+	contexts = {(label, standard) for label, _ in profiles for standard in STANDARDS}
+	for case in cases:
+		# Only profile-driven origins reach the optional rows with an explicit variant.
+		if case[4:] and (case[2] != "-" or tuple(case[4:]) not in contexts):
+			raise ValueError(f"{fixtures}/cases.tsv: invalid optional context for {case[0]}: {case[4:]}")
 	owners = context_owners(profiles, shard_count)
 	# Move the compiler and every project outside the source checkout.
 	with TemporaryDirectory(prefix=f"wove-{fixtures.name}-") as directory:
@@ -165,7 +171,7 @@ def main():
 			# Keep both origins and every related outcome with their macro-inventory context.
 			if owners[standard, tuple(flags)] != shard:
 				continue
-			origin, header, *variant = case
+			origin, header, *variant = case[:4]
 			# A provider can have a different defining public header on each platform.
 			if header.startswith("{"):
 				header = json.loads(header).get(sys.platform)
@@ -212,6 +218,9 @@ def main():
 					selection=None if selection == "-" else selection,
 					runs=json.loads(runs[0]) if runs else None, check_only=runs[1:2] == ["check"],
 					library=runs[1:2] == ["library"])
+			# Keep explicit profile cases independent of the optional probe selection.
+			if case[4:] and case[4:] != [profile, standard]:
+				continue
 			# Test optional declarations according to the configured compiler's header.
 			for optional_index, (case_origin, native, macro, source, diagnostic, *mode) in enumerate(optional_cases):
 				if case_origin != origin:
