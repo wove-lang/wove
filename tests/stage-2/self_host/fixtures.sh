@@ -178,8 +178,8 @@ build_fixture "$output/$hash" "$output/$json"
 save_products
 build_fixture "$output/$hash" "$output/$json"
 check_unchanged
-utility_importer=stage-2/hashing/fnv1a.wove
-utility_provider=stage-2/hashing/incremental/nested/provider.wove
+utility_importer=vendor/wove-lib/hashing/fnv1a.wove
+utility_provider=vendor/wove-lib/hashing/incremental/nested/provider.wove
 mkdir -p "$(dirname "$utility_provider")"
 cat > "$utility_provider" <<'WOVE'
 (module incremental_hash_seed

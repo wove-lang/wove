@@ -92,6 +92,8 @@ def steps(items, root, values, groups, environment, provided=()):
 			receipts.append({"name": step["name"], **run(step, root, values, groups, environment)})
 		elif action == "snapshot":
 			receipts.append({"name": step["name"], "files": snapshot(step, root, values)})
+		elif action == "symlink":
+			Path(text(step["target"], values)).symlink_to(text(step["source"], values))
 		elif action == "copy":
 			shutil.copy2(text(step["source"], values), text(step["target"], values))
 		elif action == "remove":

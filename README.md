@@ -20,8 +20,15 @@ Its compiler is written in Wove, emits C and uses Clang to build native programs
 
 ## Try Wove
 
-You’ll need Python 3, Make and Clang. Run `make` from the repository root to
-build the compiler at `build/wovec`.
+You’ll need Python 3, Make and Clang. From the repository root,
+initialize the pinned Wove library and build the compiler at `build/wovec`.
+
+```sh
+git submodule update --init
+make
+```
+
+Run `git submodule update` again after pulling a new library revision.
 
 Save this as `checks.wove` in the repository root. The test uses `exit` from
 the C standard library to report a failure if doubling 21 gives the wrong answer.

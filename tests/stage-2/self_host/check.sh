@@ -15,6 +15,8 @@ trap 'exit 1' HUP INT TERM
 project="$work/project"
 mkdir "$project"
 cp -R Makefile stage-1 stage-2 runtime tools wovec.jsonc "$project/"
+mkdir -p "$project/vendor/wove-lib"
+cp -R vendor/wove-lib/hashing "$project/vendor/wove-lib/"
 # Make reads the seed manifest while loading targets, including for an all build.
 mkdir -p "$project/tests/stage-1"
 cp tests/stage-1/cases.tsv "$project/tests/stage-1/"

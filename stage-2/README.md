@@ -258,7 +258,7 @@ runtime symbols, and the ABI entry `main` use their declared spellings.
 The emitter assigns ordinals before measuring or partitioning the C output,
 so declarations and references agree in one or many translation units.
 `encode_base62_padded` also supports fixed-width unit and staging names.
-BLAKE2b digest text uses 43 Base62 digits. [FNV-1a](hashing/fnv1a.wove) is used
+BLAKE2b digest text uses 43 Base62 digits. [FNV-1a](../vendor/wove-lib/hashing/fnv1a.wove) is used
 for lookup fingerprints alongside exact declaration, layout, and specialization keys.
 `fnv1a_span` updates an incoming state with a half-open byte span.
 `fnv1a_u32_le` updates it with four little-endian bytes. Callers supply
@@ -1015,9 +1015,11 @@ the selected profile to show the path, one-based line and column, and a
 caret for the primary source span. `--no-human` selects JSON Lines even
 when the profile enables the human view.
 
-The entry can select names from other files with `use wove-file`. The
-resolver opens only active edges under the native selection context.
-Relative paths resolve from the canonical importing file's directory.
+The resolver opens only active imports under the native selection context.
+`wove-file` resolves relative paths from the canonical importing file's
+directory. `wove-lib` resolves aliases from the defining `wovec.jsonc`.
+For example, the compiler imports `lib:hashing/fnv1a.wove` from the pinned
+`vendor/wove-lib` submodule.
 The loader reads a regular file once per device and inode, so diamond,
 symlink, and hard-link paths share the same defining source and emitted
 functions. An unavailable provider reports the original importing use.

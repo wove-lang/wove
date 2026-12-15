@@ -41,7 +41,7 @@ SELF_HOST_VERIFIED := $(STAGE2)/wovec-self-hosted
 SELF_HOST_SMOKE := $(BUILD_DIR)/self-host-smoke
 SELF_HOST_FIXTURES := tests/stage-2/self_host
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
-COMPILER_INPUTS := stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
+COMPILER_INPUTS := wovec.jsonc vendor/wove-lib/hashing/fnv1a.wove stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
@@ -1183,19 +1183,19 @@ EMISSION_FIXTURE_INPUTS := $(EMISSION_SHARED)/catalog.wove $(EMISSION_SHARED)/ow
 # Keep the catalog profile separate from the default owner/member profile.
 $(EMISSION_CATALOG): $(EMISSION_FIXTURE_INPUTS) wovec.jsonc $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	@mkdir -p "$(@D)"
-	cp wovec.jsonc "$(@D)/wovec.jsonc"
+	ln -sf "$(abspath wovec.jsonc)" "$(@D)/wovec.jsonc"
 	cd "$(@D)" && CLANG=$(call shell_quote,$(CLANG)) "$(abspath $(TEST_COMPILER))" build "$(abspath $(EMISSION_SHARED)/catalog.wove)" --jobs 1 -o "$(abspath $@)"
 
 # Both consumers borrow one immutable normal producer but retain private case workspaces.
 $(EMISSION_OWNERSHIP): $(EMISSION_FIXTURE_INPUTS) $(EMISSION_SHARED)/ownership.jsonc $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	@mkdir -p "$(@D)"
-	cp $(EMISSION_SHARED)/ownership.jsonc "$(@D)/wovec.jsonc"
+	ln -sf "$(abspath $(EMISSION_SHARED)/ownership.jsonc)" "$(@D)/wovec.jsonc"
 	cd "$(@D)" && CLANG=$(call shell_quote,$(CLANG)) "$(abspath $(TEST_COMPILER))" build "$(abspath $(EMISSION_SHARED)/ownership.wove)" -o "$(abspath $@)"
 
 # Sanitized assertions use their own producer with the original optimization and sanitizer flags.
 $(EMISSION_SANITIZED): $(EMISSION_FIXTURE_INPUTS) $(EMISSION_SHARED)/ownership.jsonc $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	@mkdir -p "$(@D)"
-	cp $(EMISSION_SHARED)/ownership.jsonc "$(@D)/wovec.jsonc"
+	ln -sf "$(abspath $(EMISSION_SHARED)/ownership.jsonc)" "$(@D)/wovec.jsonc"
 	cd "$(@D)" && CLANG=$(call shell_quote,$(CLANG)) "$(abspath $(TEST_COMPILER))" build "$(abspath $(EMISSION_SHARED)/ownership.wove)" --cflag=-O3 --cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer -o "$(abspath $@)"
 
 .PHONY: test-native-emission-catalog
@@ -1227,7 +1227,7 @@ ARTIFACT_WRITER_PROFILE := tests/stage-2/emit/artifacts/writer.jsonc
 
 $(ARTIFACT_WRITER): tests/stage-2/emit/artifacts/write.wove $(ARTIFACT_WRITER_PROFILE) $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	@mkdir -p "$(@D)"
-	cp "$(ARTIFACT_WRITER_PROFILE)" "$(@D)/wovec.jsonc"
+	ln -sf "$(abspath $(ARTIFACT_WRITER_PROFILE))" "$(@D)/wovec.jsonc"
 	cd "$(@D)" && CLANG=$(call shell_quote,$(CLANG)) "$(abspath $(TEST_COMPILER))" build \
 		"$(abspath tests/stage-2/emit/artifacts/write.wove)" -o "$(abspath $@)"
 
