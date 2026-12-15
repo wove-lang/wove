@@ -410,6 +410,15 @@ ownership contract; this temporary-path slice does not restore that mode.
 
 ## Actual descriptor control
 
+Optional `dup3(fd, target, flags)` retains all three native int operands and the
+actual target descriptor or negative result. Zero flags and `O_CLOEXEC` retain
+native behavior; invalid flags and same-descriptor rejection are not replaced
+by `dup2`. Darwin uses the existing macOS 27 deployment boundary of `pipe2`;
+native feature profiles remain authoritative. The `descriptor-duplicates`
+fixtures use only owned pipe descriptors, compare native results, flags and
+errno, and release every descriptor on normal and early exits. See the
+[native duplication contract](https://man7.org/linux/man-pages/man2/dup.2.html).
+
 `fcntl(fd, command, ...)` is exposed under its actual name. The existing generic
 scalar variadic contract supports a caller-selected command and promoted scalar
 tail arguments. Production callers pass `F_SETFL` or `F_DUPFD_CLOEXEC` explicitly.
