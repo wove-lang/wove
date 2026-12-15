@@ -26,8 +26,8 @@ Embedded-NUL and invalid-view probes borrow automatic storage. Their native
 owner registers an exit handler before validation; the handler checks that the
 original descriptor is live and its data unchanged, then closes it. No wrapper
 intercepts `fdopen`. Native visibility probes omit this unused state owner;
-runtime contexts enable it explicitly through `WOVE_TEST_FDOPEN`. Both bridge
-origins retain strict O3/ASan/UBSan, scalar descriptor/mode type checks and
+runtime contexts enable it explicitly through `WOVE_TEST_FDOPEN`. The bundled
+fixtures retain strict O3/ASan/UBSan, scalar descriptor/mode type checks and
 existing File use-after-close rules.
 
 Full caller-backed `fmemopen` and `setvbuf` still require generic native-owner

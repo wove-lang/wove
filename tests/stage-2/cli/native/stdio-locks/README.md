@@ -3,7 +3,7 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-The same stock bundled/project POSIX C17 aggregate uses the canonical stdio
+The bundled POSIX C17 aggregate uses the canonical stdio
 File owner and existing borrowed calls for explicit stream locks and unlocked
 byte I/O. The macro invocation marker protects portable operand evaluation when
 the header supplies a function-like macro instead of a function. Native Clang
@@ -30,8 +30,8 @@ The same stdio header group covers [descriptor adoption](FDOPEN.md) through
 The original optional `fileno_unlocked`, `feof_unlocked`, `ferror_unlocked` and
 `clearerr_unlocked` use canonical File borrows and actual macro/function names.
 Darwin selects its four native macros together; Linux selects the available
-native declaration. Platform-specific case origins preserve both provider
-origins and every standard/feature context, including native absence.
+native declaration. C17 extensions enable the available operations. POSIX on Darwin
+and strict ISO on Linux exercise unavailable declarations.
 
 The state fixture creates independent private read-only streams. It compares raw
 native descriptors/indicators and reference positions through EOF, a native
@@ -50,7 +50,7 @@ stream-specific call publishes only its target while unrelated bytes remain
 buffered; later explicit null must publish all four before closure. The native
 null control runs on empty streams before test output is seeded, so it cannot
 satisfy the subsequent publication assertions accidentally. Native status/errno,
-subsequent stream reuse, both bridge origins, absence profiles, consumed-owner
+subsequent stream reuse, native absence, consumed-owner
 rejection, joined-thread lock release, and normal/early cleanup are preserved.
 The all-stream test runs without concurrent writers; synchronization remains
 the caller's obligation.
