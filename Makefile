@@ -1307,6 +1307,12 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 
 # Preserve native interior metadata and original-window projections through formatting.
 # Preserve explicit integer-pattern type comparisons without reinterpreting their magnitudes.
+# Explain the existing cfg evaluation cap and retain accepted depth/repair native behavior.
+.PHONY: test-native-cfg-depth-diagnostics
+NATIVE_CLI_WORK += test-native-cfg-depth-diagnostics
+test-native-cfg-depth-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/cfg-depth-diagnostics/cases.jsonc"
+
 .PHONY: test-native-format-graph-diagnostics
 NATIVE_CLI_WORK += test-native-format-graph-diagnostics
 test-native-format-graph-diagnostics: $(TEST_COMPILER)

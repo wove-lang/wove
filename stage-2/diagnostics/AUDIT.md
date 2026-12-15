@@ -2802,3 +2802,11 @@ unsupported predicates, invalid target/flag operands, forbidden placement and
 opaque directives retain their own paths. The two existing direct depth64 unit
 controls now identify the cap instead of interpreting their unvisited operands.
 Exact owned UTF-8/CRLF packets protect normalization and serializer capacities.
+
+The focused CLI owner retains exact JSON/human output through check, build and
+format for the cap and an earlier-false condition. Rejected commands preserve
+source, configuration, prior executable/retained-C bytes and open descriptors.
+The depth63 boundary and simplified repair build with strict C17 flags and run
+to42; the accepted boundary also retains canonical formatting. The bounded
+original-reader audit runs the conservative existing controls before adoption;
+no generic fixture is reclassified solely from its numeric Source21 code.
