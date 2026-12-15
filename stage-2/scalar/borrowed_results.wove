@@ -380,6 +380,21 @@
 					(call is_fixed_array layout)
 					(:eq? (call fixed_array_element &records layout) value/type)))))
 
+	(enum BorrowSourceEvidence
+		(@doc "Stable selected values support a named formal witness; a mutable alias contributes initializer history only, without proving its current lender.")
+		(variants
+			(Stable)
+			(InitializerHistory)))
+
+	(fn alias_source_evidence (params (evidence BorrowSourceEvidence) (binding ScalarStatement)) (returns BorrowSourceEvidence)
+		(@doc "After the existing initializer lookup succeeds, retain uncertainty from a mutable alias at that same checked declaration edge without another traversal.")
+		(body
+			(if (:eq? binding/kind 16u32)
+				(@doc "A mutable descriptor or record may have been rebound after its initializer; historical origin is insufficient for a named actual-lender claim.")
+				(then (return BorrowSourceEvidence:InitializerHistory)))
+
+			(return evidence)))
+
 	(enum BorrowSourceProof
 		(@doc "The existing view traversal either proves the promised source, cannot prove an origin, or reaches a different checked formal.")
 		(variants
@@ -413,10 +428,11 @@
 						(ReturnOriginProof:DifferentFormal
 							(ReturnSourceMismatch:new (primary primary) (actual actual))))))))
 
-	(fn view_from_parameter (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (parameter i32) (ordered bool)) (returns BorrowSourceProof)
+	(fn view_from_parameter (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (parameter i32) (ordered bool) (evidence BorrowSourceEvidence)) (returns BorrowSourceProof)
 		(@doc "Trace a descriptor to a formal through explicit loans, scoped bindings, and checked Wove calls.")
 		(body
 			(let-mut index value)
+			(let-mut confidence evidence)
 
 			(while index.not-ltz?
 				(@doc "A call follows its selected operand; a lexical reference follows an earlier declaration.")
@@ -489,7 +505,12 @@
 										(@doc "The selected formal satisfies the existing exact source comparison.")
 										(then (return BorrowSourceProof:Proven)))
 
-									(return (BorrowSourceProof:DifferentFormal target))))
+									(match confidence
+										(@doc "Keep the original false result for mutable initializer history while withholding an unproven actual lender.")
+										(case Stable
+											(return (BorrowSourceProof:DifferentFormal target)))
+										(case InitializerHistory
+											(return BorrowSourceProof:Unproven)))))
 
 							(let initializer
 								(call binding_initializer &nodes &statements target index))
@@ -501,6 +522,10 @@
 							(if (:eq? kind scoped_field_loan)
 								(@doc "A projected scoped field follows its original initializer instead of the whole record.")
 								(then
+									(set confidence
+										(call alias_source_evidence
+											confidence
+											statements[nodes[target.to-u32]/parent.to-u32]))
 									(let field expressions[view/projection.to-u32])
 									(:set index
 										(call projected_view_origin
@@ -513,6 +538,10 @@
 										(@doc "Borrowing storage owned by this function cannot make it escape.")
 										(then (return BorrowSourceProof:Unproven)))
 
+									(set confidence
+										(call alias_source_evidence
+											confidence
+											statements[nodes[target.to-u32]/parent.to-u32]))
 									(:set index initializer)))))))
 
 			(return BorrowSourceProof:Unproven)))
@@ -607,6 +636,7 @@
 
 			(let root expressions[value.to-u32])
 			(let-mut origin value)
+			(let-mut evidence BorrowSourceEvidence:Stable)
 			(let-mut remaining expressions.len)
 
 			(while (:and? origin.not-ltz? (:lt? origin.to-u32 expressions.len))
@@ -633,6 +663,9 @@
 						(@doc "A lexical edge must move strictly backward within the checked expression table, excluding cycles, forward references and synthetic storage.")
 						(then (return (ReturnOriginProof:Invalid value))))
 
+					(set evidence
+						(call alias_source_evidence
+							evidence statements[nodes[current/target.to-u32]/parent.to-u32]))
 					(:set origin earlier)
 					(:set remaining remaining.dec)))
 
@@ -667,7 +700,7 @@
 										(call return_origin_proof
 											(call view_from_parameter
 												&nodes &statements &expressions &records view
-												parameter ordered)
+												parameter ordered evidence)
 											view))
 
 									(match proof
@@ -682,5 +715,5 @@
 			(return
 				(call return_origin_proof
 					(call view_from_parameter
-						&nodes &statements &expressions &records origin parameter ordered)
+						&nodes &statements &expressions &records origin parameter ordered evidence)
 					value)))))
