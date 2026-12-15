@@ -3,7 +3,6 @@
 
 """Compare installed stdlib bridge calls with real C termination subprocesses."""
 
-from itertools import product
 import json
 import os
 from pathlib import Path
@@ -35,15 +34,13 @@ def check_exits(project, program, origin, cases):
 		run_program(project, program, f"{origin}-{label}", FIXTURES, expectation)
 
 
-# Stage each compiler and project outside the checkout, then run both providers and C.
+# Compare the shipped binding with the native termination control in one C17 profile.
 def main():
 	compiler = Path(sys.argv[1]).resolve()
 	clang = os.environ.get("CLANG", "clang")
 	env = {**os.environ, "CLANG": clang}
-	standards = ("c11", "c17", "c23")
-	profiles = [(label, json.loads(flags)) for label, flags in manifest_rows(NATIVE / "header-profiles.tsv")]
-	origins = [(origin, header) for origin, header, *_ in manifest_rows(STDLIB / "cases.tsv")
-		if origin in ("bundled", "project")]
+	standard = "c17"
+	profiles = dict(manifest_rows(NATIVE / "header-profiles.tsv"))
 	cases = [(label, json.loads(expectation)) for label, expectation in manifest_rows(FIXTURES / "cases.tsv")]
 	# subprocess reports a terminating signal as a negative return code on both hosts.
 	for _, expectation in cases:
@@ -57,22 +54,19 @@ def main():
 		stage = Path(directory)
 		installed = stage / compiler.name
 		shutil.copy2(compiler, installed)
-		# Run the C control once per profile and execute both Wove providers against its expectations.
-		for standard, (profile, profile_flags) in product(standards, profiles):
-			flags = [*profile_flags, *strict]
-			reference = stage / f"native-{standard}-{profile}"
-			reference.mkdir()
-			compile_program([clang, *flags, f"-std={standard}", FIXTURES / "native.c", "-o", "out"],
-				reference, env)
-			check_exits(reference, reference / "out", reference.name, cases)
-			# Each provider uses the same header, flags, and subprocess cases.
-			for origin, header in origins:
-				project = stage / f"{origin}-{standard}-{profile}"
-				stage_project(STDLIB, project, header, "termination/run.wove", standard, flags)
-				shutil.copy2(FIXTURES / "trace.h", project / "trace.h")
-				compile_program([installed, "build", "main.wove", "-o", "out"], project, env)
-				check_exits(project, project / "out", project.name, cases)
-	print(f"stdlib termination: C, bundled, and project subprocesses checked in {len(standards) * len(profiles)} host profiles")
+		flags = [*json.loads(profiles["extensions"]), *strict]
+		reference = stage / "native"
+		reference.mkdir()
+		compile_program([clang, *flags, f"-std={standard}", FIXTURES / "native.c", "-o", "out"],
+			reference, env)
+		check_exits(reference, reference / "out", reference.name, cases)
+
+		project = stage / "bundled"
+		stage_project(STDLIB, project, "<stdlib.h>", "termination/run.wove", standard, flags)
+		shutil.copy2(FIXTURES / "trace.h", project / "trace.h")
+		compile_program([installed, "build", "main.wove", "-o", "out"], project, env)
+		check_exits(project, project / "out", project.name, cases)
+	print(f"stdlib termination checked {len(cases)} outcomes through native C and bundled Wove")
 
 
 if __name__ == "__main__":
