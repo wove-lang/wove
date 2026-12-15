@@ -1305,7 +1305,7 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/boolean-operators/format.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/unary-receivers.jsonc"
 
-# Check the bundled Darwin clock result, native failure and process leaks.
+# Check the bundled Darwin clock result and native failure.
 .PHONY: test-native-clock-nsec
 NATIVE_CLI_WORK += test-native-clock-nsec
 test-native-clock-nsec: $(TEST_COMPILER)
