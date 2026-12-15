@@ -12,3 +12,7 @@ outcome. Normal and early exits remove only exclusively created fixture paths.
 
 Actual Clang declaration probes cover every standard/profile independently.
 Darwin selection failures retain the requested spelling, reason and authored span.
+
+Linux hidden profiles retain the selected missing GNU function's exact name
+and Driver68 packet, including argv location and LF framing. Every standard
+and both bridge origins are replayed through the existing native-error reader.
