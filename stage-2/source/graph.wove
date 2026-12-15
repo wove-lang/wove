@@ -19,7 +19,7 @@
 	(use wove-file "./binding_hash.wove" (only binding_key_mix))
 	(use wove-file "./c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "./c_dependency_paths.wove" (only scoped_uses count_bridge_uses type_dependency_use (type CDependencyProvider) (type BridgeUse)))
-	(use wove-file "./c_headers.wove" (only (type HeaderMatch) (type CMemberRead) (type CMemberResolution) find_c_header find_header_kind find_c_declaration find_c_member))
+	(use wove-file "./c_headers.wove" (only (type HeaderMatch) (type CMemberRead) (type CMemberResolution) (type CRecordScope) find_c_record_dependency find_c_header find_header_kind find_c_declaration find_c_member))
 	(use wove-file "./c_scope.wove" (only connect_bridge_overlay))
 	(use wove-file "./extent.wove" (only immutable_extent_value))
 	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure admission_reason_context (type SourceFailure)))
@@ -1840,7 +1840,73 @@
 
 			(return count)))
 
-	(fn resolve_private_c_type (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (nodes (mut []SourceNode)) (retained (mut []SourceNode)) (providers &[]CDependencyProvider) (site i32) (bindings (mut []GraphBinding)) (offset i32) (active (mut []i32)) (depth i32) (context SelectionContext) (flags &[]u8)) (returns GraphRead)
+	(fn resolve_c_record_request (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (nodes (mut []SourceNode)) (retained (mut []SourceNode)) (providers &[]CDependencyProvider) (record i32) (bindings (mut []GraphBinding)) (offset i32) (active (mut []i32)) (depth i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32))) (returns GraphRead)
+		(@doc "Complete one demanded canonical record graph and retain its successful visited identities for all later selected members in this scope.")
+		(body
+			(let owner (call c_scope_owner &trees record))
+			(let-mut count offset)
+			(let-mut remaining nodes.len.to-i32)
+
+			(while remaining.gtz?
+				(@doc "Each retry must finish another exact private type request; completed record subgraphs are skipped by the shared canonical memo.")
+				(body
+					(let found
+						(call find_c_record_dependency
+							&arena &nodes record context &flags (&mut memo) (&mut memo_count)
+							retained.len.to-i32))
+
+					(match found/resolution
+						(@doc "The shared record reader requests private aliases, never another graph-wide scan or independent layout admission.")
+						(case PrivateType
+							(let site)
+							(let resolved
+								(call resolve_private_c_type
+									&arena &files &trees (&mut nodes) (&mut retained) &providers
+									site (&mut bindings) count (&mut active) depth context &flags
+									(&mut memo) (&mut memo_count)))
+
+							(if resolved/error.gtz?
+								(@doc "Nested prerequisite demand retains the existing implicit export namespace and original private selection evidence.")
+								(then
+									(let-mut failure resolved)
+
+									(if depth.gtz?
+										(@doc "Only a prerequisite provider crosses the established diagnostic namespace boundary.")
+										(then
+											(set failure/export_request NamespaceRequest:Implicit)))
+
+									(return failure)))
+
+							(set count resolved/next))
+						(case Complete
+							(if found/error.gtz?
+								(@doc "A record reader's completed failure retains its original defining location.")
+								(then
+									(return
+										(call c_scope_error
+											&files &trees owner count found/start found/end
+											found/error))))
+
+							(return (call graph_read count 0u32 0u32 0u32)))
+						(case ModuleValue
+							(let _)
+							(return
+								(call c_scope_error
+									&files &trees owner count found/start found/end 23u32)))
+						(case Record
+							(let _)
+							(return
+								(call c_scope_error
+									&files &trees owner count found/start found/end 23u32))))
+
+					(set remaining remaining.dec)))
+
+			(return
+				(call c_scope_error
+					&files &trees owner count nodes[record.to-u32]/start nodes[record.to-u32]/end
+					23u32))))
+
+	(fn resolve_private_c_type (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (nodes (mut []SourceNode)) (retained (mut []SourceNode)) (providers &[]CDependencyProvider) (site i32) (bindings (mut []GraphBinding)) (offset i32) (active (mut []i32)) (depth i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32))) (returns GraphRead)
 		(@doc "Resolve one demanded private type through the canonical reader, recursively completing only its exact typed requests and caching successful links.")
 		(body
 			(let owner (call c_scope_owner &trees site))
@@ -1888,7 +1954,7 @@
 								(call find_c_declaration
 									&arena &nodes bridge &arena name/start name/end
 									(NamespaceRequest:Exact DeclarationNamespace:Type) context
-									&flags))
+									&flags CRecordScope:Demand &memo[0u32..memo_count.to-u32]))
 
 							(match found/resolution
 								(@doc "Resolve typed continuations before interpreting completed canonical facts or source failures.")
@@ -1898,7 +1964,7 @@
 										(call resolve_private_c_type
 											&arena &files &trees (&mut nodes) (&mut retained)
 											&providers child (&mut bindings) count (&mut active)
-											depth.inc context &flags))
+											depth.inc context &flags (&mut memo) (&mut memo_count)))
 
 									(if resolved/error.gtz?
 										(@doc "Preserve the nested import's original primary and provider evidence; prerequisite failures retain their existing implicit namespace.")
@@ -1906,6 +1972,19 @@
 											(let-mut failure resolved)
 											(set failure/export_request NamespaceRequest:Implicit)
 											(return failure)))
+
+									(set count resolved/next))
+								(case Record
+									(let record)
+									(let resolved
+										(call resolve_c_record_request
+											&arena &files &trees (&mut nodes) (&mut retained)
+											&providers record (&mut bindings) count (&mut active)
+											depth.inc context &flags (&mut memo) (&mut memo_count)))
+
+									(if resolved/error.gtz?
+										(@doc "A demanded private record retains the field dependency's original diagnostic packet.")
+										(then (return resolved)))
 
 									(set count resolved/next))
 								(case ModuleValue
@@ -1965,18 +2044,20 @@
 					(return
 						(call c_scope_error &files &trees owner count name/start name/end 23u32))))))
 
-	(fn read_c_graph_member (params (source &[]u8) (arena &[]u8) (files &[]SuppliedFile) (original (mut []SourceNode)) (header HeaderMatch) (original_trees &[]CScopeTree) (providers &[]CDependencyProvider) (selector GraphSelector) (bindings (mut []GraphBinding)) (count (mut i32)) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts))) (returns CGraphMemberRead)
+	(fn read_c_graph_member (params (source &[]u8) (arena &[]u8) (files &[]SuppliedFile) (original (mut []SourceNode)) (header HeaderMatch) (original_trees &[]CScopeTree) (providers &[]CDependencyProvider) (selector GraphSelector) (bindings (mut []GraphBinding)) (count (mut i32)) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts)) (memo (mut []i32)) (memo_count (mut i32))) (returns CGraphMemberRead)
 		(@doc "Resolve a selected member's clean call-bound misses through the normal declaring-module binding table once, retaining canonical native dependencies for later scalar and include preparation.")
 		(body
 			(let-mut member
 				(call find_c_declaration
 					&arena &original header/node &source selector/original_start
-					selector/original_end selector/namespace context &flags))
+					selector/original_end selector/namespace context &flags CRecordScope:Demand
+					&memo[0u32..memo_count.to-u32]))
 
 			(match member/resolution
 				(@doc "Most signatures use only their own bridge/private contracts and need no additional tree allocation.")
 				(case Complete (return (CGraphMemberRead:Member member)))
 				(case PrivateType (let _))
+				(case Record (let _))
 				(case ModuleValue (let _)))
 
 			(let-mut trees ([]CScopeTree:alloc original_trees.len))
@@ -2007,10 +2088,24 @@
 							(let resolved
 								(call resolve_private_c_type
 									&arena &files &trees (&mut nodes) (&mut original) &providers
-									site (&mut bindings) count (&mut active) 0i32 context &flags))
+									site (&mut bindings) count (&mut active) 0i32 context &flags
+									(&mut memo) (&mut memo_count)))
 
 							(if resolved/error.gtz?
 								(@doc "Private dependency failures carry their original authored import and provider evidence to the graph caller.")
+								(then (return (CGraphMemberRead:DependencyFailure resolved))))
+
+							(set count resolved/next))
+						(case Record
+							(let record)
+							(let resolved
+								(call resolve_c_record_request
+									&arena &files &trees (&mut nodes) (&mut original) &providers
+									record (&mut bindings) count (&mut active) 0i32 context &flags
+									(&mut memo) (&mut memo_count)))
+
+							(if resolved/error.gtz?
+								(@doc "A selected member's native record dependencies complete before its binding is published.")
 								(then (return (CGraphMemberRead:DependencyFailure resolved))))
 
 							(set count resolved/next))
@@ -2111,7 +2206,8 @@
 					(set member
 						(call find_c_declaration
 							&arena &nodes header/node &source selector/original_start
-							selector/original_end selector/namespace context &flags))
+							selector/original_end selector/namespace context &flags
+							CRecordScope:Demand &memo[0u32..memo_count.to-u32]))
 					(set remaining remaining.dec)))
 
 			(return (CGraphMemberRead:Member member))))
@@ -2120,6 +2216,8 @@
 		(@doc "Bind each selected C member to its original declaration and checked native contract.")
 		(body
 			(let-mut count offset)
+			(let-mut memo ([]i32:alloc nodes.len))
+			(let-mut memo_count 0i32)
 			(let-mut providers ([]CDependencyProvider:alloc bindings.len))
 			(let provider_count
 				(call retain_c_dependency_providers
@@ -2145,7 +2243,8 @@
 						(call read_c_graph_member
 							&source &arena &files (&mut nodes) header &trees
 							&providers[0u32..provider_count.to-u32] selector (&mut bindings)
-							(&mut count) context &flags (&mut syntax)))
+							(&mut count) context &flags (&mut syntax) (&mut memo)
+							(&mut memo_count)))
 					(let-mut member (struct:alloc CMemberRead))
 
 					(match read
@@ -2170,6 +2269,7 @@
 								(@doc "Only the explicit clean call-bound witness can request ordinary declaring-module activation; an unrelated diagnostic never does.")
 								(case Complete)
 								(case PrivateType (let _))
+								(case Record (let _))
 								(case ModuleValue
 									(let site)
 									(set failure/module_scope
@@ -2919,7 +3019,7 @@
 							(let definition found_declaration)
 
 							(if (:and? (:eq? namespace DeclarationNamespace:Value) definition.ltz?)
-								(@doc "A missing requested type is diagnosed in the explicit dependency declaration.")
+								(@doc "A missing requested value is diagnosed in the explicit dependency declaration.")
 								(then
 									(return
 										(call graph_read_with_bridge_export

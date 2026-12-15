@@ -10,3 +10,8 @@ static inline uint64_t dependent(void) { return UINT64_C(42); }
 typedef struct { uint64_t value; } DemandRecord;
 // Return the complete native aggregate without a Wove layout substitute.
 static inline DemandRecord record_value(void) { return (DemandRecord){UINT64_C(42)}; }
+
+// Shared nested records retain their native aggregate identity through a forward.
+typedef struct { DemandRecord left; DemandRecord right; } DemandPair;
+// Return two distinct native subobjects under the same canonical record type.
+static inline DemandPair pair_value(void) { return (DemandPair){{UINT64_C(21)}, {UINT64_C(21)}}; }
