@@ -35,7 +35,12 @@ bool write_prepare(const unsigned char *destination, size_t length, size_t start
   returned = mempcpy(expected + start, source, count);
 #endif
  } else {
+ // Select the actual explicit-write reference only in its independently available native contexts.
+#if defined(WOVE_MEMORY_EXPLICIT_FILL)
+  returned = memset_explicit(expected + start, character, count);
+#else
   returned = memset(expected + start, character, count);
+#endif
  }
  expected_errno = errno;
  errno = EDOM;
@@ -51,3 +56,8 @@ bool write_observe(void *result) {
 
 // Produce the target-native maximum count without presuming the width of size_t.
 size_t write_huge_count(void) { return SIZE_MAX; }
+
+// Produce a native count whose high bits detect narrowing, or the native maximum on narrower targets.
+size_t write_high_count(void) {
+ return SIZE_MAX > UINT32_MAX ? (size_t)UINT32_MAX + 1 : SIZE_MAX;
+}
