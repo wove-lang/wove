@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Native large-file vectored I/O
 
-Both bridge origins use the canonical Iovec, IovecBase and sys/types Offset64.
-The project bridge imports these types rather than redeclaring their identity.
+The bundled fixtures use the canonical Iovec, IovecBase and sys/types Offset64.
+The C17 extensions profile probes availability for each native call.
 The existing readonly-gather, exclusive-scatter, count-domain and explicit
 no-access contracts remain attached to every original native operand.
 

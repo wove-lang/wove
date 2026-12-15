@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Native large-file streams
 
-Both bridge origins call the original fseeko64, ftello64, fopen64, tmpfile64
+The bundled fixtures call the original fseeko64, ftello64, fopen64, tmpfile64
 and freopen64 names. Offset64 is the canonical native off64_t from fcntl.h;
 File retains its existing fclose ownership and consume-on-reopen contract.
 Ordinary off_t counterparts exercise the same native observations separately.
@@ -28,7 +28,7 @@ Named files live only beneath an exclusively created fixture directory in the
 staged build tree; cleanup removes only recorded names after owner cleanup.
 The tests never write at the large offset or allocate a large data file.
 
-Native availability selects positive execution in every standard/profile.
+The C17 large-file64 profile probes each explicit operation for availability.
 Explicit _LARGEFILE64_SOURCE and _FILE_OFFSET_BITS=64 profiles distinguish
 the additional names from ordinary 64-bit offset selection. Linux absent
 profiles must fail through Clang and publish no executable. Darwin omits these
