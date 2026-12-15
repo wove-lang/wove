@@ -26,3 +26,18 @@ enabled. Every native unlock has a matching acquisition by its owning thread.
 
 The same stdio header group covers [descriptor adoption](FDOPEN.md) through
 `fdopen`, with the existing canonical File owner and public native-consumer ABI.
+
+The original optional `fileno_unlocked`, `feof_unlocked`, `ferror_unlocked` and
+`clearerr_unlocked` use canonical File borrows and actual macro/function names.
+Darwin selects its four native macros together; Linux selects the available
+native declaration. Platform-specific case origins preserve both provider
+origins and every standard/feature context, including native absence.
+
+The state fixture creates independent private read-only streams. It compares raw
+native descriptors/indicators and reference positions through EOF, a native
+read-only output error, immediate clearing, and valid input after rewind. It
+never closes a stream-owned descriptor independently. Both locks reach a shared
+release epilogue on normal and early work; the joined second-thread observer
+checks held/released state. A scalar descriptor remains live across consuming
+File closure, and final observations require both owners to close their streams.
+Null and moved-owner cases retain their intended reasons and authored primaries.
