@@ -1123,3 +1123,16 @@ names. Stock fixtures compare native calls, ordinary counterparts, offsets
 beyond 32 bits without large writes, failure recovery and private-resource
 cleanup through both origins. See the [GNU large-file stream interfaces](https://www.gnu.org/software/libc/manual/html_node/Opening-Streams.html)
 and [native positioning](https://man7.org/linux/man-pages/man3/fseeko.3.html).
+
+## Opaque large-file positions
+
+Linux optional `fgetpos64` and `fsetpos64` use the complete native `fpos64_t`
+object as `Position64`, alongside ordinary `Position`. Preserve the original
+File borrow, exclusive getter output and shared setter input. A native position
+is not a numeric offset: writable storage is not a saved position, failed output
+must be ignored, and restore requires a successful capture on the same live
+stream. The caller retains these native protocol obligations. Native status,
+errno, EOF clearing and pushed-back-input rules remain intact. Stock fixtures
+compare actual native calls and ordinary counterparts without inspecting layout
+or padding; pipe-backed getter failures never restore failed/cross-stream data.
+See [GNU portable positions](https://sourceware.org/glibc/manual/latest/html_node/Portable-Positioning.html).
