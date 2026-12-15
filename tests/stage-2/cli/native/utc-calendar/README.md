@@ -18,3 +18,7 @@ The separately audited timelocal name is not replaced with an invented alias.
 
 Native contracts: [Darwin calendar conversion](https://keith.github.io/xcode-man-pages/ctime.3.html)
 and [Linux timegm](https://man7.org/linux/man-pages/man3/timegm.3.html).
+
+Linux hidden profiles retain the selected missing native function's exact name
+and Driver68 packet, including argv location and LF framing. Every selected standard
+and both bridge origins are replayed through the existing native-error reader.
