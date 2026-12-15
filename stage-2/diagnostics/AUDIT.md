@@ -2787,3 +2787,18 @@ conditions and active flags or target. It invents no required flag value or
 selected target fact. Direct-main Source22 and its existing witness remain intact.
 Normalization requires the explicit cause, nonwarning source namespace and usable
 original primary; unrelated semantic fields and stale notes are cleared.
+
+## Cfg predicate nesting limit (#3405)
+
+`cfg.nesting_limit_exceeded` belongs only to the existing cfg_selection depth64
+rejection, before inspecting its current operand. Source21, that operand's exact
+primary, the depth63 boundary, cap precedence over unknown or malformed operands
+and validation after earlier false conditions stay unchanged. The guard reuses
+selection_error and the existing owned selection transport and normalization.
+No extra traversal, evaluation, count inference or syntax change is introduced.
+
+The shared JSON/human packet asks for a shallower predicate. Shallow arity,
+unsupported predicates, invalid target/flag operands, forbidden placement and
+opaque directives retain their own paths. The two existing direct depth64 unit
+controls now identify the cap instead of interpreting their unvisited operands.
+Exact owned UTF-8/CRLF packets protect normalization and serializer capacities.
