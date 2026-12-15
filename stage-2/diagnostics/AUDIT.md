@@ -2825,3 +2825,12 @@ The shared owned packet shows the supported surrounding group spelling. Existing
 selection transport and normalization clear unrelated facts and perform no extra
 selection, target lookup, syntax traversal or validation. Exact JSON/human packet
 controls reuse the established directive ownership, namespace and capacity tests.
+
+The bounded original-reader audit qualifies all91 conservative controls before
+adoption. Only150 proven explanation cells change across27 existing manifests
+(10 native rows and35 host cases); all status, primary locations, framing,
+artifact/input/open-view guarantees and unrelated metadata/test errors remain
+intact. All21 graph and2 source-protocol controls stay unchanged. Dedicated
+check/build/format JSON/human fixtures cover true, false and unresolved-target
+placement. Surrounding-group repairs visibly select a mutation (43) or exclude
+it (42), using strict C17 native builds.
