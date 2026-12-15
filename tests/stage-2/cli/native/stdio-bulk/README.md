@@ -6,10 +6,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Unlocked bulk stream I/O
 
 The stock header reader checks the actual optional `fread_unlocked` and
-`fwrite_unlocked` APIs through bundled and project bridges. Both use canonical
+`fwrite_unlocked` APIs through the bundled bridge. Both use canonical
 stdio `Size` operands and `File` ownership with the existing checked byte-product
-contract. Availability is observed by Clang in every standard and feature profile;
-absent profiles must fail native compilation without publishing an executable.
+contract. Clang selects available declarations under C17 with extensions.
+Strict ISO builds must fail without publishing an executable.
 
 Native references operate on independent fixture-owned streams under caller-held
 locks. Binary data, zero operands (including native `SIZE_MAX` paired with zero),
