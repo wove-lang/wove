@@ -20,6 +20,7 @@ baseline under the same native observation scheme.
 
 Owned contexts close every created descriptor on setup failure, normal exit and
 Wove early return. The observer never substitutes a duplication operation.
-O3 ASan/UBSan and final live-resource/close-result checks protect cleanup. Three
-focused Wove type/arity causes retain exact primary anchors and useful reasons.
+O3 ASan/UBSan and final live-resource/close-result checks protect cleanup. Two
+focused type cases retain exact primary anchors and useful reasons; the arity
+case retains its exact primary generic rejection.
 Existing pipe2 deployment/extent controls remain in native_arrays/cases.tsv.
