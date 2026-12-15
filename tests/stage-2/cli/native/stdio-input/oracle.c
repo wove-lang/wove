@@ -4,6 +4,9 @@
 #include <errno.h>
 #include <locale.h>
 #include <string.h>
+#if defined(WOVE_UNLOCKED_CHARACTER_IO)
+#include <unistd.h>
+#endif
 static FILE *reference_stream;
 static FILE *actual_stream;
 static const TestElement *actual_output;
@@ -29,7 +32,11 @@ static FILE *seed_stream(uint32_t index) {
 #if defined(WOVE_INPUT_WIDE)
  (void)fwide(stream, 1);
 #endif
+ #if defined(WOVE_INPUT_UNLOCKED)
+ const unsigned int ordinary[] = {65, 255, 67, 68, 69, 10};
+#else
  const unsigned int ordinary[] = {65, 66, 67, 68, 69, 10};
+#endif
  const unsigned int newline[] = {65, 10};
  const unsigned int partial[] = {88, 89};
  const unsigned int embedded[] = {65, 0, 66, 10};
@@ -78,7 +85,11 @@ int input_capacity(uint32_t index) { return index == 1 ? 3 : (index == 5 ? 6 : 5
 bool input_prepare(FILE *stream, const TestElement *output, size_t length, size_t start, int capacity) {
  // Validate only this oracle's actual owned storage before indexing or copying it.
  if (length > sizeof expected_output / sizeof expected_output[0] || start > length ||
-     capacity < 2 || (size_t)capacity > length - start || reference_stream == NULL) { return false; }
+     capacity < 0 || (size_t)capacity > length - start || reference_stream == NULL) {
+  // Failed preparation still releases the oracle's private reference owner.
+  if (reference_stream != NULL) { (void)fclose(reference_stream); reference_stream = NULL; }
+  return false;
+ }
  actual_stream = stream;
  actual_output = output;
  output_length = length;
@@ -88,6 +99,13 @@ bool input_prepare(FILE *stream, const TestElement *output, size_t length, size_
  errno = EDOM;
 #if defined(WOVE_INPUT_WIDE)
  TestElement *result = fgetws(expected_output + start, capacity, reference_stream);
+#elif defined(WOVE_INPUT_UNLOCKED)
+ flockfile(reference_stream);
+ errno = EDOM;
+ TestElement *result = fgets_unlocked(expected_output + start, capacity, reference_stream);
+ int native_errno = errno;
+ funlockfile(reference_stream);
+ errno = native_errno;
 #else
  TestElement *result = fgets(expected_output + start, capacity, reference_stream);
 #endif
@@ -122,3 +140,16 @@ bool input_pointer(TestElement *result) { return result == expected_pointer; }
 
 // Compare close behavior without converting the native result or manufacturing a new owner.
 bool input_close_status(int status) { return status == expected_close; }
+
+#if defined(WOVE_UNLOCKED_CHARACTER_IO)
+// Reuse the existing write-only fixture construction without creating a new selector domain.
+FILE *unlocked_writeonly(void) {
+ FILE *stream = seed_stream(4);
+ // Each error stream owns a separate inode as well as a separate File/descriptor.
+ if (stream != NULL && unlink("input-error.tmp") != 0) {
+  fclose(stream);
+  return NULL;
+ }
+ return stream;
+}
+#endif
