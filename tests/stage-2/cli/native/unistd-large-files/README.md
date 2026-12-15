@@ -6,10 +6,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Native descriptor offsets
 
 The explicit Linux large-file calls use the canonical `sys/types.h` Offset64.
-The project bridge imports that same type; no duplicate native identity or
-numeric-width alias is introduced. Ordinary controls retain unistd Offset.
+The C17 large-file64 profile exercises the positioned operations. Ordinary
+controls retain unistd Offset. The default-offset64 profile checks that
+selecting a wide ordinary offset does not expose the explicit names.
 
-Both bridge origins compare the actual positioned read/write, seek and
+The bundled fixtures compare the actual positioned read/write, seek and
 descriptor/path truncation against independent native calls. The fixtures
 retain raw counts, full native offsets, errno, output bytes, cursor position
 and bounded file content. They exercise a short read at EOF, zero transfers,

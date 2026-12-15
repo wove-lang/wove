@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Caller-owned stdio input
 
-The four stock header shards exercise bundled and project `fgets`/`fgetws`
+The C17 extensions profile exercises bundled `fgets`/`fgetws`
 with original typed caller storage, explicit native int counts and owned streams.
 Each executable compares its actual native result with a separate direct C read
 under the same standard, feature flags, locale and initial stream contents.
@@ -29,8 +29,8 @@ and the providers do not export their private CanonicalChar import names.
 
 Optional original `fgetc_unlocked`, `fputc_unlocked`, `fgets_unlocked` and
 `fputs_unlocked` use their actual native names, with no getc/putc aliases or
-locked fallback. Darwin currently preserves native absence in all profiles;
-actual Linux execution is selected by native declaration presence.
+locked fallback. ISO C17 keeps the native rejection checks. The C17 extensions
+profile exercises each available declaration on the host.
 
 The byte/string fixture compares full native ints (including 0xff versus EOF),
 input/output failures, binary data and empty text, source reuse while scalar
