@@ -265,6 +265,16 @@ The [Darwin substring contract](https://developer.apple.com/library/archive/docu
 and [xlocale convenience rules](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/xlocale.3.html)
 remain native behavior; no owned snapshot or replacement implementation is added.
 
+Darwin `strnstr(input, needle, count)` preserves the original raw
+`ConstCharCursor` haystack, original checked terminated needle and full native
+`Size` count. The caller supplies valid backing even at zero count and
+readability through the first NUL or all count bytes. Early NUL can make a
+larger count valid; count-limited input need not terminate. Native null, an
+empty needle's original start and the first match remain original
+`CharCursor` values retaining input lenders. Needle loans end with the call;
+no return extent, element access or position relation is granted. See the
+[Darwin bounded substring contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/strcasestr.3.html).
+
 Bounded binary searches use independent original-view byte-extent and
 non-null backing contracts. Unannotated user APIs retain their NULL+0 contract.
 Unbounded `rawmemchr` additionally requires a matching byte within the original
