@@ -36,6 +36,8 @@ def stage_files(root, fixtures, entries):
 		path.parent.mkdir(parents=True, exist_ok=True)
 		if isinstance(data, str):
 			shutil.copyfile(fixtures / data, path)
+		elif "symlink" in data:
+			path.symlink_to(data["symlink"])
 		else:
 			path.write_bytes(data["text"].encode() if "text" in data else bytes.fromhex(data["hex"]))
 

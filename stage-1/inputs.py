@@ -30,7 +30,7 @@ def bundled_provider_inputs(root):
 
 
 # Follow the repository's declared imports and embeds in first-encounter order.
-def collect_inputs(root, entries, *, allow_missing_imports=False):
+def collect_inputs(root, entries, *, allow_missing_imports=False, directories=None):
 	sources = {}
 	assets = {}
 	needs_bundle = False
@@ -70,7 +70,11 @@ def collect_inputs(root, entries, *, allow_missing_imports=False):
 			if isinstance(provider, Atom) and not provider.quoted and isinstance(operand, Atom) and operand.quoted:
 				# Wove modules and bundled C providers enter the supplied table by different paths.
 				if provider.text == "wove-file":
-					visit(module_entry(parent, operand.text, root=root))
+					entry = module_entry(parent, operand.text, root=root)
+					visit(entry)
+					# A directory symlink can select a different basename than its virtual path suggests.
+					if directories is not None and entry != parent / operand.text:
+						directories[os.path.normpath(entry.parent) + "/"] = os.path.normpath(entry)
 				elif provider.text == "c-header":
 					needs_bundle = True
 		# Embeds contribute asset bytes under the same virtual source-relative path.
