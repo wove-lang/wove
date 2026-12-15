@@ -2771,3 +2771,19 @@ reports it only after owned-cause precedence, when code, file and both primary
 bounds match the failed plan and edge, without repeating resolver, deduplication
 or filesystem work. Unrelated edges and missing native facts retain their prior
 fallback. No failed provider file is published and no source is rewritten.
+
+## Requested root module excluded by cfg (#3402)
+
+`entry.module_cfg_excluded` belongs only to the existing graph rejection of an
+inactive requested root under Source31. The selector's already evaluated positive
+cfg exclusion is retained through ModuleRead and FileRead. It is consumed only
+when the same graph frame is the requested root and no earlier error exists.
+Malformed cfg, opaque directives and unrelated inactive dependencies keep their
+existing behavior. No excluded declaration is visited or main definition inferred.
+
+The whole-module primary, Source31 and rejection order remain unchanged. The shared
+owned packet explains the module exclusion and suggests checking authored module
+conditions and active flags or target. It invents no required flag value or
+selected target fact. Direct-main Source22 and its existing witness remain intact.
+Normalization requires the explicit cause, nonwarning source namespace and usable
+original primary; unrelated semantic fields and stale notes are cleared.
