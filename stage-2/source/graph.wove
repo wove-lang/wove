@@ -11,7 +11,7 @@
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference rebase_c_argument_reference is_c_argument_reference_reason))
 	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context no_source_location no_diagnostic_context))
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle reason_is_bridge_export_missing reason_is_bridge_provider_missing))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle reason_is_bridge_export_missing reason_is_bridge_provider_missing reason_is_entry_module_cfg_excluded))
 	(use wove-file "../text/boolean.wove" (only read_boolean_word))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/position.wove" (only no_byte_position))
@@ -371,6 +371,7 @@
 	(struct FileRead
 		(@doc "Report a file's active binding, use, and selector counts or its original admission diagnostic.")
 		(fields
+			(cfg_excluded bool)
 			(bindings i32)
 			(uses i32)
 			(selectors i32)
@@ -410,10 +411,10 @@
 		(body
 			(return
 				(FileRead:new
-					(bindings bindings) (uses uses) (selectors selectors) (active active)
-					(start start) (end end) (error error) (failure (call no_source_failure))
-					(conflict (call no_declaration_conflict)) (form_known false)
-					(form (struct:alloc FormCheck))))))
+					(cfg_excluded false) (bindings bindings) (uses uses) (selectors selectors)
+					(active active) (start start) (end end) (error error)
+					(failure (call no_source_failure)) (conflict (call no_declaration_conflict))
+					(form_known false) (form (struct:alloc FormCheck))))))
 
 	(fn retain_file_form (params (result FileRead) (checked FormCheck)) (returns FileRead)
 		(@doc "Attach only the successful check that produced this file read; failures never publish reusable form facts.")
@@ -587,6 +588,13 @@
 	(fn graph_diagnostic_context (params (result GraphResult)) (returns DiagnosticContext)
 		(@doc "Expose captured declaration, lexical or selection evidence without reading source, resolving names or reclassifying numeric codes.")
 		(body
+			(if
+				(:and?
+					(:eq? result/error 31u32)
+					(call reason_is_entry_module_cfg_excluded result/failure/reason))
+				(@doc "Only the root guard's explicit successful cfg exclusion projects under Source31; numeric matches and ordinary inactive providers supply no cause.")
+				(then (return (call admission_reason_context result/error result/failure/reason))))
+
 			(if
 				(:and?
 					(:eq? result/error 27u32)
@@ -1276,6 +1284,7 @@
 							binding_offset use_offset selector_offset false module/start module/end
 							error))
 					(:set skipped/failure module/failure)
+					(:set skipped/cfg_excluded module/cfg_excluded)
 					(return (call retain_file_form skipped checked))))
 
 			(if selection/selected/error.gtz?
@@ -3367,12 +3376,22 @@
 							(let active loaded/active)
 
 							(if (:and? (:eq? current root) active.not?)
-								(@doc "An excluded provider exposes zero names, but the entry must be selected.")
+								(@doc "An excluded provider exposes zero names, but the requested graph root must be selected; only the already evaluated positive cfg fact explains this unchanged rejection.")
 								(then
-									(return
+									(let rejected
 										(call graph_result
 											context module_count binding_count current loaded/start
-											loaded/end 31u32))))
+											loaded/end 31u32))
+
+									(if loaded/cfg_excluded
+										(@doc "No excluded declarations are visited and no executable main is inferred; inactive dependencies never enter this root-only guard.")
+										(then
+											(return
+												(call graph_with_admission_reason
+													rejected
+													DiagnosticReason:EntryModuleCfgExcluded))))
+
+									(return rejected)))
 
 							(let end_use loaded/uses)
 							(:set modules
