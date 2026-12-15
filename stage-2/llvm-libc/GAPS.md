@@ -1108,3 +1108,18 @@ a stream/descriptor operand. Stock fixtures compare native binary output and
 counts through both origins, no-tail calls, promoted operands, EBADF, subsequent
 reuse and owner cleanup. Profile availability follows native declarations. See
 [native dprintf](https://man7.org/linux/man-pages/man3/dprintf.3.html).
+
+## Large-file stream entry points
+
+Linux optional `fseeko64`, `ftello64`, `fopen64`, `tmpfile64` and `freopen64`
+preserve their original native names and complete caller operands. They reuse
+canonical `off64_t` (`Offset64`) and the existing fclose-owned `File` contract.
+Seek/tell borrow the stream and preserve full native positions and errors;
+constructors acquire ownership only on success. Reopen consumes the original
+on every outcome and returns only the native replacement or null, including
+explicit null-filename mode changes. Native feature definitions determine
+availability; `_FILE_OFFSET_BITS=64` alone does not request these additional
+names. Stock fixtures compare native calls, ordinary counterparts, offsets
+beyond 32 bits without large writes, failure recovery and private-resource
+cleanup through both origins. See the [GNU large-file stream interfaces](https://www.gnu.org/software/libc/manual/html_node/Opening-Streams.html)
+and [native positioning](https://man7.org/linux/man-pages/man3/fseeko.3.html).
