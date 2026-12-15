@@ -9,6 +9,8 @@ The bundled fixtures call the original fseeko64, ftello64, fopen64, tmpfile64
 and freopen64 names. Offset64 is the canonical native off64_t from fcntl.h;
 File retains its existing fclose ownership and consume-on-reopen contract.
 Ordinary off_t counterparts exercise the same native observations separately.
+A Linux ISO C17 control checks fopen and tmpfile without requiring the POSIX
+offset declarations used by the other stream fixtures.
 
 Seek/tell compare full native positions beyond UINT32_MAX while both file sizes
 remain zero. Negative offsets and nonseekable pipes preserve native failures,
