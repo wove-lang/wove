@@ -12,6 +12,7 @@ typedef wchar_t TestElement;
 #else
 typedef char TestElement;
 #endif
+FILE *unlocked_writeonly(void);
 bool input_setup(void);
 FILE *input_open(uint32_t index);
 int input_capacity(uint32_t index);

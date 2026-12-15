@@ -494,6 +494,22 @@ a null result retains its conservative output loan. See the
 Static calendar record invalidation and POSIX timer lifecycles retain their
 separate validation requirements.
 
+## Unlocked byte and line I/O
+
+Optional actual `fgetc_unlocked`/`fputc_unlocked` preserve native int byte or EOF
+results, including the distinction between 0xff and EOF. `fputs_unlocked` keeps
+the complete checked terminated input and raw native int result. Input and File
+loans end with these scalar calls. No getc/putc alias or locked fallback is added.
+
+`fgets_unlocked` uses the existing original mutable canonical Char buffer,
+explicit native int capacity and nullable `CharCursor (from buffer)` contract.
+Only the buffer remains a lender; the unrelated File borrow ends with the call.
+Native availability, EOF/error behavior and failed interiors remain authoritative.
+Callers coordinate concurrent access, for example with balanced stream locks.
+The stdio-input group covers both origins, native presence/absence, raw results,
+capacity and cursor/owner lifetimes. Nullable `fflush` remains separate. See
+[native unlocked stdio](https://man7.org/linux/man-pages/man3/unlocked_stdio.3.html).
+
 ## Caller-owned stdio input
 
 `fgets` and `fgetws` preserve their original mutable `Char`/`WChar` buffer,
