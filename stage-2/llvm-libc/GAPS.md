@@ -329,6 +329,15 @@ differing prefixes. See the [native comparison contract](https://man.openbsd.org
 
 ## Writable binary memory
 
+Optional `memset_explicit(destination, character, count)` preserves the actual
+native explicit-write operation, full native int character, native `Size` count
+and original destination pointer. The original mutable prefix must fit and have
+non-null backing even at zero count. `MemoryCursor (from destination)` retains
+only that destination's exclusive lender and grants no position or pointee
+access. Native standard/feature profiles select availability, including GNU
+exposure before C23. Functional probes observe native values, original pointer
+identity and bounds. See the [C23 contract](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf#page=321).
+
 Optional Darwin `memset_pattern4`, `memset_pattern8` and `memset_pattern16`
 retain their original destination, binary pattern and full native `Size` count.
 The original destination prefix must fit; the original pattern must supply the

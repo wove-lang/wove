@@ -10,4 +10,5 @@ bool write_prepare(const unsigned char *destination, size_t length, size_t start
  int32_t character);
 bool write_observe(void *result);
 size_t write_huge_count(void);
+size_t write_high_count(void);
 #endif
