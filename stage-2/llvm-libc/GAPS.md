@@ -1199,3 +1199,11 @@ Actual declaration and link availability are checked independently.
 the original buffer and capacity arguments. `getdomainname` preserves Linux's
 `size_t` and Darwin's `int` capacity, native profile availability, status and
 errno. Short output need not be terminated. No host configuration is changed.
+
+## UTC calendar normalization
+
+`time.h` exposes native `timegm` with the original exclusive canonical Calendar
+and canonical Time result. Normalization, native errno, valid minus-one results
+and profile availability stay with libc. No timezone/environment emulation or
+new lifetime machinery is used. `timelocal` was audited separately and remains
+unexposed; it is not synthesized as an alias.
