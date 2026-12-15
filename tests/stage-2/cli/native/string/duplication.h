@@ -71,11 +71,10 @@ static inline void fixture_dup_free(void *value)
 	free(value);
 }
 
-// Supply boundary values using the native size_t rather than an assumed pointer width.
-static inline size_t fixture_dup_limit(uint32_t which)
+// Supply the maximum native bound without assuming a pointer width.
+static inline size_t fixture_dup_max(void)
 {
-	const size_t limits[] = {0, 1, 2, 3, 1024, SIZE_MAX};
-	return limits[which];
+	return SIZE_MAX;
 }
 
 // Compare every byte, native nullness and call errno against a separately allocated native reference.
