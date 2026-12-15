@@ -1,0 +1,209 @@
+(module trait_contracts
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Read selected trait contracts and pair explicit bindings by member name.")
+
+	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason)))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../source/imports.wove" (only import_keyword (type ImportKeyword)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode) first_ordinary_child is_wove_name))
+	(use wove-file "../signatures.wove" (only read_signature_head))
+	(use wove-file "../syntax.wove" (only same_name keyword_matches record_operation array_operation (type EntryRead) entry_at))
+
+	(let self_type "Self")
+	(let self_name "self")
+	(let new_word "new")
+	(let alloc_word "alloc")
+
+	(fn next (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns i32)
+		(@doc "Follow an ordinary sibling only when its predecessor exists.")
+		(body
+			(if index.ltz?
+				(@doc "An absent operand has no successor.")
+				(then (return -1i32)))
+
+			(return (call first_ordinary_child &source &nodes nodes[index.to-u32]))))
+
+	(fn member_name (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns i32)
+		(@doc "Both contract and implementation members start with a tag and an identifier.")
+		(body
+			(return (call next &source &nodes nodes[index.to-u32]/first_child))))
+
+	(fn find_member (params (source &[]u8) (nodes &[]SourceNode) (first i32) (limit i32) (name SourceNode)) (returns i32)
+		(@doc "Search only a validated member prefix. No argument type participates in lookup.")
+		(body
+			(let-mut index first)
+
+			(while (:and? index.not-ltz? (:ne? index limit))
+				(@doc "A bounded prefix also supports duplicate detection during declaration checking.")
+				(body
+					(let key (call member_name &source &nodes index))
+
+					(if (call same_name &source nodes[key.to-u32] name)
+						(@doc "Return the declaration rather than the spelling.")
+						(then (return index)))
+
+					(:set index (call next &source &nodes index))))
+
+			(return -1i32)))
+
+	(fn reserved_operation (params (source &[]u8) (name SourceNode)) (returns bool)
+		(@doc "Structural constructors, allocation and built-in projections retain their existing meaning.")
+		(body
+			(return
+				(:or?
+					(call keyword_matches &source name/start name/end &new_word)
+					(call keyword_matches &source name/start name/end &alloc_word)
+					(:gtz? (call record_operation &source name/start name/end))
+					(:gtz? (call array_operation &source name/start name/end))))))
+
+	(fn check_formals (params (source &[]u8) (nodes &[]SourceNode) (first i32) (method SourceNode)) (returns EntryRead)
+		(@doc "Validate named parameters before any implementation supplies concrete types.")
+		(body
+			(let-mut formal first)
+
+			(while formal.not-ltz?
+				(@doc "A trait formal has a name and a single type, even in an unused contract.")
+				(body
+					(let label nodes[formal.to-u32]/first_child)
+					(let operand (call next &source &nodes label))
+
+					(if
+						(:or?
+							label.ltz?
+							(:not? (call is_wove_name &source nodes[label.to-u32]))
+							operand.ltz?
+							(:not-ltz? (call next &source &nodes operand)))
+						(@doc "Reject malformed parameters before traversing their names.")
+						(then (return (call entry_at nodes[formal.to-u32] -1i32 23u32))))
+
+					(let name nodes[label.to-u32])
+					(let-mut prior first)
+
+					(while (:ne? prior formal)
+						(@doc "The validated prefix supplies the first declaration of a repeated name.")
+						(body
+							(let earlier nodes[prior.to-u32]/first_child)
+
+							(if (call same_name &source nodes[earlier.to-u32] name)
+								(@doc "Retain the original label for the ordinary duplicate parameter diagnostic.")
+								(then
+									(let-mut problem (call entry_at name earlier 33u32))
+									(:set problem/reason
+										DiagnosticReason:DuplicateFunctionParameter)
+									(return problem)))
+
+							(:set prior nodes[prior.to-u32]/next_sibling)))
+
+					(if
+						(:and?
+							(:ne? formal first)
+							(call keyword_matches &source name/start name/end &self_name))
+						(@doc "Only the first formal can be the receiver.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(:set formal nodes[formal.to-u32]/next_sibling)))
+
+			(return (call entry_at method -1i32 0u32))))
+
+	(fn check_members (params (source &[]u8) (nodes &[]SourceNode) (root i32) (first i32) (kind ImportKeyword)) (returns EntryRead)
+		(@doc "Reject malformed and repeated members before any implementation can be selected.")
+		(body
+			(let-mut index first)
+			(let-mut methods 0u32)
+
+			(while index.not-ltz?
+				(@doc "Each member owns one explicit name in the contract.")
+				(body
+					(let node nodes[index.to-u32])
+					(let name (call member_name &source &nodes index))
+
+					(if (:or? name.ltz? (:not? (call is_wove_name &source nodes[name.to-u32])))
+						(@doc "A member must name an associated type or operation.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(let key nodes[name.to-u32])
+					(let earlier (call find_member &source &nodes first index key))
+
+					(if earlier.not-ltz?
+						(@doc "Two definitions cannot bind the same member.")
+						(then (return (call entry_at key earlier 30u32))))
+
+					(let tag (call import_keyword &source nodes[node/first_child.to-u32]))
+					(let value (call next &source &nodes name))
+
+					(if (:eq? tag ImportKeyword:Function)
+						(@doc "Each method is declared by signature and implemented by an explicit ordinary function.")
+						(then
+							(if (call reserved_operation &source key)
+								(@doc "Reject collisions before checking any call sites.")
+								(then (return (call entry_at key -1i32 23u32))))
+
+							(:set methods methods.inc)
+
+							(if (:eq? kind ImportKeyword:Trait)
+								(@doc "A declaration must be complete even if no implementation uses it.")
+								(then
+									(let shape
+										(call read_signature_head
+											&source &nodes node value false false))
+
+									(if (:or? shape/error.gtz? shape/body.not-ltz?)
+										(@doc "Trait methods declare parameters and a result without executable code.")
+										(then (return (call entry_at node -1i32 23u32))))
+
+									(let checked
+										(call check_formals &source &nodes shape/params node))
+
+									(if checked/error.gtz?
+										(@doc "Preserve the exact failing formal and any original declaration.")
+										(then (return checked))))))
+						(else
+							(if
+								(:or?
+									(:ne? tag ImportKeyword:Type)
+									(call keyword_matches &source key/start key/end &self_type)
+									(:and? (:eq? kind ImportKeyword:Trait) value.not-ltz?))
+								(@doc "Only bare associated type names accompany methods in a contract.")
+								(then (return (call entry_at node -1i32 23u32))))))
+
+					(if
+						(:and?
+							(:eq? kind ImportKeyword:Implementation)
+							(:or? value.ltz? (:not-ltz? (call next &source &nodes value))))
+						(@doc "Each implementation member supplies exactly one target.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(:set index (call next &source &nodes index))))
+
+			(if (:and? methods.eqz? (:eq? kind ImportKeyword:Trait))
+				(@doc "A trait must declare an operation.")
+				(then (return (call entry_at nodes[root.to-u32] -1i32 23u32))))
+
+			(return (call entry_at nodes[root.to-u32] first 0u32))))
+
+	(fn has_operations (params (bindings &BindingView)) (returns bool)
+		(@doc "Skip qualified head resolution for graphs without implementations.")
+		(body
+			(let rows &bindings/operations)
+			(return rows.len.gtz?)))
+
+	(fn operation_index (params (source &[]u8) (nodes &[]SourceNode) (bindings &BindingView) (file i32) (receiver u32) (name SourceNode)) (returns i32)
+		(@doc "Resolve a visible operation by file, nominal receiver identity and exact spelling.")
+		(body
+			(let rows &bindings/operations)
+
+			(for (let index) (range 0u32 rows.len)
+				(@doc "Only implementations explicitly selected in this module participate.")
+				(body
+					(let row rows[index])
+
+					(if
+						(:and?
+							(:eq? row/file file)
+							(:eq? row/receiver receiver)
+							(call same_name &source nodes[row/name.to-u32] name))
+						(@doc "Registration rejects duplicate keys, so a match is unique.")
+						(then (return index.to-i32)))))
+
+			(return -1i32))))

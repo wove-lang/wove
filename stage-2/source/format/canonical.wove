@@ -5,7 +5,7 @@
 
 	(use wove-file "../../ir/expression/kinds.wove" (only (value boolean_not_kind) (value optional_view_absent) (value buffered_record_absent)))
 	(use wove-file "../../json/text.wove" (only (as json_keyword write_fragment)))
-	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression) receiver_fact_type))
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression) is_trait_call_head receiver_fact_type))
 	(use wove-file "../../scalar/receivers.wove" (only read_receiver_conversion))
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_record_type record_index is_enum_layout))
 	(use wove-file "../../scalar/syntax.wove" (only entry_keyword enum_operands receiver_assignment (value enum_short_kind)))
@@ -376,13 +376,13 @@
 					&source &nodes &expressions &records root file base &edits count &replacement
 					(struct:alloc CompactOptions) (&mut output)))))
 
-	(fn unresolved_format_head (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (index i32) (options CompactOptions)) (returns ParsedHead)
-		(@doc "A committed head always follows canonical expansion; selected parsed roles apply only where that exact decision is absent.")
+	(fn retained_format_head (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (index i32) (options CompactOptions)) (returns ParsedHead)
+		(@doc "Retain checked method syntax and eligible uncommitted heads while canonicalizing built-in operations.")
 		(body
 			(let absent (call no_parsed_head))
 
-			(if (:or? index.ltz? (:not? (call compact_enabled options)))
-				(@doc "Parsed fallback is available only for a valid node with shorthand enabled.")
+			(if index.ltz?
+				(@doc "A detached leaf cannot provide a receiver plan.")
 				(then (return absent)))
 
 			(let form nodes[index.to-u32])
@@ -393,6 +393,28 @@
 
 			(let head nodes[form/first_child.to-u32])
 			(let fact expressions[form/first_child.to-u32])
+
+			(if (:and? (call is_trait_call_head fact) (:ne? head/kind SourceNodeKind:Atom))
+				(@doc "A bound trait method always keeps its receiver spelling, including under --no-defaults.")
+				(then
+					(let parts (call form_parts &source &nodes form))
+					(let separator
+						(call checked_receiver_separator &source head/start head/end head/kind))
+
+					(if (:and? separator/known parts/operands.not-ltz?)
+						(@doc "The caller writes the receiver once and attaches the original operation name.")
+						(then
+							(let operand nodes[parts/operands.to-u32])
+							(return
+								(ParsedHead:new
+									(operand parts/operands) (start separator/value.inc)
+									(end head/end) (nominal false)
+									(bare (:and? parts/metadata.ltz? operand/next_sibling.ltz?))
+									(inferred false)))))))
+
+			(if (:not? (call compact_enabled options))
+				(@doc "Only optional shorthand needs a parsed fallback.")
+				(then (return absent)))
 
 			(if (call is_value_receiver_head &source head/start head/end head/kind)
 				(@doc "Retained checked decisions always take precedence over a parsed spelling.")
@@ -426,7 +448,7 @@
 						(if opaque.ltz?
 							(@doc "Consult parsed fallback only outside opaque metadata payloads.")
 							(then
-								(call unresolved_format_head
+								(call retained_format_head
 									&source &nodes &expressions current options))
 							(else (call no_parsed_head))))
 					(let allocation_element
@@ -472,12 +494,10 @@
 											(if opening.not?
 												(@doc "Separate a replacement subtree from the preceding completed token.")
 												(then
-													(:set
-														written
+													(:set written
 														(call write_byte (&mut output) written 32u8))))
 
-											(:set
-												written
+											(:set written
 												(call write_fragment
 													(&mut output) written
 													&replacement[edit/replacement_start..edit/replacement_end]))
@@ -515,8 +535,7 @@
 									(if flattened_presence
 										(@doc "The supported some? head already names this exact existing absence-and-negation pair; keep its single operand without introducing another delimiter.")
 										(then
-											(:set
-												current
+											(:set current
 												(call first_ordinary_child
 													&source &nodes nodes[node/first_child.to-u32]))
 											(:set opening true)
@@ -539,8 +558,7 @@
 									(if parsed/bare.not?
 										(@doc "Bare parsed heads reuse their token syntax without a new opening delimiter.")
 										(then
-											(:set
-												written
+											(:set written
 												(call write_byte (&mut output) written 40u8))))
 
 									(match written
@@ -548,8 +566,7 @@
 										(case Written (let _))
 										(case _ (return (call canonical_result written node))))
 
-									(:set
-										current
+									(:set current
 										(if (:and? parsed/operand.not-ltz? parsed/nominal.not?)
 											(@doc "Skip the parsed receiver head when its operand is emitted through the shorthand plan.")
 											(then parsed/operand)
@@ -561,7 +578,7 @@
 								(if opaque.ltz?
 									(@doc "A leaf inside metadata cannot request a parsed semantic parent fallback.")
 									(then
-										(call unresolved_format_head
+										(call retained_format_head
 											&source &nodes &expressions node/parent options))
 									(else (call no_parsed_head))))
 
@@ -572,13 +589,11 @@
 								(@doc "An unresolved nominal head retains its parsed type qualifier without choosing an unchecked struct or enum namespace.")
 								(then
 									(let qualifier nodes[parent/operand.to-u32])
-									(:set
-										written
+									(:set written
 										(call write_fragment
 											(&mut output) written
 											&source[qualifier/start..qualifier/end]))
-									(:set
-										written
+									(:set written
 										(call write_parsed_suffix
 											&source parent (&mut output) written)))
 								(else
@@ -588,13 +603,11 @@
 											(:eq? nodes[node/parent.to-u32]/first_child current))
 										(@doc "A selected parsed inferred head needs no unchecked type namespace and keeps its first operand in ordinary source order.")
 										(then
-											(:set
-												written
+											(:set written
 												(call write_parsed_suffix
 													&source parent (&mut output) written)))
 										(else
-											(:set
-												written
+											(:set written
 												(call write_canonical_leaf
 													&source &nodes &expressions &records current
 													opaque.not-ltz? options/unary_receivers
@@ -617,8 +630,7 @@
 											(:eq? (:add edit/start base) node/end))
 										(@doc "Attach an inserted metadata entry exactly once after its completed original boundary.")
 										(then
-											(:set
-												written
+											(:set written
 												(call write_fragment
 													(&mut output) written
 													&replacement[edit/replacement_start..edit/replacement_end]))))))))
@@ -632,7 +644,7 @@
 						(if opaque.ltz?
 							(@doc "Resolve the parsed parent only when the current leaf is outside metadata.")
 							(then
-								(call unresolved_format_head
+								(call retained_format_head
 									&source &nodes &expressions node/parent options))
 							(else (call no_parsed_head))))
 					(let-mut sibling node/next_sibling)
@@ -640,8 +652,7 @@
 					(if (:and? (:eq? parent/operand current) parent/nominal.not?)
 						(@doc "The receiver is visited first, then its suffix, attached metadata and remaining operands, each exactly once.")
 						(then
-							(:set
-								written
+							(:set written
 								(call write_parsed_suffix &source parent (&mut output) written))
 							(let head nodes[nodes[node/parent.to-u32]/first_child.to-u32])
 							(:set sibling head/next_sibling)))
