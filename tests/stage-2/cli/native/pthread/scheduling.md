@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Current-thread scheduling
 
-Both origins import canonical `pthread.Thread` and `sched.Parameters` directly.
+The bundled fixtures import canonical `pthread.Thread` and `sched.Parameters` directly.
 The getter writes distinct policy and parameter fields inside guarded storage;
 the native helper observes distinct output addresses without a width or padding
 assumption. The setter accepts an immutable shared record. Native C calls supply expected

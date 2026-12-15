@@ -16,7 +16,16 @@ static inline _Bool fixture_host(const unsigned char *text, size_t length) { con
 
 #endif
 
-#ifdef TEST_MEMBER
-// Read one selected native macro for the grouped Wove comparison.
-static inline int fixture_integer(void) { return (int)TEST_MEMBER; }
-#endif
+// Identify the first mismatched error constant by its one-based position.
+static inline int32_t fixture_constants(const int32_t *values)
+{
+	static const int32_t expected[] = {
+		EAI_AGAIN, EAI_BADFLAGS, EAI_FAIL, EAI_FAMILY, EAI_MEMORY, EAI_NONAME,
+		EAI_SERVICE, EAI_SOCKTYPE, EAI_SYSTEM, HOST_NOT_FOUND, TRY_AGAIN, NO_RECOVERY, NO_DATA
+	};
+	// Compare every binding with the corresponding value from the active native header.
+	for (size_t i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
+		if (values[i] != expected[i]) return (int32_t)i + 1;
+	}
+	return 0;
+}
