@@ -3,8 +3,7 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-Bundled and equivalent project bridges exercise the actual native regex APIs
-under all three C standards and four stock feature profiles. The native oracle
+The bundled bridge exercises native regex APIs under C17 with extensions. The native oracle
 forwards every operand and result to libc; its shared link unit observes original
 pattern addresses/bytes/flags and exact cleanup after Wove main returns.
 

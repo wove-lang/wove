@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Original counted native string copies
 
-Both bridge origins expose every original operand of `strncpy` and independently
+The bundled bridge exposes every original operand of `strncpy` and independently
 optional `stpncpy`. Destination uses canonical native Char elements and an
 explicit checked native Size count; source is the original ConstCharCursor.
 It remains readable through its first NUL or all count characters. The call
@@ -33,8 +33,8 @@ Focused negatives cover readonly destinations, overlapping loans, live result
 destination writes/retirement, a retained source cursor, explicit cursor input
 and an independently declared same-C-spelled Char destination. Short-destination
 controls retain the exact authored bound-error span. Optional cases follow
-actual native availability across the stock standard/feature shards and both
-origins, including Linux strict-ISO native failure. Native executions retain
+native availability under C17 with extensions. Linux also checks strict ISO
+native failure. Native executions retain
 O3, ASan/UBSan and strict warnings. Existing wchar-copies owns the corresponding
 generic counted wide-character behavior.
 
