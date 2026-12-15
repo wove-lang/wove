@@ -5,10 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Native clock controls
 
-The shared header runner installs the final compiler outside the checkout and
-uses the same Wove sources for bundled and project bridges. Explicit profile
-rows retain C11/C17/C23, strict warnings, O3 and sanitizer checks. There is no
-optional-member query or generated-C spelling assertion in this group.
+The shared header runner exercises the bundled declarations under C17.
+The extensions profile runs the native comparisons at O3 with ASan and
+UBSan. A separate Linux ISO build checks hidden clock types.
 
 `probe.wove` checks the three clock expressions individually, resolutions with
 real output, invalid selectors, native status/errno, rejection when setting a
@@ -21,7 +20,7 @@ forced signal delivery are used.
 
 Darwin requires a real resolution output: a direct C control for realtime
 resolution with null output crashes in the inspected native library. Its null
-case is therefore a source rejection through both bridge origins. Missing
+case is therefore a source rejection through the bundled bridge. Missing
 Darwin operations/flags and hidden Linux ISO clock types retain native Clang
 failures. Source rejections also preserve exact type, access and nonnull input
 contracts. Native references compare behavior through actual calls, without
