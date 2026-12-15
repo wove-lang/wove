@@ -1313,6 +1313,12 @@ test-native-bridge-type-demand: $(TEST_COMPILER)
 
 # Preserve native interior metadata and original-window projections through formatting.
 # Preserve explicit integer-pattern type comparisons without reinterpreting their magnitudes.
+# Preserve captured statement cfg placement through existing carriers and keep earlier failures intact.
+.PHONY: test-native-statement-cfg-transport
+NATIVE_CLI_WORK += test-native-statement-cfg-transport
+test-native-statement-cfg-transport: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/statement-cfg-transport/cases.jsonc"
+
 # Explain unsupported cfg placement and retain observable selected/excluded group repairs.
 .PHONY: test-native-cfg-placement-diagnostics
 NATIVE_CLI_WORK += test-native-cfg-placement-diagnostics
