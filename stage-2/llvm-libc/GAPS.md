@@ -1056,3 +1056,16 @@ keep their native signed representation; the long operand is never narrowed to
 int. Header and feature-profile availability remain native decisions. Both
 bridge origins compare results and errno against independent native calls for
 zero, separated and multiple bits, extrema and full-width long inputs.
+
+
+## Unlocked bulk stream transfers
+
+Optional actual `fread_unlocked` and `fwrite_unlocked` use the same checked
+byte-product contract as `fread` and `fwrite`: the caller supplies the original
+byte view, complete native `Size` element size and element count, and a borrowed
+canonical `File`. Their product must fit that original view without native-width
+overflow. Either zero operand is accepted, including when its companion is the
+native maximum. The native return is an item count, including short transfers,
+with no retained buffer or stream loan. EOF, errors, errno and partial-item
+contents retain their native meaning. The caller owns stream synchronization;
+availability follows the target's actual declarations without a fallback.
