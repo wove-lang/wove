@@ -111,6 +111,17 @@ acquisition, balanced release, another thread's lock observations and owner
 cleanup. Callers must balance their locks before releasing the stream and obey
 native threading and lock ordering requirements.
 
+Optional actual `fileno_unlocked`, `feof_unlocked`, `ferror_unlocked` and
+`clearerr_unlocked` borrow the existing canonical File. Native macro/function
+availability selects the original calls; no locked fallback is substituted.
+Descriptor and indicator queries preserve native int values; clearing returns
+void and neither repositions the stream nor repairs a failing I/O operation.
+The descriptor remains owned by its stream and must not be independently closed.
+Callers coordinate concurrent access, for example with balanced stream locks.
+The stdio-locks fixtures compare native values and indicator transitions,
+legitimate reuse and owner cleanup under held/released lock observations. See
+[unlocked stdio](https://man7.org/linux/man-pages/man3/unlocked_stdio.3.html).
+
 `fmtmsg` exposes its complete native classification, severity, four nullable
 text operands and result. Registered bundled/project fixtures compare every
 selected native constant and actual stderr bytes/results with an independent
