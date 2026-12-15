@@ -1177,3 +1177,10 @@ operands through the existing C-string contract. They preserve native return
 status and errno without introducing a permission policy or credential change.
 Clang owns actual feature-profile availability; both GNU names require the
 extensions profile on the supported Linux headers.
+
+## GNU native identity snapshots
+
+Optional Linux `getresuid` and `getresgid` preserve real, effective and saved
+outputs as three mutable scalars of the existing native Uid/Gid types. They
+retain native status without changing credentials, assuming equal IDs or
+introducing a wrapper. `_GNU_SOURCE` controls actual native availability.
