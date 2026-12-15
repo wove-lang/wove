@@ -20,6 +20,10 @@ _Static_assert(_Generic(&scan_token, Token (*)(wvrt_slice, uint32_t): 1, default
 _Static_assert(_Generic(&admit_source, BytePosition (*)(wvrt_slice): 1, default: 0), "source admission type");
 _Static_assert(_Generic(&decode_string, DecodeResult (*)(wvrt_slice, Token, wvrt_mut_slice): 1,
 	default: 0), "source decoder type");
+_Static_assert(_Generic(&source_module_count, int32_t (*)(ModuleRead): 1, default: 0),
+	"module declaration count type");
+_Static_assert(_Generic(&source_module_error, uint32_t (*)(ModuleRead): 1, default: 0),
+	"module error code type");
 _Static_assert(_Generic(((Token){0}).wv_field_1, uint32_t: 1, default: 0), "token start type");
 _Static_assert(_Generic(((Token){0}).wv_field_2, uint32_t: 1, default: 0), "token end type");
 _Static_assert(_Generic(((Token){0}).wv_field_3, uint32_t: 1, default: 0), "token error code type");
@@ -71,19 +75,20 @@ static int record_representations(wvrt_slice input) {
 	const SelectionContext context = default_selection(0);
 	const wvrt_slice flags = {0};
 	memset(declarations, 0xa5, 3 * sizeof(*declarations));
+	// Named Wove selectors keep these semantic checks independent of private record ordinals.
 	ModuleRead selected = read_module_for_target(input, tree, built, context,
 		(wvrt_mut_slice){declarations, 0, sizeof(*declarations)}, flags);
-	if (selected.wv_field_5 != 16 || selected.wv_field_1 != 0 ||
+	if (source_module_error(selected) != 16 || source_module_count(selected) != 0 ||
 			!guarded(declarations, 3 * sizeof(*declarations))) goto done;
 	memset(declarations, 0xa5, 3 * sizeof(*declarations));
 	selected = read_module_for_target(input, tree, built, context,
 		(wvrt_mut_slice){declarations, 1, sizeof(*declarations)}, flags);
-	if (selected.wv_field_5 != 16 || selected.wv_field_1 != 1 ||
+	if (source_module_error(selected) != 16 || source_module_count(selected) != 1 ||
 			!guarded(declarations + 1, 2 * sizeof(*declarations))) goto done;
 	memset(declarations, 0xa5, 3 * sizeof(*declarations));
 	selected = read_module_for_target(input, tree, built, context,
 		(wvrt_mut_slice){declarations, 3, sizeof(*declarations)}, flags);
-	valid = selected.wv_field_5 == 0 && selected.wv_field_1 == 2 &&
+	valid = source_module_error(selected) == 0 && source_module_count(selected) == 2 &&
 		guarded(declarations + 2, sizeof(*declarations));
 done:
 	free(declarations);
