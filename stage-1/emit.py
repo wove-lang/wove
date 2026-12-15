@@ -81,18 +81,19 @@ def requested_inputs(data, paths, environment):
 
 # Supply the requested fixture and the same bundled bridge inventory used by the compiler.
 def fixture_inputs(root, entry):
-	directories = {}
-	sources, _, needs_bundle = collect_inputs(root, [entry], allow_missing_imports=True, directories=directories)
+	aliases = {}
+	sources, _, needs_bundle = collect_inputs(root, [entry], allow_missing_imports=True, aliases=aliases)
 	bundle = {}
 	# Pure Wove fixtures need no C bridge providers.
 	if needs_bundle:
 		bundle, providers = bundled_provider_inputs(root)
-		bundled_sources, _, _ = collect_inputs(root, providers, allow_missing_imports=True, directories=directories)
+		bundled_sources, _, _ = collect_inputs(root, providers, allow_missing_imports=True, aliases=aliases)
 		sources.update(bundled_sources)
 	# Directory aliases are lookup rows only. Make tracks the actual selected entry files.
 	paths = {source: source for source in sources}
-	paths.update((name, source) for name, source in directories.items() if source in sources)
-	return paths, {**sources, **bundle}
+	paths.update((name, source) for name, source in aliases.items() if source in sources)
+	dependencies = dict.fromkeys(name for name in paths if not name.endswith("/"))
+	return paths, {**dependencies, **bundle}
 
 
 # Emit one native fixture from its entry and record the successful input set for Make.

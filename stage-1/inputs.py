@@ -30,14 +30,20 @@ def bundled_provider_inputs(root):
 
 
 # Follow the repository's declared imports and embeds in first-encounter order.
-def collect_inputs(root, entries, *, allow_missing_imports=False, directories=None):
+def collect_inputs(root, entries, *, allow_missing_imports=False, aliases=None):
 	sources = {}
 	assets = {}
 	needs_bundle = False
 
 	# Visit each normalized source path once before descending through its uses.
 	def visit(path, *, entry=False):
-		path = os.path.normpath(path)
+		reached = os.path.normpath(path)
+		# Resolve before folding parent components so nested imports follow directory links.
+		target = (root / path).resolve()
+		path = str(target) if Path(path).is_absolute() else os.path.relpath(target, root)
+		# Keep the requested file available for exact lookup and Make's symlink tracking.
+		if aliases is not None and reached != path:
+			aliases[reached] = path
 		# A shared dependency contributes its source and assets once.
 		if path in sources:
 			return
@@ -73,8 +79,9 @@ def collect_inputs(root, entries, *, allow_missing_imports=False, directories=No
 					entry = module_entry(parent, operand.text, root=root)
 					visit(entry)
 					# A directory symlink can select a different basename than its virtual path suggests.
-					if directories is not None and entry != parent / operand.text:
-						directories[os.path.normpath(entry.parent) + "/"] = os.path.normpath(entry)
+					if aliases is not None and entry != parent / operand.text:
+						reached = os.path.normpath(entry)
+						aliases[os.path.normpath(entry.parent) + "/"] = aliases.get(reached, reached)
 				elif provider.text == "c-header":
 					needs_bundle = True
 		# Embeds contribute asset bytes under the same virtual source-relative path.
