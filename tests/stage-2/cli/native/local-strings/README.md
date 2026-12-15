@@ -14,9 +14,9 @@ consumer restriction.
 Lexical escapes, local names and cfg metadata retain their earlier failures.
 Return values, direct native arguments, nested match values, assignments and
 ordinary malformed literals remain outside this cause. Existing static-cstr
-native fixtures separately protect valid direct native literals. Module byte
-strings and local explicit shared aliases still check, format, build and print
-42 through printf; the help describes their shared static storage conditionally.
+native fixtures protect retained C strings. A direct format string, a module
+byte string and a local shared alias each check, format, build and print 42
+through printf.
 
 Failed format preserves all selected input bytes, open descriptors, identities,
 modes and modification times, plus prior output and absence of temporary

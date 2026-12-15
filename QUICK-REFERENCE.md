@@ -131,6 +131,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Resize | `[]:capacity`, `[]:reserve`, `[]:push`, `[]:remove`, `[]:truncate`. Remove transfers a slot and shifts the tail. |
 | Recover from failure | `[]:try-alloc`, `[]:try-reserve`, `[]:try-push`, `[]:try-extend`, `[]:try-copy-from`, `[]:try-slice`. |
 | Shared / exclusive loan | `&data` = `(& data)`; `(&mut data)` requires writable storage. |
+| String argument | For a parameter of type `&[]u8`, write `(call length "abc")`. For named storage, write `(call length &text)`. |
 | Borrow a place/expression | `&row/bytes`, `&rows[i]/field`, `&(struct:get row bytes)`; the whole operand is borrowed and evaluated once. Keep `(& operand)` for metadata. |
 | Lend a range | `&data[start..end]` = `&([]:range data start end)`; both endpoints are required `u32`, half-open. |
 | Return a view | `(returns &[]u8 (from bytes))`: the named parameter supplies the loan. |

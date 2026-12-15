@@ -45,9 +45,9 @@
 	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes)))
 	(use wove-file "./prepared_reads.wove" (only write_prepared_consumer_checks))
 	(use wove-file "./records.wove" (only write_value_type))
-	(use wove-file "./runtime.wove" (only write_runtime_site write_site_number write_slice_items))
+	(use wove-file "./runtime.wove" (only write_site_count write_runtime_site write_site_number write_slice_items))
 	(use wove-file "./storage_initializers.wove" (only write_storage_initializers))
-	(use wove-file "./text.wove" (only c_span c_byte c_literal_text c_text_fragment write_callback_adapter_name write_temporary_name write_static_bytes))
+	(use wove-file "./text.wove" (only open_static_value c_span c_byte c_literal_text c_text_fragment write_callback_adapter_name write_temporary_name write_static_bytes))
 
 	(fn c_string_text (params (output (mut []u8)) (offset WriteResult) (fragment u32) (writing bool)) (returns WriteResult)
 		(@doc "Write fixed syntax for C-string descriptor setup, invocation, and cleanup.")
@@ -232,6 +232,59 @@
 	(let static_string_storage "static const unsigned char ")
 	(let static_writable_string_storage "static unsigned char ")
 	(let static_string_pointer "(const char*)")
+	(let literal_backing_suffix 108u8)
+
+	(fn decode_literal_bytes (params (source &[]u8) (start u32) (end u32) (bytes (mut []u8))) (returns u32)
+		(@doc "Decode an already checked token into storage bounded by its authored span.")
+		(body
+			(let decoded
+				(call decode_string
+					&source
+					(Token:new
+						(kind TokenKind:String) (start start) (end end) (error 0u32)
+						(reason DiagnosticReason:None))
+					(&mut bytes)))
+			(return decoded/written)))
+
+	(fn write_string_view_literal (params (source &[]u8) (nodes &[]SourceNode) (index i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Give a literal argument static backing and a shared descriptor with the exact decoded length.")
+		(body
+			(let node nodes[index.to-u32])
+			(let-mut bytes ([]u8:alloc (:sub node/end node/start)))
+			(let width (call decode_literal_bytes &source node/start node/end (&mut bytes)))
+			(let-mut cursor offset)
+
+			(if width.gtz?
+				(@doc "A nonempty literal uses the ordinary byte table, without a C terminator or string length limit.")
+				(then
+					(let open (call open_static_value (&mut output) cursor 10u32 writing))
+					(let backing
+						(call write_c_string_scratch
+							&source index tree_base literal_backing_suffix (&mut output) open
+							&name_plan writing))
+					(:set cursor
+						(call write_static_bytes &bytes 0u32 width (&mut output) backing writing))))
+
+			(let view (call open_static_value (&mut output) cursor 34u32 writing))
+			(let name
+				(call write_temporary_name &nodes index (&mut output) view &name_plan writing))
+			(let equal (call c_byte (&mut output) name 61u8 writing))
+			(:set cursor (call c_byte (&mut output) equal 123u8 writing))
+
+			(if width.eqz?
+				(@doc "An empty shared view has a null address, matching an empty module byte string.")
+				(then (:set cursor (call c_byte (&mut output) cursor 48u8 writing)))
+				(else
+					(:set cursor
+						(call write_c_string_scratch
+							&source index tree_base literal_backing_suffix (&mut output) cursor
+							&name_plan writing))))
+
+			(:set cursor (call write_site_count (&mut output) cursor width writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 49u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 125u8 writing))
+			(return (call c_byte (&mut output) cursor 59u8 writing))))
 
 	(fn write_static_c_string (params (source &[]u8) (nodes &[]SourceNode) (index i32) (writable bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Emit one static byte array for a checked literal, with the requested C access mode and a terminating NUL.")
@@ -240,14 +293,7 @@
 			(let start node/start)
 			(let end node/end)
 			(let-mut bytes ([]u8:alloc (:sub end start)))
-			(let decoded
-				(call decode_string
-					&source
-					(Token:new
-						(kind TokenKind:String) (start start) (end end) (error 0u32)
-						(reason DiagnosticReason:None))
-					(&mut bytes)))
-			(let width decoded/written)
+			(let width (call decode_literal_bytes &source start end (&mut bytes)))
 			(:set bytes width 0u8)
 			(let-mut prefix offset)
 
