@@ -1192,3 +1192,10 @@ and `group_member` accepts the existing native Gid and returns the original
 native int. Both retain native behavior without PID-equality or membership
 assumptions, emulation, credential changes or new provider dependencies.
 Actual declaration and link availability are checked independently.
+
+## Host and NIS domain names
+
+`unistd.h` exposes native bounded `gethostname` and `getdomainname` calls with
+the original buffer and capacity arguments. `getdomainname` preserves Linux's
+`size_t` and Darwin's `int` capacity, native profile availability, status and
+errno. Short output need not be terminated. No host configuration is changed.
