@@ -34,6 +34,41 @@ that capability is not a policy for bundled standard header APIs.
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
 | `wordexp.h` | Fresh `wordexp` with hidden `WRDE_DOOFFS`. Raw flags require correct offsets, callback-free native execution semantics, partial-result ownership and append/reuse transitions. Existing release/type declarations do not imply an available initializer. |
 
+## Raw contracts awaiting generic support
+
+`memccpy(destination, source, character, count)` requires a checked byte prefix
+through the first matching `(unsigned char)character`, inclusive, or the full
+native count when no byte matches. Both original views must cover that actual
+prefix. A match can stop before either view reaches count, so ordinary full-count
+byte bounds reject valid native calls. Existing through-zero bounds do not
+represent an arbitrary native int sentinel. Support must forward all four
+original operands, retain genuine exclusive destination authority and only that
+destination's lenders in the nullable native result. A non-null result points
+immediately after the copied matching byte, potentially one-past destination
+storage, and grants no position or pointee access. Clamping count or
+copying through an intermediate buffer would change the native contract.
+See the [native copy contract](https://man7.org/linux/man-pages/man3/memccpy.3p.html).
+
+An original borrowed `strerror_l(error, locale)` result needs ambient thread
+storage provenance and invalidation by later `strerror`/`strerror_l` calls and
+thread exit. A locale loan alone cannot represent those effects. A static
+lifetime overstates validity, while a snapshot changes the original pointer and
+invalidation behavior. Preserve all original operands, native error/null and
+successful-call errno behavior; do not introduce a replacement owner or lender.
+See [glibc message lifetimes](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html).
+
+GNU `strerrorname_np`, `strerrordesc_np`, `sigabbrev_np` and `sigdescr_np` instead
+return nullable immutable native strings that remain valid for the program's
+lifetime. They require a pointer result with no input lender, no destructor and
+no write or unproved extent grant. The existing scoped-result contract requires
+an authored input origin and rejects independent native factories. Raw aliases
+lack the corresponding pointer/null authority; copied snapshots change the
+original result. This static-result gap is distinct from ambient message-storage
+invalidation. Both error APIs retain the complete native int error number; both
+signal APIs retain the complete native int signal number. Header and feature
+profiles select native availability. See the [GNU error contract](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html)
+and [GNU signal contract](https://man7.org/linux/man-pages/man3/sigabbrev_np.3.html).
+
 ## Retained severity text
 
 GNU `addseverity(severity, text)` retains both caller-supplied arguments.
