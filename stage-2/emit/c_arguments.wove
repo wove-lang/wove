@@ -45,9 +45,9 @@
 	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes)))
 	(use wove-file "./prepared_reads.wove" (only write_prepared_consumer_checks))
 	(use wove-file "./records.wove" (only write_value_type))
-	(use wove-file "./runtime.wove" (only write_runtime_site write_site_number write_slice_items))
+	(use wove-file "./runtime.wove" (only write_site_count write_runtime_site write_site_number write_slice_items))
 	(use wove-file "./storage_initializers.wove" (only write_storage_initializers))
-	(use wove-file "./text.wove" (only c_span c_byte c_literal_text c_text_fragment write_callback_adapter_name write_temporary_name write_static_bytes))
+	(use wove-file "./text.wove" (only open_static_value c_span c_byte c_literal_text c_text_fragment write_callback_adapter_name write_temporary_name write_static_bytes))
 
 	(fn c_string_text (params (output (mut []u8)) (offset WriteResult) (fragment u32) (writing bool)) (returns WriteResult)
 		(@doc "Write fixed syntax for C-string descriptor setup, invocation, and cleanup.")
@@ -232,6 +232,59 @@
 	(let static_string_storage "static const unsigned char ")
 	(let static_writable_string_storage "static unsigned char ")
 	(let static_string_pointer "(const char*)")
+	(let literal_backing_suffix 108u8)
+
+	(fn decode_literal_bytes (params (source &[]u8) (start u32) (end u32) (bytes (mut []u8))) (returns u32)
+		(@doc "Decode an already checked token into storage bounded by its authored span.")
+		(body
+			(let decoded
+				(call decode_string
+					&source
+					(Token:new
+						(kind TokenKind:String) (start start) (end end) (error 0u32)
+						(reason DiagnosticReason:None))
+					(&mut bytes)))
+			(return decoded/written)))
+
+	(fn write_string_view_literal (params (source &[]u8) (nodes &[]SourceNode) (index i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Give a literal argument static backing and a shared descriptor with the exact decoded length.")
+		(body
+			(let node nodes[index.to-u32])
+			(let-mut bytes ([]u8:alloc (:sub node/end node/start)))
+			(let width (call decode_literal_bytes &source node/start node/end (&mut bytes)))
+			(let-mut cursor offset)
+
+			(if width.gtz?
+				(@doc "A nonempty literal uses the ordinary byte table, without a C terminator or string length limit.")
+				(then
+					(let open (call open_static_value (&mut output) cursor 10u32 writing))
+					(let backing
+						(call write_c_string_scratch
+							&source index tree_base literal_backing_suffix (&mut output) open
+							&name_plan writing))
+					(:set cursor
+						(call write_static_bytes &bytes 0u32 width (&mut output) backing writing))))
+
+			(let view (call open_static_value (&mut output) cursor 34u32 writing))
+			(let name
+				(call write_temporary_name &nodes index (&mut output) view &name_plan writing))
+			(let equal (call c_byte (&mut output) name 61u8 writing))
+			(:set cursor (call c_byte (&mut output) equal 123u8 writing))
+
+			(if width.eqz?
+				(@doc "An empty shared view has a null address, matching an empty module byte string.")
+				(then (:set cursor (call c_byte (&mut output) cursor 48u8 writing)))
+				(else
+					(:set cursor
+						(call write_c_string_scratch
+							&source index tree_base literal_backing_suffix (&mut output) cursor
+							&name_plan writing))))
+
+			(:set cursor (call write_site_count (&mut output) cursor width writing))
+			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 49u8 writing))
+			(:set cursor (call c_byte (&mut output) cursor 125u8 writing))
+			(return (call c_byte (&mut output) cursor 59u8 writing))))
 
 	(fn write_static_c_string (params (source &[]u8) (nodes &[]SourceNode) (index i32) (writable bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Emit one static byte array for a checked literal, with the requested C access mode and a terminating NUL.")
@@ -240,27 +293,18 @@
 			(let start node/start)
 			(let end node/end)
 			(let-mut bytes ([]u8:alloc (:sub end start)))
-			(let decoded
-				(call decode_string
-					&source
-					(Token:new
-						(kind TokenKind:String) (start start) (end end) (error 0u32)
-						(reason DiagnosticReason:None))
-					(&mut bytes)))
-			(let width decoded/written)
+			(let width (call decode_literal_bytes &source start end (&mut bytes)))
 			(:set bytes width 0u8)
 			(let-mut prefix offset)
 
 			(if writable
 				(@doc "Native lvalues retain writable bytes. Retained call arguments still point to immutable storage.")
 				(then
-					(:set
-						prefix
+					(:set prefix
 						(call c_literal_text
 							&static_writable_string_storage (&mut output) offset writing)))
 				(else
-					(:set
-						prefix
+					(:set prefix
 						(call c_literal_text &static_string_storage (&mut output) offset writing))))
 
 			(let name
@@ -303,8 +347,7 @@
 			(let source_base caller/source_base)
 			(let file caller/file)
 			(let-mut cursor (call c_string_text (&mut output) offset 0u32 writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_c_string_scratch
 					&source index tree_base 97u8 (&mut output) cursor &name_plan writing))
 			(:set cursor (call c_string_text (&mut output) cursor 1u32 writing))
@@ -328,13 +371,11 @@
 							(if mutable
 								(@doc "Preparation reads mutable and shared views through the same read-only descriptor.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call c_literal_text
 											&share_mut_string (&mut output) cursor writing))))
 
-							(:set
-								cursor
+							(:set cursor
 								(call write_temporary_name
 									&nodes argument (&mut output) cursor &name_plan writing))
 
@@ -350,8 +391,7 @@
 								(then (:set checked 49u8)))
 
 							(:set cursor (call c_byte (&mut output) cursor checked writing))
-							(:set
-								cursor
+							(:set cursor
 								(call write_runtime_site
 									(&mut output) cursor file (:sub node/start source_base)
 									(:sub node/end source_base) writing))
@@ -461,13 +501,11 @@
 					(if storage
 						(@doc "Use the same const storage pointer type as the present owner loan.")
 						(then
-							(:set
-								type
+							(:set type
 								(call write_storage_pointer_type
 									&source &nodes parameter/type true (&mut output) open writing)))
 						(else
-							(:set
-								type
+							(:set type
 								(call write_value_type
 									&source &nodes &records parameter/type (&mut output) open
 									&name_plan writing))))
@@ -543,11 +581,9 @@
 									(:or? literal.not? callee/c_extents.gtz?))
 								(@doc "Only evaluated macro operands have a Wove capture. Native null is an exact inline pointer constant and has no temporary to mark used.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call c_text_fragment (&mut output) cursor 4u32 writing))
-									(:set
-										cursor
+									(:set cursor
 										(call write_temporary_name
 											&nodes argument (&mut output) cursor &name_plan
 											writing))
@@ -561,20 +597,17 @@
 					(if callee/has_c_return_offset
 						(@doc "An adapted pointer is captured separately from the ordinary optional result.")
 						(then
-							(:set
-								cursor
+							(:set cursor
 								(call open_c_return_offset
 									&source &nodes &records result index (&mut output) cursor
 									&name_plan writing)))
 						(else
-							(:set
-								cursor
+							(:set cursor
 								(call write_value_type
 									&source &nodes &records result (&mut output) cursor &name_plan
 									writing))
 							(:set cursor (call c_byte (&mut output) cursor 32u8 writing))
-							(:set
-								cursor
+							(:set cursor
 								(call write_temporary_name
 									&nodes index (&mut output) cursor &name_plan writing))
 							(:set cursor (call c_byte (&mut output) cursor 61u8 writing))))))
@@ -582,16 +615,14 @@
 			(if record_out
 				(@doc "An adapted record-out call declares its typed nullable slot before entering C.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call open_record_out
 							&nodes expression (&mut output) cursor &name_plan writing))))
 
 			(if record_input
 				(@doc "Stage the pointer and count on their original record for this invocation.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call open_record_input
 							&source &nodes &parameters &records expression caller callee
 							(&mut output) cursor &name_plan writing))))
@@ -611,12 +642,10 @@
 							(if callee/c_snapshot_array
 								(@doc "An array snapshot captures the returned native pointer before copying its elements.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call open_array_snapshot (&mut output) cursor writing)))
 								(else
-									(:set
-										cursor
+									(:set cursor
 										(call open_c_snapshot
 											&source &nodes drop field extent callee/c_snapshot_bytes
 											macro (&mut output) cursor writing))))))))
@@ -641,8 +670,7 @@
 				(then (:set cursor (call c_byte (&mut output) cursor 40u8 writing))))
 
 			(let symbol nodes[callee/name.to-u32])
-			(:set
-				cursor
+			(:set cursor
 				(call write_c_invocation_target
 					&source symbol open macro expression/target.to-u32 index.to-u32 &name_plan
 					(&mut output) cursor writing))
@@ -681,12 +709,10 @@
 									(if wrote_argument
 										(@doc "Separate actual arguments only after an earlier argument was emitted.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_byte (&mut output) cursor 44u8 writing))))
 
-									(:set
-										cursor
+									(:set cursor
 										(call c_literal_text
 											&record_out_address (&mut output) cursor writing))
 									(:set wrote_argument true)))
@@ -703,8 +729,7 @@
 							(if fixed
 								(@doc "Insert the checked fixed value without advancing the Wove argument cursor.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call write_fixed_c_argument
 											&source &nodes native_row (&mut output) cursor
 											writing)))
@@ -720,15 +745,13 @@
 											(if (:eq? kind c_macro_type_argument)
 												(@doc "Use the record's native representation and the checked field's bare name.")
 												(then
-													(:set
-														cursor
+													(:set cursor
 														(call write_value_type
 															&source &nodes &records actual/type
 															(&mut output) cursor &name_plan
 															writing)))
 												(else
-													(:set
-														cursor
+													(:set cursor
 														(call c_span
 															&source actual/start actual/end
 															(&mut output) cursor writing))))
@@ -748,8 +771,7 @@
 									(if discard
 										(@doc "Mark the captured borrow as intentionally discarded in the native macro expression.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_literal_text
 													&discarded_macro_operand (&mut output) cursor
 													writing))))
@@ -760,16 +782,13 @@
 										(case _ false))
 										(@doc "Cast the captured record address directly to the declared carrier pointer.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_byte (&mut output) cursor 40u8 writing))
-											(:set
-												cursor
+											(:set cursor
 												(call write_native_type
 													&source nodes[param/c_size.to-u32] (&mut output)
 													cursor writing))
-											(:set
-												cursor
+											(:set cursor
 												(call c_byte (&mut output) cursor 41u8 writing))))
 
 									(if
@@ -778,8 +797,7 @@
 											(:ne? actual/kind c_null_argument_kind))
 										(@doc "The static byte array decays to the exact immutable C-string pointer.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_literal_text
 													&static_string_pointer (&mut output) cursor
 													writing))))
@@ -790,14 +808,12 @@
 											(if (:eq? param/type 38u32)
 												(@doc "Only an exclusive Wove view exposes the writable native scratch.")
 												(then
-													(:set
-														cursor
+													(:set cursor
 														(call c_literal_text
 															&mut_string_pointer (&mut output) cursor
 															writing))))
 
-											(:set
-												cursor
+											(:set cursor
 												(call write_c_string_reference
 													&source index tree_base converted (&mut output)
 													cursor &name_plan writing))
@@ -806,8 +822,7 @@
 											(if (call is_c_vector_mode mode)
 												(@doc "A string vector passes its separately prepared pointer table.")
 												(then
-													(:set
-														cursor
+													(:set cursor
 														(call write_c_vector_name
 															&nodes argument (&mut output) cursor
 															&name_plan writing)))
@@ -815,8 +830,7 @@
 													(if (:eq? actual/kind c_null_argument_kind)
 														(@doc "A checked null contributes a pointer constant and has no evaluated temporary.")
 														(then
-															(:set
-																cursor
+															(:set cursor
 																(call write_c_null_argument
 																	&source &nodes &records param
 																	actual/target argument
@@ -826,8 +840,7 @@
 															(if (call is_c_storage_mode mode)
 																(@doc "Storage owners lend the original native object behind the captured wrapper.")
 																(then
-																	(:set
-																		cursor
+																	(:set cursor
 																		(call write_storage_argument
 																			&source &nodes param
 																			argument (&mut output)
@@ -839,8 +852,7 @@
 																			mode)
 																		(@doc "Lend the checked original byte or native-char address through the declared C string ABI.")
 																		(then
-																			(:set
-																				cursor
+																			(:set cursor
 																				(call write_c_string_view_pointer
 																					param
 																					(&mut output)
@@ -863,8 +875,7 @@
 																					(&mut output)
 																					open &name_plan
 																					writing))
-																			(:set
-																				cursor
+																			(:set cursor
 																				(call c_byte
 																					(&mut output)
 																					type 41u8
@@ -876,8 +887,7 @@
 																			c_adapted_callback_argument)
 																		(@doc "The checked receiver already has a C address and needs no evaluated temporary.")
 																		(then
-																			(:set
-																				cursor
+																			(:set cursor
 																				(call write_callback_adapter_name
 																					argument
 																					(&mut output)
@@ -891,8 +901,7 @@
 																					c_macro_integer_argument)
 																				(@doc "A literal formal supplies a single token that C can paste before parsing.")
 																				(then
-																					(:set
-																						cursor
+																					(:set cursor
 																						(call write_c_macro_integer_token
 																							&source
 																							actual
@@ -901,8 +910,7 @@
 																							cursor
 																							writing)))
 																				(else
-																					(:set
-																						cursor
+																					(:set cursor
 																						(call write_c_captured_argument
 																							&source
 																							&nodes
@@ -930,8 +938,7 @@
 																					param/type)))
 																		(@doc "Pass the checked view's original pointer.")
 																		(then
-																			(:set
-																				cursor
+																			(:set cursor
 																				(call write_slice_items
 																					(&mut output)
 																					cursor
@@ -940,8 +947,7 @@
 									(if discard
 										(@doc "Close the explicit void cast after the prepared native operand.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_byte (&mut output) cursor 41u8 writing))))
 
 									(:set argument nodes[argument.to-u32]/next_sibling)
@@ -953,8 +959,7 @@
 				(@doc "Only an open call has actuals left after its fixed prefix. Clang promotes the captured scalar types.")
 				(body
 					(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
-					(:set
-						cursor
+					(:set cursor
 						(call write_temporary_name
 							&nodes argument (&mut output) cursor &name_plan writing))
 					(:set argument nodes[argument.to-u32]/next_sibling)))
@@ -1010,8 +1015,7 @@
 					(let site nodes[index.to-u32])
 					(let base caller/source_base)
 					(:set cursor (call c_byte (&mut output) cursor 41u8 writing))
-					(:set
-						cursor
+					(:set cursor
 						(call close_c_snapshot
 							&source &nodes drop field extent callee/c_snapshot_bytes macro
 							caller/file (:sub site/start base) (:sub site/end base) (&mut output)
@@ -1029,13 +1033,11 @@
 				(call write_c_string_descriptors
 					&source &nodes &parameters &expressions expression caller callee index
 					(&mut output) offset &name_plan writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_c_string_scratch
 					&source index tree_base 98u8 (&mut output) cursor &name_plan writing))
 			(:set cursor (call c_string_text (&mut output) cursor 4u32 writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_c_string_scratch
 					&source index tree_base 97u8 (&mut output) cursor &name_plan writing))
 			(:set cursor (call write_site_number (&mut output) cursor count writing))
@@ -1062,23 +1064,19 @@
 							(if (:eq? param/type 38u32)
 								(@doc "Restore the captured mutable view after saving the return, including when it is null.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call c_literal_text
 											&copy_back_c_string (&mut output) cursor writing))
-									(:set
-										cursor
+									(:set cursor
 										(call write_temporary_name
 											&nodes argument (&mut output) cursor &name_plan
 											writing))
 									(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
-									(:set
-										cursor
+									(:set cursor
 										(call write_c_string_reference
 											&source index tree_base converted (&mut output) cursor
 											&name_plan writing))
-									(:set
-										cursor
+									(:set cursor
 										(call c_string_text (&mut output) cursor 7u32 writing))))
 
 							(:set converted converted.inc)))
@@ -1117,17 +1115,14 @@
 							(if setup
 								(@doc "The setup precedes the native call. Copyout uses the same named slot.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call c_literal_text
 											&c_end_pointer_type (&mut output) cursor writing))
-									(:set
-										cursor
+									(:set cursor
 										(call write_c_string_scratch
 											&source argument tree_base 101u8 (&mut output) cursor
 											&name_plan writing))
-									(:set
-										cursor
+									(:set cursor
 										(call c_literal_text
 											&c_end_pointer_zero (&mut output) cursor writing)))
 								(else
@@ -1136,28 +1131,23 @@
 										(call c_string_actuals
 											&nodes &parameters &expressions first start input))
 									(:set cursor (call c_byte (&mut output) cursor 42u8 writing))
-									(:set
-										cursor
+									(:set cursor
 										(call write_temporary_name
 											&nodes argument (&mut output) cursor &name_plan
 											writing))
-									(:set
-										cursor
+									(:set cursor
 										(call c_literal_text
 											&c_offset_call (&mut output) cursor writing))
-									(:set
-										cursor
+									(:set cursor
 										(call write_c_string_descriptor
 											&source index tree_base converted (&mut output) cursor
 											&name_plan writing))
 									(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
-									(:set
-										cursor
+									(:set cursor
 										(call write_c_string_scratch
 											&source argument tree_base 101u8 (&mut output) cursor
 											&name_plan writing))
-									(:set
-										cursor
+									(:set cursor
 										(call c_string_text (&mut output) cursor 7u32 writing))))))
 
 					(:set argument nodes[argument.to-u32]/next_sibling)
@@ -1170,8 +1160,7 @@
 		(body
 			(let tree_base caller/name_base)
 			(let-mut cursor offset)
-			(set
-				cursor
+			(set cursor
 				(call write_prepared_consumer_checks
 					&source &nodes &expressions expression/first (&mut output) cursor &name_plan
 					writing))
@@ -1179,8 +1168,7 @@
 			(if callee/c_snapshot_packed.not-ltz?
 				(@doc "Snapshot dimensions are checked in their original width before scratch allocation and native side effects.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_packed_dimensions
 							&source &nodes &parameters expression/first caller callee index
 							(&mut output) cursor &name_plan writing))))
@@ -1188,8 +1176,7 @@
 			(if callee/c_extents.gtz?
 				(@doc "Reject a bad extent before allocating string scratch or entering C.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_extent_checks
 							&source &nodes &parameters &records &expressions expression caller
 							callee (&mut output) cursor &name_plan writing))))
@@ -1199,8 +1186,7 @@
 			(if callee/c_strings.gtz?
 				(@doc "Calls with only null string actuals need no descriptor array.")
 				(then
-					(:set
-						string_count
+					(:set string_count
 						(call c_string_actuals
 							&nodes &parameters &expressions expression/first callee/params
 							(:add callee/params callee/arity)))))
@@ -1210,8 +1196,7 @@
 			(if strings
 				(@doc "Only a C-string contract materializes backing storage.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_string_setup
 							&source &nodes &parameters &expressions expression caller callee index
 							string_count (&mut output) cursor &name_plan writing))))
@@ -1221,8 +1206,7 @@
 			(if vectors
 				(@doc "Prepare every detached vector before invoking the native function.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_vector_scratch
 							&nodes &parameters expression/first caller callee false (&mut output)
 							cursor &name_plan writing))))
@@ -1232,8 +1216,7 @@
 			(if offsets
 				(@doc "The native call sees fresh pointer-out slots only when the bridge requests offsets.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_string_offsets
 							&source &nodes &parameters &expressions expression caller callee index
 							true (&mut output) cursor &name_plan writing))))
@@ -1243,25 +1226,21 @@
 			(if terminated
 				(@doc "Construct all typed copies and present end slots before entering native code.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_terminated_array_phase
 							&source &nodes &records &parameters &expressions expression/first caller
 							callee prepare_terminated_arrays (&mut output) cursor &name_plan
 							writing))))
 
-			(set
-				cursor
+			(set cursor
 				(call write_storage_initializers
 					&nodes &parameters expression/first caller callee (&mut output) cursor
 					&name_plan writing))
-			(set
-				cursor
+			(set cursor
 				(call write_init_bit_frontier
 					&source &nodes &records &parameters expression/first callee (&mut output) cursor
 					&name_plan writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_c_native_invocation
 					&source &nodes &parameters &records &members &expressions expression callee
 					caller index (&mut output) cursor &name_plan writing))
@@ -1273,8 +1252,7 @@
 						(call c_string_actuals
 							&nodes &parameters &expressions expression/first callee/params
 							(:add callee/params callee/c_return_offset)))
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_return_offset
 							&source &nodes &parameters expression caller callee index converted
 							(&mut output) cursor &name_plan writing))))
@@ -1282,8 +1260,7 @@
 			(if offsets
 				(@doc "Finish the checked offset projection before any scratch is released.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_string_offsets
 							&source &nodes &parameters &expressions expression caller callee index
 							false (&mut output) cursor &name_plan writing))))
@@ -1291,14 +1268,12 @@
 			(if terminated
 				(@doc "Project all typed offsets before freeing the prepared copies.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_terminated_array_phase
 							&source &nodes &records &parameters &expressions expression/first caller
 							callee project_terminated_offsets (&mut output) cursor &name_plan
 							writing))
-					(:set
-						cursor
+					(:set cursor
 						(call write_terminated_array_phase
 							&source &nodes &records &parameters &expressions expression/first caller
 							callee release_terminated_arrays (&mut output) cursor &name_plan
@@ -1307,8 +1282,7 @@
 			(if (:or? callee/c_storage callee/c_handle_out)
 				(@doc "Normalize pointer sentinels, activate storage, and release consumed wrappers after C.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_storage_after_call
 							&source &nodes &parameters expression/first callee index (&mut output)
 							cursor &name_plan writing))))
@@ -1316,14 +1290,12 @@
 			(if strings
 				(@doc "Copy mutable strings back after capturing the result, then release scalar scratch.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_string_copy_backs
 							&source &nodes &parameters &expressions expression tree_base callee
 							index (&mut output) cursor &name_plan writing))
 					(:set cursor (call c_string_text (&mut output) cursor 6u32 writing))
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_string_scratch
 							&source index tree_base 98u8 (&mut output) cursor &name_plan writing))
 					(:set cursor (call c_string_text (&mut output) cursor 7u32 writing))))
@@ -1331,8 +1303,7 @@
 			(if vectors
 				(@doc "Release detached vectors once the result and native storage effects have been handled.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_c_vector_scratch
 							&nodes &parameters expression/first caller callee true (&mut output)
 							cursor &name_plan writing))))
