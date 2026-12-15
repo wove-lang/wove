@@ -1305,6 +1305,12 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/boolean-operators/format.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/unary-receivers.jsonc"
 
+# Retain actual clock graphs, user replacements and deployment boundaries.
+.PHONY: test-native-clock-nsec-contracts
+NATIVE_CLI_WORK += test-native-clock-nsec-contracts
+test-native-clock-nsec-contracts: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/clock-nsec/contracts.jsonc"
+
 # Resolve private native types only when selected members demand their contracts.
 .PHONY: test-native-bridge-type-demand
 NATIVE_CLI_WORK += test-native-bridge-type-demand

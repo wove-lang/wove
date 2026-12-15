@@ -1207,3 +1207,13 @@ and canonical Time result. Normalization, native errno, valid minus-one results
 and profile availability stay with libc. No timezone/environment emulation or
 new lifetime machinery is used. `timelocal` was audited separately and remains
 unexposed; it is not synthesized as an alias.
+
+## Darwin nanosecond clock queries
+
+`time.h` exposes `clock_gettime_nsec_np` on macOS 10.12 and later, with the
+existing canonical Clock parameter and stdint UInt64 result. The selected clock
+controls monotonicity and suspension behavior. Zero reports native failure
+through errno. The direct binding does not substitute another clock on Linux or
+under hidden native profiles. Its guarded private UInt64 import leaves
+independent time functions usable with incomplete user stdint replacements;
+selected clock members still demand that exact canonical export.
