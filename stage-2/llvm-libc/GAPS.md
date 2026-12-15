@@ -1096,3 +1096,15 @@ paths, real successful replacement, no-replace success and EEXIST preservation
 before owner cleanup through both origins and supported/absent profiles. See
 [Linux rename](https://man7.org/linux/man-pages/man2/rename.2.html) and
 [Darwin rename](https://keith.github.io/xcode-man-pages/rename.2.html).
+
+## Descriptor formatted output
+
+Optional actual `dprintf(descriptor, format, ...)` reuses the existing fprintf
+raw-format and native variadic contract. Preserve the explicit descriptor,
+complete native tail, integer/float promotions, output count or negative result,
+and errno. The descriptor remains caller-owned and reusable after the call.
+The bridge does not parse formats, validate their conversion language or insert
+a stream/descriptor operand. Stock fixtures compare native binary output and
+counts through both origins, no-tail calls, promoted operands, EBADF, subsequent
+reuse and owner cleanup. Profile availability follows native declarations. See
+[native dprintf](https://man7.org/linux/man-pages/man3/dprintf.3.html).
