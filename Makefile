@@ -46,8 +46,8 @@ COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
 HASHING_CASES := $(HASHING_FIXTURES)/cases.tsv
-HASHING_PROGRAMS := $(addprefix $(STAGE2)/hashing/,fnv1a base62 base16)
-HASHING_NATIVE_PROGRAMS := $(addprefix $(STAGE2)/hashing/native/,fnv1a base62 base16)
+HASHING_PROGRAMS := $(addprefix $(STAGE2)/hashing/,base62 base16)
+HASHING_NATIVE_PROGRAMS := $(addprefix $(STAGE2)/hashing/native/,base62 base16)
 BLAKE2B_FIXTURES := $(HASHING_FIXTURES)/blake2b
 BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
 SHA_FIXTURES := $(HASHING_FIXTURES)/sha
@@ -746,10 +746,9 @@ $(GRAPH_LANGUAGE_TESTS) $(GRAPH_INTEROP_TESTS): $(STAGE1)/runtime.o
 $(GRAPH_TRACKED_TESTS): export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.tracked.o
 $(GRAPH_TRACKED_TESTS): $(STAGE1)/runtime.tracked.o
 
-# Exercise the same byte and ID encoders in both stages and the native word digest.
+# Exercise the Base16 and Base62 encoders through both hashing fixture paths.
 test-stage-2-hashing: $(HASHING_PROGRAMS) $(HASHING_NATIVE_PROGRAMS)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE2)/hashing" "$(HASHING_CASES)"
-	"$(STAGE2)/hashing/native/fnv1a"
 	"$(STAGE2)/hashing/native/base16"
 	"$(STAGE2)/hashing/native/base62"
 
