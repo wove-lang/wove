@@ -1082,3 +1082,17 @@ The stdio-locks fixtures observe private backing bytes before owner closure,
 including unrelated output that must remain buffered for a stream-specific
 call, subsequent output flushed by explicit null, balanced locks and cleanup.
 See [native unlocked stdio](https://man7.org/linux/man-pages/man3/unlocked_stdio.3.html).
+
+## Native rename extensions
+
+Optional actual Linux `renameat2` and Darwin `renamex_np`/`renameatx_np` preserve
+both caller pathnames, independent directory descriptors where declared, and the
+complete unsigned flag mask. Public `RENAME_*` constants retain their native
+values. C-string checks apply to both paths; results preserve native status and
+errno. The bridge adds no emulation or fixed operands. Filesystem support for
+no-replace, exchange, whiteout and other modes remains a native requirement.
+The stock fixtures compare private native/Wove file pairs, descriptor-relative
+paths, real successful replacement, no-replace success and EEXIST preservation
+before owner cleanup through both origins and supported/absent profiles. See
+[Linux rename](https://man7.org/linux/man-pages/man2/rename.2.html) and
+[Darwin rename](https://keith.github.io/xcode-man-pages/rename.2.html).
