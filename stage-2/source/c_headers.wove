@@ -15,7 +15,7 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./c_arguments.wove" (only c_byte_slice_type read_c_view_type is_c_callback_type read_c_arguments mark_c_argument_type (type CArgument)))
 	(use wove-file "./c_borrowed.wove" (only read_c_borrowed))
-	(use wove-file "./c_dependencies.wove" (only find_bridge_dependency))
+	(use wove-file "./c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
 	(use wove-file "./c_field_scope.wove" (only read_c_field_scope))
 	(use wove-file "./c_formals.wove" (only is_c_fixed_formal read_c_fixed_formal c_formal_name next_c_value_formal find_c_fixed_formal))
 	(use wove-file "./c_generics.wove" (only check_c_generic_parameters c_generic_type c_dependent_parameter))
@@ -63,17 +63,18 @@
 			(Bridge)
 			(Module)))
 
-	(enum CCallBoundLookup
-		(@doc "A clean lexical/private call-bound miss retains its authored node for the graph's ordinary module binding resolver; all other results are complete.")
+	(enum CMemberResolution
+		(@doc "Carry the next exact graph dependency: an ordinary call-bound value, a private native type selector, or a completed result.")
 		(variants
 			(Complete)
-			(ModuleValue i32)))
+			(ModuleValue i32)
+			(PrivateType i32)))
 
 	(struct CMemberRead
 		(@doc "Retain the checked C member's native spelling, signature, and ownership metadata with their source spans.")
 		(fields
 			(argument_reference CArgumentReference)
-			(call_bound CCallBoundLookup)
+			(resolution CMemberResolution)
 			(reason DiagnosticReason)
 			(declaration i32)
 			(native_start u32)
@@ -102,8 +103,9 @@
 			(type_known bool)))
 
 	(struct CMemberLookup
-		(@doc "Return a selected bridge member or the span of the name that could not be resolved.")
+		(@doc "Return a selected bridge member, a required private type, or the authored lookup failure.")
 		(fields
+			(resolution CMemberResolution)
 			(reason DiagnosticReason)
 			(declaration i32)
 			(start u32)
@@ -374,7 +376,7 @@
 		(body
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration -1i32) (native_start 0u32)
 					(native_end 0u32) (signature_start 0u32) (signature_end 0u32) (start start)
@@ -398,7 +400,7 @@
 			(return (call is_builtin_scalar (call source_builtin_type &source node)))))
 
 	(fn find_c_type_binding (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
-		(@doc "Find a local native declaration or its private renamed dependency without reading a concrete representation.")
+		(@doc "Resolve a local native definition before requesting an active unlinked private type in the same scope.")
 		(body
 			(let start node/start)
 			(let end node/end)
@@ -407,25 +409,48 @@
 					&source &nodes bridge ImportKeyword:Type &source start end context &flags))
 
 			(if (:or? resource/error.gtz? resource/declaration.not-ltz?)
-				(@doc "A native definition or diagnostic from this bridge takes precedence.")
+				(@doc "Local definitions and their original diagnostics retain precedence over private aliases.")
 				(then (return resource)))
 
 			(let dependency
 				(call find_bridge_dependency
-					&source &nodes bridge start end DeclarationNamespace:Type))
+					&source &nodes bridge start end DeclarationNamespace:Type
+					(CDependencyScope:Selected context) &flags))
 
-			(if dependency/duplicate.not-ltz?
-				(@doc "Two distinct dependencies with this spelling make the local name ambiguous.")
-				(then
+			(match dependency
+				(@doc "Only an explicitly required type alias asks the graph to extend the canonical scope.")
+				(case RequiredType
+					(let selector)
 					(return
 						(CMemberLookup:new
+							(resolution (CMemberResolution:PrivateType selector))
 							(reason DiagnosticReason:None) (declaration -1i32) (start start)
-							(end end) (error 30u32)))))
+							(end end) (error 23u32))))
+				(case Ambiguous
+					(let _)
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start start) (end end) (error 30u32))))
+				(case Found
+					(let definition)
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration definition) (start start) (end end) (error 0u32))))
+				(case Missing
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start start) (end end) (error 0u32)))))))
 
-			(return
-				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration dependency/declaration)
-					(start start) (end end) (error 0u32)))))
+	(fn c_member_lookup_error (params (found CMemberLookup)) (returns CMemberRead)
+		(@doc "Carry a typed private-type continuation through the existing native member diagnostic boundary.")
+		(body
+			(let-mut rejected
+				(call c_member_selection_error found/start found/end found/error found/reason))
+			(set rejected/resolution found/resolution)
+			(return rejected)))
 
 	(fn find_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
 		(@doc "Resolve a checked canonical native declaration before a particular value-position admission rule is applied.")
@@ -434,10 +459,7 @@
 
 			(if found/error.gtz?
 				(@doc "A duplicate or malformed selected definition retains its original source failure.")
-				(then
-					(return
-						(call c_member_selection_error
-							found/start found/end found/error found/reason))))
+				(then (return (call c_member_lookup_error found))))
 
 			(if found/declaration.ltz?
 				(@doc "An unavailable native type is diagnosed at the original type name.")
@@ -1483,7 +1505,7 @@
 					(else -1i32)))
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration declaration)
 					(native_start (call native_symbol_start symbol))
@@ -1589,7 +1611,7 @@
 
 					(return
 						(CMemberRead:new
-							(call_bound CCallBoundLookup:Complete)
+							(resolution CMemberResolution:Complete)
 							(argument_reference (call no_c_argument_reference))
 							(reason DiagnosticReason:None) (declaration declaration)
 							(native_start name/start) (native_end name/end)
@@ -1710,7 +1732,7 @@
 
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration declaration)
 					(native_start name/start) (native_end name/end) (signature_start form/start)
@@ -1768,6 +1790,7 @@
 								(then
 									(return
 										(CMemberLookup:new
+											(resolution CMemberResolution:Complete)
 											(reason choice/failure/reason) (declaration -1i32)
 											(start choice/start) (end choice/end)
 											(error choice/error)))))
@@ -1807,6 +1830,7 @@
 										(then
 											(return
 												(CMemberLookup:new
+													(resolution CMemberResolution:Complete)
 													(reason choice/failure/reason)
 													(declaration -1i32) (start choice/start)
 													(end choice/end) (error choice/error)))))
@@ -1819,6 +1843,7 @@
 												(then
 													(return
 														(CMemberLookup:new
+															(resolution CMemberResolution:Complete)
 															(reason DiagnosticReason:None)
 															(declaration -1i32) (start from)
 															(end to) (error 30u32)))))
@@ -1829,8 +1854,8 @@
 
 			(return
 				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration found) (start 0u32) (end 0u32)
-					(error 0u32)))))
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration found) (start 0u32) (end 0u32) (error 0u32)))))
 
 	(fn find_c_member (params (source &[]u8) (nodes &[]SourceNode) (bridge_row i32) (tag ImportKeyword) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
 		(@doc "Resolve an active project member first, then look for the same namespace and spelling in the bundle.")
@@ -1922,6 +1947,7 @@
 						(then
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration current)
 									(start node/start) (end node/end) (error 0u32)))))
 
@@ -1937,6 +1963,7 @@
 								(then
 									(return
 										(CMemberLookup:new
+											(resolution CMemberResolution:Complete)
 											(reason DiagnosticReason:None) (declaration -1i32)
 											(start site/start) (end site/end) (error 23u32)))))))
 
@@ -1951,6 +1978,7 @@
 							(let invalid nodes[metadata.to-u32])
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration -1i32)
 									(start invalid/start) (end invalid/end) (error 23u32)))))
 
@@ -1962,6 +1990,7 @@
 						(then
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration -1i32)
 									(start site/start) (end site/end) (error 23u32)))))
 
@@ -1976,6 +2005,7 @@
 								(then
 									(return
 										(CMemberLookup:new
+											(resolution CMemberResolution:Complete)
 											(reason found/reason) (declaration -1i32)
 											(start site/start) (end site/end)
 											(error found/error)))))
@@ -1987,6 +2017,7 @@
 						(then
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration -1i32)
 									(start site/start) (end site/end) (error 23u32)))))
 
@@ -1995,8 +2026,8 @@
 
 			(return
 				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration -1i32) (start site/start)
-					(end site/end) (error 23u32)))))
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration -1i32) (start site/start) (end site/end) (error 23u32)))))
 
 	(fn find_c_borrowed_owner (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
 		(@doc "Resolve a descriptor's explicit owner to its canonical pointer-handle declaration without recursing through borrowed contracts.")
@@ -2010,8 +2041,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32)
-							(start borrowed/start) (end borrowed/end) (error borrowed/error)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start borrowed/start) (end borrowed/end)
+							(error borrowed/error)))))
 
 			(let checked (call check_c_type &source &nodes node))
 
@@ -2020,8 +2052,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason checked/reason) (declaration -1i32) (start checked/start)
-							(end checked/end) (error checked/error)))))
+							(resolution CMemberResolution:Complete) (reason checked/reason)
+							(declaration -1i32) (start checked/start) (end checked/end)
+							(error checked/error)))))
 
 			(if
 				(:or?
@@ -2033,8 +2066,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32)
-							(start borrowed/start) (end borrowed/end) (error 23u32)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start borrowed/start) (end borrowed/end)
+							(error 23u32)))))
 
 			(let name nodes[borrowed/owner_name.to-u32])
 			(let bridge (call declaring_c_bridge &source &nodes node))
@@ -2063,8 +2097,8 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32) (start name/start)
-							(end name/end) (error 23u32)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start name/start) (end name/end) (error 23u32)))))
 
 			(let owner_parts (call form_parts &source &nodes nodes[owner.to-u32]))
 			(let owner_borrowed (call read_c_borrowed &source &nodes owner_parts))
@@ -2074,9 +2108,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32)
-							(start owner_borrowed/start) (end owner_borrowed/end)
-							(error owner_borrowed/error)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start owner_borrowed/start)
+							(end owner_borrowed/end) (error owner_borrowed/error)))))
 
 			(let resource (call check_c_type &source &nodes nodes[owner.to-u32]))
 
@@ -2085,21 +2119,22 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason resource/reason) (declaration -1i32) (start resource/start)
-							(end resource/end) (error resource/error)))))
+							(resolution CMemberResolution:Complete) (reason resource/reason)
+							(declaration -1i32) (start resource/start) (end resource/end)
+							(error resource/error)))))
 
 			(if (:or? owner_borrowed/present resource/storage resource/drop.ltz?)
 				(@doc "Only an existing pointer-handle c-ext-owned contract can lend the first descriptor slice; storage and borrowed owners stay closed.")
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32) (start name/start)
-							(end name/end) (error 23u32)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start name/start) (end name/end) (error 23u32)))))
 
 			(return
 				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration owner) (start name/start)
-					(end name/end) (error 0u32)))))
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration owner) (start name/start) (end name/end) (error 0u32)))))
 
 	(fn find_c_type (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
 		(@doc "Resolve a selected native alias, pointer owner, or record with its original representation.")
@@ -2111,10 +2146,7 @@
 
 			(if declaration.ltz?
 				(@doc "Propagate a failed lookup or leave the requested name unavailable.")
-				(then
-					(return
-						(call c_member_selection_error
-							found/start found/end found/error found/reason))))
+				(then (return (call c_member_lookup_error found))))
 
 			(return (call read_c_type_declaration &source &nodes declaration context &flags))))
 
@@ -2125,10 +2157,7 @@
 
 			(if resolved/error.gtz?
 				(@doc "A failed explicit reference keeps its authored source boundary instead of reaching concrete representation validation.")
-				(then
-					(return
-						(call c_member_selection_error
-							resolved/start resolved/end resolved/error resolved/reason))))
+				(then (return (call c_member_lookup_error resolved))))
 
 			(let declaration resolved/declaration)
 			(let node nodes[declaration.to-u32])
@@ -2136,10 +2165,7 @@
 
 			(if borrowing/error.gtz?
 				(@doc "Validate the borrowing contract before choosing any existing native representation.")
-				(then
-					(return
-						(call c_member_selection_error
-							borrowing/start borrowing/end borrowing/error borrowing/reason))))
+				(then (return (call c_member_lookup_error borrowing))))
 
 			(if (call is_c_record &source &nodes node)
 				(@doc "Record views contribute a C value type without a destructor.")
@@ -2181,7 +2207,7 @@
 							(let representation nodes[checked_record/native.to-u32])
 							(return
 								(CMemberRead:new
-									(call_bound CCallBoundLookup:Complete)
+									(resolution CMemberResolution:Complete)
 									(argument_reference (call no_c_argument_reference))
 									(reason DiagnosticReason:None) (declaration declaration)
 									(native_start representation/start)
@@ -2247,7 +2273,7 @@
 
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration declaration)
 					(native_start native/start) (native_end native/end) (signature_start node/start)
@@ -2274,24 +2300,25 @@
 				(then
 					(let dependency
 						(call find_bridge_dependency
-							&source &nodes bridge node/start node/end DeclarationNamespace:Value))
+							&source &nodes bridge node/start node/end DeclarationNamespace:Value
+							(CDependencyScope:Selected context) &flags))
 
-					(if dependency/duplicate.not-ltz?
-						(@doc "Different canonical imports cannot silently share one extent spelling.")
-						(then (return (call c_member_error node/start node/end 30u32))))
-
-					(if dependency/declaration.not-ltz?
-						(@doc "Retain the defining scope for a native integer alias and every authored constant property.")
-						(then
-							(let definition dependency/declaration)
+					(match dependency
+						(@doc "Private values remain eagerly linked; only a completed canonical value can supply an extent.")
+						(case Ambiguous
+							(let _)
+							(return (call c_member_error node/start node/end 30u32)))
+						(case Found
+							(let definition)
 							(let original nodes[definition.to-u32])
 							(let parts (call form_parts &source &nodes original))
-							(:set constant
+							(set constant
 								(call read_c_value
 									&source &nodes definition
 									(call import_keyword &source nodes[parts/head.to-u32]) original
 									parts (call declaring_c_bridge &source &nodes original) context
-									&flags))))))
+									&flags)))
+						(case _))))
 
 			(if (:and? constant/error.eqz? constant/declaration.ltz?)
 				(@doc "Only a clean bridge/private miss may request an ordinary module value; an already linked bound keeps its canonical definition without another name search.")
@@ -2307,7 +2334,7 @@
 								(then
 									(let-mut missing
 										(call c_member_error node/start node/end 23u32))
-									(set missing/call_bound (CCallBoundLookup:ModuleValue extent))
+									(set missing/resolution (CMemberResolution:ModuleValue extent))
 									(return missing)))
 
 							(let original nodes[definition.to-u32])
@@ -2548,10 +2575,7 @@
 
 			(if index.ltz?
 				(@doc "An unavailable declaration is diagnosed by the importer at the requested name.")
-				(then
-					(return
-						(call c_member_selection_error
-							found/start found/end found/error found/reason))))
+				(then (return (call c_member_lookup_error found))))
 
 			(let item nodes[index.to-u32])
 			(let signature (call form_parts &source &nodes item))

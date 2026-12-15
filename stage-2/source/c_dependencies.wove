@@ -5,15 +5,24 @@
 
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword read_import read_selector))
-	(use wove-file "./module.wove" (only form_parts))
+	(use wove-file "./module.wove" (only form_parts select_form))
 	(use wove-file "./namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "./scan.wove" (only head_matches (type SourceNode)))
+	(use wove-file "./target.wove" (only (type SelectionContext)))
 
-	(struct CDependencyName
-		(@doc "Identify the selected bridge declaration or the selector that duplicated its name.")
-		(fields
-			(declaration i32)
-			(duplicate i32)))
+	(enum CDependencyScope
+		(@doc "Graph admission may request active types; scalar consumers read only canonical links already admitted by the graph.")
+		(variants
+			(Linked)
+			(Selected SelectionContext)))
+
+	(enum CDependencyLookup
+		(@doc "Distinguish a missing private name, a canonical link, a demanded type selector, and an ambiguous resolved name.")
+		(variants
+			(Missing)
+			(Found i32)
+			(RequiredType i32)
+			(Ambiguous i32)))
 
 	(fn first_bridge_operand (params (source &[]u8) (nodes &[]SourceNode) (bridge i32)) (returns i32)
 		(@doc "Start at the bridge's first ordinary member after its metadata prefix.")
@@ -78,18 +87,31 @@
 					(generic_kind node/generic_kind) (generic_value node/generic_value)
 					(generic_type node/generic_type) (c_ordinal node/c_ordinal)))))
 
-	(fn find_bridge_dependency (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (start u32) (end u32) (namespace DeclarationNamespace)) (returns CDependencyName)
-		(@doc "Resolve a private spelling in its exact namespace using the linked selectors of its own declaring bridge.")
+	(fn find_bridge_dependency (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (start u32) (end u32) (namespace DeclarationNamespace) (scope CDependencyScope) (flags &[]u8)) (returns CDependencyLookup)
+		(@doc "Resolve a private spelling in its own bridge, requesting only active unlinked type selectors before checking canonical ambiguity.")
 		(body
 			(let first (call first_bridge_operand &source &nodes bridge))
 			(let-mut row (call next_bridge_use &source &nodes first))
 			(let-mut found -1i32)
+			(let-mut required -1i32)
+			(let-mut duplicate -1i32)
 
 			(while row.not-ltz?
 				(@doc "A bridge-local use contributes only its linked explicit selectors in the requested namespace.")
 				(body
 					(let node nodes[row.to-u32])
 					(let parts (call form_parts &source &nodes node))
+					(let-mut active true)
+
+					(match scope
+						(@doc "Resolved scalar scopes need no target reselection; graph requests must exclude inactive private uses.")
+						(case Linked)
+						(case Selected
+							(let context)
+							(let selected
+								(call select_form &source &nodes node parts true context &flags))
+							(set active (:and? selected/active selected/error.eqz?))))
+
 					(let import (call read_import &source &nodes node parts/operands))
 					(let-mut selector import/second)
 
@@ -99,8 +121,8 @@
 							(let item nodes[selector.to-u32])
 							(let definition item/bridge_project)
 
-							(if definition.not-ltz?
-								(@doc "A linked selector retains the ordinary name and rename grammar.")
+							(if active
+								(@doc "Inactive private imports cannot request a type or supply a canonical name.")
 								(then
 									(let name (call read_selector &source &nodes selector))
 									(let local_name nodes[name/second.to-u32])
@@ -121,18 +143,47 @@
 												local_name/end))
 										(@doc "Both the declaration namespace and local spelling must match.")
 										(then
-											(if (:and? found.not-ltz? (:ne? found definition))
-												(@doc "More than one declaration for the same local name is ambiguous.")
+											(if definition.ltz?
+												(@doc "Only type aliases may ask the graph to finish their deferred canonical lookup.")
 												(then
-													(return
-														(CDependencyName:new
-															(declaration -1i32)
-															(duplicate selector)))))
+													(if
+														(:and?
+															(:eq?
+																namespace
+																DeclarationNamespace:Type)
+															required.ltz?)
+														(@doc "Request matching unresolved aliases in authored order, including repeated aliases.")
+														(then
+															(match scope
+																(@doc "Scalar lowering must never start new graph admission.")
+																(case Linked)
+																(case Selected
+																	(let _)
+																	(set required selector))))))
+												(else
+													(if
+														(:and?
+															found.not-ltz?
+															(:ne? found definition))
+														(@doc "Different canonical targets retain the ordinary ambiguity boundary.")
+														(then (set duplicate selector)))
 
-											(:set found definition)))))
+													(set found definition)))))))
 
 							(:set selector item/next_sibling)))
 
 					(:set row (call next_bridge_use &source &nodes node/next_sibling))))
 
-			(return (CDependencyName:new (declaration found) (duplicate -1i32))))))
+			(if required.not-ltz?
+				(@doc "Resolve all matching selectors before deciding whether their canonical declarations agree.")
+				(then (return (CDependencyLookup:RequiredType required))))
+
+			(if duplicate.not-ltz?
+				(@doc "A completed ambiguous lookup never chooses one of its different targets.")
+				(then (return (CDependencyLookup:Ambiguous duplicate))))
+
+			(if found.not-ltz?
+				(@doc "Only a successfully linked selector supplies a declaration row.")
+				(then (return (CDependencyLookup:Found found))))
+
+			(return CDependencyLookup:Missing))))
