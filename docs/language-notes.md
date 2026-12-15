@@ -1406,6 +1406,17 @@ a present provider's prerequisites; selected types/constants keep their exact
 defining identity and remain private. Genuine Wove dependency cycles still
 reject. Use `include` only when the dependency is a native header prerequisite.
 
+Private type exports are resolved when a selected public member needs them,
+including signature types, native record fields, explicit type forwards and
+native type metadata. Selecting a member counts even when no Wove call uses it.
+An independent member can therefore use a bridge whose private type provider
+omits an unrelated type. A demanded missing type still reports the original
+private selector and selected provider; a user replacement never falls back to
+a bundled type it does not export. Successful aliases retain canonical type and
+layout identity. Private value selections remain eager, as do selector syntax,
+provider discovery, native include order and prerequisite-cycle checks.
+
+
 
 Native inline extents may also name a native `(const COUNT i32)` or an admitted
 native integer constant alias in the field's defining provider, as in

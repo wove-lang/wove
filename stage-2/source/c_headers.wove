@@ -15,7 +15,7 @@
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./c_arguments.wove" (only c_byte_slice_type read_c_view_type is_c_callback_type read_c_arguments mark_c_argument_type (type CArgument)))
 	(use wove-file "./c_borrowed.wove" (only read_c_borrowed))
-	(use wove-file "./c_dependencies.wove" (only find_bridge_dependency))
+	(use wove-file "./c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
 	(use wove-file "./c_field_scope.wove" (only read_c_field_scope))
 	(use wove-file "./c_formals.wove" (only is_c_fixed_formal read_c_fixed_formal c_formal_name next_c_value_formal find_c_fixed_formal))
 	(use wove-file "./c_generics.wove" (only check_c_generic_parameters c_generic_type c_dependent_parameter))
@@ -23,7 +23,7 @@
 	(use wove-file "./c_markers.wove" (only read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "./c_owners.wove" (only is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
-	(use wove-file "./c_records.wove" (only is_c_record read_c_record))
+	(use wove-file "./c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "./c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "./c_scope.wove" (only read_bridge_policy project_bridge declaring_c_bridge))
 	(use wove-file "./c_snapshots.wove" (only read_c_snapshot read_c_value_snapshot array_snapshot_element))
@@ -63,17 +63,27 @@
 			(Bridge)
 			(Module)))
 
-	(enum CCallBoundLookup
-		(@doc "A clean lexical/private call-bound miss retains its authored node for the graph's ordinary module binding resolver; all other results are complete.")
+	(enum CRecordScope
+		(@doc "Graph admission discovers demanded record dependencies; later scalar readers consume the graph's already prepared canonical links.")
+		(variants
+			(Prepared)
+			(Demand)))
+
+	(let no_c_record_cache ([]i32{0u32}:new))
+
+	(enum CMemberResolution
+		(@doc "Carry the next exact graph dependency: a call-bound value, private native type, canonical record graph, or completed result.")
 		(variants
 			(Complete)
-			(ModuleValue i32)))
+			(ModuleValue i32)
+			(PrivateType i32)
+			(Record i32)))
 
 	(struct CMemberRead
 		(@doc "Retain the checked C member's native spelling, signature, and ownership metadata with their source spans.")
 		(fields
 			(argument_reference CArgumentReference)
-			(call_bound CCallBoundLookup)
+			(resolution CMemberResolution)
 			(reason DiagnosticReason)
 			(declaration i32)
 			(native_start u32)
@@ -102,13 +112,25 @@
 			(type_known bool)))
 
 	(struct CMemberLookup
-		(@doc "Return a selected bridge member or the span of the name that could not be resolved.")
+		(@doc "Return a selected bridge member, a required private type, or the authored lookup failure.")
 		(fields
+			(resolution CMemberResolution)
 			(reason DiagnosticReason)
 			(declaration i32)
 			(start u32)
 			(end u32)
 			(error u32)))
+
+	(fn c_member_pending (params (member CMemberRead)) (returns bool)
+		(@doc "Alternative syntax readers may fall back only after lookup completes, never while a canonical graph dependency is pending.")
+		(body
+			(return
+				(match member/resolution
+					(@doc "Both graph continuations must retain their exact request through alternative type interpretations.")
+					(case Complete false)
+					(case ModuleValue (let _) true)
+					(case PrivateType (let _) true)
+					(case Record (let _) true)))))
 
 	(fn header_match (params (file i32) (node i32) (start u32) (end u32) (error u32)) (returns HeaderMatch)
 		(@doc "Record a header's defining file, declaration row, and original literal span.")
@@ -374,7 +396,7 @@
 		(body
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration -1i32) (native_start 0u32)
 					(native_end 0u32) (signature_start 0u32) (signature_end 0u32) (start start)
@@ -398,7 +420,7 @@
 			(return (call is_builtin_scalar (call source_builtin_type &source node)))))
 
 	(fn find_c_type_binding (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
-		(@doc "Find a local native declaration or its private renamed dependency without reading a concrete representation.")
+		(@doc "Resolve a local native definition before requesting an active unlinked private type in the same scope.")
 		(body
 			(let start node/start)
 			(let end node/end)
@@ -407,62 +429,90 @@
 					&source &nodes bridge ImportKeyword:Type &source start end context &flags))
 
 			(if (:or? resource/error.gtz? resource/declaration.not-ltz?)
-				(@doc "A native definition or diagnostic from this bridge takes precedence.")
+				(@doc "Local definitions and their original diagnostics retain precedence over private aliases.")
 				(then (return resource)))
 
 			(let dependency
 				(call find_bridge_dependency
-					&source &nodes bridge start end DeclarationNamespace:Type))
+					&source &nodes bridge start end DeclarationNamespace:Type
+					(CDependencyScope:Selected context) &flags))
 
-			(if dependency/duplicate.not-ltz?
-				(@doc "Two distinct dependencies with this spelling make the local name ambiguous.")
-				(then
+			(match dependency
+				(@doc "Only an explicitly required type alias asks the graph to extend the canonical scope.")
+				(case RequiredType
+					(let selector)
 					(return
 						(CMemberLookup:new
+							(resolution (CMemberResolution:PrivateType selector))
 							(reason DiagnosticReason:None) (declaration -1i32) (start start)
-							(end end) (error 30u32)))))
+							(end end) (error 23u32))))
+				(case Ambiguous
+					(let _)
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start start) (end end) (error 30u32))))
+				(case Found
+					(let definition)
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration definition) (start start) (end end) (error 0u32))))
+				(case Missing
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start start) (end end) (error 0u32)))))))
 
-			(return
-				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration dependency/declaration)
-					(start start) (end end) (error 0u32)))))
+	(fn c_member_lookup_error (params (found CMemberLookup)) (returns CMemberRead)
+		(@doc "Carry a typed private-type continuation through the existing native member diagnostic boundary.")
+		(body
+			(let-mut rejected
+				(call c_member_selection_error found/start found/end found/error found/reason))
+			(set rejected/resolution found/resolution)
+			(return rejected)))
 
-	(fn find_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn find_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a checked canonical native declaration before a particular value-position admission rule is applied.")
 		(body
 			(let found (call find_c_type_binding &source &nodes node bridge context &flags))
 
 			(if found/error.gtz?
 				(@doc "A duplicate or malformed selected definition retains its original source failure.")
-				(then
-					(return
-						(call c_member_selection_error
-							found/start found/end found/error found/reason))))
+				(then (return (call c_member_lookup_error found))))
 
 			(if found/declaration.ltz?
 				(@doc "An unavailable native type is diagnosed at the original type name.")
 				(then (return (call c_member_error node/start node/end 23u32))))
 
-			(return (call read_c_type_declaration &source &nodes found/declaration context &flags))))
+			(return
+				(call read_c_type_declaration
+					&source &nodes found/declaration context &flags record_scope &records
+					record_count))))
 
-	(fn read_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_named_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve native types in ordinary value positions while keeping borrowed descriptors out of fields, globals, arrays, and reference fallbacks.")
 		(body
 			(return
 				(call usable_c_value_type
 					&source &nodes
-					(call find_c_named_type &source &nodes node bridge context &flags) node))))
+					(call find_c_named_type
+						&source &nodes node bridge context &flags record_scope &records
+						record_count)
+					node))))
 
 	(use wove-file "./c_markers.wove" (only read_c_scoped))
 
-	(fn read_c_scoped_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_scoped_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a marked nominal value only for direct scoped roles, independently of native fields, raw references, globals or array elements.")
 		(body
 			(if (:ne? node/kind SourceNodeKind:Atom)
 				(@doc "Only an exact bare alias declaration has this first scoped value ABI.")
 				(then (return (call c_member_error node/start node/end 23u32))))
 
-			(let type (call find_c_named_type &source &nodes node bridge context &flags))
+			(let type
+				(call find_c_named_type
+					&source &nodes node bridge context &flags record_scope &records record_count))
 
 			(if (:or? type/error.gtz? type/declaration.ltz?)
 				(@doc "Keep existing selection and native identity diagnostics before capability admission.")
@@ -476,7 +526,7 @@
 
 			(return (call c_member_error node/start node/end 23u32))))
 
-	(fn read_c_output_type (params (source &[]u8) (nodes &[]SourceNode) (site i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_output_type (params (source &[]u8) (nodes &[]SourceNode) (site i32) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Only a complete authored native output effect may select the mutable slot of an exact scoped alias; no general reference, descriptor or Owner admission is added.")
 		(body
 			(let node nodes[site.to-u32])
@@ -502,9 +552,11 @@
 				(then (return (call c_member_error node/start node/end 23u32))))
 
 			(return
-				(call read_c_scoped_type &source &nodes nodes[payload.to-u32] bridge context &flags))))
+				(call read_c_scoped_type
+					&source &nodes nodes[payload.to-u32] bridge context &flags record_scope &records
+					record_count))))
 
-	(fn read_c_parameter_with_effects (params (source &[]u8) (nodes &[]SourceNode) (site i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_parameter_with_effects (params (source &[]u8) (nodes &[]SourceNode) (site i32) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Dispatch a qualified native output by its exact marked payload before the existing direct native formal reader, without weakening independent references or descriptor pairing.")
 		(body
 			(let node nodes[site.to-u32])
@@ -512,22 +564,29 @@
 			(if node/next_sibling.not-ltz?
 				(@doc "Only an authored trailing effect may propose the dedicated mutable scoped output role.")
 				(then
-					(let output (call read_c_output_type &source &nodes site bridge context &flags))
+					(let output
+						(call read_c_output_type
+							&source &nodes site bridge context &flags record_scope &records
+							record_count))
 
-					(if output/error.eqz?
+					(if (:or? output/error.eqz? (call c_member_pending output))
 						(@doc "The selected canonical alias supplies its native ABI and shared-lender capability independently of foreign representation text.")
 						(then (return output)))))
 
-			(return (call read_c_native_parameter &source &nodes node bridge context &flags))))
+			(return
+				(call read_c_native_parameter
+					&source &nodes node bridge context &flags record_scope &records record_count))))
 
-	(fn read_c_descriptor_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_descriptor_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve only a checked bare borrowed descriptor at a direct native formal or optional factory-result boundary.")
 		(body
 			(if (:ne? node/kind SourceNodeKind:Atom)
 				(@doc "A native descriptor type must be named by a bare source atom.")
 				(then (return (call c_member_error node/start node/end 23u32))))
 
-			(let type (call find_c_named_type &source &nodes node bridge context &flags))
+			(let type
+				(call find_c_named_type
+					&source &nodes node bridge context &flags record_scope &records record_count))
 
 			(if (:or? type/error.gtz? type/declaration.ltz?)
 				(@doc "An unresolved or rejected native name cannot acquire borrowed descriptor capability.")
@@ -560,14 +619,16 @@
 
 			(return type)))
 
-	(fn read_c_named_field_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_named_field_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a native record field that names another view or a scalar alias in this bridge.")
 		(body
 			(if (:ne? node/kind SourceNodeKind:Atom)
 				(@doc "A field's representation is a bare scalar or record type name.")
 				(then (return (call c_member_error node/start node/end 23u32))))
 
-			(let type (call read_c_named_type &source &nodes node bridge context &flags))
+			(let type
+				(call read_c_named_type
+					&source &nodes node bridge context &flags record_scope &records record_count))
 
 			(if (:and? type/error.eqz? type/drop_known)
 				(@doc "A record value cannot implicitly copy or destroy an embedded pointer owner.")
@@ -575,7 +636,7 @@
 
 			(return type)))
 
-	(fn read_c_record_field_type (params (source &[]u8) (nodes &[]SourceNode) (field SourceNode) (operand SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_record_field_type (params (source &[]u8) (nodes &[]SourceNode) (field SourceNode) (operand SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "An explicitly scoped field resolves the original nominal pointer alias; ordinary fields retain their existing reader and no C representation is interpreted.")
 		(body
 			(match (call read_c_field_scope &source &nodes (call form_parts &source &nodes field))
@@ -585,10 +646,14 @@
 					(return (call c_member_error error/start error/end 23u32)))
 				(case Plain
 					(return
-						(call read_c_named_field_type &source &nodes operand bridge context &flags)))
+						(call read_c_named_field_type
+							&source &nodes operand bridge context &flags record_scope &records
+							record_count)))
 				(case ScopedPointer
 					(let type
-						(call read_c_scoped_type &source &nodes operand bridge context &flags))
+						(call read_c_scoped_type
+							&source &nodes operand bridge context &flags record_scope &records
+							record_count))
 
 					(if type/error.nez?
 						(@doc "Unselected, owning and unrelated aliases retain their normal declaration/type failure.")
@@ -602,7 +667,7 @@
 
 					(return type)))))
 
-	(fn read_c_result_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_result_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Accept a built-in result or resolve the named native result type.")
 		(body
 			(if
@@ -612,7 +677,9 @@
 				(@doc "Scalar and void results need no resource declaration.")
 				(then (return (call c_member_error 0u32 0u32 0u32))))
 
-			(let type (call read_c_named_type &source &nodes node bridge context &flags))
+			(let type
+				(call read_c_named_type
+					&source &nodes node bridge context &flags record_scope &records record_count))
 
 			(if
 				(:and?
@@ -624,7 +691,7 @@
 
 			(return type)))
 
-	(fn read_c_reference_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_reference_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Read a reference or borrowed resource in its defining C bridge.")
 		(body
 			(let parts (call form_parts &source &nodes node))
@@ -656,7 +723,9 @@
 				(@doc "A built-in scalar reference needs no defining bridge type row. Check its argument contract with the other formals.")
 				(then (return (call c_member_error 0u32 0u32 0u32))))
 
-			(let checked (call read_c_named_type &source &nodes name bridge context &flags))
+			(let checked
+				(call read_c_named_type
+					&source &nodes name bridge context &flags record_scope &records record_count))
 
 			(if checked/error.gtz?
 				(@doc "Reference parameter lookup failures retain their original native type diagnostic.")
@@ -688,10 +757,12 @@
 			(let alias (call read_c_type &source &nodes nodes[definition.to-u32]))
 			(return (:and? alias/error.eqz? (:gtz? (call c_type_exact &source &nodes alias))))))
 
-	(fn read_c_bare_value (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (accept_owner bool) (accept_record bool) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_bare_value (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (accept_owner bool) (accept_record bool) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a native scalar alias, a permitted consuming owner, or an admitted plain C record.")
 		(body
-			(let checked (call read_c_named_type &source &nodes node bridge context &flags))
+			(let checked
+				(call read_c_named_type
+					&source &nodes node bridge context &flags record_scope &records record_count))
 			(let owner checked/drop_known)
 			(let runtime_cleanup (:eq? checked/drop_start checked/drop_end))
 
@@ -708,7 +779,7 @@
 
 			(return checked)))
 
-	(fn read_c_array_element (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (element i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_array_element (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (element i32) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a native array's exact scalar or complete record layout without accepting a resource owner.")
 		(body
 			(let choice (call read_type_shape &source &nodes node))
@@ -730,7 +801,9 @@
 				(@doc "Built-in integers, floating elements and owned byte rows keep their existing primitive storage and need no defining bridge member.")
 				(then (return (call c_member_error 0u32 0u32 0u32))))
 
-			(let checked (call read_c_named_type &source &nodes name bridge context &flags))
+			(let checked
+				(call read_c_named_type
+					&source &nodes name bridge context &flags record_scope &records record_count))
 
 			(if (:and? checked/error.eqz? checked/drop_known)
 				(@doc "A C array view borrows complete elements and never transfers their ownership.")
@@ -738,27 +811,34 @@
 
 			(return checked)))
 
-	(fn read_c_native_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_native_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Choose the native value or reference check from the written parameter form.")
 		(body
 			(if (:eq? node/kind SourceNodeKind:Atom)
 				(@doc "Scalar aliases, plain native records and consuming owners appear as bare names.")
 				(then
-					(let scoped (call read_c_scoped_type &source &nodes node bridge context &flags))
+					(let scoped
+						(call read_c_scoped_type
+							&source &nodes node bridge context &flags record_scope &records
+							record_count))
 
-					(if scoped/error.eqz?
+					(if (:or? scoped/error.eqz? (call c_member_pending scoped))
 						(@doc "A fixed direct native by-value formal retains its exact scoped capability before independent native value admission.")
 						(then (return scoped)))
 
 					(let descriptor
-						(call read_c_descriptor_type &source &nodes node bridge context &flags))
+						(call read_c_descriptor_type
+							&source &nodes node bridge context &flags record_scope &records
+							record_count))
 
-					(if descriptor/error.eqz?
+					(if (:or? descriptor/error.eqz? (call c_member_pending descriptor))
 						(@doc "A checked descriptor interpretation takes precedence over ordinary bare native-value fallback.")
 						(then (return descriptor)))
 
 					(return
-						(call read_c_bare_value &source &nodes node bridge context true true &flags))))
+						(call read_c_bare_value
+							&source &nodes node bridge context true true &flags record_scope
+							&records record_count))))
 
 			(if (call is_c_callback_type &source &nodes node)
 				(@doc "Callback conversion is checked by the function's argument contract.")
@@ -771,11 +851,14 @@
 				(then
 					(return
 						(call read_c_array_element
-							&source &nodes node view/element bridge context &flags))))
+							&source &nodes node view/element bridge context &flags record_scope
+							&records record_count))))
 
-			(return (call read_c_reference_parameter &source &nodes node bridge context &flags))))
+			(return
+				(call read_c_reference_parameter
+					&source &nodes node bridge context &flags record_scope &records record_count))))
 
-	(fn read_c_nullable_record (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_nullable_record (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve an optional shared reference to a complete native record.")
 		(body
 			(let operand (call optional_type_operand &source &nodes node))
@@ -792,7 +875,9 @@
 				(then (return (call c_member_error reference/start reference/end 23u32))))
 
 			(let type
-				(call read_c_reference_parameter &source &nodes reference bridge context &flags))
+				(call read_c_reference_parameter
+					&source &nodes reference bridge context &flags record_scope &records
+					record_count))
 
 			(if type/error.gtz?
 				(@doc "A failed nullable-record type lookup cannot become a valid native result.")
@@ -807,7 +892,7 @@
 
 			(return type)))
 
-	(fn read_c_result (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (snapshot bool) (snapshot_array bool) (provenance bool) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_result (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (snapshot bool) (snapshot_array bool) (provenance bool) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve ordinary and borrowed native results. Keep the exact native element type for a fixed-array snapshot.")
 		(body
 			(if
@@ -817,7 +902,14 @@
 					(:or?.not? snapshot snapshot_array))
 				(@doc "Only an explicitly marked nominal alias can add a direct by-value borrowed result; ordinary raw aliases and existing pointer Owner/descriptor forms retain their original admission.")
 				(then
-					(let type (call read_c_scoped_type &source &nodes node bridge context &flags))
+					(let type
+						(call read_c_scoped_type
+							&source &nodes node bridge context &flags record_scope &records
+							record_count))
+
+					(if (call c_member_pending type)
+						(@doc "Resolve a private result alias before deciding whether its canonical declaration supports the scoped or nullable alternative.")
+						(then (return type)))
 
 					(if (:and? type/error.eqz? type/declaration.not-ltz?)
 						(@doc "Use the selected Wove declaration's authored capability, never its foreign spelling or inferred pointer shape.")
@@ -843,13 +935,17 @@
 						(then
 							(let descriptor
 								(call read_c_descriptor_type
-									&source &nodes nodes[payload.to-u32] bridge context &flags))
+									&source &nodes nodes[payload.to-u32] bridge context &flags
+									record_scope &records record_count))
 
-							(if descriptor/error.eqz?
+							(if (:or? descriptor/error.eqz? (call c_member_pending descriptor))
 								(@doc "An explicitly admitted nullable descriptor keeps its descriptor-specific result representation.")
 								(then (return descriptor)))))
 
-					(return (call read_c_nullable_record &source &nodes node bridge context &flags))))
+					(return
+						(call read_c_nullable_record
+							&source &nodes node bridge context &flags record_scope &records
+							record_count))))
 
 			(if snapshot_array
 				(@doc "An array copy needs the defining native integer alias even if the caller never imports its type.")
@@ -857,7 +953,8 @@
 					(let element nodes[(:to-u32 (call array_snapshot_element &source &nodes node))])
 					(let alias
 						(call read_c_bare_value
-							&source &nodes element bridge context false false &flags))
+							&source &nodes element bridge context false false &flags record_scope
+							&records record_count))
 
 					(if alias/error.gtz?
 						(@doc "Preserve a failed native alias lookup before testing scalar result compatibility.")
@@ -873,7 +970,9 @@
 				(@doc "Snapshot results use their dedicated contract path instead of ordinary native result resolution.")
 				(then (return (call c_member_error 0u32 0u32 0u32))))
 
-			(return (call read_c_result_type &source &nodes node bridge context &flags))))
+			(return
+				(call read_c_result_type
+					&source &nodes node bridge context &flags record_scope &records record_count))))
 
 	(fn check_c_macro_discards (params (source &[]u8) (nodes &[]SourceNode) (first i32) (macro bool)) (returns CMarker)
 		(@doc "Allow a discard marker only for a macro's shared borrow, which transfers no ownership.")
@@ -910,7 +1009,7 @@
 
 			(return (struct:alloc CMarker))))
 
-	(fn read_c_function (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (form SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_function (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (form SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Check the selected foreign function's parameter and result forms and retain its exact signature.")
 		(body
 			(let borrowed (call read_c_borrowed &source &nodes parts))
@@ -1050,7 +1149,7 @@
 					(else
 						(call read_c_result
 							&source &nodes result_node bridge context snapshot/active snapshot/array
-							from.not-ltz? &flags))))
+							from.not-ltz? &flags record_scope &records record_count))))
 
 			(if resource/error.gtz?
 				(@doc "A rejected resource contract stops native signature preparation before argument modes are assigned.")
@@ -1095,15 +1194,25 @@
 						(@doc "Trailing native formal clauses belong to either the exact scoped-alias output role or the existing paired descriptor role.")
 						(then
 							(let output
-								(call read_c_output_type &source &nodes type bridge context &flags))
+								(call read_c_output_type
+									&source &nodes type bridge context &flags record_scope &records
+									record_count))
+
+							(if (call c_member_pending output)
+								(@doc "A pending scoped output type must complete before selecting another formal interpretation.")
+								(then (return output)))
 
 							(if output/error.nez?
 								(@doc "An unrelated native parameter cannot gain output authority from familiar clause spellings; only the original paired descriptor alternative remains.")
 								(then
 									(let descriptor
 										(call read_c_descriptor_type
-											&source &nodes nodes[type.to-u32] bridge context
-											&flags))
+											&source &nodes nodes[type.to-u32] bridge context &flags
+											record_scope &records record_count))
+
+									(if (call c_member_pending descriptor)
+										(@doc "Paired native descriptor formals retain demanded type identities before lifetime validation.")
+										(then (return descriptor)))
 
 									(if descriptor/error.gtz?
 										(@doc "Reject a malformed borrowed descriptor result before reading its lifetime clause.")
@@ -1217,7 +1326,8 @@
 								(then
 									(let handle
 										(call read_c_parameter_with_effects
-											&source &nodes type bridge context &flags))
+											&source &nodes type bridge context &flags record_scope
+											&records record_count))
 
 									(if handle/error.gtz?
 										(@doc "Preserve type lookup and contract errors from the defining source.")
@@ -1394,7 +1504,9 @@
 							offset_checked/start offset_checked/end offset_checked/error))))
 
 			(let extents
-				(call read_c_array_constants &source &nodes (&mut arguments) bridge context &flags))
+				(call read_c_array_constants
+					&source &nodes (&mut arguments) bridge context &flags record_scope &records
+					record_count))
 
 			(if extents/error.gtz?
 				(@doc "Native extent names use the same selected constant contract as native inline fields.")
@@ -1483,7 +1595,7 @@
 					(else -1i32)))
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration declaration)
 					(native_start (call native_symbol_start symbol))
@@ -1498,7 +1610,7 @@
 					(native_known true) (signature_known true) (drop_known resource/drop_known)
 					(type_known resource/type_known)))))
 
-	(fn read_c_value_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (tag ImportKeyword) (bridge i32) (context SelectionContext) (snapshot bool) (string_macro bool) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_value_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (tag ImportKeyword) (bridge i32) (context SelectionContext) (snapshot bool) (string_macro bool) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Check a selected scalar, readonly native record, byte string, resource, or vector snapshot.")
 		(body
 			(if (:or? snapshot string_macro)
@@ -1524,7 +1636,7 @@
 					(let native
 						(call read_c_bare_value
 							&source &nodes node bridge context false (:eq? tag ImportKeyword:Let)
-							&flags))
+							&flags record_scope &records record_count))
 
 					(if
 						(:and?
@@ -1543,7 +1655,9 @@
 				(@doc "Only read-only let can expose a shared reference to library-owned storage.")
 				(then
 					(let reference
-						(call read_c_reference_parameter &source &nodes node bridge context &flags))
+						(call read_c_reference_parameter
+							&source &nodes node bridge context &flags record_scope &records
+							record_count))
 
 					(if
 						(:or?
@@ -1557,7 +1671,7 @@
 
 			(return (call c_member_error node/start node/end 23u32))))
 
-	(fn read_c_value (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (tag ImportKeyword) (form SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_value (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (tag ImportKeyword) (form SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Retain the original native spelling and checked type of one constant or foreign binding.")
 		(body
 			(let borrowed (call read_c_borrowed &source &nodes parts))
@@ -1589,7 +1703,7 @@
 
 					(return
 						(CMemberRead:new
-							(call_bound CCallBoundLookup:Complete)
+							(resolution CMemberResolution:Complete)
 							(argument_reference (call no_c_argument_reference))
 							(reason DiagnosticReason:None) (declaration declaration)
 							(native_start name/start) (native_end name/end)
@@ -1693,8 +1807,8 @@
 
 			(let native
 				(call read_c_value_type
-					&source &nodes type_node tag bridge context snapshot/active string_macro
-					&flags))
+					&source &nodes type_node tag bridge context snapshot/active string_macro &flags
+					record_scope &records record_count))
 
 			(if native/error.gtz?
 				(@doc "Preserve the defining span of an invalid foreign storage type.")
@@ -1710,7 +1824,7 @@
 
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration declaration)
 					(native_start name/start) (native_end name/end) (signature_start form/start)
@@ -1768,6 +1882,7 @@
 								(then
 									(return
 										(CMemberLookup:new
+											(resolution CMemberResolution:Complete)
 											(reason choice/failure/reason) (declaration -1i32)
 											(start choice/start) (end choice/end)
 											(error choice/error)))))
@@ -1807,6 +1922,7 @@
 										(then
 											(return
 												(CMemberLookup:new
+													(resolution CMemberResolution:Complete)
 													(reason choice/failure/reason)
 													(declaration -1i32) (start choice/start)
 													(end choice/end) (error choice/error)))))
@@ -1819,6 +1935,7 @@
 												(then
 													(return
 														(CMemberLookup:new
+															(resolution CMemberResolution:Complete)
 															(reason DiagnosticReason:None)
 															(declaration -1i32) (start from)
 															(end to) (error 30u32)))))
@@ -1829,8 +1946,8 @@
 
 			(return
 				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration found) (start 0u32) (end 0u32)
-					(error 0u32)))))
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration found) (start 0u32) (end 0u32) (error 0u32)))))
 
 	(fn find_c_member (params (source &[]u8) (nodes &[]SourceNode) (bridge_row i32) (tag ImportKeyword) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
 		(@doc "Resolve an active project member first, then look for the same namespace and spelling in the bundle.")
@@ -1922,6 +2039,7 @@
 						(then
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration current)
 									(start node/start) (end node/end) (error 0u32)))))
 
@@ -1937,6 +2055,7 @@
 								(then
 									(return
 										(CMemberLookup:new
+											(resolution CMemberResolution:Complete)
 											(reason DiagnosticReason:None) (declaration -1i32)
 											(start site/start) (end site/end) (error 23u32)))))))
 
@@ -1951,6 +2070,7 @@
 							(let invalid nodes[metadata.to-u32])
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration -1i32)
 									(start invalid/start) (end invalid/end) (error 23u32)))))
 
@@ -1962,6 +2082,7 @@
 						(then
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration -1i32)
 									(start site/start) (end site/end) (error 23u32)))))
 
@@ -1976,6 +2097,7 @@
 								(then
 									(return
 										(CMemberLookup:new
+											(resolution CMemberResolution:Complete)
 											(reason found/reason) (declaration -1i32)
 											(start site/start) (end site/end)
 											(error found/error)))))
@@ -1987,6 +2109,7 @@
 						(then
 							(return
 								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
 									(reason DiagnosticReason:None) (declaration -1i32)
 									(start site/start) (end site/end) (error 23u32)))))
 
@@ -1995,8 +2118,8 @@
 
 			(return
 				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration -1i32) (start site/start)
-					(end site/end) (error 23u32)))))
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration -1i32) (start site/start) (end site/end) (error 23u32)))))
 
 	(fn find_c_borrowed_owner (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
 		(@doc "Resolve a descriptor's explicit owner to its canonical pointer-handle declaration without recursing through borrowed contracts.")
@@ -2010,8 +2133,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32)
-							(start borrowed/start) (end borrowed/end) (error borrowed/error)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start borrowed/start) (end borrowed/end)
+							(error borrowed/error)))))
 
 			(let checked (call check_c_type &source &nodes node))
 
@@ -2020,8 +2144,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason checked/reason) (declaration -1i32) (start checked/start)
-							(end checked/end) (error checked/error)))))
+							(resolution CMemberResolution:Complete) (reason checked/reason)
+							(declaration -1i32) (start checked/start) (end checked/end)
+							(error checked/error)))))
 
 			(if
 				(:or?
@@ -2033,8 +2158,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32)
-							(start borrowed/start) (end borrowed/end) (error 23u32)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start borrowed/start) (end borrowed/end)
+							(error 23u32)))))
 
 			(let name nodes[borrowed/owner_name.to-u32])
 			(let bridge (call declaring_c_bridge &source &nodes node))
@@ -2063,8 +2189,8 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32) (start name/start)
-							(end name/end) (error 23u32)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start name/start) (end name/end) (error 23u32)))))
 
 			(let owner_parts (call form_parts &source &nodes nodes[owner.to-u32]))
 			(let owner_borrowed (call read_c_borrowed &source &nodes owner_parts))
@@ -2074,9 +2200,9 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32)
-							(start owner_borrowed/start) (end owner_borrowed/end)
-							(error owner_borrowed/error)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start owner_borrowed/start)
+							(end owner_borrowed/end) (error owner_borrowed/error)))))
 
 			(let resource (call check_c_type &source &nodes nodes[owner.to-u32]))
 
@@ -2085,23 +2211,24 @@
 				(then
 					(return
 						(CMemberLookup:new
-							(reason resource/reason) (declaration -1i32) (start resource/start)
-							(end resource/end) (error resource/error)))))
+							(resolution CMemberResolution:Complete) (reason resource/reason)
+							(declaration -1i32) (start resource/start) (end resource/end)
+							(error resource/error)))))
 
 			(if (:or? owner_borrowed/present resource/storage resource/drop.ltz?)
 				(@doc "Only an existing pointer-handle c-ext-owned contract can lend the first descriptor slice; storage and borrowed owners stay closed.")
 				(then
 					(return
 						(CMemberLookup:new
-							(reason DiagnosticReason:None) (declaration -1i32) (start name/start)
-							(end name/end) (error 23u32)))))
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start name/start) (end name/end) (error 23u32)))))
 
 			(return
 				(CMemberLookup:new
-					(reason DiagnosticReason:None) (declaration owner) (start name/start)
-					(end name/end) (error 0u32)))))
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration owner) (start name/start) (end name/end) (error 0u32)))))
 
-	(fn find_c_type (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn find_c_type (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a selected native alias, pointer owner, or record with its original representation.")
 		(body
 			(let found
@@ -2111,24 +2238,168 @@
 
 			(if declaration.ltz?
 				(@doc "Propagate a failed lookup or leave the requested name unavailable.")
-				(then
-					(return
-						(call c_member_selection_error
-							found/start found/end found/error found/reason))))
+				(then (return (call c_member_lookup_error found))))
 
-			(return (call read_c_type_declaration &source &nodes declaration context &flags))))
+			(return
+				(call read_c_type_declaration
+					&source &nodes declaration context &flags record_scope &records record_count))))
 
-	(fn read_c_type_declaration (params (source &[]u8) (nodes &[]SourceNode) (requested i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn find_c_record_dependency (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32)) (retained_limit i32)) (returns CMemberLookup)
+		(@doc "Follow reachable native record field identities through the existing record and inline-field readers, requesting private aliases before scalar layout preparation.")
+		(body
+			(let-mut records ([]i32:alloc nodes.len))
+			(:set records 0u32 declaration)
+			(let-mut count 1i32)
+			(let-mut index 0i32)
+
+			(while (:lt? index count)
+				(@doc "Each canonical record enters the bounded worklist once, so recursive layouts retain their later existing layout rejection rather than recursing here.")
+				(body
+					(let row records[index.to-u32])
+					(let record nodes[row.to-u32])
+					(let fields (call read_c_record &source &nodes record))
+
+					(if fields/error.gtz?
+						(@doc "Malformed nested record syntax retains the existing shared record reader's authored failure before operand access.")
+						(then
+							(return
+								(CMemberLookup:new
+									(resolution CMemberResolution:Complete) (reason fields/reason)
+									(declaration -1i32) (start fields/start) (end fields/end)
+									(error fields/error)))))
+
+					(let bridge (call declaring_c_bridge &source &nodes record))
+					(let-mut field fields/first)
+
+					(while field.not-ltz?
+						(@doc "The shared Wove record reader supplies exact authored field operands; native representations remain opaque.")
+						(body
+							(let node nodes[field.to-u32])
+							(let parts (call form_parts &source &nodes node))
+							(let-mut operand parts/operands)
+							(let inline
+								(call read_c_inline_field &source &nodes nodes[operand.to-u32]))
+
+							(if inline/native_element
+								(@doc "Inline arrays reach their authored native element identity through the existing inline-field shape reader.")
+								(then (set operand inline/element)))
+
+							(let name nodes[operand.to-u32])
+
+							(if
+								(:and?
+									(:eq? name/kind SourceNodeKind:Atom)
+									(:not? (call is_c_scalar &source name))
+									(:eqz? (call c_pointer_field_kind &source &nodes name)))
+								(@doc "Only named native fields can demand another private type; builtin values and explicit text-pointer field roles retain their existing handling.")
+								(then
+									(let found
+										(call find_c_type_binding
+											&source &nodes name bridge context &flags))
+
+									(if found/error.gtz?
+										(@doc "Private requests and canonical ambiguity retain the field's exact lookup witness.")
+										(then (return found)))
+
+									(if found/declaration.not-ltz?
+										(@doc "Missing unrelated field names remain the existing scalar admission failure; known types retain canonical forwards and owner metadata.")
+										(then
+											(let target
+												(call resolve_c_type_definition
+													&source &nodes found/declaration context
+													&flags))
+
+											(if target/error.gtz?
+												(@doc "A forwarded field can demand a private alias in its original provider.")
+												(then (return target)))
+
+											(let borrowing
+												(call find_c_borrowed_owner
+													&source &nodes target/declaration context
+													&flags))
+
+											(if borrowing/error.gtz?
+												(@doc "Native owner metadata follows the same typed dependency continuation as ordinary signatures.")
+												(then (return borrowing)))
+
+											(if
+												(call is_c_record
+													&source &nodes nodes[target/declaration.to-u32])
+												(@doc "Nested records contribute their own field dependencies without publishing another nominal identity.")
+												(then
+													(let-mut prior 0i32)
+
+													(while
+														(:and?
+															(:lt? prior memo_count)
+															(:ne?
+																memo[prior.to-u32]
+																target/declaration))
+														(@doc "Completed shared record subgraphs need no repeated field walk.")
+														(body
+															(set prior prior.inc)))
+
+													(let-mut seen 0i32)
+
+													(while
+														(:and?
+															(:lt? seen count)
+															(:ne?
+																records[seen.to-u32]
+																target/declaration))
+														(@doc "Canonical declaration rows deduplicate self references and repeated nested layouts.")
+														(body
+															(set seen seen.inc)))
+
+													(if
+														(:and?
+															(:eq? seen count)
+															(:eq? prior memo_count))
+														(@doc "The number of unique canonical records cannot exceed the retained source row count.")
+														(then
+															(:set records
+																count.to-u32
+																target/declaration)
+															(set count count.inc)))))))))
+
+							(set field node/next_sibling)))
+
+					(set index index.inc)))
+
+			(let-mut checked 0i32)
+
+			(while (:lt? checked count)
+				(@doc "Publish the successful canonical visited set only after every reachable record dependency completes.")
+				(body
+					(let record records[checked.to-u32])
+					(let-mut seen 0i32)
+
+					(while (:and? (:lt? seen memo_count) (:ne? memo[seen.to-u32] record))
+						(@doc "The persistent scope memo deduplicates shared records reached by different selected members.")
+						(body
+							(set seen seen.inc)))
+
+					(if (:and? (:eq? seen memo_count) (:lt? record retained_limit))
+						(@doc "Each checked canonical record occupies one retained scope slot.")
+						(then
+							(:set memo memo_count.to-u32 record)
+							(set memo_count memo_count.inc)))
+
+					(set checked checked.inc)))
+
+			(return
+				(CMemberLookup:new
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration declaration) (start 0u32) (end 0u32) (error 0u32)))))
+
+	(fn read_c_type_declaration (params (source &[]u8) (nodes &[]SourceNode) (requested i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve explicit forwarding before checking the canonical native representation and lifecycle selected by the graph.")
 		(body
 			(let resolved (call resolve_c_type_definition &source &nodes requested context &flags))
 
 			(if resolved/error.gtz?
 				(@doc "A failed explicit reference keeps its authored source boundary instead of reaching concrete representation validation.")
-				(then
-					(return
-						(call c_member_selection_error
-							resolved/start resolved/end resolved/error resolved/reason))))
+				(then (return (call c_member_lookup_error resolved))))
 
 			(let declaration resolved/declaration)
 			(let node nodes[declaration.to-u32])
@@ -2136,10 +2407,7 @@
 
 			(if borrowing/error.gtz?
 				(@doc "Validate the borrowing contract before choosing any existing native representation.")
-				(then
-					(return
-						(call c_member_selection_error
-							borrowing/start borrowing/end borrowing/error borrowing/reason))))
+				(then (return (call c_member_lookup_error borrowing))))
 
 			(if (call is_c_record &source &nodes node)
 				(@doc "Record views contribute a C value type without a destructor.")
@@ -2153,6 +2421,28 @@
 								(call c_member_selection_error
 									checked_record/start checked_record/end checked_record/error
 									checked_record/reason))))
+
+					(match record_scope
+						(@doc "The declaring graph scope validates each canonical record once; scalar consumers retain their existing field admission path.")
+						(case Prepared)
+						(case Demand
+							(let-mut index 0u32)
+
+							(while
+								(:and?
+									(:lt? index record_count.to-u32)
+									(:ne? records[index] declaration))
+								(@doc "Canonical declaration identity, rather than a local alias spelling, keys successful record demand checks.")
+								(body
+									(set index index.inc)))
+
+							(if (:eq? index record_count.to-u32)
+								(@doc "An uncached record requests one bounded graph dependency walk before the selected member resumes.")
+								(then
+									(let-mut pending
+										(call c_member_error node/start node/end 23u32))
+									(set pending/resolution (CMemberResolution:Record declaration))
+									(return pending)))))
 
 					(let ownership (call check_c_type &source &nodes node))
 
@@ -2181,7 +2471,7 @@
 							(let representation nodes[checked_record/native.to-u32])
 							(return
 								(CMemberRead:new
-									(call_bound CCallBoundLookup:Complete)
+									(resolution CMemberResolution:Complete)
 									(argument_reference (call no_c_argument_reference))
 									(reason DiagnosticReason:None) (declaration declaration)
 									(native_start representation/start)
@@ -2247,7 +2537,7 @@
 
 			(return
 				(CMemberRead:new
-					(call_bound CCallBoundLookup:Complete)
+					(resolution CMemberResolution:Complete)
 					(argument_reference (call no_c_argument_reference))
 					(reason DiagnosticReason:None) (declaration declaration)
 					(native_start native/start) (native_end native/end) (signature_start node/start)
@@ -2260,38 +2550,40 @@
 					(macro_arity -1i32) (native_known true) (signature_known true)
 					(drop_known drop_known) (type_known true)))))
 
-	(fn resolve_c_integer_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (scope CExtentScope) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn resolve_c_integer_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (scope CExtentScope) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a selected native integer value and canonical declaration without deciding whether its use requires a constant expression.")
 		(body
 			(let node nodes[extent.to-u32])
 			(let-mut constant
 				(call find_c_declaration
 					&source &nodes bridge &source node/start node/end
-					(NamespaceRequest:Exact DeclarationNamespace:Value) context &flags))
+					(NamespaceRequest:Exact DeclarationNamespace:Value) context &flags record_scope
+					&records record_count))
 
 			(if (:and? constant/error.eqz? constant/declaration.ltz?)
 				(@doc "A private bridge alias follows its original value declaration; local declarations retain their existing precedence.")
 				(then
 					(let dependency
 						(call find_bridge_dependency
-							&source &nodes bridge node/start node/end DeclarationNamespace:Value))
+							&source &nodes bridge node/start node/end DeclarationNamespace:Value
+							(CDependencyScope:Selected context) &flags))
 
-					(if dependency/duplicate.not-ltz?
-						(@doc "Different canonical imports cannot silently share one extent spelling.")
-						(then (return (call c_member_error node/start node/end 30u32))))
-
-					(if dependency/declaration.not-ltz?
-						(@doc "Retain the defining scope for a native integer alias and every authored constant property.")
-						(then
-							(let definition dependency/declaration)
+					(match dependency
+						(@doc "Private values remain eagerly linked; only a completed canonical value can supply an extent.")
+						(case Ambiguous
+							(let _)
+							(return (call c_member_error node/start node/end 30u32)))
+						(case Found
+							(let definition)
 							(let original nodes[definition.to-u32])
 							(let parts (call form_parts &source &nodes original))
-							(:set constant
+							(set constant
 								(call read_c_value
 									&source &nodes definition
 									(call import_keyword &source nodes[parts/head.to-u32]) original
 									parts (call declaring_c_bridge &source &nodes original) context
-									&flags))))))
+									&flags record_scope &records record_count)))
+						(case _))))
 
 			(if (:and? constant/error.eqz? constant/declaration.ltz?)
 				(@doc "Only a clean bridge/private miss may request an ordinary module value; an already linked bound keeps its canonical definition without another name search.")
@@ -2307,7 +2599,7 @@
 								(then
 									(let-mut missing
 										(call c_member_error node/start node/end 23u32))
-									(set missing/call_bound (CCallBoundLookup:ModuleValue extent))
+									(set missing/resolution (CMemberResolution:ModuleValue extent))
 									(return missing)))
 
 							(let original nodes[definition.to-u32])
@@ -2317,7 +2609,11 @@
 									&source &nodes definition
 									(call import_keyword &source nodes[parts/head.to-u32]) original
 									parts (call declaring_c_bridge &source &nodes original) context
-									&flags))))))
+									&flags record_scope &records record_count))))))
+
+			(if (call c_member_pending constant)
+				(@doc "Complete the extent's canonical native type before applying the existing integer admission boundary.")
+				(then (return constant)))
 
 			(if (:or? constant/error.gtz? constant/declaration.ltz?)
 				(@doc "Missing, inactive and malformed constant contracts retain the authored extent's location.")
@@ -2340,7 +2636,11 @@
 				(call read_c_value_type
 					&source &nodes nodes[parts/operands.to-u32] ImportKeyword:Constant
 					(call declaring_c_bridge &source &nodes nodes[constant/declaration.to-u32])
-					context false false &flags))
+					context false false &flags record_scope &records record_count))
+
+			(if (call c_member_pending integer_type)
+				(@doc "Complete the extent's canonical native type before applying the existing integer admission boundary.")
+				(then (return integer_type)))
 
 			(if integer_type/error.gtz?
 				(@doc "The existing integral constant type policy also excludes exact native floats, records and unsupported wide representations from runtime call bounds.")
@@ -2348,12 +2648,13 @@
 
 			(return constant)))
 
-	(fn read_c_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Inline layouts and native bit selectors retain the selected native integer constant contract; runtime expressions supply neither.")
 		(body
 			(let constant
 				(call resolve_c_integer_extent
-					&source &nodes extent bridge CExtentScope:Bridge context &flags))
+					&source &nodes extent bridge CExtentScope:Bridge context &flags record_scope
+					&records record_count))
 
 			(if constant/error.gtz?
 				(@doc "Keep the common resolver's authored diagnostic before reading its declaration.")
@@ -2370,12 +2671,13 @@
 
 			(return constant)))
 
-	(fn read_c_call_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_call_extent (params (source &[]u8) (nodes &[]SourceNode) (extent i32) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "A native call may check a selected integer constant or an authored exact readonly integer expression macro at its actual runtime value.")
 		(body
 			(let value
 				(call resolve_c_integer_extent
-					&source &nodes extent bridge CExtentScope:Module context &flags))
+					&source &nodes extent bridge CExtentScope:Module context &flags record_scope
+					&records record_count))
 
 			(if value/error.gtz?
 				(@doc "The common canonical declaration and integer policy own all type and selection errors.")
@@ -2405,7 +2707,7 @@
 			(Bound NativeCountBound)
 			(Invalid CMemberRead)))
 
-	(fn resolve_native_count_bound (params (source &[]u8) (nodes &[]SourceNode) (bound NativeCountBound) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CountBoundResolution)
+	(fn resolve_native_count_bound (params (source &[]u8) (nodes &[]SourceNode) (bound NativeCountBound) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CountBoundResolution)
 		(@doc "Resolve selected native endpoint names through the existing native constant reader, preserving native width, availability and canonical declaration identity without decoding values. Runtime expression bounds have no indeterminate-result contract in this slice.")
 		(body
 			(match bound
@@ -2414,7 +2716,10 @@
 				(case NativeConstant (let _) (return (CountBoundResolution:Bound bound)))
 				(case AuthoredNative
 					(let site)
-					(let constant (call read_c_extent &source &nodes site bridge context &flags))
+					(let constant
+						(call read_c_extent
+							&source &nodes site bridge context &flags record_scope &records
+							record_count))
 
 					(if constant/error.nez?
 						(@doc "An unavailable, malformed or noninteger endpoint is an original authored failure, never evidence that a count lies outside the native interval.")
@@ -2424,7 +2729,7 @@
 						(CountBoundResolution:Bound
 							(NativeCountBound:NativeConstant constant/declaration)))))))
 
-	(fn read_c_array_constants (params (source &[]u8) (nodes &[]SourceNode) (arguments (mut []CArgument)) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn read_c_array_constants (params (source &[]u8) (nodes &[]SourceNode) (arguments (mut []CArgument)) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Replace each non-formal call extent atom with its canonical native integer constant or readonly expression declaration.")
 		(body
 			(let-mut index 0u32)
@@ -2449,14 +2754,16 @@
 
 									(match
 										(call resolve_native_count_bound
-											&source &nodes minimum bridge context &flags)
+											&source &nodes minimum bridge context &flags
+											record_scope &records record_count)
 										(@doc "A failed lower bound cannot select a native no-access branch.")
 										(case Invalid (let problem) (return problem))
 										(case Bound (let resolved) (set minimum resolved)))
 
 									(match
 										(call resolve_native_count_bound
-											&source &nodes maximum bridge context &flags)
+											&source &nodes maximum bridge context &flags
+											record_scope &records record_count)
 										(@doc "A failed upper bound cannot select a native no-access branch.")
 										(case Invalid (let problem) (return problem))
 										(case Bound (let resolved) (set maximum resolved)))
@@ -2475,14 +2782,16 @@
 
 							(match
 								(call resolve_native_count_bound
-									&source &nodes minimum bridge context &flags)
+									&source &nodes minimum bridge context &flags record_scope
+									&records record_count)
 								(@doc "A failed lower bound cannot select a native no-access branch.")
 								(case Invalid (let problem) (return problem))
 								(case Bound (let resolved) (set minimum resolved)))
 
 							(match
 								(call resolve_native_count_bound
-									&source &nodes maximum bridge context &flags)
+									&source &nodes maximum bridge context &flags record_scope
+									&records record_count)
 								(@doc "A failed upper bound cannot select a native no-access branch.")
 								(case Invalid (let problem) (return problem))
 								(case Bound (let resolved) (set maximum resolved)))
@@ -2499,7 +2808,8 @@
 						(then
 							(let constant
 								(call read_c_call_extent
-									&source &nodes argument/size bridge context &flags))
+									&source &nodes argument/size bridge context &flags record_scope
+									&records record_count))
 
 							(if constant/error.gtz?
 								(@doc "An invalid native array dimension cannot be retained as a checked constant argument.")
@@ -2523,7 +2833,7 @@
 
 			(return (call c_member_error 0u32 0u32 0u32))))
 
-	(fn find_c_declaration_exact (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (namespace DeclarationNamespace) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn find_c_declaration_exact (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (namespace DeclarationNamespace) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve one exact named C declaration without implicit fallback.")
 		(body
 			(if (:eq? namespace DeclarationNamespace:None)
@@ -2534,7 +2844,9 @@
 				(@doc "Each namespace selects only declarations of its own kind.")
 				(then
 					(return
-						(call find_c_type &source &nodes bridge &spelling start end context &flags))))
+						(call find_c_type
+							&source &nodes bridge &spelling start end context &flags record_scope
+							&records record_count))))
 
 			(let-mut tag ImportKeyword:Function)
 
@@ -2548,10 +2860,7 @@
 
 			(if index.ltz?
 				(@doc "An unavailable declaration is diagnosed by the importer at the requested name.")
-				(then
-					(return
-						(call c_member_selection_error
-							found/start found/end found/error found/reason))))
+				(then (return (call c_member_lookup_error found))))
 
 			(let item nodes[index.to-u32])
 			(let signature (call form_parts &source &nodes item))
@@ -2563,15 +2872,16 @@
 						(call read_c_value
 							&source &nodes index
 							(call import_keyword &source nodes[signature/head.to-u32]) item
-							signature (call declaring_c_bridge &source &nodes item) context
-							&flags))))
+							signature (call declaring_c_bridge &source &nodes item) context &flags
+							record_scope &records record_count))))
 
 			(return
 				(call read_c_function
 					&source &nodes index item signature
-					(call declaring_c_bridge &source &nodes item) context &flags))))
+					(call declaring_c_bridge &source &nodes item) context &flags record_scope
+					&records record_count))))
 
-	(fn find_c_declaration (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (request NamespaceRequest) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
+	(fn find_c_declaration (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (request NamespaceRequest) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve authored C lookup intent while retaining the original function-before-value fallback and error precedence.")
 		(body
 			(match request
@@ -2580,12 +2890,13 @@
 					(let namespace)
 					(return
 						(call find_c_declaration_exact
-							&source &nodes bridge &spelling start end namespace context &flags)))
+							&source &nodes bridge &spelling start end namespace context &flags
+							record_scope &records record_count)))
 				(case Implicit
 					(let found
 						(call find_c_declaration_exact
 							&source &nodes bridge &spelling start end DeclarationNamespace:Function
-							context &flags))
+							context &flags record_scope &records record_count))
 
 					(if (:and? found/declaration.ltz? found/error.eqz?)
 						(@doc "Only the original clean function miss permits value lookup.")
@@ -2593,6 +2904,7 @@
 							(return
 								(call find_c_declaration_exact
 									&source &nodes bridge &spelling start end
-									DeclarationNamespace:Value context &flags))))
+									DeclarationNamespace:Value context &flags record_scope &records
+									record_count))))
 
 					(return found))))))

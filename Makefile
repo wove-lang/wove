@@ -1305,6 +1305,12 @@ test-native-fmt-inferred-operations: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/boolean-operators/format.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/compact/unary-receivers.jsonc"
 
+# Resolve private native types only when selected members demand their contracts.
+.PHONY: test-native-bridge-type-demand
+NATIVE_CLI_WORK += test-native-bridge-type-demand
+test-native-bridge-type-demand: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/bridge-type-demand/cases.jsonc"
+
 # Preserve native interior metadata and original-window projections through formatting.
 # Preserve explicit integer-pattern type comparisons without reinterpreting their magnitudes.
 # Explain the existing cfg evaluation cap and retain accepted depth/repair native behavior.
