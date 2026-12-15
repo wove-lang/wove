@@ -2527,6 +2527,19 @@ Shared `wovec.jsonc` configuration may declare local alias roots alongside
 with `(use wove-lib "lib:hashing/blake2b.wove" (only blake2b))`. Selectors,
 renaming, metadata and conditional selection behave as for `wove-file`.
 
+For both `wove-file` and `wove-lib`, a path to a directory selects the file
+named after that directory with a `.wove` extension. For example,
+`(use wove-lib "lib:hash/blake2b" (only blake2b))` loads
+`hash/blake2b/blake2b.wove` under the configured root. Relative imports
+inside that file start in `hash/blake2b/`. The usual `(only ...)` list is
+required. An explicit path to the same file shares its module identity.
+
+The resolved directory name determines the filename, including through
+symlinks. Lookup takes one step. A missing entry reports a source read error
+at the import, even if a sibling `blake2b.wove` or an `index.wove` exists.
+Direct file paths keep their exact spelling, including extensionless files.
+Embedded assets still require a file path.
+
 Relative roots resolve from the defining configuration file's directory,
 including when `wovec.jsonc` is a symlink. Absolute roots remain absolute.
 Root strings are literal filesystem paths; they do not expand environment

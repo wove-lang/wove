@@ -26,7 +26,13 @@ def native_target():
 
 # Supply the ordered fixture sources and assets to the native emitter.
 def probe_graph(probe, paths, assets, command, environment):
-	files = [(index, "/" + name.lstrip("/"), name) for index, name in enumerate(paths)]
+	identities = {}
+	files = []
+	# Preserve each reached spelling while sharing one source row per physical file.
+	for name, source in paths.items():
+		info = Path(source).stat()
+		identity = identities.setdefault((info.st_dev, info.st_ino), len(files))
+		files.append((identity, "/" + name.lstrip("/"), source))
 	rows = [str(field) for entry in files for field in entry]
 	capacity = max(4194304, 4 * sum(Path(source).stat().st_size for _, _, source in files))
 	invocation = [probe, "--mode", "native", "--target", *native_target(), command,
@@ -51,7 +57,7 @@ def probe_graph(probe, paths, assets, command, environment):
 
 # Load only paths selected by the checked Wove plan, resolving their physical files beside the reached source.
 def requested_inputs(data, paths, environment):
-	files = list(paths)
+	files = list(paths.items())
 	assets = {}
 	records = iter(data.split(b"\0")[:-1])
 	# The compiler frames exact bytes, so filenames may contain whitespace or non-UTF-8 bytes.
@@ -60,10 +66,10 @@ def requested_inputs(data, paths, environment):
 		if record.startswith(b"E"):
 			environment.read(record[1:].decode("utf-8"))
 		elif record.startswith(b"F"):
-			owner = files[int(record[1:])]
+			name, owner = files[int(record[1:])]
 			request = os.fsdecode(next(records))
 			physical = os.path.normpath(Path(owner).parent / request)
-			virtual_owner = "/" + owner.lstrip("/")
+			virtual_owner = "/" + name.lstrip("/")
 			virtual = os.path.normpath(Path(virtual_owner).parent / request)
 			# The native emitter diagnoses an unavailable active path at its original operand.
 			if Path(physical).is_file():
@@ -75,14 +81,19 @@ def requested_inputs(data, paths, environment):
 
 # Supply the requested fixture and the same bundled bridge inventory used by the compiler.
 def fixture_inputs(root, entry):
-	sources, _, needs_bundle = collect_inputs(root, [entry], allow_missing_imports=True)
+	aliases = {}
+	sources, _, needs_bundle = collect_inputs(root, [entry], allow_missing_imports=True, aliases=aliases)
 	bundle = {}
 	# Pure Wove fixtures need no C bridge providers.
 	if needs_bundle:
 		bundle, providers = bundled_provider_inputs(root)
-		bundled_sources, _, _ = collect_inputs(root, providers, allow_missing_imports=True)
+		bundled_sources, _, _ = collect_inputs(root, providers, allow_missing_imports=True, aliases=aliases)
 		sources.update(bundled_sources)
-	return sources, {**sources, **bundle}
+	# Directory aliases are lookup rows only. Make tracks the actual selected entry files.
+	paths = {source: source for source in sources}
+	paths.update((name, source) for name, source in aliases.items() if source in sources)
+	dependencies = dict.fromkeys(name for name in paths if not name.endswith("/"))
+	return paths, {**dependencies, **bundle}
 
 
 # Emit one native fixture from its entry and record the successful input set for Make.

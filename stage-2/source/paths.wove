@@ -11,6 +11,7 @@
 	absent from the virtual graph.`)
 
 	(use wove-file "../text/bytes.wove" (only same_bytes))
+	(use wove-file "../text/copy.wove" (only append_bytes))
 	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
 
 	(let supplied_source_kind 0u32)
@@ -120,8 +121,7 @@
 									(if (:and?.not? (:eq? width 1u32) dot)
 										(@doc "A single dot leaves the directory unchanged.")
 										(then
-											(:set
-												written
+											(:set written
 												(call append_component
 													&request start cursor (&mut output)
 													written))))))))
@@ -143,7 +143,44 @@
 					(:set output index arena[(:add start index)])
 					(:set index index.inc)))))
 
-	(fn resolve_path (params (arena &[]u8) (files &[]SuppliedFile) (importer SuppliedFile) (request &[]u8)) (returns i32)
+	(let module_extension ".wove")
+
+	(fn directory_module_path (params (path &[]u8) (directory &[]u8)) (returns []u8)
+		(@doc "Append the resolved directory's own name and .wove to the reached path, retaining any symlink spelling for dependency tracking.")
+		(body
+			(let start (:inc (call parent_width &directory directory.len)))
+
+			(if (:gte? start directory.len)
+				(@doc "The filesystem root has no basename.")
+				(then (return ([]u8:alloc 0u32))))
+
+			(let-mut prefix path.len)
+
+			(while (:and? prefix.gtz? (:eq? path[prefix.dec] 47u8))
+				(@doc "The component writer supplies exactly one separator.")
+				(body
+					(:set prefix prefix.dec)))
+
+			(let name_width (:sub directory.len start))
+			(let size (:add (:add.inc prefix.to-u64 name_width.to-u64) module_extension.len.to-u64))
+
+			(if (:gt? size u64:MAX-U32)
+				(@doc "A directory expansion must fit before allocating or copying any component.")
+				(then (return ([]u8:alloc 0u32))))
+
+			(let-mut output ([]u8:alloc size.to-u32))
+			(let offset (call append_bytes &path[0u32..prefix] (&mut output) 0u32))
+			(let suffix (call append_component &directory start directory.len (&mut output) offset))
+			(let end (call append_bytes &module_extension (&mut output) suffix))
+			(return (move output))))
+
+	(enum PathLookup
+		(@doc "Only module imports may select a directory entry. Embedded assets require an exact file.")
+		(variants
+			(Module)
+			(Asset)))
+
+	(fn resolve_path (params (lookup PathLookup) (arena &[]u8) (files &[]SuppliedFile) (importer SuppliedFile) (request &[]u8)) (returns i32)
 		(@doc `Return the matching supplied path row or -1 when no file has that path.
 
 		Resolve relative requests from the path that brought the importer into the
@@ -176,6 +213,30 @@
 				(@doc "Invalid requests and the virtual root do not name files.")
 				(then (return -1i32)))
 
+			(let path &output[0u32..width/value])
+			(let exact (call supplied_path_index &arena &files &path))
+
+			(if (:or? exact.not-ltz? (:eq? lookup PathLookup:Asset))
+				(@doc "An exact row takes precedence even in a virtual inventory with overlapping names.")
+				(then (return exact)))
+
+			(let entry (call directory_module_path &path &path))
+
+			(if entry.len.eqz?
+				(@doc "The normalized path is non-root, so only a capacity failure prevents expansion.")
+				(then (return -2i32)))
+
+			(let directory (call supplied_path_index &arena &files &entry[0u32..path.len.inc]))
+
+			(if directory.not-ltz?
+				(@doc "A supplied directory alias ending in slash identifies the actual entry, even when a symlink changes the basename.")
+				(then (return files[directory.to-u32]/identity)))
+
+			(return (call supplied_path_index &arena &files &entry))))
+
+	(fn supplied_path_index (params (arena &[]u8) (files &[]SuppliedFile) (path &[]u8)) (returns i32)
+		(@doc "Find the exact supplied path without resolving the same directory twice.")
+		(body
 			(let-mut index 0i32)
 
 			(while (:lt? index files.len.to-i32)
@@ -183,9 +244,7 @@
 				(body
 					(let file files[index.to-u32])
 
-					(if
-						(call same_bytes
-							&output 0u32 width/value &arena file/path_start file/path_end)
+					(if (call same_bytes &path 0u32 path.len &arena file/path_start file/path_end)
 						(@doc "The matched row identifies the provider and its reached path.")
 						(then (return index)))
 
