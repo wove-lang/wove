@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Original temporary-path contracts
 
 The registered four-shard group runs actual `mkstemp`, `mkostemp`, `mkstemps`,
-`mkostemps` and `mkdtemp` through bundled and equivalent project bridges.
-Clang's declaration availability selects native feature/profile contexts.
+`mkostemps` and `mkdtemp` through bundled bridges.
+Clang selects available declarations under C17 with extensions.
 `mkstemp` uses stdlib; Darwin's other declarations use unistd, and Linux's
 use stdlib. No renamed creators or fixed native operands are substituted.
 
