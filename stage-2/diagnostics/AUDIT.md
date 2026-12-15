@@ -2834,3 +2834,29 @@ intact. All21 graph and2 source-protocol controls stay unchanged. Dedicated
 check/build/format JSON/human fixtures cover true, false and unresolved-target
 placement. Surrounding-group repairs visibly select a mutation (43) or exclude
 it (42), using strict C17 native builds.
+
+
+## Statement cfg placement transport (#3415)
+
+The statement control-block and match-arm readers already return EntryRead with
+cfg.invalid_placement captured by the existing nonselectable-owner guard. Their
+statement planner error branches previously projected only selected grammar
+causes and then called body_error, dropping the retained selection cause.
+
+At those two fallback boundaries only, the planner now projects the existing
+Source21 selection context and forwards it only when its nominal reason is
+CfgInvalidPlacement. Existing EntryRead.reason and BodyPlan.context suffice; no
+carrier schema, producer guard or validation order changes. Malformed predicates,
+test markers, earlier Source24 outcomes and unrelated causes retain their exact
+existing paths. Source code and primary spans are never inspected to infer a
+cause, and no selector, target lookup or syntax traversal is repeated.
+
+
+The original-reader audit qualifies all 46 conservative controls before adopting
+26 proven explanation cells: the six statement recipes and the existing native
+match-binder JSON/human pair. Graph and source protocol expectations stay exact.
+All 64 paired views retain original codes, spans and precedence, including their
+already-explained expression controls. Dedicated CLI fixtures cover true and
+unresolved-target placement at both boundaries, imported UTF-8/CRLF defining-file
+transport through check/build/format, and unchanged malformed/test/Source24
+failures. Source, configuration, prior outputs and open descriptors survive.
