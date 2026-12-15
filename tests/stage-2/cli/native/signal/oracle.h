@@ -51,10 +51,55 @@ static inline bool fixture_signals(
 		sigvtalrm == SIGVTALRM && sigprof == SIGPROF;
 }
 
-#ifdef TEST_MEMBER
-// Read the selected macro directly in C for the optional member case.
-static inline int32_t fixture_signal_member(void)
+#ifdef WOVE_TEST_CONSTANTS
+// Compare the selected signal constants with the native header.
+static inline bool fixture_codes(int32_t sigwinch,
+	int32_t sig_block,
+	int32_t sig_unblock,
+	int32_t sig_setmask,
+	int32_t cld_exited,
+	int32_t cld_killed,
+	int32_t cld_dumped,
+	int32_t cld_trapped,
+	int32_t cld_stopped,
+	int32_t cld_continued,
+	int32_t sigio,
+	int32_t sigiot,
+	int32_t sigsys)
 {
-	return TEST_MEMBER;
+	return sigwinch == SIGWINCH
+		&& sig_block == SIG_BLOCK
+		&& sig_unblock == SIG_UNBLOCK
+		&& sig_setmask == SIG_SETMASK
+		&& cld_exited == CLD_EXITED
+		&& cld_killed == CLD_KILLED
+		&& cld_dumped == CLD_DUMPED
+		&& cld_trapped == CLD_TRAPPED
+		&& cld_stopped == CLD_STOPPED
+		&& cld_continued == CLD_CONTINUED
+		&& sigio == SIGIO
+		&& sigiot == SIGIOT
+		&& sigsys == SIGSYS;
 }
+
+#if defined(__APPLE__)
+// Compare the selected signal constants with the native header.
+static inline bool fixture_darwin(int32_t sigemt,
+	int32_t siginfo,
+	int32_t cld_noop)
+{
+	return sigemt == SIGEMT
+		&& siginfo == SIGINFO
+		&& cld_noop == CLD_NOOP;
+}
+#endif
+
+#if defined(__linux__)
+// Compare the selected signal constants with the native header.
+static inline bool fixture_poll(int32_t sigpoll)
+{
+	return sigpoll == SIGPOLL;
+}
+#endif
+
 #endif
