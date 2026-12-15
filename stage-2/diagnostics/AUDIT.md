@@ -2730,3 +2730,27 @@ JSON/human packets remain covered. A missing-authority refusal replaces the
 artificial detail-two value; cross-reason and raw/foreign stored-field controls
 retain the actual rejection boundaries. Clang's empty result has no syntax
 authority and preserves its original general error identity.
+
+### #3394 — missing active Wove C bridge provider
+
+`BridgeProviderMissing / import.bridge_provider_missing` belongs only to two
+completed, error-free C provider lookups with no selected Wove provider: the
+module import and a selected bridge-local prerequisite. The direct full-use
+primary and nested quoted-key primary retain their original Source27 spans.
+The authored key travels as explicit original-file byte bounds through the
+existing graph failure path; a different first failure cannot inherit it.
+
+Shared normalization retains only the original cause and an optional bounded
+key inside that primary. The message uses its authored spelling, with unnamed
+wording when source or evidence is unavailable. It supplies no invented value
+reference, namespace, provider declaration or native-header absence claim.
+Loading the matching Wove provider module is a tested repair. An inactive
+provider remains unavailable in the active selection.
+
+Ordinary Wove resolution and verified source-read failures, earlier import and
+cfg errors, bridge cycles28, export misses29 and native Clang72 keep their own
+contracts. Module-level empty selections still require their provider; legal
+private include-only uses and native includes remain provider-free. There is
+no new traversal, filesystem operation, provider search in a renderer or native
+validation. Exact owned JSON/human, fallback and graph-provenance controls use
+the existing aggregate diagnostic packet.

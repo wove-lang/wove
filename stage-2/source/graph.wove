@@ -11,7 +11,7 @@
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference rebase_c_argument_reference is_c_argument_reference_reason))
 	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context no_source_location no_diagnostic_context))
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle reason_is_bridge_export_missing))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle reason_is_bridge_export_missing reason_is_bridge_provider_missing))
 	(use wove-file "../text/boolean.wove" (only read_boolean_word))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/position.wove" (only no_byte_position))
@@ -390,10 +390,11 @@
 			(Required i32)))
 
 	(struct GraphRead
-		(@doc "Advance graph construction or retain the original failure, optional selected bridge declaration, bridge-formal witness and declaring-module activation requirement.")
+		(@doc "Advance graph construction or retain the original failure, optional requested provider key or selected bridge declaration, bridge-formal witness and declaring-module activation requirement.")
 		(fields
 			(argument_reference CArgumentReference)
 			(dependency_declaration SourceLocation)
+			(provider_key SourceLocation)
 			(export_request NamespaceRequest)
 			(module_scope CModuleScope)
 			(reason DiagnosticReason)
@@ -432,6 +433,7 @@
 		(body
 			(return
 				(GraphRead:new
+					(provider_key (call no_source_location))
 					(export_request NamespaceRequest:Implicit)
 					(dependency_declaration (call no_source_location))
 					(module_scope CModuleScope:Ready)
@@ -487,10 +489,37 @@
 
 			(return retained)))
 
+	(fn graph_read_with_bridge_provider_missing (params (read GraphRead) (key SourceLocation)) (returns GraphRead)
+		(@doc "Retain the explicit successful-lookup/no-provider outcome and its original authored key without changing the existing primary or owner.")
+		(body
+			(let-mut retained read)
+
+			(if (:eq? read/error 27u32)
+				(@doc "This helper is called only by a proven C provider miss; unrelated public codes cannot acquire this cause.")
+				(then
+					(:set retained/reason DiagnosticReason:BridgeProviderMissing)
+					(:set retained/provider_key key)))
+
+			(return retained)))
+
 	(fn graph_with_read_failure (params (result GraphResult) (read GraphRead)) (returns GraphResult)
 		(@doc "Preserve admission and first-failure identity while carrying a captured bridge cycle, export request or argument-name witness.")
 		(body
 			(let-mut retained (call graph_with_admission_reason result read/reason))
+
+			(if
+				(:and?
+					(:eq? result/error 27u32)
+					(:eq? read/error 27u32)
+					(:eq? result/start read/start)
+					(:eq? result/end read/end)
+					(:or? read/file.ltz? (:eq? result/file read/file))
+					(call reason_is_bridge_provider_missing read/reason))
+				(@doc "Only the same completed C provider miss survives recovery; a different first failure cannot inherit its key or reason.")
+				(then
+					(let-mut failure (call source_failure read/reason (call no_byte_position)))
+					(:set failure/provider_key read/provider_key)
+					(:set retained/failure failure)))
 
 			(if
 				(:and?
@@ -558,6 +587,17 @@
 	(fn graph_diagnostic_context (params (result GraphResult)) (returns DiagnosticContext)
 		(@doc "Expose captured declaration, lexical or selection evidence without reading source, resolving names or reclassifying numeric codes.")
 		(body
+			(if
+				(:and?
+					(:eq? result/error 27u32)
+					(call reason_is_bridge_provider_missing result/failure/reason))
+				(@doc "Project only the retained C provider guard and its authored key; ordinary Wove read and resolution failures stay separate.")
+				(then
+					(let-mut context (call no_diagnostic_context))
+					(:set context/reason DiagnosticReason:BridgeProviderMissing)
+					(:set context/provider_key result/failure/provider_key)
+					(return context)))
+
 			(if
 				(:and?
 					(:eq? result/error 28u32)
@@ -1388,6 +1428,7 @@
 								(then
 									(return
 										(GraphRead:new
+											(provider_key (call no_source_location))
 											(export_request NamespaceRequest:Implicit)
 											(dependency_declaration (call no_source_location))
 											(module_scope CModuleScope:Ready)
@@ -1729,6 +1770,7 @@
 			(let base files[file.to-u32]/source_start)
 			(return
 				(GraphRead:new
+					(provider_key (call no_source_location))
 					(export_request NamespaceRequest:Implicit)
 					(dependency_declaration (call no_source_location))
 					(module_scope CModuleScope:Ready)
@@ -2013,6 +2055,7 @@
 							(&mut syntax)))
 					(return
 						(GraphRead:new
+							(provider_key (call no_source_location))
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
@@ -2032,6 +2075,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(provider_key (call no_source_location))
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
@@ -2041,8 +2085,12 @@
 							(conflict (call no_declaration_conflict))))))
 
 			(if provider.ltz?
-				(@doc "A missing bridge is diagnosed at the original importing use.")
-				(then (return (call graph_read offset edge/start edge/end 27u32))))
+				(@doc "Only completed error-free C provider discovery supplies this cause; retain the full original importing use as primary.")
+				(then
+					(return
+						(call graph_read_with_bridge_provider_missing
+							(call graph_read offset edge/start edge/end 27u32)
+							(SourceLocation:new (file importer) (start start) (end end))))))
 
 			(if (:eq? edge/first edge/limit)
 				(@doc "A module-level empty selection validates its provider without activating its bridge.")
@@ -2131,6 +2179,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(provider_key (call no_source_location))
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
@@ -2233,9 +2282,19 @@
 
 			(return rejected)))
 
-	(fn retain_bridge_export_failure (params (read GraphRead) (checked GraphRead)) (returns GraphRead)
-		(@doc "Carry only a captured missing-export request across the existing private-value physical-source rebase, leaving unrelated constant failures unchanged.")
+	(fn retain_c_dependency_failure (params (read GraphRead) (checked GraphRead)) (returns GraphRead)
+		(@doc "Carry only an explicitly captured missing-provider or missing-export cause across the existing private-value physical-source rebase.")
 		(body
+			(if
+				(:and?
+					(:eq? read/error 27u32)
+					(:eq? checked/error 27u32)
+					(call reason_is_bridge_provider_missing checked/reason))
+				(@doc "Preserve the explicitly captured C provider cause through the existing private-value physical-source rebase.")
+				(then
+					(return
+						(call graph_read_with_bridge_provider_missing read checked/provider_key))))
+
 			(if
 				(:and?
 					(:eq? read/error 29u32)
@@ -2302,6 +2361,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(provider_key (call no_source_location))
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
@@ -2365,7 +2425,7 @@
 						(@doc "The temporary selector uses arena offsets until attached to the original consumer file.")
 						(then
 							(return
-								(call retain_bridge_export_failure
+								(call retain_c_dependency_failure
 									(call c_scope_error
 										&files &trees use/owner offset checked/start checked/end
 										checked/error)
@@ -2373,6 +2433,7 @@
 
 					(let-mut rejected
 						(GraphRead:new
+							(provider_key (call no_source_location))
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
@@ -2390,7 +2451,7 @@
 							(:set rejected/reason checked/reason)
 							(:set rejected/dependency_declaration checked/dependency_declaration)))
 
-					(return (call retain_bridge_export_failure rejected checked))))
+					(return (call retain_c_dependency_failure rejected checked))))
 
 			(return (call graph_read offset 0u32 0u32 0u32))))
 
@@ -2752,6 +2813,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(provider_key (call no_source_location))
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration planned/dependency_declaration)
 							(module_scope CModuleScope:Ready)
@@ -2798,6 +2860,7 @@
 								(then
 									(return
 										(GraphRead:new
+											(provider_key (call no_source_location))
 											(export_request NamespaceRequest:Implicit)
 											(dependency_declaration (call no_source_location))
 											(module_scope CModuleScope:Ready)
@@ -2876,6 +2939,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(provider_key (call no_source_location))
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
@@ -2897,6 +2961,7 @@
 						(then
 							(return
 								(GraphRead:new
+									(provider_key (call no_source_location))
 									(export_request NamespaceRequest:Implicit)
 									(dependency_declaration (call no_source_location))
 									(module_scope CModuleScope:Ready)
@@ -2936,12 +3001,12 @@
 					(let base files[file.to-u32]/source_start)
 					(return
 						(GraphRead:new
+							(provider_key plan/provider_key)
 							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
-							(argument_reference (call no_c_argument_reference))
-							(reason DiagnosticReason:None) (next offset)
-							(start (:sub plan/start base)) (end (:sub plan/end base))
+							(argument_reference (call no_c_argument_reference)) (reason plan/reason)
+							(next offset) (start (:sub plan/start base)) (end (:sub plan/end base))
 							(error plan/error) (file file)
 							(conflict (call no_declaration_conflict))))))
 
