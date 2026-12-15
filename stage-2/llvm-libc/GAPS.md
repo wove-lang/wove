@@ -1136,3 +1136,16 @@ errno, EOF clearing and pushed-back-input rules remain intact. Stock fixtures
 compare actual native calls and ordinary counterparts without inspecting layout
 or padding; pipe-backed getter failures never restore failed/cross-stream data.
 See [GNU portable positions](https://sourceware.org/glibc/manual/latest/html_node/Portable-Positioning.html).
+
+## Large-file descriptor entry points
+
+Linux optional `pread64`, `pwrite64`, `lseek64`, `ftruncate64` and `truncate64`
+reuse the canonical native `sys/types.h` Offset64. They retain every original
+descriptor, buffer, count, offset, origin and path operand. Native short counts,
+cursor behavior, sparse-file semantics, status and errno remain unchanged;
+raw descriptors remain caller-owned. Feature definitions govern availability,
+and `_FILE_OFFSET_BITS=64` alone does not expose these additional names.
+Fixtures compare both bridge origins with ordinary native counterparts using
+bounded transfers and private files, including offsets beyond 32 bits without
+large writes. See [positioned I/O](https://man7.org/linux/man-pages/man2/pread.2.html)
+and [file truncation](https://man7.org/linux/man-pages/man2/truncate.2.html).
