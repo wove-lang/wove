@@ -1169,3 +1169,11 @@ Linux large-file status calls `stat64`, `fstat64`, `lstat64` and `fstatat64`
 use the existing optional native `Stat64` record. Paths, descriptor inputs and
 lookup flags retain the native API contract; failed calls do not initialize
 usable status output. Clang owns actual feature-profile availability.
+
+## GNU effective-user access queries
+
+Optional Linux `euidaccess` and `eaccess` retain the original path and mode
+operands through the existing C-string contract. They preserve native return
+status and errno without introducing a permission policy or credential change.
+Clang owns actual feature-profile availability; both GNU names require the
+extensions profile on the supported Linux headers.
