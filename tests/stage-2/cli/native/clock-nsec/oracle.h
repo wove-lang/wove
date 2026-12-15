@@ -26,6 +26,11 @@ static inline bool nsec_observe(clockid_t clock, uint64_t actual) {
         && actual_errno == native_errno;
 }
 
+// Supply an invalid value in the native clockid_t representation, without a Wove signedness assumption.
+static inline clockid_t nsec_invalid_clock(void) {
+    return (clockid_t)-1;
+}
+
 // Reset only the fixture's errno before the caller supplies an invalid clock.
 static inline void nsec_prepare_failure(void) {
     errno = 0;
