@@ -13,12 +13,22 @@ static inline _Bool check_address(in_addr_t value) { return value == (in_addr_t)
 // Check the port boundary after its Wove round trip.
 static inline _Bool check_port(in_port_t value) { return value == (in_port_t)-1; }
 
-#ifdef TEST_MEMBER
-// Read one selected native macro for the grouped Wove comparison.
-static inline int fixture_integer(void) { return (int)TEST_MEMBER; }
-#endif
+// Keep native address constants in their declared scalar type.
+static inline _Bool fixture_addresses(in_addr_t any_address, in_addr_t broadcast, in_addr_t loopback)
+{
+	return any_address == INADDR_ANY && broadcast == INADDR_BROADCAST && loopback == INADDR_LOOPBACK;
+}
 
-#ifdef TEST_MEMBER
-// Read one selected native macro for the grouped Wove comparison.
-static inline in_addr_t fixture_address(void) { return (in_addr_t)TEST_MEMBER; }
-#endif
+// Report the position of a mismatched protocol or address buffer constant.
+static inline int32_t fixture_constants(const int32_t *values)
+{
+	static const int32_t expected[] = {
+		IPPROTO_IP, IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_IPV6, IPPROTO_ICMPV6,
+		INET_ADDRSTRLEN, INET6_ADDRSTRLEN
+	};
+	// Check the complete array passed by the bundled fixture.
+	for (int32_t i = 0; i < 8; ++i) {
+		if (values[i] != expected[i]) return i + 1;
+	}
+	return 0;
+}
