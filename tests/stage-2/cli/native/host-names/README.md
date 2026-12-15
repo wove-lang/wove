@@ -20,3 +20,7 @@ Native output contracts: [Linux gethostname](https://man7.org/linux/man-pages/ma
 [Linux getdomainname](https://man7.org/linux/man-pages/man2/getdomainname.2.html),
 [Darwin gethostname](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/gethostname.3.html),
 and [Darwin getdomainname](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getdomainname.3.html).
+
+Linux hidden profiles retain the selected missing native function's exact name
+and Driver68 packet, including argv location and LF framing. Every standard
+and both bridge origins are replayed through the existing native-error reader.
