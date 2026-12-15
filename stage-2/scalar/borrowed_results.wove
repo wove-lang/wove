@@ -234,8 +234,7 @@
 							(if (:eq? source/kind 6u32)
 								(@doc "A local receiver follows its original checked initializer before selecting the retained pointer field.")
 								(then
-									(set
-										receiver
+									(set receiver
 										(call binding_initializer
 											&nodes &statements source/target receiver))))
 
@@ -243,8 +242,7 @@
 								(@doc "A missing captured receiver cannot establish the projected reference's source.")
 								(then (return false)))
 
-							(set
-								current
+							(set current
 								(call projected_view_origin &nodes &expressions receiver row/target)))
 						(else
 							(if (:eq? row/kind (call place_borrow_kind))
@@ -261,8 +259,7 @@
 												(@doc "A direct borrowed reference must name the declared source parameter exactly.")
 												(then (return (:eq? row/target parameter))))
 
-											(set
-												current
+											(set current
 												(call binding_initializer
 													&nodes &statements row/target current)))))
 								(else
@@ -270,8 +267,7 @@
 										(@doc "Unsupported computed expressions do not inherit an earlier local reference origin.")
 										(then (return false)))
 
-									(set
-										current
+									(set current
 										(call binding_initializer
 											&nodes &statements row/target current))))))
 
@@ -384,10 +380,59 @@
 					(call is_fixed_array layout)
 					(:eq? (call fixed_array_element &records layout) value/type)))))
 
-	(fn view_from_parameter (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (parameter i32) (ordered bool)) (returns bool)
+	(enum BorrowSourceEvidence
+		(@doc "Stable selected values support a named formal witness; a mutable alias contributes initializer history only, without proving its current lender.")
+		(variants
+			(Stable)
+			(InitializerHistory)))
+
+	(fn alias_source_evidence (params (evidence BorrowSourceEvidence) (binding ScalarStatement)) (returns BorrowSourceEvidence)
+		(@doc "After the existing initializer lookup succeeds, retain uncertainty from a mutable alias at that same checked declaration edge without another traversal.")
+		(body
+			(if (:eq? binding/kind 16u32)
+				(@doc "A mutable descriptor or record may have been rebound after its initializer; historical origin is insufficient for a named actual-lender claim.")
+				(then (return BorrowSourceEvidence:InitializerHistory)))
+
+			(return evidence)))
+
+	(enum BorrowSourceProof
+		(@doc "The existing view traversal either proves the promised source, cannot prove an origin, or reaches a different checked formal.")
+		(variants
+			(Proven)
+			(Unproven)
+			(DifferentFormal i32)))
+
+	(struct ReturnSourceMismatch
+		(@doc "Keep the original rejected operand and actual checked formal as one unequal-source witness.")
+		(fields
+			(primary i32)
+			(actual i32)))
+
+	(enum ReturnOriginProof
+		(@doc "A return is valid, has its original rejected operand, or has that operand and the actual formal captured by the same view traversal.")
+		(variants
+			(Valid)
+			(Invalid i32)
+			(DifferentFormal ReturnSourceMismatch)))
+
+	(fn return_origin_proof (params (proof BorrowSourceProof) (primary i32)) (returns ReturnOriginProof)
+		(@doc "Keep the original returned expression or constructor-field span while carrying only the proof already produced.")
+		(body
+			(match proof
+				(@doc "Each proof alternative preserves the original acceptance boundary without another origin walk.")
+				(case Proven (return ReturnOriginProof:Valid))
+				(case Unproven (return (ReturnOriginProof:Invalid primary)))
+				(case DifferentFormal
+					(let actual)
+					(return
+						(ReturnOriginProof:DifferentFormal
+							(ReturnSourceMismatch:new (primary primary) (actual actual))))))))
+
+	(fn view_from_parameter (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (parameter i32) (ordered bool) (evidence BorrowSourceEvidence)) (returns BorrowSourceProof)
 		(@doc "Trace a descriptor to a formal through explicit loans, scoped bindings, and checked Wove calls.")
 		(body
 			(let-mut index value)
+			(let-mut confidence evidence)
 
 			(while index.not-ltz?
 				(@doc "A call follows its selected operand; a lexical reference follows an earlier declaration.")
@@ -400,14 +445,18 @@
 							ordered
 							(call readonly_capture_projection &records &expressions view))
 						(@doc "A readonly captured field uses mandatory exact current-component and actual-loan return proof. Historical constructor tracing cannot certify a moved container or a value loaded from current array storage.")
-						(then (return true)))
+						(then (return BorrowSourceProof:Proven)))
 
 					(if (call is_place_reference view/type)
 						(@doc "A nominal pointer keeps its actual record-slot lifetime instead of borrowing the lifetime of that record's contents.")
 						(then
-							(return
+							(if
 								(call reference_from_parameter
-									&nodes &statements &expressions index parameter ordered))))
+									&nodes &statements &expressions index parameter ordered)
+								(@doc "Reference lifetime proof remains opaque to the slice-formal explanation.")
+								(then (return BorrowSourceProof:Proven)))
+
+							(return BorrowSourceProof:Unproven)))
 
 					(let-mut argument (call returned_call_argument view))
 					(let rows (call shared_byte_row_source &expressions view))
@@ -423,8 +472,7 @@
 					(if (:eq? kind optional_view_unwrap)
 						(@doc "An unwrap keeps the source of its earlier immutable option.")
 						(then
-							(:set
-								argument
+							(:set argument
 								(call binding_initializer &nodes &statements view/target index))))
 
 					(if argument.not-ltz?
@@ -446,27 +494,40 @@
 										(:eq? kind scoped_field_loan)
 										(:eq? kind (call owned_field_loan_kind))))
 								(@doc "Only checked array loans preserve source identity; static and computed values are excluded.")
-								(then (return false)))
+								(then (return BorrowSourceProof:Unproven)))
 
 							(let target view/target)
 
 							(if view/borrowed_owner.not?
 								(@doc "A formal's checked index is independent of local and module names.")
-								(then (return (:eq? target parameter))))
+								(then
+									(if (:eq? target parameter)
+										(@doc "The selected formal satisfies the existing exact source comparison.")
+										(then (return BorrowSourceProof:Proven)))
+
+									(match confidence
+										(@doc "Keep the original false result for mutable initializer history while withholding an unproven actual lender.")
+										(case Stable
+											(return (BorrowSourceProof:DifferentFormal target)))
+										(case InitializerHistory
+											(return BorrowSourceProof:Unproven)))))
 
 							(let initializer
 								(call binding_initializer &nodes &statements target index))
 
 							(if initializer.ltz?
 								(@doc "A descriptor alias needs its original checked initializer before tracing can continue.")
-								(then (return false)))
+								(then (return BorrowSourceProof:Unproven)))
 
 							(if (:eq? kind scoped_field_loan)
 								(@doc "A projected scoped field follows its original initializer instead of the whole record.")
 								(then
+									(set confidence
+										(call alias_source_evidence
+											confidence
+											statements[nodes[target.to-u32]/parent.to-u32]))
 									(let field expressions[view/projection.to-u32])
-									(:set
-										index
+									(:set index
 										(call projected_view_origin
 											&nodes &expressions initializer field/target)))
 								(else
@@ -475,14 +536,18 @@
 											(call is_readable_slice
 												expressions[initializer.to-u32]/type))
 										(@doc "Borrowing storage owned by this function cannot make it escape.")
-										(then (return false)))
+										(then (return BorrowSourceProof:Unproven)))
 
+									(set confidence
+										(call alias_source_evidence
+											confidence
+											statements[nodes[target.to-u32]/parent.to-u32]))
 									(:set index initializer)))))))
 
-			(return false)))
+			(return BorrowSourceProof:Unproven)))
 
-	(fn invalid_return_origin (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32) (parameter i32) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (ordered bool)) (returns i32)
-		(@doc "Return the first original operand that cannot be traced to the declared source, or -1.")
+	(fn invalid_return_origin (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32) (parameter i32) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (ordered bool)) (returns ReturnOriginProof)
+		(@doc "Retain the first rejected original operand and any different formal proven by the existing traversal.")
 		(@expect
 			(tests "stage-2/cli/native/scoped-copy-returns/cases.tsv" "stage-2/cli/native/scoped-copy-returns/tracked.tsv")
 			(issues "gh:wove-lang/wove:1908"))
@@ -492,7 +557,7 @@
 					ordered
 					(call is_scoped_native_value &records expressions[value.to-u32]/type))
 				(@doc "Opaque native results use mandatory ordered exact-source proof; historical syntax tracing supplies no capability or escape authority.")
-				(then (return -1i32)))
+				(then (return ReturnOriginProof:Valid)))
 
 			(if
 				(:and?
@@ -505,7 +570,7 @@
 							(call is_readable_slice expressions[value.to-u32]/type)
 							(:not? (call is_writable_slice expressions[value.to-u32]/type)))))
 				(@doc "The narrow ordinary optional-view transport has an authoritative ordered result proof over complete typed values and every concrete source loan; syntax tracing alone cannot represent its absence/payload alternatives.")
-				(then (return -1i32)))
+				(then (return ReturnOriginProof:Valid)))
 
 			(if
 				(:and?
@@ -525,7 +590,7 @@
 								&records
 								(call record_receiver_type parameters[parameter.to-u32]/type)))))
 				(@doc "A Carrier result or a result drawn from an exact Carrier formal uses the mandatory ordered complete bundle/frontier invariant. The old syntactic descriptor tracer cannot certify or reject these new move and field-reborrow rows; this provisional gate grants no return or ownership permission.")
-				(then (return -1i32)))
+				(then (return ReturnOriginProof:Valid)))
 
 			(if
 				(:and?
@@ -535,7 +600,7 @@
 					(call readonly_inline_result_source
 						&records expressions[value.to-u32]/type parameters[parameter.to-u32]/type))
 				(@doc "The newly captured complete readonly inline formal uses the mandatory ordered return proof over every actual retained loan. The legacy syntax tracer cannot represent compact nested array summaries; this provisional gate supplies no source authority or escape permission.")
-				(then (return -1i32)))
+				(then (return ReturnOriginProof:Valid)))
 
 			(if
 				(:or?
@@ -553,8 +618,7 @@
 					(if (call is_shared_native_owner_borrow &records expressions[value.to-u32]/type)
 						(@doc "A shared native handle result validates its original readonly Owner formal through the same canonical origin comparison.")
 						(then
-							(:set
-								expected
+							(:set expected
 								(call shared_native_owner_result_origin
 									&records &parameters expressions[value.to-u32]/type
 									parameter))))
@@ -566,12 +630,13 @@
 								(:eq? actual/status 1u32)
 								(call same_origin &nodes &expressions actual expected)))
 						(@doc "Absence is owner-free only when the complete source contract is valid; every possible present result must match it.")
-						(then (return -1i32)))
+						(then (return ReturnOriginProof:Valid)))
 
-					(return value)))
+					(return (ReturnOriginProof:Invalid value))))
 
 			(let root expressions[value.to-u32])
 			(let-mut origin value)
+			(let-mut evidence BorrowSourceEvidence:Stable)
 			(let-mut remaining expressions.len)
 
 			(while (:and? origin.not-ltz? (:lt? origin.to-u32 expressions.len))
@@ -579,13 +644,13 @@
 				(body
 					(if remaining.eqz?
 						(@doc "An exhausted alias-walk budget cannot prove a return origin.")
-						(then (return value)))
+						(then (return (ReturnOriginProof:Invalid value))))
 
 					(let current expressions[origin.to-u32])
 
 					(if (:ne? current/type root/type)
 						(@doc "Every peeled alias must preserve the returned value's exact type.")
-						(then (return value)))
+						(then (return (ReturnOriginProof:Invalid value))))
 
 					(if (:ne? current/kind 6u32)
 						(@doc "Stop local-alias peeling at the first nonlocal expression.")
@@ -596,20 +661,23 @@
 
 					(if (:or? earlier.ltz? (:not-lt? earlier origin))
 						(@doc "A lexical edge must move strictly backward within the checked expression table, excluding cycles, forward references and synthetic storage.")
-						(then (return value)))
+						(then (return (ReturnOriginProof:Invalid value))))
 
+					(set evidence
+						(call alias_source_evidence
+							evidence statements[nodes[current/target.to-u32]/parent.to-u32]))
 					(:set origin earlier)
 					(:set remaining remaining.dec)))
 
 			(if origin.ltz?
 				(@doc "A missing checked origin remains an invalid return-source operand.")
-				(then (return value)))
+				(then (return (ReturnOriginProof:Invalid value))))
 
 			(let result expressions[origin.to-u32])
 
 			(if (:and? ordered (call readonly_element_result &records &expressions result))
 				(@doc "A whole readonly element must prove its complete current shape and every retained component against the declared source. Its array origin alone supplies no return authority.")
-				(then (return -1i32)))
+				(then (return ReturnOriginProof:Valid)))
 
 			(if (:eq? result/kind 50u32)
 				(@doc "A returned record constructor must prove the origin of every borrowed field.")
@@ -623,25 +691,29 @@
 							(let view member/first)
 
 							(if
-								(:and?
-									(:or?
-										(call is_readable_slice expressions[view.to-u32]/type)
-										(call is_place_reference expressions[view.to-u32]/type))
-									(:not?
-										(call view_from_parameter
-											&nodes &statements &expressions &records view parameter
-											ordered)))
-								(@doc "Scalar fields carry no lifetime requirement.")
-								(then (return view)))
+								(:or?
+									(call is_readable_slice expressions[view.to-u32]/type)
+									(call is_place_reference expressions[view.to-u32]/type))
+								(@doc "Scalar fields carry no lifetime requirement; borrowed fields retain the first existing failure.")
+								(then
+									(let proof
+										(call return_origin_proof
+											(call view_from_parameter
+												&nodes &statements &expressions &records view
+												parameter ordered evidence)
+											view))
+
+									(match proof
+										(@doc "A successful field continues in source order; a failure keeps that field's original operand.")
+										(case Valid)
+										(case _ (return proof)))))
 
 							(:set field nodes[field.to-u32]/next_sibling)))
 
-					(return -1i32)))
+					(return ReturnOriginProof:Valid)))
 
-			(if
-				(call view_from_parameter
-					&nodes &statements &expressions &records origin parameter ordered)
-				(@doc "A view or forwarded call result must resolve to the selected parameter.")
-				(then (return -1i32)))
-
-			(return value))))
+			(return
+				(call return_origin_proof
+					(call view_from_parameter
+						&nodes &statements &expressions &records origin parameter ordered evidence)
+					value)))))

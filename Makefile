@@ -1331,6 +1331,12 @@ NATIVE_CLI_WORK += test-native-module-root-diagnostics
 test-native-module-root-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/module-root-diagnostics/cases.jsonc"
 
+# Explain proven return-source mismatches and preserve aliases, local escapes and executable repairs.
+.PHONY: test-native-return-source-diagnostics
+NATIVE_CLI_WORK += test-native-return-source-diagnostics
+test-native-return-source-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/return-source-diagnostics/cases.jsonc"
+
 # Explain unsupported cfg placement and retain observable selected/excluded group repairs.
 .PHONY: test-native-cfg-placement-diagnostics
 NATIVE_CLI_WORK += test-native-cfg-placement-diagnostics
