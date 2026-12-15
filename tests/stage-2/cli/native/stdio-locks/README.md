@@ -41,3 +41,16 @@ release epilogue on normal and early work; the joined second-thread observer
 checks held/released state. A scalar descriptor remains live across consuming
 File closure, and final observations require both owners to close their streams.
 Null and moved-owner cases retain their intended reasons and authored primaries.
+
+
+Optional actual `fflush_unlocked` retains the ordinary nullable File borrow:
+explicit null flushes all output streams and creates no owner or loan. The
+ordinary and unlocked fixtures hold four private buffered output owners. A
+stream-specific call publishes only its target while unrelated bytes remain
+buffered; later explicit null must publish all four before closure. The native
+null control runs on empty streams before test output is seeded, so it cannot
+satisfy the subsequent publication assertions accidentally. Native status/errno,
+subsequent stream reuse, both bridge origins, absence profiles, consumed-owner
+rejection, joined-thread lock release, and normal/early cleanup are preserved.
+The all-stream test runs without concurrent writers; synchronization remains
+the caller's obligation.
