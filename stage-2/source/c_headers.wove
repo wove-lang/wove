@@ -23,7 +23,7 @@
 	(use wove-file "./c_markers.wove" (only read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "./c_owners.wove" (only is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
-	(use wove-file "./c_records.wove" (only is_c_record read_c_record))
+	(use wove-file "./c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "./c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "./c_scope.wove" (only read_bridge_policy project_bridge declaring_c_bridge))
 	(use wove-file "./c_snapshots.wove" (only read_c_snapshot read_c_value_snapshot array_snapshot_element))
@@ -2172,6 +2172,118 @@
 
 			(return (call read_c_type_declaration &source &nodes declaration context &flags))))
 
+	(fn find_c_record_dependency (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
+		(@doc "Follow reachable native record field identities through the existing record and inline-field readers, requesting private aliases before scalar layout preparation.")
+		(body
+			(let-mut records ([]i32:alloc nodes.len))
+			(:set records 0u32 declaration)
+			(let-mut count 1i32)
+			(let-mut index 0i32)
+
+			(while (:lt? index count)
+				(@doc "Each canonical record enters the bounded worklist once, so recursive layouts retain their later existing layout rejection rather than recursing here.")
+				(body
+					(let row records[index.to-u32])
+					(let record nodes[row.to-u32])
+					(let fields (call read_c_record &source &nodes record))
+
+					(if fields/error.gtz?
+						(@doc "Malformed nested record syntax retains the existing shared record reader's authored failure before operand access.")
+						(then
+							(return
+								(CMemberLookup:new
+									(resolution CMemberResolution:Complete) (reason fields/reason)
+									(declaration -1i32) (start fields/start) (end fields/end)
+									(error fields/error)))))
+
+					(let bridge (call declaring_c_bridge &source &nodes record))
+					(let-mut field fields/first)
+
+					(while field.not-ltz?
+						(@doc "The shared Wove record reader supplies exact authored field operands; native representations remain opaque.")
+						(body
+							(let node nodes[field.to-u32])
+							(let parts (call form_parts &source &nodes node))
+							(let-mut operand parts/operands)
+							(let inline
+								(call read_c_inline_field &source &nodes nodes[operand.to-u32]))
+
+							(if inline/native_element
+								(@doc "Inline arrays reach their authored native element identity through the existing inline-field shape reader.")
+								(then (set operand inline/element)))
+
+							(let name nodes[operand.to-u32])
+
+							(if
+								(:and?
+									(:eq? name/kind SourceNodeKind:Atom)
+									(:not? (call is_c_scalar &source name))
+									(:eqz? (call c_pointer_field_kind &source &nodes name)))
+								(@doc "Only named native fields can demand another private type; builtin values and explicit text-pointer field roles retain their existing handling.")
+								(then
+									(let found
+										(call find_c_type_binding
+											&source &nodes name bridge context &flags))
+
+									(if found/error.gtz?
+										(@doc "Private requests and canonical ambiguity retain the field's exact lookup witness.")
+										(then (return found)))
+
+									(if found/declaration.not-ltz?
+										(@doc "Missing unrelated field names remain the existing scalar admission failure; known types retain canonical forwards and owner metadata.")
+										(then
+											(let target
+												(call resolve_c_type_definition
+													&source &nodes found/declaration context
+													&flags))
+
+											(if target/error.gtz?
+												(@doc "A forwarded field can demand a private alias in its original provider.")
+												(then (return target)))
+
+											(let borrowing
+												(call find_c_borrowed_owner
+													&source &nodes target/declaration context
+													&flags))
+
+											(if borrowing/error.gtz?
+												(@doc "Native owner metadata follows the same typed dependency continuation as ordinary signatures.")
+												(then (return borrowing)))
+
+											(if
+												(call is_c_record
+													&source &nodes nodes[target/declaration.to-u32])
+												(@doc "Nested records contribute their own field dependencies without publishing another nominal identity.")
+												(then
+													(let-mut seen 0i32)
+
+													(while
+														(:and?
+															(:lt? seen count)
+															(:ne?
+																records[seen.to-u32]
+																target/declaration))
+														(@doc "Canonical declaration rows deduplicate self references and repeated nested layouts.")
+														(body
+															(set seen seen.inc)))
+
+													(if (:eq? seen count)
+														(@doc "The number of unique canonical records cannot exceed the retained source row count.")
+														(then
+															(:set records
+																count.to-u32
+																target/declaration)
+															(set count count.inc)))))))))
+
+							(set field node/next_sibling)))
+
+					(set index index.inc)))
+
+			(return
+				(CMemberLookup:new
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration declaration) (start 0u32) (end 0u32) (error 0u32)))))
+
 	(fn read_c_type_declaration (params (source &[]u8) (nodes &[]SourceNode) (requested i32) (context SelectionContext) (flags &[]u8)) (returns CMemberRead)
 		(@doc "Resolve explicit forwarding before checking the canonical native representation and lifecycle selected by the graph.")
 		(body
@@ -2201,6 +2313,13 @@
 								(call c_member_selection_error
 									checked_record/start checked_record/end checked_record/error
 									checked_record/reason))))
+
+					(let dependency
+						(call find_c_record_dependency &source &nodes declaration context &flags))
+
+					(if dependency/error.gtz?
+						(@doc "A selected native record demands its reachable private field types before complete graph publication.")
+						(then (return (call c_member_lookup_error dependency))))
 
 					(let ownership (call check_c_type &source &nodes node))
 
