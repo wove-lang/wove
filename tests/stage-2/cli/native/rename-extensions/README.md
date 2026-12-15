@@ -23,3 +23,8 @@ and created names on normal and early returns; cleanup is observed before reuse.
 Flags are the original public header constants. Exchange/whiteout and other
 filesystem-specific modes remain native operations; this suite executes only
 regular-file replacement, no-replace and invalid-flag cases.
+
+Each of the eight public flag constants also has an individually availability-gated
+Wove u32 consumer through both origins, compared with an actual native reference
+value. These checks do no filesystem work and cannot be skipped merely because
+another flag is unavailable in that SDK or feature profile.

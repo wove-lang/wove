@@ -171,3 +171,48 @@ bool rename_clean(void) {
  return cleanup_ok && live == 0 && lstat("wove-rename-fixture", &value) == -1 && errno == ENOENT;
 }
 #endif
+
+#if defined(WOVE_TEST_RENAME_FLAGS)
+#include <stdio.h>
+
+#if defined(RENAME_NOREPLACE)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_NOREPLACE(void) { return RENAME_NOREPLACE; }
+#endif
+
+#if defined(RENAME_EXCHANGE)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_EXCHANGE(void) { return RENAME_EXCHANGE; }
+#endif
+
+#if defined(RENAME_WHITEOUT)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_WHITEOUT(void) { return RENAME_WHITEOUT; }
+#endif
+
+#if defined(RENAME_EXCL)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_EXCL(void) { return RENAME_EXCL; }
+#endif
+
+#if defined(RENAME_SWAP)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_SWAP(void) { return RENAME_SWAP; }
+#endif
+
+#if defined(RENAME_SECLUDE)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_SECLUDE(void) { return RENAME_SECLUDE; }
+#endif
+
+#if defined(RENAME_NOFOLLOW_ANY)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_NOFOLLOW_ANY(void) { return RENAME_NOFOLLOW_ANY; }
+#endif
+
+#if defined(RENAME_RESOLVE_BENEATH)
+/* Return the actual public native flag value without a numeric mirror. */
+unsigned int fixture_RENAME_RESOLVE_BENEATH(void) { return RENAME_RESOLVE_BENEATH; }
+#endif
+
+#endif
