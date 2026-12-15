@@ -2883,3 +2883,24 @@ unchanged. Dedicated CLI controls retain exact output and source/configuration,
 prior artifact and open-descriptor preservation across check/build/format, with
 lexical/name precedence exclusions and an imported UTF-8/CRLF wrong root. The
 valid module wrapper builds under strict C17 and runs with result42.
+
+## Inferred array-owner copies (#3425)
+
+The existing `ownership.implicit_copy` cause also describes an ordinary inferred
+value read of an already resolved array owner when `plan_local` has rejected its
+original contextual match. Expected42 requests a by-value inferred expression;
+explicit borrows, storage/field receivers, callable lookup and moves use other
+roles or expectations. The existing array-owner predicate is retained at its
+original evaluation point. The original mismatch result and evidence are built
+once, then only its nominal cause is attached to this proven subset.
+
+Lookup, availability, explicit type mismatches and applicable loan failures keep
+their original checks, precedence and operand spans. No ownership permission,
+name, declaration or extra type evidence is inferred; existing cause-only
+transport, normalization, message and conditional help remain unchanged.
+
+Dedicated cases reuse the aggregate provenance fixture for exact check/format
+JSON/human output, original input/open-view preservation, ordinary byte arrays,
+explicit scalar mismatch and moved-binding precedence. A blind move still fails
+at the later original read. The shared alias repair reads through both names,
+builds under strict C17 and runs42.
