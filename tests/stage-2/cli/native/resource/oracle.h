@@ -67,14 +67,6 @@ static inline bool fixture_match_usage(const struct rusage *usage, long user_sec
 		&& system_seconds >= 0 && system_micros >= 0 && system_micros < 1000000;
 }
 
-#ifdef TEST_MEMBER
-// Read the selected GNU thread-accounting constant from the live header.
-static inline FixtureWho fixture_optional_usage_scope(void)
-{
-	return TEST_MEMBER;
-}
-#endif
-
 
 /* Seed distinct signed-long counters when the native header exposes them. */
 static inline void fixture_seed_counters(struct rusage *value)
@@ -111,12 +103,39 @@ _Static_assert(_Generic(&getpriority, int (*)(FixturePriorityWhich, id_t): 1, de
 _Static_assert(_Generic(&setpriority, int (*)(FixturePriorityWhich, id_t, int): 1, default: 0),
 	"setpriority prototype");
 
-#ifdef TEST_MEMBER
-/* Compare the Wove constant with the native expression selected by the fixture. */
-static inline int32_t fixture_priority_constant(void)
+#ifdef WOVE_TEST_CONSTANTS
+// Compare the selected resource constants with the native header.
+static inline bool fixture_bounds(int32_t prio_min,
+	int32_t prio_max)
 {
-	return (int32_t)TEST_MEMBER;
+	return prio_min == PRIO_MIN
+		&& prio_max == PRIO_MAX;
 }
+
+#if defined(__APPLE__)
+// Compare the selected resource constants with the native header.
+static inline bool fixture_priorities(FixturePriorityWhich prio_darwin_thread,
+	FixturePriorityWhich prio_darwin_process,
+	int32_t prio_darwin_bg,
+	int32_t prio_darwin_nonui)
+{
+	return prio_darwin_thread == PRIO_DARWIN_THREAD
+		&& prio_darwin_process == PRIO_DARWIN_PROCESS
+		&& prio_darwin_bg == PRIO_DARWIN_BG
+		&& prio_darwin_nonui == PRIO_DARWIN_NONUI;
+}
+#endif
+
+#if defined(__linux__)
+// Compare the selected resource constants with the native header.
+static inline bool fixture_usage(FixtureWho rusage_thread,
+	FixtureWho rusage_lwp)
+{
+	return rusage_thread == RUSAGE_THREAD
+		&& rusage_lwp == RUSAGE_LWP;
+}
+#endif
+
 #endif
 
 /* Compare the three portable selectors against definitions from the live header. */
