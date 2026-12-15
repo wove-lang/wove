@@ -15,3 +15,7 @@ An earlier direct user-bridge preflight proved all six native scalar writes in
 C11/C17/C23 before these provider bindings were added. Independent declaration
 probes cover every standard/profile; combined runtime prerequisites enable no
 features. Darwin selection failures retain the requested name and source span.
+
+Linux hidden profiles retain the actual first native failure, its precise
+missing function or native ID type and complete source/argv packet with LF.
+Every standard and both origins use the existing native-error reader.
