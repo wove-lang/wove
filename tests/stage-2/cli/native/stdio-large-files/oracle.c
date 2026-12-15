@@ -70,6 +70,8 @@ static FILE *native_tmp(void) {
 #else
  return tmpfile();
 #endif
+
+
 }
 
 /* Preserve the native offset type all the way through the reference seek. */
@@ -256,5 +258,34 @@ bool large_reopen_null(FILE *actual, int observed_errno, int state, int byte) {
 /* Failed replacement must retire the original owner while preserving native failure facts. */
 bool large_reopen_missing(FILE *actual, int observed_errno, int state, int byte) {
  return reopen_matches(actual, observed_errno, state, byte, "large-file-fixture/absent/reference.bin", "r");
+}
+#endif
+
+#if defined(WOVE_TEST_ISO_OPEN)
+#include <errno.h>
+
+/* Compare ordinary strict-ISO temporary-stream I/O without any POSIX descriptor or positioning API. */
+bool large_iso_bytes(FILE *actual, int result, int observed_errno) {
+ FILE *reference = tmpfile();
+ if (reference == NULL) return false;
+ errno = EDOM;
+ int expected = fputc(42, reference);
+ int saved = errno;
+ bool valid = actual != reference && result == expected && result == 42 && observed_errno == saved;
+ valid = fflush(actual) == 0 && fflush(reference) == 0 && valid;
+ rewind(actual);
+ rewind(reference);
+ valid = fgetc(actual) == 42 && fgetc(reference) == 42 && valid;
+ valid = fgetc(actual) == EOF && fgetc(reference) == EOF && valid;
+ return fclose(reference) == 0 && valid;
+}
+
+/* Compare a private missing-path open and close only an unexpectedly acquired reference stream. */
+bool large_iso_missing(int observed_errno) {
+ errno = EDOM;
+ FILE *reference = fopen("iso-absent/reference.bin", "r");
+ int expected = errno;
+ if (reference != NULL) { fclose(reference); return false; }
+ return observed_errno == expected;
 }
 #endif

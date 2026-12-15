@@ -35,4 +35,6 @@ int large_state(FILE *stream);
 bool large_reopen_named(FILE *actual, int observed_errno, int state, int byte);
 bool large_reopen_null(FILE *actual, int observed_errno, int state, int byte);
 bool large_reopen_missing(FILE *actual, int observed_errno, int state, int byte);
+bool large_iso_bytes(FILE *actual, int result, int observed_errno);
+bool large_iso_missing(int observed_errno);
 #endif
