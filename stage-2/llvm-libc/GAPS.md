@@ -507,7 +507,7 @@ Only the buffer remains a lender; the unrelated File borrow ends with the call.
 Native availability, EOF/error behavior and failed interiors remain authoritative.
 Callers coordinate concurrent access, for example with balanced stream locks.
 The stdio-input group covers both origins, native presence/absence, raw results,
-capacity and cursor/owner lifetimes. Nullable `fflush` remains separate. See
+capacity and cursor/owner lifetimes. See
 [native unlocked stdio](https://man7.org/linux/man-pages/man3/unlocked_stdio.3.html).
 
 ## Caller-owned stdio input
@@ -1069,3 +1069,16 @@ native maximum. The native return is an item count, including short transfers,
 with no retained buffer or stream loan. EOF, errors, errno and partial-item
 contents retain their native meaning. The caller owns stream synchronization;
 availability follows the target's actual declarations without a fallback.
+
+## Explicit nullable stream flushing
+
+The nullable native pointer-owner borrow support from #2590 already permits
+actual `fflush(&stream)` and `fflush(null)`. Optional `fflush_unlocked` uses the
+same canonical File contract and explicit nullable operand: a present owner
+retains close responsibility, while null creates no owner or loan and flushes
+all output streams. Preserve native status and errno. Callers synchronize the
+unlocked stream operation and exclude concurrent writers for all-stream flushes.
+The stdio-locks fixtures observe private backing bytes before owner closure,
+including unrelated output that must remain buffered for a stream-specific
+call, subsequent output flushed by explicit null, balanced locks and cleanup.
+See [native unlocked stdio](https://man7.org/linux/man-pages/man3/unlocked_stdio.3.html).
