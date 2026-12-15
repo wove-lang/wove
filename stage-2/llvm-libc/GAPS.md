@@ -1162,3 +1162,10 @@ offsets and append flags keep their native cursor semantics. Native feature
 definitions control availability; a large-file typedef alone does not expose
 the corresponding functions. Both bridge origins retain bounded transfers,
 sparse wide offsets, native errors and private-resource cleanup.
+
+## Large-file status records
+
+Linux large-file status calls `stat64`, `fstat64`, `lstat64` and `fstatat64`
+use the existing optional native `Stat64` record. Paths, descriptor inputs and
+lookup flags retain the native API contract; failed calls do not initialize
+usable status output. Clang owns actual feature-profile availability.
