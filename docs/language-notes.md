@@ -250,6 +250,31 @@ preference-gated parsed-receiver behavior; inference does not supply a guessed
 namespace. Metadata payloads remain descriptive data.
 
 
+## Compile-time traits
+
+A `trait` declares signatures and associated type names. An `impl` names the
+contract, a Wove struct and one binding per member. Each `(fn operation target)`
+selects an ordinary function visible in the implementing module. Bindings may
+appear in any order. Wove substitutes the struct for `Self` and the bound types
+for associated names before checking parameter modes, fixed extents and results.
+The remaining signature names resolve where the trait was declared.
+
+Import a contract with a type selector, for example
+`(use wove-file "./contract.wove" (only (type Counter)))`. Import the struct and
+target functions explicitly if defined elsewhere. An implementation is local
+to its module. Two visible bindings for the same struct and operation conflict
+even if their parameter lists differ. Built-in operations such as `new`, `alloc`
+and `get` retain their existing meanings.
+
+A first parameter named `self` makes an operation a receiver call. For example,
+`(s.update n)` with `(self (mut Self))` and target `plus` passes the same mutable
+loan as `(call plus (&mut s) n)`. A by-value `s.finish` passes a copy of a
+copyable struct. A function without a receiver uses the type as qualifier,
+as in `(State:init)`. The name `init` has no special behavior. The target
+function constructs the value explicitly. All three forms use direct calls,
+and ordinary calls to the bound functions remain available.
+
+
 ## Nominal type operations
 
 Nominal type operations use colon punctuation: `(Header:new (size 0u32))`,

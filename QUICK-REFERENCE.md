@@ -206,6 +206,27 @@ matching colon shorthand is ambiguous; use explicit `(enum:new Status new)` or
 | Typed operation | `(fn Before (fn-type (params T T) (returns bool)))` inside `generic`; checked when specialized, even if unused. |
 | Specialize | Type: `(specialize Block u8 4u32)`; call: `(call (specialize identity i32) 42i32)`. Composite type argument: `(specialize Cell (optional i32))`. |
 
+A trait binds operations to ordinary functions at compile time. Import a
+contract with `(only (type Counter))` and write the `impl` where you use it.
+
+```lisp
+(trait Counter
+    (type Result)
+    (fn init (params) (returns Self))
+    (fn update (params (self (mut Self)) (n i32)) (returns void))
+    (fn finish (params (self Self)) (returns Result)))
+
+(impl Counter State
+    (type Result i32)
+    (fn init initial)
+    (fn update plus)
+    (fn finish read))
+
+(let-mut s (State:init))
+(s.update 41i32)
+(let result s.finish)
+```
+
 ## Workers
 
 Handlers take/return one owned array or named Wove struct; move existing jobs. Borrowed/native values cannot cross the boundary.
