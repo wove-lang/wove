@@ -11,4 +11,6 @@ static inline bool bounded_observe(const char *input, const char *needle, size_t
     char *expected = (strnstr)(input, needle, count);
     return actual == expected && error == errno;
 }
+// Observe original-start identity independently of count argument lowering.
+static inline bool bounded_start(const char *input, char *actual) { return actual == input; }
 #endif
