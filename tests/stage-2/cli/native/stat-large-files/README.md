@@ -20,3 +20,9 @@ Availability helpers require the actual functions and setup prerequisites withou
 enabling feature definitions. Independent address/record probes cover every
 C11/C17/C23 profile even where a combined execution prerequisite is absent.
 Darwin selection failures retain the requested name, reason and authored span.
+
+Linux hidden profiles retain the actual first native failure: strict profiles
+reject the canonical record's hidden `blksize_t` prerequisite with Header72;
+X/Open reaches the missing selected function with Driver68. Exact selected-name
+errors and trailing packets are checked in every C standard and both origins;
+independent native visibility probes cover each function and record separately.
