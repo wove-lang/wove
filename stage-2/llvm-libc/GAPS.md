@@ -255,6 +255,16 @@ no bridge-owned terminated copy supplies a returned alias. Results preserve the
 shared `CharCursor` identity and searched input lenders. A `strcasestr` needle
 is call-scoped. Header and feature-profile availability remains native selected.
 
+Darwin `strcasestr_l(text, needle, locale)` uses that same original-text
+`CharCursor` contract through `xlocale.h`, with all three native operands.
+Both original checked views contain NUL; empty needle returns the original
+text start, a missing match returns native null, and matches keep their original
+readonly text window and lenders. Needle and supplied live-locale loans end
+with the call. Explicit null locale selects C independently of ambient state.
+The [Darwin substring contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/strcasestr.3.html)
+and [xlocale convenience rules](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/xlocale.3.html)
+remain native behavior; no owned snapshot or replacement implementation is added.
+
 Bounded binary searches use independent original-view byte-extent and
 non-null backing contracts. Unannotated user APIs retain their NULL+0 contract.
 Unbounded `rawmemchr` additionally requires a matching byte within the original
@@ -547,7 +557,7 @@ narrowed `newlocale` initializer. Full locale acquisition and ambient-locale
 invalidation remain separate native contracts.
 
 Darwin synchronous `_l` convenience calls accept an explicit null locale to
-select C, independently of the ambient locale. The 73 supported fixed-function
+select C, independently of the ambient locale. The supported fixed-function
 bindings use the existing nullable owner-loan contract: supplied owners stay
 live and unmutated through the call, while scalar results and caller-owned output
 retain no locale loan. Numeric end pointers retain only their existing original
@@ -560,8 +570,8 @@ loan. Preserve the producing-owner association rather than fabricating a locale.
 Variadic `strfmon_l` separately needs nullable owner borrowing in its fixed prefix;
 existing support admits fixed native functions only. Neither gap changes these
 native APIs' documented null/C behavior. The [per-function nullability audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7716717274)
-records all 78 bindings, the 77 fixed-function native comparisons and the separate
-incomplete monetary control. Acquisition/release exceptions remain distinct.
+records the 78 bindings examined at that time, the 77 fixed-function native
+comparisons and the separate incomplete monetary control. Acquisition/release exceptions remain distinct.
 
 Darwin `newlocale(mask, name, base)` and `duplocale(source)` preserve all
 native arguments, including null/current and the borrowed global sentinel,
