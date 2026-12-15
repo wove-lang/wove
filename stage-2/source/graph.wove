@@ -11,7 +11,7 @@
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference rebase_c_argument_reference is_c_argument_reference_reason))
 	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context no_source_location no_diagnostic_context))
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle reason_is_bridge_export_missing))
 	(use wove-file "../text/boolean.wove" (only read_boolean_word))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/position.wove" (only no_byte_position))
@@ -394,6 +394,7 @@
 		(fields
 			(argument_reference CArgumentReference)
 			(dependency_declaration SourceLocation)
+			(export_request NamespaceRequest)
 			(module_scope CModuleScope)
 			(reason DiagnosticReason)
 			(next i32)
@@ -431,6 +432,7 @@
 		(body
 			(return
 				(GraphRead:new
+					(export_request NamespaceRequest:Implicit)
 					(dependency_declaration (call no_source_location))
 					(module_scope CModuleScope:Ready)
 					(argument_reference (call no_c_argument_reference))
@@ -486,9 +488,24 @@
 			(return retained)))
 
 	(fn graph_with_read_failure (params (result GraphResult) (read GraphRead)) (returns GraphResult)
-		(@doc "Preserve admission and first-failure identity while carrying a captured bridge cycle declaration or argument-name witness.")
+		(@doc "Preserve admission and first-failure identity while carrying a captured bridge cycle, export request or argument-name witness.")
 		(body
 			(let-mut retained (call graph_with_admission_reason result read/reason))
+
+			(if
+				(:and?
+					(:eq? result/error 29u32)
+					(:eq? read/error 29u32)
+					(:eq? result/start read/start)
+					(:eq? result/end read/end)
+					(:or? read/file.ltz? (:eq? result/file read/file))
+					(call reason_is_bridge_export_missing read/reason))
+				(@doc "Only this completed C lookup publishes the original request; known source owners must agree, while importer-relative readers retain the finishing edge's owner.")
+				(then
+					(let-mut failure (call source_failure read/reason (call no_byte_position)))
+					(:set failure/export_request read/export_request)
+					(:set retained/failure failure)
+					(:set retained/dependency_entry read/dependency_declaration)))
 
 			(if
 				(:and?
@@ -560,6 +577,30 @@
 				(then
 					(let-mut context (call no_diagnostic_context))
 					(:set context/reason DiagnosticReason:BridgeImportCycle)
+					(:set context/related result/dependency_entry)
+					(return context)))
+
+			(if
+				(:and?
+					(:eq? result/error 29u32)
+					(call reason_is_bridge_export_missing result/failure/reason))
+				(@doc "Project the actual requested namespace and retained bridge, independently of ordinary Wove missing-export reporting.")
+				(then
+					(let-mut context (call no_diagnostic_context))
+
+					(match result/failure/export_request
+						(@doc "An implicit request has no single namespace; an invalid exact None cannot acquire export authority.")
+						(case Implicit)
+						(case Exact
+							(let namespace)
+
+							(if (:eq? namespace DeclarationNamespace:None)
+								(@doc "Only an actual type, function or value request reaches a clean exact lookup miss.")
+								(then (return context)))
+
+							(:set context/declaration_kind namespace)))
+
+					(:set context/reason DiagnosticReason:BridgeExportMissing)
 					(:set context/related result/dependency_entry)
 					(return context)))
 
@@ -1347,6 +1388,7 @@
 								(then
 									(return
 										(GraphRead:new
+											(export_request NamespaceRequest:Implicit)
 											(dependency_declaration (call no_source_location))
 											(module_scope CModuleScope:Ready)
 											(argument_reference (call no_c_argument_reference))
@@ -1687,6 +1729,7 @@
 			(let base files[file.to-u32]/source_start)
 			(return
 				(GraphRead:new
+					(export_request NamespaceRequest:Implicit)
 					(dependency_declaration (call no_source_location))
 					(module_scope CModuleScope:Ready)
 					(argument_reference (call no_c_argument_reference))
@@ -1875,7 +1918,13 @@
 
 					(if declaration.ltz?
 						(@doc "A missing C member points at the original requested spelling.")
-						(then (return (call graph_read count start end 29u32))))
+						(then
+							(return
+								(call graph_read_with_bridge_export
+									(call graph_read count start end 29u32) selector/namespace
+									(call selected_c_bridge_location
+										&files header/file header/node header/start header/end
+										header/default_file)))))
 
 					(let file (call c_scope_owner &trees declaration))
 					(let base files[file.to-u32]/source_start)
@@ -1964,6 +2013,7 @@
 							(&mut syntax)))
 					(return
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
 							(argument_reference (call no_c_argument_reference))
@@ -1982,6 +2032,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
 							(argument_reference (call no_c_argument_reference))
@@ -2080,6 +2131,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
 							(argument_reference (call no_c_argument_reference))
@@ -2151,6 +2203,52 @@
 
 			(return false)))
 
+	(fn selected_c_bridge_location (params (files &[]SuppliedFile) (file i32) (node i32) (start u32) (end u32) (fallback i32)) (returns SourceLocation)
+		(@doc "Keep an optional selected bridge declaration only when one retained provider unambiguously owns its original header span.")
+		(body
+			(if
+				(:or?
+					fallback.not-ltz?
+					file.ltz?
+					(:not-lt? file files.len.to-i32)
+					node.ltz?
+					(:not-lt? start end)
+					(:gt? end (:sub files[file.to-u32]/source_end files[file.to-u32]/source_start)))
+				(@doc "A composed overlay or unavailable original declaration cannot identify one selected declaration note.")
+				(then (return (call no_source_location))))
+
+			(return (SourceLocation:new (file file) (start start) (end end)))))
+
+	(fn graph_read_with_bridge_export (params (read GraphRead) (request NamespaceRequest) (declaration SourceLocation)) (returns GraphRead)
+		(@doc "Capture only the completed C selector miss while retaining its original code, physical primary, requested namespace and optional unambiguous bridge.")
+		(body
+			(let-mut rejected read)
+
+			(if (:eq? read/error 29u32)
+				(@doc "The two call sites own the clean lookup witness; a numeric Source29 elsewhere does not invoke this adapter.")
+				(then
+					(:set rejected/reason DiagnosticReason:BridgeExportMissing)
+					(:set rejected/export_request request)
+					(:set rejected/dependency_declaration declaration)))
+
+			(return rejected)))
+
+	(fn retain_bridge_export_failure (params (read GraphRead) (checked GraphRead)) (returns GraphRead)
+		(@doc "Carry only a captured missing-export request across the existing private-value physical-source rebase, leaving unrelated constant failures unchanged.")
+		(body
+			(if
+				(:and?
+					(:eq? read/error 29u32)
+					(:eq? checked/error 29u32)
+					(call reason_is_bridge_export_missing checked/reason))
+				(@doc "Only the original completed member miss transfers its namespace and optional selected declaration.")
+				(then
+					(return
+						(call graph_read_with_bridge_export
+							read checked/export_request checked/dependency_declaration))))
+
+			(return read)))
+
 	(fn c_scope_cycle_error (params (files &[]SuppliedFile) (trees &[]CScopeTree) (use BridgeUse) (offset i32)) (returns GraphRead)
 		(@doc "Attach the proven active bridge cause and its already selected declaration to the unchanged physical closing-header primary.")
 		(body
@@ -2204,6 +2302,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
 							(argument_reference (call no_c_argument_reference))
@@ -2266,12 +2365,15 @@
 						(@doc "The temporary selector uses arena offsets until attached to the original consumer file.")
 						(then
 							(return
-								(call c_scope_error
-									&files &trees use/owner offset checked/start checked/end
-									checked/error))))
+								(call retain_bridge_export_failure
+									(call c_scope_error
+										&files &trees use/owner offset checked/start checked/end
+										checked/error)
+									checked))))
 
 					(let-mut rejected
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
 							(argument_reference (call no_c_argument_reference))
@@ -2288,7 +2390,7 @@
 							(:set rejected/reason checked/reason)
 							(:set rejected/dependency_declaration checked/dependency_declaration)))
 
-					(return rejected)))
+					(return (call retain_bridge_export_failure rejected checked))))
 
 			(return (call graph_read offset 0u32 0u32 0u32))))
 
@@ -2541,8 +2643,13 @@
 								(@doc "A missing requested type is diagnosed in the explicit dependency declaration.")
 								(then
 									(return
-										(call c_scope_error
-											&files &trees owner count start end 29u32))))
+										(call graph_read_with_bridge_export
+											(call c_scope_error
+												&files &trees owner count start end 29u32)
+											(NamespaceRequest:Exact namespace)
+											(call selected_c_bridge_location
+												&files use/file use/node use/header_start
+												use/header_end use/default_file)))))
 
 							(if (:eq? namespace DeclarationNamespace:Value)
 								(@doc "Value selection adds only const declarations; mutable storage and callable imports retain their existing boundary.")
@@ -2645,6 +2752,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration planned/dependency_declaration)
 							(module_scope CModuleScope:Ready)
 							(argument_reference (call no_c_argument_reference))
@@ -2690,6 +2798,7 @@
 								(then
 									(return
 										(GraphRead:new
+											(export_request NamespaceRequest:Implicit)
 											(dependency_declaration (call no_source_location))
 											(module_scope CModuleScope:Ready)
 											(argument_reference built/failure/argument_reference)
@@ -2767,6 +2876,7 @@
 				(then
 					(return
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
 							(argument_reference built/failure/argument_reference)
@@ -2787,6 +2897,7 @@
 						(then
 							(return
 								(GraphRead:new
+									(export_request NamespaceRequest:Implicit)
 									(dependency_declaration (call no_source_location))
 									(module_scope CModuleScope:Ready)
 									(argument_reference inherited/failure/argument_reference)
@@ -2825,6 +2936,7 @@
 					(let base files[file.to-u32]/source_start)
 					(return
 						(GraphRead:new
+							(export_request NamespaceRequest:Implicit)
 							(dependency_declaration (call no_source_location))
 							(module_scope CModuleScope:Ready)
 							(argument_reference (call no_c_argument_reference))
