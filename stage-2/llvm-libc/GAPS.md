@@ -1149,3 +1149,16 @@ Fixtures compare both bridge origins with ordinary native counterparts using
 bounded transfers and private files, including offsets beyond 32 bits without
 large writes. See [positioned I/O](https://man7.org/linux/man-pages/man2/pread.2.html)
 and [file truncation](https://man7.org/linux/man-pages/man2/truncate.2.html).
+
+## Large-file vector entry points
+
+Linux optional `preadv64`, `pwritev64`, `preadv64v2` and `pwritev64v2` reuse
+canonical `sys/types.h` Offset64 with the existing Iovec lender and count
+contracts. Every descriptor, vector prefix, offset and v2 flag bit remains
+caller-supplied. Original readonly gather and genuine exclusive scatter
+authority apply unchanged; invalid/no-access counts retain native behavior.
+The v2 minus-one offset preserves current-position updates, while explicit
+offsets and append flags keep their native cursor semantics. Native feature
+definitions control availability; a large-file typedef alone does not expose
+the corresponding functions. Both bridge origins retain bounded transfers,
+sparse wide offsets, native errors and private-resource cleanup.
