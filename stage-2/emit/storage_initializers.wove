@@ -4,11 +4,16 @@
 	(@doc "Separate nonmutating initializer validation from final count preparation after every native call precondition.")
 
 	(use wove-file "../c/arguments.wove" (only is_c_storage_init_mode))
+	(use wove-file "../c/mode.wove" (only (type VectorUpdate)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./c_init.wove" (only write_init_status))
+	(use wove-file "./c_storage.wove" (only write_storage_type write_storage_member))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./owners.wove" (only native_owner_contract))
 	(use wove-file "./runtime.wove" (only close_runtime_call))
+	(use wove-file "./source_ends.wove" (only source_end_actual))
 	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name))
 
 	(enum InitializerPhase
@@ -19,8 +24,60 @@
 
 	(let check_open "wvrt_c_storage_init_check(")
 	(let prepare_open "wvrt_c_storage_init_prepare(")
+	(let vector_check "wvrt_vector_check(")
+	(let vector_prepare "WVRT_VECTOR_PREPARE(")
 
-	(fn write_initializer_phase (params (nodes &[]SourceNode) (parameters &[]ScalarParameter) (first i32) (caller ScalarFunction) (callee ScalarFunction) (phase InitializerPhase) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_vector_phase (params (source &[]u8) (nodes &[]SourceNode) (first i32) (argument i32) (type u32) (update VectorUpdate) (caller ScalarFunction) (phase InitializerPhase) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Validate after argument capture and restore the reserved native prefix only after all guards succeed.")
+		(body
+			(let-mut cursor offset)
+
+			(match phase
+				(@doc "The validation consumes only captured values. Preparation writes the declared offset field.")
+				(case Validate
+					(set cursor (call c_literal_text &vector_check (&mut output) cursor writing))
+					(set cursor
+						(call write_temporary_name
+							&nodes argument (&mut output) cursor &name_plan writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor
+						(call write_temporary_name
+							&nodes (call source_end_actual &nodes first update/flags) (&mut output)
+							cursor &name_plan writing))
+					(let-mut mask update/masks)
+
+					(for (let index) (range 0u32 4u32)
+						(@doc "Emit the authored integer atoms without decoding native values.")
+						(body
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(set cursor
+								(call write_init_status
+									&source nodes[mask.to-u32] (&mut output) cursor writing))
+							(set mask nodes[mask.to-u32]/next_sibling)))
+
+					(let node nodes[argument.to-u32])
+					(set cursor
+						(call close_runtime_call
+							(&mut output) cursor caller/file (:sub node/start caller/source_base)
+							(:sub node/end caller/source_base) writing)))
+				(case Prepare
+					(let contract (call native_owner_contract &source &nodes type))
+					(set cursor (call c_literal_text &vector_prepare (&mut output) cursor writing))
+					(set cursor
+						(call write_storage_type &source &nodes type (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor
+						(call write_storage_member
+							&source nodes[contract/vector_offset.to-u32] (&mut output) cursor
+							writing))
+					(set cursor
+						(call write_temporary_name
+							&nodes argument (&mut output) cursor &name_plan writing))
+					(set cursor (call c_byte (&mut output) cursor 41u8 writing))))
+
+			(return (call c_byte (&mut output) cursor 59u8 writing))))
+
+	(fn write_initializer_phase (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (first i32) (caller ScalarFunction) (callee ScalarFunction) (phase InitializerPhase) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Visit each exclusive original initializer capture once in this phase without reevaluating an authored operand.")
 		(body
 			(let-mut cursor offset)
@@ -29,24 +86,33 @@
 			(for (let index) (range callee/params (:add callee/params callee/arity))
 				(@doc "The canonical native mode identifies storage initializers; handle, read and ordinary mutation paths retain their existing mechanisms.")
 				(body
+					(match parameters[index.to-u32]/c_mode
+						(@doc "Flag-dependent vector updates use the same two-phase frontier as fresh initialization.")
+						(case StorageVectorUpdate
+							(let update)
+							(set cursor
+								(call write_vector_phase
+									&source &nodes first argument parameters[index.to-u32]/type
+									update caller phase (&mut output) cursor &name_plan writing))
+							(set argument nodes[argument.to-u32]/next_sibling)
+							(continue))
+						(case _))
+
 					(if (call is_c_storage_init_mode parameters[index.to-u32]/c_mode)
 						(@doc "Exclusive argument checking already forbids two initializer captures of the same original resource.")
 						(then
 							(match phase
 								(@doc "Only Validate may emit a potentially failing runtime check.")
 								(case Validate
-									(set
-										cursor
+									(set cursor
 										(call c_literal_text
 											&check_open (&mut output) cursor writing)))
 								(case Prepare
-									(set
-										cursor
+									(set cursor
 										(call c_literal_text
 											&prepare_open (&mut output) cursor writing))))
 
-							(set
-								cursor
+							(set cursor
 								(call write_temporary_name
 									&nodes argument (&mut output) cursor &name_plan writing))
 
@@ -54,8 +120,7 @@
 								(@doc "Preparation has no site or failure path; all state and call preconditions have completed before it starts.")
 								(case Validate
 									(let node nodes[argument.to-u32])
-									(set
-										cursor
+									(set cursor
 										(call close_runtime_call
 											(&mut output) cursor caller/file
 											(:sub node/start caller/source_base)
@@ -69,14 +134,14 @@
 
 			(return cursor)))
 
-	(fn write_storage_initializers (params (nodes &[]SourceNode) (parameters &[]ScalarParameter) (first i32) (caller ScalarFunction) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_storage_initializers (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (first i32) (caller ScalarFunction) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Revalidate all original captures after later argument effects, then restore their counts immediately before native invocation.")
 		(body
 			(let checked
 				(call write_initializer_phase
-					&nodes &parameters first caller callee InitializerPhase:Validate (&mut output)
-					offset &name_plan writing))
+					&source &nodes &parameters first caller callee InitializerPhase:Validate
+					(&mut output) offset &name_plan writing))
 			(return
 				(call write_initializer_phase
-					&nodes &parameters first caller callee InitializerPhase:Prepare (&mut output)
-					checked &name_plan writing)))))
+					&source &nodes &parameters first caller callee InitializerPhase:Prepare
+					(&mut output) checked &name_plan writing)))))

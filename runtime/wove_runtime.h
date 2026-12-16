@@ -491,6 +491,14 @@ void wvrt_c_storage_invalidate_init_bit(wvrt_c_storage *wvrt_storage);
 void wvrt_c_storage_stage_init_bit(wvrt_c_storage *wvrt_storage, const unsigned char *wvrt_key, bool wvrt_set);
 bool wvrt_c_storage_init_bit_set(wvrt_c_storage *wvrt_storage, const unsigned char *wvrt_key,
  int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_vector_capture(const wvrt_c_storage *, int32_t, uint32_t, uint32_t);
+void wvrt_vector_reserve(wvrt_c_storage *, size_t);
+void wvrt_vector_check(wvrt_c_storage *, int32_t, int32_t, int32_t, int32_t, int32_t,
+ int32_t, uint32_t, uint32_t);
+size_t wvrt_vector_prepare(wvrt_c_storage *);
+void wvrt_vector_finish(wvrt_c_storage *, int32_t, bool, int32_t);
+void wvrt_c_storage_consume(wvrt_c_storage *, int32_t, uint32_t, uint32_t);
+size_t wvrt_vector_offset(const wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);
 void wvrt_c_storage_init_check(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage);
@@ -562,16 +570,25 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uin
 		extern size_t wvrt_c_string_vector_offset(int64_t, int32_t, uint32_t, uint32_t); \
 		size_t wvrt_reserved = wvrt_c_string_vector_offset((reserved), (file), (start), (end)); \
 		wvrt_c_storage *wvrt_owner = wvrt_c_storage_new(sizeof(type), _Alignof(type), (file), (start), (end)); \
+		wvrt_vector_reserve(wvrt_owner, wvrt_reserved); \
 		((type *)wvrt_c_storage_data(wvrt_owner))->offset = wvrt_reserved; \
 		wvrt_owner; \
 	})
 
-// Lend the declared native array of pointers while retaining its owner.
+// Bind the original prefix immediately before the native vector operation.
+#define WVRT_VECTOR_PREPARE(type, member, owner) \
+	((type *)wvrt_c_storage_data(owner))->member = wvrt_vector_prepare(owner)
+
+// Never fetch a native vector pointer or offset when the count is zero.
 #define WVRT_CSTR_VECTOR_VIEW(type, paths, count, offset, owner, file, start, end) \
 	__extension__ ({ \
 		extern wvrt_slice wvrt_c_string_vector(char *const *, size_t, size_t, int32_t, uint32_t, uint32_t); \
-		const type *wvrt_result = wvrt_c_storage_data((owner)); \
-		wvrt_c_string_vector(wvrt_result->paths, wvrt_result->count, wvrt_result->offset, \
+		wvrt_c_storage *wvrt_view_owner = (owner); \
+		wvrt_c_storage_access(wvrt_view_owner, 0, (file), (start), (end)); \
+		const type *wvrt_result = wvrt_c_storage_data(wvrt_view_owner); \
+		size_t wvrt_length = wvrt_result->count; \
+		wvrt_c_string_vector(wvrt_length ? wvrt_result->paths : NULL, wvrt_length, \
+			wvrt_length ? wvrt_vector_offset(wvrt_view_owner, wvrt_result->offset, (file), (start), (end)) : 0, \
 			(file), (start), (end)); \
 	})
 

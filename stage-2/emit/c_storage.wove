@@ -8,7 +8,7 @@
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
-	(use wove-file "./c_init.wove" (only write_init_inactive))
+	(use wove-file "./c_init.wove" (only write_init_status write_init_inactive))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./owners.wove" (only native_owner_contract write_native_type write_native_destructor))
 	(use wove-file "./runtime.wove" (only close_runtime_call))
@@ -205,6 +205,56 @@
 				(call write_temporary_name &nodes argument (&mut output) clear &name_plan writing))
 			(return (call c_literal_text &marker_empty (&mut output) clear_slot writing))))
 
+	(use wove-file "../c/mode.wove" (only (type VectorUpdate)))
+
+	(let vector_finish "wvrt_vector_finish(")
+	(let status_equal "==")
+	(let status_or "||")
+
+	(fn write_vector_finish (params (source &[]u8) (nodes &[]SourceNode) (argument i32) (result i32) (update VectorUpdate) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Compare the original saved status with partial-result constants independently of the destructor policy.")
+		(body
+			(let-mut cursor (call c_literal_text &vector_finish (&mut output) offset writing))
+			(set cursor
+				(call write_temporary_name &nodes argument (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor
+				(call write_temporary_name &nodes result (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(let-mut row update/partial)
+
+			(while row.not-ltz?
+				(@doc "The checked list contains at least one native status atom.")
+				(body
+					(if (:ne? row update/partial)
+						(@doc "Separate alternative partial outcomes.")
+						(then
+							(set cursor
+								(call c_literal_text &status_or (&mut output) cursor writing))))
+
+					(set cursor
+						(call write_temporary_name
+							&nodes result (&mut output) cursor &name_plan writing))
+					(set cursor (call c_literal_text &status_equal (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 40u8 writing))
+					(set cursor
+						(call write_init_status
+							&source nodes[row.to-u32] (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 41u8 writing))
+					(set row nodes[row.to-u32]/next_sibling)))
+
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+
+			(match update/cleanup
+				(@doc "Use the declared activation status for results without a cleanup obligation of their own.")
+				(case EveryReturn (set cursor (call c_byte (&mut output) cursor 48u8 writing)))
+				(case Results
+					(set cursor
+						(call write_temporary_name
+							&nodes result (&mut output) cursor &name_plan writing))))
+
+			(return (call c_literal_text &end_statement (&mut output) cursor writing))))
+
 	(fn write_storage_after_call (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (first i32) (callee ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Normalize returned markers and apply storage effects after the native status is saved.")
 		(body
@@ -225,20 +275,30 @@
 						(case _ false))
 						(@doc "A sentinel never remains in the ordinary owner slot after this call.")
 						(then
-							(:set
-								cursor
+							(:set cursor
 								(call write_owner_marker_result
 									&source &nodes first argument param (&mut output) cursor
 									&name_plan writing))))
 
+					(match mode
+						(@doc "A vector operation has an independent readable-result and cleanup policy.")
+						(case StorageVectorUpdate
+							(let update)
+							(set cursor
+								(call write_vector_finish
+									&source &nodes argument index update (&mut output) cursor
+									&name_plan writing))
+							(set argument nodes[argument.to-u32]/next_sibling)
+							(set formal formal.inc)
+							(continue))
+						(case _))
+
 					(if (call is_c_storage_init_mode mode)
 						(@doc "A storage initializer keeps its exact i32 status while updating the owner state.")
 						(then
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text &init_finish (&mut output) cursor writing))
-							(:set
-								cursor
+							(:set cursor
 								(call write_temporary_name
 									&nodes argument (&mut output) cursor &name_plan writing))
 							(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
@@ -246,8 +306,7 @@
 							(if param/c_init_statuses.not-ltz?
 								(@doc "An explicit finite status set changes only activation, preserving the saved original native result.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call write_init_inactive
 											&nodes param/c_init_statuses index (&mut output) cursor
 											&name_plan writing)))
@@ -258,18 +317,15 @@
 										(case _ false))
 										(@doc "Zero activates storage whose cleanup contract is independent of the result.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_byte (&mut output) cursor 48u8 writing)))
 										(else
-											(:set
-												cursor
+											(:set cursor
 												(call write_temporary_name
 													&nodes index (&mut output) cursor &name_plan
 													writing))))))
 
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text &end_statement (&mut output) cursor writing))))
 
 					(if (match mode
@@ -278,15 +334,12 @@
 						(case _ false))
 						(@doc "The consuming C call owns destruction. Wove releases only its backing allocation.")
 						(then
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text &storage_free (&mut output) cursor writing))
-							(:set
-								cursor
+							(:set cursor
 								(call write_temporary_name
 									&nodes argument (&mut output) cursor &name_plan writing))
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text &end_statement (&mut output) cursor writing))))
 
 					(:set argument nodes[argument.to-u32]/next_sibling)
@@ -319,8 +372,7 @@
 						(call write_local_name
 							&source &nodes name tree_base (&mut output) address &name_plan writing))
 					(let data_end (call c_byte (&mut output) drop_owner 41u8 writing))
-					(:set
-						cursor
+					(:set cursor
 						(call c_literal_text &end_statement (&mut output) data_end writing))))
 
 			(let release (call c_literal_text &storage_free (&mut output) cursor writing))

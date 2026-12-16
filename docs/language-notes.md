@@ -2496,6 +2496,33 @@ pointer-owner, ordinary scalar, macro or variadic formal cannot use
 `c-ext-init-read`. This declaration adds no native field access or retained
 reference.
 
+A fixed native initializer for `cstr-vector` storage may also accept updates:
+
+```wove
+(@pragma (c-ext-init output)
+         (c-ext-vector-update output flags WRDE_APPEND WRDE_DOOFFS
+                              WRDE_REUSE 0 (statuses WRDE_NOSPACE)))
+```
+
+The first two names select the original exclusive storage and an ordinary
+`i32` flag word. The four native integer masks select append, reserved
+prefix, replacement and unsupported operations, in that order. A zero mask
+disables a selection. The caller supplies the flags unchanged. A fresh call
+needs inactive storage. Append and replacement require a complete result with the same prefix
+mode so the native call can release previous rows at the original offset.
+Replacement retires the previous result even on failure.
+Wove checks these conditions after argument capture and rejects simultaneous
+append and replacement or any unsupported bit before the native call.
+
+Zero marks a complete result. The listed native statuses allow partial reads
+and cleanup. Neither a partial nor a cleanup-only result permits another
+update. Other failures keep an earlier append cleanup obligation but grant
+no vector access. With `c-ext-init-always` the destructor also runs for other
+failed calls. A zero count yields an empty view without fetching the pointer
+table. Calls that borrow a vector exclude mutation and release while its
+rows are live. For shell word expansion supply `WRDE_NOCMD` to prohibit
+command substitution.
+
 An explicit `c-ext-nullable object` composes in either metadata order. An absent
 argument uses the declared native pointer type without inspecting storage or
 creating a loan. A present argument must still have completed initialization.
