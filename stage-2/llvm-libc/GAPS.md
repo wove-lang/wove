@@ -102,19 +102,6 @@ and the partial member contracts below still limit coverage.
 
 ## Raw contracts awaiting generic support
 
-`memccpy(destination, source, character, count)` requires a checked byte prefix
-through the first matching `(unsigned char)character`, inclusive, or the full
-native count when no byte matches. Both original views must cover that actual
-prefix. A match can stop before either view reaches count, so ordinary full-count
-byte bounds reject valid native calls. Existing through-zero bounds do not
-represent an arbitrary native int sentinel. Support must forward all four
-original operands, retain genuine exclusive destination authority and only that
-destination's lenders in the nullable native result. A non-null result points
-immediately after the copied matching byte, potentially one-past destination
-storage, and grants no position or pointee access. Clamping count or
-copying through an intermediate buffer would change the native contract.
-See the [native copy contract](https://man7.org/linux/man-pages/man3/memccpy.3p.html).
-
 An original borrowed `strerror_l(error, locale)` result needs ambient thread
 storage provenance and invalidation by later `strerror`/`strerror_l` calls and
 thread exit. A locale loan alone cannot represent those effects. A static
@@ -397,9 +384,12 @@ no return extent, element access or position relation is granted. See the
 
 Bounded binary searches use independent original-view byte-extent and
 non-null backing contracts. Unannotated user APIs retain their NULL+0 contract.
-Unbounded `rawmemchr` additionally requires a matching byte within the original
-storage. Tokenizers still need
-writable retained input/state authority. These gaps do not authorize a hidden
+Where available, `rawmemchr` checks for the selected byte inside the
+original view before calling C. [memccpy](https://man7.org/linux/man-pages/man3/memccpy.3p.html)
+checks both original views through the first match or the caller's full
+count. Its nullable, possibly one-past result retains only the exclusive
+destination and grants no position or pointee access.
+Tokenizers still need writable retained input/state authority. These gaps do not authorize a hidden
 copy, synthetic backing, narrowed signature or native replacement.
 
 ## Bounded native equality comparison

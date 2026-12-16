@@ -528,6 +528,49 @@ void wvrt_check_c_bounded_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_
  }
 }
 
+// Examine only the validated window, using the native unsigned-byte conversion.
+static uint32_t wvrt_find_c_byte(wvrt_slice view, int character, uint32_t limit) {
+ const unsigned char *bytes = view.wvrt_items;
+ // A hit ends the scan without touching the rest of the original storage.
+ for (uint32_t index = 0; index < limit; ++index) {
+  // The selector is converted only for this check. The call retains its full int.
+  if (bytes[index] == (unsigned char)character) {
+   return index;
+  }
+ }
+ return limit;
+}
+
+// An unbounded native read is valid only when a matching byte exists in this view.
+void wvrt_require_c_byte(wvrt_slice view, int character, int32_t file, uint32_t start, uint32_t end) {
+ wvrt_check_c_bounded_zero_source(view, 1, file, start, end);
+ // Exhaustion cannot grant permission to search outside the view.
+ if (wvrt_find_c_byte(view, character, view.wvrt_length) == view.wvrt_length) {
+  wvrt_trap_at_span(file, start, end, "missing matching byte in C array view");
+ }
+}
+
+// Count the matching byte itself. A no-match path must fit the original bound.
+uint32_t wvrt_c_byte_prefix(wvrt_slice view, int character, int64_t count,
+ int32_t file, uint32_t start, uint32_t end) {
+ wvrt_check_c_bounded_zero_source(view, 1, file, start, end);
+ const uint32_t limit = count < (int64_t)view.wvrt_length ? (uint32_t)count : view.wvrt_length;
+ const uint32_t index = wvrt_find_c_byte(view, character, limit);
+ // A position strictly below the limit leaves space for the inclusive length.
+ if (index < limit) {
+  return index + UINT32_C(1);
+ }
+ wvrt_check_c_array(view, 1, count, file, start, end);
+ return limit;
+}
+
+// Validate the writable backing even when the counted copy touches no bytes.
+void wvrt_check_c_byte_destination(wvrt_slice view, uint32_t prefix,
+ int32_t file, uint32_t start, uint32_t end) {
+ wvrt_check_c_bounded_zero_source(view, 1, file, start, end);
+ wvrt_check_c_array(view, 1, prefix, file, start, end);
+}
+
 // A fitting zero position leaves room for its inclusive count in the same descriptor domain.
 uint32_t wvrt_c_zero_prefix(uint32_t wvrt_prefix, uint32_t wvrt_length,
  int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
