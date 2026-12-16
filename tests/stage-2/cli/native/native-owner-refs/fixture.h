@@ -30,6 +30,16 @@ static inline fixture_handle *fixture_handle_new(int32_t value) {
     handle_slots[handle_live++] = handle;
     return handle;
 }
+// Fail with a non-null native sentinel that must never reach drop or read.
+static inline fixture_handle *fixture_failed(void) {
+    return (fixture_handle *)(intptr_t)-1;
+}
+// Confirm the original slot kept its exact failure bits before reopening it.
+static inline int32_t fixture_retry(fixture_handle **slot) {
+    if (*slot != fixture_failed()) { abort(); }
+    *slot = fixture_handle_new(42);
+    return 0;
+}
 // Initialization needs the original empty owning slot rather than a borrowed handle value.
 static inline int32_t fixture_handle_open(fixture_handle **output, int32_t value) {
     if (*output != NULL) { abort(); }

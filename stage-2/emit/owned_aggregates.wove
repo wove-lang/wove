@@ -22,7 +22,7 @@
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./owned_fields.wove" (only write_owner_slot))
 	(use wove-file "./owner_checks.wove" (only mark_owner_check write_owner_check_mode))
-	(use wove-file "./owners.wove" (only write_native_destructor write_bridge_result_type))
+	(use wove-file "./owners.wove" (only handle_failure open_handle_presence close_handle_presence write_native_destructor write_bridge_result_type))
 	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes) prepared_member_type))
 	(use wove-file "./prepared/selection.wove" (only owning_layout_selected slot_helpers_selected owner_check_selected))
 	(use wove-file "./records.wove" (only write_layout_role_name write_record_name write_value_type))
@@ -123,7 +123,8 @@
 					&source &nodes target tree_base (&mut output) argument &name_plan writing))
 			(return (call c_literal_text &c_drop_end (&mut output) place writing))))
 
-	(let c_native_member_if "if(wvrt_value->")
+	(let c_native_member_if "if(")
+	(let native_field_base "wvrt_value->")
 	(let c_native_member_close ")(void)")
 	(let c_native_member_arg "(wvrt_value->")
 
@@ -131,7 +132,12 @@
 		(@doc "Destroy a present C handle in place and skip a null or moved member.")
 		(body
 			(let open (call c_literal_text &c_native_member_if (&mut output) offset writing))
-			(let condition (call write_member &source name (&mut output) open &name_plan writing))
+			(let failure (call handle_failure &source &nodes type))
+			(let guard (call open_handle_presence failure (&mut output) open writing))
+			(let base (call c_literal_text &native_field_base (&mut output) guard writing))
+			(let member_guard
+				(call write_member &source name (&mut output) base &name_plan writing))
+			(let condition (call close_handle_presence failure (&mut output) member_guard writing))
 			(let discard
 				(call c_literal_text &c_native_member_close (&mut output) condition writing))
 			(let drop
@@ -157,8 +163,7 @@
 				(@doc "An aggregate helper takes the address of the original inline member.")
 				(then (:set cursor (call open_array_drop (&mut output) cursor writing)))
 				(else
-					(:set
-						cursor
+					(:set cursor
 						(call open_owner_helper
 							&source &nodes records[(:to-u32 (call record_index type))] false
 							(&mut output) cursor &name_plan writing))
@@ -209,8 +214,7 @@
 					(let member owned[count.to-u32])
 					(let declaration nodes[member/field.to-u32])
 					(let name (call named_member layout nodes[declaration/first_child.to-u32]))
-					(:set
-						cursor
+					(:set cursor
 						(call write_member_drop
 							&source &nodes &records member/type name false (&mut output) cursor
 							&name_plan writing))))
@@ -320,8 +324,7 @@
 				(@doc "Owned arrays drop their descriptors; inline owners drop through their exact helper.")
 				(then (:set cursor (call open_array_drop (&mut output) cursor writing)))
 				(else
-					(:set
-						cursor
+					(:set cursor
 						(call open_owner_helper
 							&source &nodes
 							records[(:to-u32 (call owning_element_index &records element))] false
@@ -333,7 +336,8 @@
 	(let optional_array_drop_end "*wvrt_value);*wvrt_value=0;")
 	(let c_optional_drop "if(wvrt_value->wvrt_present){")
 	(let c_optional_drop_value "&wvrt_value->wvrt_value);wvrt_value->wvrt_present=0;}")
-	(let pointer_drop_begin "if(*wvrt_value){")
+	(let pointer_slot "*wvrt_value")
+	(let pointer_drop_body "){")
 	(let pointer_drop_end "(*wvrt_value);*wvrt_value=0;}")
 
 	(fn write_optional_destructor_body (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
@@ -385,16 +389,20 @@
 			(if (call is_native_pointer_owner_layout layout)
 				(@doc "An occupied nullable native pointer slot owns its declared resource; null is an initialized empty value, distinct from vacancy.")
 				(then
-					(:set
-						cursor
-						(call c_literal_text &pointer_drop_begin (&mut output) cursor writing))
-					(:set
-						cursor
+					(let failure
+						(call handle_failure &source &nodes (call native_owner_type layout/first)))
+					(set cursor
+						(call c_literal_text &c_native_member_if (&mut output) cursor writing))
+					(set cursor (call open_handle_presence failure (&mut output) cursor writing))
+					(set cursor (call c_literal_text &pointer_slot (&mut output) cursor writing))
+					(set cursor (call close_handle_presence failure (&mut output) cursor writing))
+					(set cursor
+						(call c_literal_text &pointer_drop_body (&mut output) cursor writing))
+					(:set cursor
 						(call write_native_destructor
 							&source &nodes (call native_owner_type layout/first) (&mut output)
 							cursor &name_plan writing))
-					(:set
-						cursor
+					(:set cursor
 						(call c_literal_text &pointer_drop_end (&mut output) cursor writing))
 					(return (call c_literal_text &c_owner_close (&mut output) cursor writing))))
 
@@ -417,14 +425,12 @@
 			(if (call is_payload_enum layout)
 				(@doc "Only a tagged layout needs to branch before accessing owning storage.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_enum_destructor_body
 							&source &nodes &records &members layout (&mut output) cursor &name_plan
 							writing)))
 				(else
-					(:set
-						cursor
+					(:set cursor
 						(call write_record_destructor_body
 							&source &nodes &records &members layout (&mut output) cursor &name_plan
 							writing))))
@@ -522,8 +528,7 @@
 			(if (call is_initialized_value_layout layout)
 				(@doc "Shared headers use the identical occupied layout while retaining a distinct nonowning callback contract.")
 				(then
-					(set
-						open
+					(set open
 						(call c_literal_text &value_slot_declaration (&mut output) offset writing)))
 				(else
 					(set open (call c_literal_text &slot_declaration (&mut output) offset writing))))
@@ -545,8 +550,7 @@
 			(if declared.not?
 				(@doc "Module interfaces reuse the slot typedef from its unique physical type header.")
 				(then
-					(set
-						cursor
+					(set cursor
 						(call write_slot_type
 							&source &nodes &records layout (&mut output) cursor &name_plan
 							writing))))
@@ -697,8 +701,7 @@
 					(if (:eq? mode external_declaration)
 						(@doc "An internal interface declares the shared slot and callback without defining the callback.")
 						(then
-							(set
-								cursor
+							(set cursor
 								(call write_slot_declaration
 									&source &nodes &records layout linked_slots (&mut output) cursor
 									&name_plan writing)))
@@ -709,21 +712,18 @@
 									(if (:eq? mode external_definition)
 										(@doc "The module interface already declares the slot layout; existing combined callers still define both layout and callback.")
 										(then
-											(set
-												cursor
+											(set cursor
 												(call write_slot_definition_prefix
 													&source &nodes &records layout &linked_slot_body
 													(&mut output) cursor &name_plan writing)))
 										(else
-											(set
-												cursor
+											(set cursor
 												(call write_slot_definition_prefix
 													&source &nodes &records layout
 													&linked_slot_definition (&mut output) cursor
 													&name_plan writing)))))
 								(else
-									(set
-										cursor
+									(set cursor
 										(call write_slot_definition
 											&source &nodes &records layout (&mut output) cursor
 											&name_plan writing))))))))
@@ -731,8 +731,7 @@
 			(if (call owner_check_selected layout flags)
 				(@doc "Only the retained completeness bit requests the existing validation helper.")
 				(then
-					(set
-						cursor
+					(set cursor
 						(call write_owner_check_mode
 							&source &nodes &records &members layout mode (&mut output) cursor
 							&name_plan writing))))
@@ -752,8 +751,7 @@
 						(then (break)))
 
 					(let layout records[row/emit_row.to-u32])
-					(:set
-						cursor
+					(:set cursor
 						(call write_owning_layout_helpers_at
 							&source &nodes &records &members layout used[row/emit_row.to-u32]
 							private_definition linked_slots (&mut output) cursor &name_plan

@@ -41,7 +41,8 @@ def stage_project(fixtures, project, header, source, standard, flags, macro=None
 	libraries = fixtures / "ldlibs.tsv"
 	# Header-local library dependencies apply only to linking, not native probes.
 	if libraries.is_file():
-		build["ldlibs"] = [row[0] for row in manifest_rows(libraries)]
+		build["ldlibs"] = [row[0] for row in manifest_rows(libraries)
+			if len(row) == 1 or sys.platform in row[1:]]
 	links = fixtures / "links.tsv"
 	# Header-local native sources use the ordinary public link-file profile setting.
 	if links.is_file():

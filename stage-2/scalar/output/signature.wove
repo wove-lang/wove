@@ -4,6 +4,7 @@
 	(@doc "Admit only the complete required ordinary readonly-view output role, retaining exact payload and lender identities separately from native Owner pairing.")
 
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../../source/c_markers.wove" (only read_c_marker))
 	(use wove-file "../../source/module.wove" (only form_parts))
 	(use wove-file "../../source/output/effects.wove" (only output_effect (value output_writes_always)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -48,6 +49,8 @@
 				(call parameter_type_at
 					node (call place_reference_type (call record_type key) true) 0u32))))
 
+	(let writable_cursor "c-ext-write-through")
+
 	(fn resolve_output_formals (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (first i32) (limit i32) (native bool)) (returns i32)
 		(@doc "Resolve lender names only after every typed formal exists; retain a distinct absolute formal identity for the required output effect.")
 		(body
@@ -55,14 +58,27 @@
 				(@doc "Only this checked signature's exact output rows receive an effect.")
 				(body
 					(let-mut parameter parameters[formal.to-u32])
+					(let slot (call is_output_slot_reference &records parameter/type))
 
-					(if (call is_output_slot_reference &records parameter/type)
-						(@doc "Native pairing and ordinary value parameters keep their independent contracts.")
+					(if (:and? native.not? slot.not?)
+						(@doc "Ordinary value parameters have no native output contract to resolve.")
+						(then (continue)))
+
+					(let parts
+						(call form_parts
+							&source &nodes nodes[nodes[parameter/name.to-u32]/parent.to-u32]))
+					(let writable (call read_c_marker &source &nodes parts &writable_cursor))
+
+					(if
+						(:or?
+							writable/error.nez?
+							(:and? writable/present (:or? native.not? slot.not?)))
+						(@doc "A write-through promise belongs only to a native output formal.")
+						(then (return parameter/name)))
+
+					(if slot
+						(@doc "An output slot must name a valid original lender.")
 						(then
-							(let parts
-								(call form_parts
-									&source &nodes
-									nodes[nodes[parameter/name.to-u32]/parent.to-u32]))
 							(let effect (call output_effect &source &nodes parts/operands))
 
 							(if effect/error.not-ltz?
@@ -87,9 +103,17 @@
 										(call place_reference_target &records parameter/type)))
 								(@doc "Only an exact fixed native scoped-pointer self-source denotes the initialized incoming payload; ordinary output/self-reference rules remain separate.")
 								(then
-									(set parameter/output_source OutputSource:IncomingSlot)
+									(set parameter/output_source
+										(if writable/present
+											(@doc "Write-through requires a genuine writable acquisition for the incoming pointer in addition to the slot loan.")
+											(then OutputSource:WritableSlot)
+											(else OutputSource:IncomingSlot)))
 									(:set parameters formal.to-u32 parameter)
 									(continue)))
+
+							(if writable/present
+								(@doc "A separate lender or nonpointer output cannot grant access through the old pointer.")
+								(then (return parameter/name)))
 
 							(if
 								(:not?

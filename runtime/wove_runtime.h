@@ -438,6 +438,12 @@ uint32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, uint32_t sta
 #define wvrt_snapshot_extent(value, file, start, end) \
 	wvrt_snapshot_extent_at_span(WVRT_INTEGER_EXTENT(value), (file), (start), (end))
 
+// Interpret an explicitly declared acquisition failure only at presence checks.
+// Keep the original value untouched in every native owner slot.
+static inline const volatile void *wvrt_handle_minus_one(const volatile void *handle) {
+	return handle == (const volatile void *)(intptr_t)-1 ? NULL : handle;
+}
+
 void wvrt_check_c_handle(const volatile void *wvrt_handle, int32_t wvrt_file,
 	uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_file,

@@ -26,7 +26,6 @@ establish member coverage.
 | Missing provider | Required support |
 | --- | --- |
 | `aio.h` | Retain submitted control blocks, buffers and notification state through asynchronous completion, cancellation and result collection. Lists need independent nullable entries and partial submission tracking. |
-| `iconv.h` | Preserve the failure sentinel and descriptor state. Original nullable pointer slots and remaining byte counts must advance together on success and partial error. Darwin also has caller-owned storage and retained callback contracts. |
 | `setjmp.h` | Preserve the live calling frame, legal macro context, returns-twice state and nonlocal exits across live loans and cleanup. An ordinary function call cannot model these transfers. |
 | `stdfix.h` | The Darwin SDK and staged Linux system headers lack this header. A providing target needs fixed-point and saturating types, scale-preserving conversions and type-generic operations. |
 
@@ -38,6 +37,13 @@ establish member coverage.
   component constructors and version constant depend on the selected header.
   LLVM's extended float16 and float128 complex typedefs, constructors and
   functions require corresponding target declarations and native real types.
+* [iconv.h](https://libc.llvm.org/headers/iconv.html) provides POSIX
+  `iconv_open`, `iconv` and `iconv_close` on Linux and Darwin. Link with
+  `--ldlib=iconv` on Darwin. The caller supplies nullable slots and valid
+  remaining byte counts. Darwin extensions still need caller-owned descriptor
+  storage for `iconv_open_into`, callback and context lifetimes for `iconvlist`
+  and `iconvctl`, request-dependent payloads and a native string lifetime for
+  `iconv_canonicalize`.
 * [ndbm.h](https://libc.llvm.org/headers/ndbm.html) uses Darwin's original
   `datum` fields and handle lifetime. Darwin declares `dbm_forder` but the
   system linker reports an undefined symbol. The Linux system include set

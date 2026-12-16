@@ -32,7 +32,8 @@ present/absent macro controls, the four-shard union, standalone order and exact
 native-query counts, including profile aliases with identical flags.
 
 A header fixture may supply `ldlibs.tsv` with one native linker library per
-row. The runner puts those libraries in the project build options without
+row. Optional tab-separated platform names after the library restrict it to
+those hosts (for example, `iconv` on `darwin`). The runner puts those libraries in the project build options without
 passing them to header probes or compilation-only checks.
 
 Fixture requirements name a finite set of macros. Clang evaluates their
