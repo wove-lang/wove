@@ -266,6 +266,14 @@ to its module. Two visible bindings for the same struct and operation conflict
 even if their parameter lists differ. Built-in operations such as `new`, `alloc`
 and `get` retain their existing meanings.
 
+A trait operation may end in one `?`. The suffix is part of the name in
+the trait, its `impl` and the call. For example, a trait can declare
+`(fn eq? (params (self Self) (other Self)) (returns bool))`. The binding
+`(fn eq? foo_equals)` makes `(a.eq? b)` call `foo_equals` for that struct.
+Type-qualified operations can use the same suffix, as in `(State:zero? value)`.
+Ordinary function names, including the implementation target, keep the
+usual identifier grammar. The suffix does not constrain the return type.
+
 A first parameter named `self` makes an operation a receiver call. For example,
 `(s.update n)` with `(self (mut Self))` and target `plus` passes the same mutable
 loan as `(call plus (&mut s) n)`. A by-value `s.finish` passes a copy of a
