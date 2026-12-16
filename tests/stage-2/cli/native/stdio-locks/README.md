@@ -54,3 +54,8 @@ subsequent stream reuse, native absence, consumed-owner
 rejection, joined-thread lock release, and normal/early cleanup are preserved.
 The all-stream test runs without concurrent writers; synchronization remains
 the caller's obligation.
+
+The Linux extensions case requires a libc declaring `__fsetlocking` in
+`<stdio_ext.h>`. It queries the locking policy without changing it and checks
+access, buffering, discard and read/write direction on one private update
+stream. The existing `File` owner closes it on every return.
