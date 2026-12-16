@@ -14,11 +14,14 @@ wgf<module-token>_store_probe_totals
 
 Prepare each reached canonical module once. Compute the existing BLAKE2b-256
 digest, select its **first 12 raw bytes**, interpret that prefix as a big-endian
-96-bit unsigned integer, and encode that value once with the existing Base62
-alphabet. Emit significant digits only: zero is `0`, and tokens have 1–17
-characters. This does not parameterize BLAKE2b for a 12-byte digest or trim a
-full-width Base62 encoding. Other hashing interfaces and output widths stay
-unchanged. All references, helpers, sizing and writing reuse the cached token.
+96-bit unsigned integer, and call the [library Base62 encoder](../../../vendor/wove-lib/base/README.md)
+with a minimum width of zero. Zero is `0`, and tokens have 1–17 characters.
+All references, helpers, sizing and writing reuse the cached token.
+
+[`digest.wove`](digest.wove) frames compiler identity fields and encodes full
+32-byte digests as 43 digits for cache keys and native header guards.
+[`filename.wove`](filename.wove) escapes uppercase Base62 letters as an
+underscore followed by a lowercase letter for case-insensitive filesystems.
 
 The existing `wove.module-identity.v1` frame contains length-prefixed fields for
 the domain, source kind, complete canonical path and declared module name. It
