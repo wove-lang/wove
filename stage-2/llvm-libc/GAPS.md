@@ -23,24 +23,25 @@ Compare the [upstream headers](https://libc.llvm.org/headers/index.html)
 with the active target and feature profile. File presence alone does not
 establish member coverage.
 
-| Missing provider | Required support |
-| --- | --- |
-| `stdfix.h` | The Darwin SDK and staged Linux system headers lack this header. A providing target needs fixed-point and saturating types, scale-preserving conversions and type-generic operations. |
-
-[LLVM libc fixed-point support](https://libc.llvm.org/headers/stdfix.html)
-needs the generated public header and matching library. Clang accepts
-`_Fract`, `_Accum` and saturating types under `-ffixed-point` with the
-Darwin SDK, but the SDK has no `stdfix.h`. The [LLVM Bookworm amd64
-packages](https://apt.llvm.org/) for `libllvmlibc-22-dev` 22.1.8 and
-`libllvmlibc-23-dev` 23.1.8 define `absk`, `absr`, `roundr`, `bitsk` and
-`countlsr` in `libllvmlibc.a`. Neither ships the public header. The
-23.1.8 package includes the supporting `stdfix-macros.h` only.
-An isolated Linux x86-64 link check using the official LLVM 22.1.8
-`libc.include.stdfix.__generated_hdr__` output resolved all 72 declared
-functions against the matching archive and runtime. The generated header
-is not part of the project toolchain.
+Every header in the LLVM checklist has a provider. Target availability
+and the partial member contracts below still limit coverage.
 
 ### Target-specific providers
+
+* [stdfix.h](https://libc.llvm.org/headers/stdfix.html) requires a compiler
+  with fixed-point support (Clang `-ffixed-point`), a public header and
+  matching library. The provider uses distinct nominal values for each
+  width, signedness and saturation mode. Bit conversions preserve the native
+  scale. The three generic macros take explicit specializations. LLVM
+  22.1.8 exposes `lkbits` with a `uint_ulr_t` operand and omits `sqrtulk`,
+  which is optional. Fixed-point arithmetic and numeric conversions outside
+  the native API remain unsupported.
+  The Darwin SDK and staged Linux sysroot lack this header. The
+  [LLVM Bookworm amd64 packages](https://apt.llvm.org/) for
+  `libllvmlibc-22-dev` 22.1.8 and `libllvmlibc-23-dev` 23.1.8 supply
+  library symbols without the public header. Isolated verification used
+  LLVM 22.1.8’s official `libc.include.stdfix.__generated_hdr__` output,
+  the matching Linux x86-64 archive and native arm64 Darwin objects.
 
 * [setjmp.h](https://libc.llvm.org/headers/setjmp.html) binds the standard
   pair, the signal-mask pair and the platform underscore variants where
