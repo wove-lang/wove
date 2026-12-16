@@ -270,6 +270,7 @@ A trait operation may end in one `?`. The suffix is part of the name in
 the trait, its `impl` and the call. For example, a trait can declare
 `(fn eq? (params (self Self) (other Self)) (returns bool))`. The binding
 `(fn eq? foo_equals)` makes `(a.eq? b)` call `foo_equals` for that struct.
+Type-qualified operations can use the same suffix, as in `(State:zero? value)`.
 Ordinary function names, including the implementation target, keep the
 usual identifier grammar. The suffix does not constrain the return type.
 
