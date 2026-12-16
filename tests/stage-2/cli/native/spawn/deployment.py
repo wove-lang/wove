@@ -13,23 +13,27 @@ from check import manifest_rows
 from check_native_header import check_case
 
 
-# Keep deployment checking in Clang while using the same installed-provider fixtures for both origins.
+# Keep deployment checking in Clang for the installed spawn provider.
 def main(compiler, runtime, fixtures):
+	# Only Darwin SDKs define the selected deployment versions.
 	if sys.platform != 'darwin':
 		print('spawn deployment cases require a Darwin SDK; not executed')
 		return
 	clang = os.environ.get('CLANG', 'clang')
+	# Stage the installed compiler and each deployment case in isolation.
 	with TemporaryDirectory(prefix='wove-spawn-deployment-') as temporary:
 		root = Path(temporary)
 		installed = root / 'wovec'
 		shutil.copy2(compiler, installed)
-		for origin, deployment, member, source, expected, supplied_flags in manifest_rows(fixtures / 'deployment.tsv'):
-			header = '<spawn.h>' if origin == 'bundled' else './user.h'
+		# Compare the same action on supported and unsupported targets.
+		for deployment, member, source, expected, supplied_flags in manifest_rows(fixtures / 'deployment.tsv'):
+			header = '<spawn.h>'
 			flags = json.loads(supplied_flags)
-			label = origin + '-' + deployment + '-' + member
-			# The bridge admits the SDK declaration; an actual unsupported call retains Clang's availability error.
-			check_case(installed, clang, runtime, fixtures, root / (label + '-check'), header, 'c17', flags,
-				source=source, selection=member, check_only=True)
+			label = deployment + '-' + member
+			# Prove Wove admission independently before the expected Clang rejection.
+			if expected != '-':
+				check_case(installed, clang, runtime, fixtures, root / (label + '-check'), header, 'c17', flags,
+					source=source, selection=member, check_only=True)
 			check_case(installed, clang, runtime, fixtures, root / (label + '-bin'), header, 'c17', flags,
 				source=source, selection=member, execute=expected == '-', native_error=None if expected == '-' else expected)
 			print(label, flush=True)
