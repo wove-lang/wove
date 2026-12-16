@@ -30,3 +30,11 @@ the requested name, reason and authored span.
 On Linux, setting only the default offset width leaves the canonical record's
 blksize_t prerequisite hidden (Header72). X/Open reaches each missing native
 function (Driver68). Both cases retain their exact diagnostic packets.
+
+The extended-attribute case uses the same private file, open descriptor and
+symbolic link. It creates an empty attribute, replaces it with binary data,
+distinguishes link and target, and checks a complete NUL-delimited name
+without assuming list order or excluding unrelated filesystem attributes.
+Darwin passes position and options explicitly and can query with a null output
+at nonzero capacity. Linux uses size zero for queries and separate no-follow
+calls. The existing cleanup removes the private entries on every path.
