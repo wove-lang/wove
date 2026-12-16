@@ -2715,7 +2715,9 @@ never inserts a wait, cancellation, collection or failure handler.
 
 Declare a noncopyable native environment as a fieldless bridge record with
 `(@pragma (c-ext-frame))`. The bridge promises an array type such as
-`jmp_buf`. A fixed direct `c-ext-macro` declaration marks its first mutable
+`jmp_buf`. Declare distinct nominal types for incompatible save and
+transfer pairs, even when both use the same C type. A frame cannot be
+an array element or a record field. A fixed direct `c-ext-macro` declaration marks its first mutable
 parameter with `(c-ext-save-frame)` or `(c-ext-transfer-frame)`. The save
 returns i32. The transfer takes an additional i32 and returns void. A save
 can also take an explicit i32, as in `sigsetjmp`. Each integer operand must

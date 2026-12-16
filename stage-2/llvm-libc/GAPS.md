@@ -35,12 +35,17 @@ packages](https://apt.llvm.org/) for `libllvmlibc-22-dev` 22.1.8 and
 `libllvmlibc-23-dev` 23.1.8 define `absk`, `absr`, `roundr`, `bitsk` and
 `countlsr` in `libllvmlibc.a`. Neither ships the public header. The
 23.1.8 package includes the supporting `stdfix-macros.h` only.
+An isolated Linux x86-64 link check using the official LLVM 22.1.8
+`libc.include.stdfix.__generated_hdr__` output resolved all 72 declared
+functions against the matching archive and runtime. The generated header
+is not part of the project toolchain.
 
 ### Target-specific providers
 
 * [setjmp.h](https://libc.llvm.org/headers/setjmp.html) binds the standard
   pair, the signal-mask pair and the platform underscore variants where
-  available. The caller saves a noncopyable automatic environment in an
+  available. Each pair uses a distinct nominal environment, including
+  the two that share `jmp_buf`. The caller saves a noncopyable local in an
   `if` condition. A transfer must be the first statement of the initial
   arm and cannot skip owner cleanup. Cross-frame exits, intervening work,
   more general controlling expressions, jumps from signal handlers and
