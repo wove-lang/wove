@@ -45,6 +45,7 @@ LIB_HASHING := vendor/wove-lib/hashing
 LIB_BASE_INPUTS := $(addprefix vendor/wove-lib/base/,base16/base16.wove base62/base62.wove encoder/encoder.wove)
 LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/collections/hash_filter/hash_filter.wove \
+	vendor/wove-lib/collections/byte_keys/byte_keys.wove \
 	vendor/wove-lib/collections/hash_index/hash_index.wove \
 	vendor/wove-lib/collections/hash_map/hash_map.wove \
 	vendor/wove-lib/collections/hash_set/hash_set.wove \
