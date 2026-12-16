@@ -3,9 +3,11 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Keep checked Wove and C signatures and recover the defining declaration of a function binding.")
 
+	(use wove-lib "lib:collections/hash_index" (only hash_index_with_capacity hash_index_insert hash_index_candidates hash_index_next hash_index_len))
+	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed) fnv1a_u32_le))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
-	(use wove-file "../source/bindings.wove" (only (type BindingView) (type FunctionIdentity) binding_view_len binding_view_row find_view_binding_use binding_view_capacity))
+	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use (value binding_index_limit)))
 	(use wove-file "../source/namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
@@ -289,88 +291,70 @@
 	(fn clear_function_lookup (params (bindings (mut BindingView))) (returns void)
 		(@doc "End the immutable body-pass lookup lifetime before registration, retry or inspection can use another function table.")
 		(body
-			(:set bindings/function_heads ([]u32:alloc 0u32))
-			(:set bindings/function_identities ([]FunctionIdentity:alloc 0u32))))
+			(:set bindings/function_index (call hash_index_with_capacity 0u32))))
 
-	(fn function_identity_hash (params (file i32) (declaration u32)) (returns u32)
-		(@doc "Hash canonical file and declaration indices as numeric identity data; exact identities and ascending order remain authoritative.")
+	(fn function_identity_hash (params (file i32) (declaration i32)) (returns u32)
+		(@doc "Shift signed indices into the unsigned word range before hashing both canonical coordinates.")
 		(body
-			(let-mut bits (:and.to-u32 file 2147483647i32))
-
-			(if file.ltz?
-				(@doc "Retain the signed file key's high bit without a negative unsigned conversion.")
-				(then (:set bits (:or bits 2147483648u32))))
-
-			(let-mut hash (:xor (:mul bits 0x9e3779b1u32) (:mul declaration 0x85ebca77u32)))
-			(:set hash (:mul (:xor hash (:shr hash 16i32)) 0x7feb352du32))
-			(:set hash (:mul (:xor hash (:shr hash 15i32)) 0x846ca68bu32))
-			(return (:xor hash (:shr hash 16i32)))))
+			(let prefix (call fnv1a_u32_le fnv1a_seed (:add.to-u32 file.to-i64 2147483648i64)))
+			(return (call fnv1a_u32_le prefix (:add.to-u32 declaration.to-i64 2147483648i64)))))
 
 	(fn prepare_function_lookup (params (functions &[]ScalarFunction) (bindings (mut BindingView))) (returns void)
-		(@doc "Index the actual populated signature prefix for one immutable body pass. Reverse insertion preserves the linear lookup's first match, including native signatures and duplicate specialization keys. An unavailable directory retains the ordinary linear fallback.")
+		(@doc "Index the populated signature prefix for the body pass that holds this exact function table immutable.")
 		(body
-			(call clear_function_lookup (&mut bindings))
-
 			(if (:eqz? (call binding_view_len &bindings))
-				(@doc "Single-file fallback does not resolve through graph bindings and needs no directory.")
-				(then (return)))
+				(@doc "Single-file lookup bypasses graph bindings.")
+				(then
+					(call clear_function_lookup (&mut bindings))
+					(return)))
 
 			(let count (:to-u32 (call checked_function_count &functions)))
-			(let capacity (call binding_view_capacity count))
 
-			(if capacity.eqz?
-				(@doc "An unavailable lookup directory leaves the original linear fallback intact.")
-				(then (return)))
+			(if (:gt? count binding_index_limit)
+				(@doc "Retain the linear fallback for tables beyond the compiler's directory limit.")
+				(then
+					(call clear_function_lookup (&mut bindings))
+					(return)))
 
-			(let-mut heads ([]u32:alloc capacity))
-			(let-mut identities ([]FunctionIdentity:alloc count))
+			(let-mut index (call hash_index_with_capacity count))
 			(let-mut ordinal count)
 
 			(while ordinal.gtz?
-				(@doc "Ascending chains return the same first matching function as the registered table scan.")
+				(@doc "Reverse insertion keeps the first registered signature ahead of duplicate specializations.")
 				(body
 					(:set ordinal ordinal.dec)
 					(let function functions[ordinal])
 					(let declaration (:sub function/declaration function/tree_base))
-					(let bucket
-						(:and
-							(call function_identity_hash
-								function/file (:and.to-u32 declaration 2147483647i32))
-							capacity.dec))
-					(:set
-						identities
-						ordinal
-						(FunctionIdentity:new
-							(file function/file) (declaration declaration) (next heads[bucket])))
-					(:set heads bucket ordinal.inc)))
+					(call hash_index_insert
+						(&mut index) (call function_identity_hash function/file declaration)
+						ordinal)))
 
-			(:set bindings/function_heads (move heads))
-			(:set bindings/function_identities (move identities))))
+			(:set bindings/function_index (move index))))
 
-	(fn find_indexed_function (params (bindings &BindingView) (file i32) (declaration i32)) (returns i32)
-		(@doc "Use the body pass's canonical keys without resolving aliases again; a miss is authoritative only within the immutable table loan.")
+	(fn find_indexed_function (params (functions &[]ScalarFunction) (bindings &BindingView) (file i32) (declaration i32)) (returns i32)
+		(@doc "Compare candidates against the immutable function rows that own both canonical coordinates.")
 		(body
-			(let heads &bindings/function_heads)
-			(let identities &bindings/function_identities)
-			(let bucket
-				(:and
-					(call function_identity_hash file (:and.to-u32 declaration 2147483647i32))
-					heads.len.dec))
-			(let-mut link heads[bucket])
+			(let hash (call function_identity_hash file declaration))
+			(let-mut cursor (call hash_index_candidates &bindings/function_index hash))
 
-			(while link.gtz?
-				(@doc "Exact canonical keys disambiguate hash collisions while original ordinal order preserves first match.")
+			(while true
+				(@doc "Candidates arrive in original signature order, including full hash collisions.")
 				(body
-					(let ordinal link.dec)
-					(let identity identities[ordinal])
+					(let candidate (call hash_index_next &bindings/function_index (&mut cursor)))
 
-					(if (:and? (:eq? identity/file file) (:eq? identity/declaration declaration))
-						(@doc "Only the exact canonical file and declaration key returns this checked function ordinal.")
-						(then (return ordinal.to-i32)))
+					(if candidate.none?
+						(@doc "An exhausted active directory is an authoritative miss.")
+						(then (return -1i32)))
 
-					(:set link identity/next)))
+					(let ordinal candidate.unwrap)
+					(let function functions[ordinal])
 
-			(return -1i32)))
+					(if
+						(:and?
+							(:eq? file function/file)
+							(:eq? declaration (:sub function/declaration function/tree_base)))
+						(@doc "Only the exact file and file-local declaration select a function.")
+						(then (return ordinal.to-i32)))))))
 
 	(fn find_graph_function (params (arena &[]u8) (functions &[]ScalarFunction) (bindings (mut BindingView)) (owner i32) (base u32) (spelling &[]u8) (start u32) (end u32)) (returns i32)
 		(@doc `Resolve a file-local spelling to its defining scalar function.
@@ -389,12 +373,13 @@
 				(then (return -1i32)))
 
 			(let binding (call binding_view_row &bindings chosen.to-u32))
-			(let heads &bindings/function_heads)
 
-			(if heads.len.gtz?
+			(if (:gtz? (call hash_index_len &bindings/function_index))
 				(@doc "Only the immutable body pass activates this directory; earlier registration can still append signatures.")
 				(then
-					(return (call find_indexed_function &bindings binding/file binding/declaration))))
+					(return
+						(call find_indexed_function
+							&functions &bindings binding/file binding/declaration))))
 
 			(return (call find_defining_function &functions binding/file binding/declaration))))
 
