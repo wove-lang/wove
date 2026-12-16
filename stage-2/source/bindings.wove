@@ -1,7 +1,7 @@
 (module binding_view
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Own a fixed semantic binding sequence and its owner/namespace candidate chains.
+	(@doc `Own a fixed semantic binding sequence and its owner, namespace and name-length index.
 
 	Publication, filtering and rebasing finish before construction. Move this
 	owner as a whole; changing row identity, order, keys or length requires a
@@ -9,7 +9,8 @@
 	The optional canonical-function directory exists only during a body pass
 	that holds the exact signature table immutably, and is cleared on exit.`)
 
-	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index_with_capacity))
+	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index_with_capacity hash_index_insert hash_index_candidates hash_index_next))
+	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed) fnv1a_u32_le))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "./binding_hash.wove" (only binding_key_mix))
 	(use wove-file "./graph.wove" (only (type GraphBinding) (type BindingOrigin) binding_with_selector_use (value unreferenced_selector) (value deferred_selector) (value referenced_selector)))
@@ -32,48 +33,25 @@
 			(target i32)))
 
 	(struct BindingView
-		(@doc "The exact published rows and their directory move together; zero links denote no row, otherwise links encode ordinal plus one.")
+		(@doc "The index holds original ordinals into the published rows. Selector-use updates leave lookup keys unchanged.")
 		(fields
 			(rows []GraphBinding)
 			(operations []TraitOperation)
-			(heads []u32)
-			(next []u32)
+			(index HashIndex)
 			(complete bool)
 			(function_index HashIndex)
 			(type_uses TypeUses)))
 
-	(let binding_index_limit 1073741824u32)
-
-	(fn binding_view_capacity (params (count u32)) (returns u32)
-		(@doc "Round twice the published count to a power of two without unsigned overflow; zero rows need no directory and zero for a nonempty input reports capacity failure.")
+	(fn binding_index_supported (params (count u32)) (returns bool)
+		(@doc "Preserve the compiler's existing row limit for both binding and signature directories before reserving storage.")
 		(body
-			(if (:or? count.eqz? (:gt? count binding_index_limit))
-				(@doc "The largest representable power-of-two directory is 2^31, and semantic ordinals must fit i32.")
-				(then (return 0u32)))
+			(return (:lte? count 1073741824u32))))
 
-			(let required (:mul count 2u32))
-			(let-mut capacity 2u32)
-
-			(while (:lt? capacity required)
-				(@doc "The checked target is at most 2^31, so each doubling remains representable.")
-				(body
-					(:set capacity (:mul capacity 2u32))))
-
-			(return capacity)))
-
-	(fn binding_view_hash (params (owner i32) (namespace DeclarationNamespace)) (returns u32)
-		(@doc "Mix each exact owner and named namespace; explicitly reconstruct the signed owner's high bit before unsigned arithmetic modulo 2^32.")
+	(fn binding_view_hash (params (owner i32) (namespace DeclarationNamespace) (length u32)) (returns u32)
+		(@doc "Names may live in separate buffers. Index their common length alongside the owner and namespace, then compare bytes on lookup.")
 		(body
-			(let-mut bits (:and.to-u32 owner 2147483647i32))
-
-			(if owner.ltz?
-				(@doc "Masking before conversion avoids a negative signed-to-unsigned conversion.")
-				(then (:set bits (:or bits 2147483648u32))))
-
-			(let-mut hash (call binding_key_mix bits namespace))
-			(:set hash (:mul (:xor hash (:shr hash 16i32)) 0x7feb352du32))
-			(:set hash (:mul (:xor hash (:shr hash 15i32)) 0x846ca68bu32))
-			(return (:xor hash (:shr hash 16i32)))))
+			(let file (call fnv1a_u32_le fnv1a_seed (:add.to-u32 owner.to-i64 2147483648i64)))
+			(return (call fnv1a_u32_le (call binding_key_mix file namespace) length))))
 
 	(fn binding_view_len (params (view &BindingView)) (returns u32)
 		(@doc "Read the exact published count without retaining a row loan in a mutable caller.")
@@ -91,21 +69,19 @@
 		(@doc "Consume an owned allocation, truncate its unused capacity tail to the explicit published prefix, and prepare one directory without copying binding rows. Incomplete construction follows the caller's existing workspace capacity error policy.")
 		(body
 			(let-mut owned (move rows))
-			(let capacity (call binding_view_capacity published))
 
-			(if (:or? (:gt? published owned.len) (:and? published.gtz? capacity.eqz?))
+			(if (:or? (:gt? published owned.len) (:not? (call binding_index_supported published)))
 				(@doc "Reject invalid prefixes and unrepresentable directories before truncation or allocation.")
 				(then
 					(return
 						(BindingView:new
 							(operations ([]TraitOperation:alloc 0u32)) (rows (move owned))
-							(heads ([]u32:alloc 0u32)) (next ([]u32:alloc 0u32))
+							(index (call hash_index_with_capacity 0u32))
 							(type_uses (call new_type_uses 0u32)) (complete false)
 							(function_index (call hash_index_with_capacity 0u32))))))
 
 			(:truncate owned published)
-			(let-mut heads ([]u32:alloc capacity))
-			(let-mut next ([]u32:alloc published))
+			(let-mut index (call hash_index_with_capacity published))
 			(let-mut ordinal published)
 
 			(while ordinal.gtz?
@@ -113,25 +89,20 @@
 				(body
 					(:set ordinal ordinal.dec)
 					(let row owned[ordinal])
-					(let bucket
-						(:and (call binding_view_hash row/owner row/namespace) capacity.dec))
-					(let previous heads[bucket])
-					(:set next ordinal previous)
-					(:set heads bucket ordinal.inc)))
+					(let hash
+						(call binding_view_hash row/owner row/namespace (:sub row/end row/start)))
+					(call hash_index_insert (&mut index) hash ordinal)))
 
 			(return
 				(BindingView:new
 					(operations ([]TraitOperation:alloc 0u32)) (rows (move owned))
-					(heads (move heads)) (next (move next)) (type_uses (call new_type_uses 0u32))
-					(complete true) (function_index (call hash_index_with_capacity 0u32))))))
+					(index (move index)) (type_uses (call new_type_uses 0u32)) (complete true)
+					(function_index (call hash_index_with_capacity 0u32))))))
 
 	(fn copy_binding_view (params (source &[]GraphBinding) (published u32)) (returns BindingView)
 		(@doc "Copy exactly the caller's published prefix into an independent semantic owner, then build its index once. Retry and inspection workspaces never borrow the resolver's movable table.")
 		(body
-			(if
-				(:or?
-					(:gt? published source.len)
-					(:and? published.gtz? (:eqz? (call binding_view_capacity published))))
+			(if (:or? (:gt? published source.len) (:not? (call binding_index_supported published)))
 				(@doc "Reject a count outside the source before reading or allocating a destination.")
 				(then (return (call prepare_binding_view ([]GraphBinding:alloc 0u32) published))))
 
@@ -155,16 +126,20 @@
 				(@doc "Empty intervals, including a completely empty view, never access a directory slot.")
 				(then (return -1i32)))
 
-			(let heads &view/heads)
-			(let next &view/next)
 			(let rows &view/rows)
-			(let bucket (:and (call binding_view_hash owner namespace) heads.len.dec))
-			(let-mut link heads[bucket])
+			(let hash (call binding_view_hash owner namespace (:sub end start)))
+			(let-mut cursor (call hash_index_candidates &view/index hash))
 
-			(while link.gtz?
-				(@doc "Links ascend across all colliding pairs, so the first eligible match preserves publication order.")
+			(while true
+				(@doc "Reverse insertion visits original ordinals in ascending order even for colliding keys.")
 				(body
-					(let ordinal link.dec)
+					(let candidate (call hash_index_next &view/index (&mut cursor)))
+
+					(if candidate.none?
+						(@doc "All candidates for the requested spelling length have been examined.")
+						(then (return -1i32)))
+
+					(let ordinal candidate.unwrap)
 
 					(if (:not-lt? ordinal count.to-u32)
 						(@doc "No later chain member can belong to this visible prefix.")
@@ -188,11 +163,7 @@
 										&names (:add base row/start) (:add base row/end) &spelling
 										start end))
 								(@doc "Compare exact full keys before locality and separate-buffer byte spans; aliases retain their ordinary row and spelling filters.")
-								(then (return ordinal.to-i32)))))
-
-					(:set link next[ordinal])))
-
-			(return -1i32)))
+								(then (return ordinal.to-i32)))))))))
 
 	(fn find_view_binding (params (names &[]u8) (spelling &[]u8) (start u32) (end u32) (view &BindingView) (count i32) (owner i32) (locals_only bool) (base u32) (namespace DeclarationNamespace)) (returns i32)
 		(@doc "Search an unchanged publication prefix from ordinal zero.")
