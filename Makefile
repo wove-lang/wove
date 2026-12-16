@@ -1712,6 +1712,7 @@ test-native-fmt-struct-lines: $(TEST_COMPILER) $(SOURCE_SCAN)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/structs.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/struct-boundaries.jsonc"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/enums.jsonc"
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/fmt/layout/traits.jsonc"
 
 # Let Make schedule the complete numeric families through its existing jobserver.
 test-native-numeric: $(NATIVE_NUMERIC_TESTS)
