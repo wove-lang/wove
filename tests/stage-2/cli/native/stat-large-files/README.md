@@ -16,6 +16,13 @@ layout or internal members. Failed calls compare only raw status and errno;
 failed output is never read. Relative directory lookup, following and no-follow
 flags, invalid descriptors, invalid flags and missing paths are distinct checks.
 
+A separate C17 extensions case uses the same private file, link and cleanup.
+On Darwin, `chflags` follows the link and `fchflags` restores the target's
+original flags. `lchflags` and `lchmod` then change only the link. On Linux,
+`lchmod` changes the regular file's mode and `futimesat` sets distinct access
+and modification times relative to the directory descriptor. A second call
+selects the file descriptor directly and requests the current time.
+
 Clang checks the prerequisites for ordinary and explicit 64-bit calls
 independently under C17 with extensions. Darwin selection failures retain
 the requested name, reason and authored span.
