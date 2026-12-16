@@ -17,7 +17,13 @@ from compiler import metadata_enabled, selected_declarations
 from syntax import TOKEN as SEED_TOKEN, Atom, Form, IndexedReceiver, parse, type_prefix_form
 
 SEED_ATOM = r'(?P<atom>[^\s();"`]+)'
-STAGE2_ATOM = r"""(?P<atom>[^\s();"`']+)"""
+# Split braces only outside literals so compound extents can retain their original spans.
+ATOM_CHAR = r"""[^\s();"`'{}]"""
+STAGE2_ATOM = (
+	r"(?P<extent_open>(?:(?:\[\]|&)" + ATOM_CHAR + r"*)?\{)|"
+	r"(?P<extent_close>\}" + ATOM_CHAR + r"*)|"
+	r"(?P<atom>" + ATOM_CHAR + r"+)"
+)
 TOKEN = re.compile(
 	r"(?P<character>'(?:\\[^\n]|[^'\\\n])*')|"
 	+ SEED_TOKEN.pattern.replace(SEED_ATOM, STAGE2_ATOM)
@@ -33,12 +39,24 @@ def expected_stream(view):
 		text.append("\n" if unit in ("\r\n", "\r") else unit)
 		offsets.append(offsets[-1] + len(unit.encode("utf-8")))
 
+	depth = 0
 	for match in TOKEN.finditer("".join(text)):
-		if match.lastgroup == "space":
+		kind = match.lastgroup
+		# Retain the outer start while consuming nested extents and quoted literals.
+		if depth == 0:
+			start = offsets[match.start()]
+		# Only the matching outer close and its adjacent suffix finish the atom.
+		if kind == "extent_open":
+			depth += 1
+		elif kind == "extent_close":
+			assert depth > 0, match.start()
+			depth -= 1
+			kind = "atom"
+		if depth or kind == "space":
 			continue
-		start = offsets[match.start()]
 		end = offsets[match.end()]
-		yield match.lastgroup, start, end, view[start:end]
+		yield kind, start, end, view[start:end]
+	assert depth == 0, "unterminated array extent"
 	yield "end", len(view), len(view), b""
 
 
