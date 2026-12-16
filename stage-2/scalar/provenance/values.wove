@@ -3,6 +3,8 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retain immutable checked component facts separately from live storage captures; only flow transfers resolve the latter.")
 
+	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index hash_index_candidates hash_index_next hash_index_insert))
+	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed) fnv1a_u32_le))
 	(use wove-file "../records.wove" (only is_record_type is_place_reference is_mutable_place_reference place_reference_code))
 	(use wove-file "./grants/types.wove" (only (type GrantOwner) same_grant_owner))
 	(use wove-file "./occurrences.wove" (only (type ArrayOccurrences) (type ArrayOccurrenceStore) new_array_occurrence_store same_array_occurrences joined_array_occurrences array_occurrence_count array_occurrence_row))
@@ -104,6 +106,7 @@
 		(fields
 			(loan_sets OriginSets)
 			(storage_sets OriginSets)
+			(index HashIndex)
 			(rows []ValueProvenance)
 			(components []ValueComponent)
 			(result_bounds ResultBounds)
@@ -132,7 +135,8 @@
 			(return
 				(ProvenanceValues:new
 					(loan_sets (call new_origin_sets)) (storage_sets (call new_origin_sets))
-					(rows (move rows)) (components ([]ValueComponent:alloc 0u32))
+					(index (call hash_index)) (rows (move rows))
+					(components ([]ValueComponent:alloc 0u32))
 					(result_bounds (call new_result_bounds))
 					(array_occurrences (call new_array_occurrence_store))))))
 
@@ -295,6 +299,11 @@
 				(@doc "An arbitrary passive history cannot name restrictions in this owner.")
 				(then (return 0u32)))
 
+			(let nominal (call fnv1a_u32_le fnv1a_seed type))
+			(let loans_hash (call fnv1a_u32_le nominal direct_loans/identity))
+			(let storage_hash (call fnv1a_u32_le loans_hash direct_storage/identity))
+			(let-mut hash (call fnv1a_u32_le storage_hash passive_loans/identity))
+
 			(match occurrences
 				(@doc "Only a checked actual array can retain concrete occurrence data. Ordinary unknown metadata changes no existing shape eligibility.")
 				(case Unknown)
@@ -311,6 +320,7 @@
 								(then (return 0u32))))
 						(case Elements
 							(let identity)
+							(set hash (call fnv1a_u32_le hash identity))
 
 							(if (:ne? inline_state InlineElements:SomeElements)
 								(@doc "A nonempty exact sequence needs an already established initialized inline contribution.")
@@ -335,13 +345,16 @@
 			(let-mut previous -2i32)
 
 			(for (let index) (range 0u32 components.len)
-				(@doc "Sorted exact keys and earlier immutable payload rows keep the graph acyclic; explicit units have no child identity.")
+				(@doc "Hash ordered keys and earlier payload rows during validation. Widen before shifting keys so -1 and the largest i32 both fit.")
 				(body
 					(let child components[index])
 
 					(if (:not-gt? child/key previous)
 						(@doc "Duplicate and descending keys cannot identify distinct canonical children.")
 						(then (return 0u32)))
+
+					(let ordinal (:add.to-u32 child/key.to-i64 1i64))
+					(set hash (call fnv1a_u32_le hash ordinal))
 
 					(match child/value
 						(@doc "Only actual Unit and Payload alternatives are stored; query-only states cannot become component facts.")
@@ -359,6 +372,7 @@
 								(case _ (return 0u32))))
 						(case Payload
 							(let identity)
+							(set hash (call fnv1a_u32_le hash identity))
 
 							(if (:not-lt? identity count)
 								(@doc "Payload zero names the real unknown row; other identities must also already exist.")
@@ -443,9 +457,18 @@
 					(@doc "A nonarray value makes no inline-element assertion.")
 					(then (return 0u32)))))
 
-			(for (let identity) (range 1u32 count)
-				(@doc "Exact immutable facts reuse their original convergence identity.")
+			(let-mut candidates (call hash_index_candidates &values/index hash))
+
+			(while true
+				(@doc "The hash selects candidates only. Compare every fact, including unindexed windows and cursor witnesses.")
 				(body
+					(let candidate (call hash_index_next &values/index (&mut candidates)))
+
+					(if candidate.none?
+						(@doc "Only a miss may allocate components or combine transitive origins.")
+						(then (break)))
+
+					(let identity candidate.unwrap)
 					(let row (call provenance_value &values identity))
 
 					(if
@@ -483,12 +506,10 @@
 						(case Payload
 							(let identity)
 							(let child (call provenance_value &values identity))
-							(set
-								loans
+							(set loans
 								(call join_origin_sets
 									(&mut values/loan_sets) loans child/loans/identity))
-							(set
-								storage
+							(set storage
 								(call join_origin_sets
 									(&mut values/storage_sets) storage child/storage/identity)))
 						(case _ (return 0u32)))))
@@ -509,6 +530,7 @@
 					(direct_storage direct_storage) (loans (LoanOrigins:new (identity loans)))
 					(storage (StorageOrigins:new (identity storage))) (first first)
 					(count components.len)))
+			(call hash_index_insert (&mut values/index) hash count)
 			(return count)))
 
 	(fn intern_enum_provenance_value (params (values (mut ProvenanceValues)) (type u32) (cases u32) (variant i32) (payload EnumCaseValue)) (returns u32)
@@ -901,8 +923,7 @@
 			(for (let index) (range 0u32 row/count)
 				(@doc "Certification preserves the original exact children without filling a missing slot.")
 				(body
-					(:set
-						components
+					(:set components
 						index
 						(call provenance_component &values (:add row/first index)))))
 
@@ -1208,8 +1229,7 @@
 								(@doc "Consume the actual stored summary alternative without a generic numeric projection.")
 								(case Payload
 									(let previous)
-									(set
-										current
+									(set current
 										(call join_provenance_values
 											(&mut values) previous incoming)))
 								(case Unknown)
@@ -1289,8 +1309,7 @@
 												(@doc "The first represented child establishes a result without adding an absent predecessor.")
 												(then (set current identity))
 												(else
-													(set
-														current
+													(set current
 														(call join_component_values
 															(&mut values) current identity
 															remaining.dec))))
@@ -1682,8 +1701,7 @@
 					(if a/address.nez?
 						(@doc "Every present predecessor contributes its original address-loan bundle.")
 						(then
-							(set
-								address
+							(set address
 								(call join_component_values
 									(&mut values) a/address b/address remaining.dec)))
 						(else (set address b/address)))
