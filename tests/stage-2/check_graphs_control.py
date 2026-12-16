@@ -25,7 +25,7 @@ def write_manifest(path, architecture):
 
 # Bound a production location while preserving the complete runtime diagnostic identity.
 def check_trap_span():
-	diagnostic = {"file": 1, "declaration": "append_bytes", "message": "integer conversion out of range", "bounds": (100, 200)}
+	diagnostic = {"file": 1, "declaration": "bytes_copy", "message": "integer conversion out of range", "bounds": (100, 200)}
 	stderr = b"file 1 bytes [120,160): runtime error: integer conversion out of range\n"
 	result = subprocess.CompletedProcess([], 1, b"", stderr)
 	check_graphs.check_native_result("valid production trap", result, 1, b"", diagnostic)
