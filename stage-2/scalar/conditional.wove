@@ -9,6 +9,7 @@
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar))
+	(use wove-file "./array/types.wove" (only is_array_owner))
 	(use wove-file "./control/branches.wove" (only branch_type_mismatch_at))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row))
 	(use wove-file "./flow.wove" (only within_scope))
@@ -139,22 +140,18 @@
 			(let right else_form/operand)
 			(let left_seed (call conditional_arm_seed &source &nodes left expected))
 			(let right_seed (call conditional_arm_seed &source &nodes right expected))
-			(:set
-				expressions
+			(:set expressions
 				condition.to-u32
 				(call expression_row unvisited_expression_kind 12u32 -1i32 -1i32 0u32 0u32 false))
-			(:set
-				expressions
+			(:set expressions
 				first.to-u32
 				(call expression_row conditional_then 0u32 -1i32 left 0u32 0u32 false))
-			(:set
-				expressions
+			(:set expressions
 				last.to-u32
 				(call expression_row conditional_else 0u32 -1i32 right 0u32 0u32 false))
 			(:set expressions left.to-u32 left_seed)
 			(:set expressions right.to-u32 right_seed)
-			(:set
-				expressions
+			(:set expressions
 				index.to-u32
 				(call expression_row pending_conditional 0u32 -1i32 condition 0u32 0u32 false))
 			(return (call entry_at node index 0u32))))
@@ -229,6 +226,19 @@
 							(call is_owning_record &records type)
 							(call is_scoped_record &records type)))))))
 
+	(fn is_conditional_result_operand (params (node SourceNode) (index i32) (expressions &[]ScalarExpression)) (returns bool)
+		(@doc "Recognize only the operand identity already retained by an admitted value conditional's arm seed, without reading another arm or searching syntax.")
+		(body
+			(if node/parent.ltz?
+				(@doc "A root expression has no seeded conditional arm role.")
+				(then (return false)))
+
+			(let arm expressions[node/parent.to-u32])
+			(return
+				(:and?
+					(:eq? arm/first index)
+					(:or? (:eq? arm/kind conditional_then) (:eq? arm/kind conditional_else))))))
+
 	(fn finish_conditional_value (params (nodes &[]SourceNode) (index i32) (row ScalarExpression) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Compare exact arm types and publish the result after both values have been checked.")
 		(body
@@ -241,8 +251,17 @@
 			(let else_value expressions[right.to-u32])
 
 			(if (:not? (call conditional_arm_is_value &records then_value))
-				(@doc "A conditional cannot implicitly copy an owner or yield a borrowed place.")
-				(then (return (call entry_at nodes[left.to-u32] -1i32 24u32))))
+				(@doc "Require an admitted completed value in the first arm before comparing result types.")
+				(then
+					(let-mut rejected (call entry_at nodes[left.to-u32] -1i32 24u32))
+
+					(if (call is_array_owner then_value/type)
+						(@doc "The existing failed arm admission and completed array-owner type identify this capability boundary without naming a source or permitting a transfer.")
+						(then
+							(set rejected/reason
+								DiagnosticReason:ControlBranchArrayOwnerUnavailable)))
+
+					(return rejected)))
 
 			(let type then_value/type)
 
@@ -252,12 +271,19 @@
 					(call conditional_arm_is_value &records else_value))
 				(@doc "The else value must have the same exact type and be valid in a value slot.")
 				(then
-					(return
+					(let-mut rejected
 						(call branch_type_mismatch_at
-							nodes[right.to-u32] right type else_value/type))))
+							nodes[right.to-u32] right type else_value/type))
 
-			(:set
-				expressions
+					(if (:and? (:eq? type else_value/type) (call is_array_owner else_value/type))
+						(@doc "Only equal completed array-owner types prove an arm-admission failure here; unequal result types keep the original mismatch priority.")
+						(then
+							(set rejected/reason
+								DiagnosticReason:ControlBranchArrayOwnerUnavailable)))
+
+					(return rejected)))
+
+			(:set expressions
 				index.to-u32
 				(call expression_row conditional_value type -1i32 condition 0u32 0u32 false))
 			(return (call entry_at nodes[index.to-u32] index 0u32))))
