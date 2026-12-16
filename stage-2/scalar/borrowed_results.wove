@@ -400,7 +400,14 @@
 		(variants
 			(Proven)
 			(Unproven)
-			(DifferentFormal i32)))
+			(DifferentFormal i32)
+			(LocalStorage i32)))
+
+	(struct ReturnLocalStorage
+		(@doc "Keep the original rejected operand and selected current local owner identity together, without reconstructing a lifetime from initializer text.")
+		(fields
+			(primary i32)
+			(binding i32)))
 
 	(struct ReturnSourceMismatch
 		(@doc "Keep the original rejected operand and actual checked formal as one unequal-source witness.")
@@ -413,7 +420,8 @@
 		(variants
 			(Valid)
 			(Invalid i32)
-			(DifferentFormal ReturnSourceMismatch)))
+			(DifferentFormal ReturnSourceMismatch)
+			(LocalStorage ReturnLocalStorage)))
 
 	(fn return_origin_proof (params (proof BorrowSourceProof) (primary i32)) (returns ReturnOriginProof)
 		(@doc "Keep the original returned expression or constructor-field span while carrying only the proof already produced.")
@@ -422,6 +430,11 @@
 				(@doc "Each proof alternative preserves the original acceptance boundary without another origin walk.")
 				(case Proven (return ReturnOriginProof:Valid))
 				(case Unproven (return (ReturnOriginProof:Invalid primary)))
+				(case LocalStorage
+					(let binding)
+					(return
+						(ReturnOriginProof:LocalStorage
+							(ReturnLocalStorage:new (primary primary) (binding binding)))))
 				(case DifferentFormal
 					(let actual)
 					(return
@@ -535,8 +548,28 @@
 										(:not?
 											(call is_readable_slice
 												expressions[initializer.to-u32]/type))
-										(@doc "Borrowing storage owned by this function cannot make it escape.")
-										(then (return BorrowSourceProof:Unproven)))
+										(@doc "Borrowing storage owned by this function cannot make it escape. Classify only a fresh checked owner loan, using the declaration's checked storage type after its availability read; an initializer's type alone supplies no lifetime authority.")
+										(then
+											(let local
+												statements[nodes[target.to-u32]/parent.to-u32])
+
+											(if
+												(:and?
+													(:eq? index value)
+													(call is_reborrow_keyword kind)
+													(call is_array_owner local/type))
+												(@doc "The current return operand has completed the local owner's availability and loan checks. Earlier descriptor captures and other storage families retain their generic failure.")
+												(then
+													(match confidence
+														(@doc "Initializer history cannot prove that this returned value still borrows the selected local storage.")
+														(case Stable
+															(return
+																(BorrowSourceProof:LocalStorage
+																	target)))
+														(case InitializerHistory
+															(return BorrowSourceProof:Unproven)))))
+
+											(return BorrowSourceProof:Unproven)))
 
 									(set confidence
 										(call alias_source_evidence
@@ -706,14 +739,34 @@
 									(match proof
 										(@doc "A successful field continues in source order; a failure keeps that field's original operand.")
 										(case Valid)
+										(case LocalStorage
+											(let local)
+
+											(if (:eq? origin value)
+												(@doc "Only a constructor evaluated by this return retains its current field loan; an earlier record capture does not establish current local ownership.")
+												(then (return proof)))
+
+											(return (ReturnOriginProof:Invalid view)))
 										(case _ (return proof)))))
 
 							(:set field nodes[field.to-u32]/next_sibling)))
 
 					(return ReturnOriginProof:Valid)))
 
-			(return
+			(let proof
 				(call return_origin_proof
 					(call view_from_parameter
 						&nodes &statements &expressions &records origin parameter ordered evidence)
-					value)))))
+					value))
+
+			(match proof
+				(@doc "Do not turn an earlier alias initializer into ownership evidence at the current return.")
+				(case LocalStorage
+					(let local)
+
+					(if (:ne? origin value)
+						(@doc "A historical local capture keeps the existing original-operand rejection without a new lifetime claim.")
+						(then (return (ReturnOriginProof:Invalid value)))))
+				(case _))
+
+			(return proof))))

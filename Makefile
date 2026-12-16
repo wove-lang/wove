@@ -1337,6 +1337,12 @@ NATIVE_CLI_WORK += test-native-return-source-diagnostics
 test-native-return-source-diagnostics: $(TEST_COMPILER)
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/return-source-diagnostics/cases.jsonc"
 
+# Explain current local-owner return loans while retaining historical and availability exclusions.
+.PHONY: test-native-return-storage-diagnostics
+NATIVE_CLI_WORK += test-native-return-storage-diagnostics
+test-native-return-storage-diagnostics: $(TEST_COMPILER)
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/host_recipe.py" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/return-storage-diagnostics/cases.jsonc"
+
 # Explain unsupported cfg placement and retain observable selected/excluded group repairs.
 .PHONY: test-native-cfg-placement-diagnostics
 NATIVE_CLI_WORK += test-native-cfg-placement-diagnostics
