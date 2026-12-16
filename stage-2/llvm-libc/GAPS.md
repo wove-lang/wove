@@ -25,10 +25,27 @@ establish member coverage.
 
 | Missing provider | Required support |
 | --- | --- |
-| `setjmp.h` | Preserve the live calling frame, legal macro context, returns-twice state and nonlocal exits across live loans and cleanup. An ordinary function call cannot model these transfers. |
 | `stdfix.h` | The Darwin SDK and staged Linux system headers lack this header. A providing target needs fixed-point and saturating types, scale-preserving conversions and type-generic operations. |
 
+[LLVM libc fixed-point support](https://libc.llvm.org/headers/stdfix.html)
+needs the generated public header and matching library. Clang accepts
+`_Fract`, `_Accum` and saturating types under `-ffixed-point` with the
+Darwin SDK, but the SDK has no `stdfix.h`. The [LLVM Bookworm amd64
+packages](https://apt.llvm.org/) for `libllvmlibc-22-dev` 22.1.8 and
+`libllvmlibc-23-dev` 23.1.8 define `absk`, `absr`, `roundr`, `bitsk` and
+`countlsr` in `libllvmlibc.a`. Neither ships the public header. The
+23.1.8 package includes the supporting `stdfix-macros.h` only.
+
 ### Target-specific providers
+
+* [setjmp.h](https://libc.llvm.org/headers/setjmp.html) binds the standard
+  pair, the signal-mask pair and the platform underscore variants where
+  available. The caller saves a noncopyable automatic environment in an
+  `if` condition. A transfer must be the first statement of the initial
+  arm and cannot skip owner cleanup. Cross-frame exits, intervening work,
+  more general controlling expressions, jumps from signal handlers and
+  transfers that require analysis of modified nonvolatile locals remain
+  unsupported.
 
 * [aio.h](https://libc.llvm.org/headers/aio.html) exposes the eight POSIX
   calls and their cancellation, mode and operation constants on Darwin and
