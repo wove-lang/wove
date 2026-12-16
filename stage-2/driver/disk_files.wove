@@ -7,6 +7,8 @@
 	to reuse an immutable snapshot reached through any other spelling.`)
 
 	(use c-header "<sys/stat.h>" (only stat S_ISDIR (type Stat)))
+	(use wove-lib "lib:collections/hash_map" (only (type HashMap) hash_map hash_map_get hash_map_get_or_insert))
+	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed) fnv1a_u32_le))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../source/c_header_candidates.wove" (only source_header_candidates))
 	(use wove-file "../source/graph.wove" (only (type GraphResult) (type DiskEdge) requested_use_kind))
@@ -19,7 +21,7 @@
 	(use wove-file "../source/use_kind.wove" (only (type UseKind)))
 	(use wove-file "../text/bytes.wove" (only same_bytes))
 	(use wove-file "../text/copy.wove" (only append_bytes))
-	(use wove-file "./files.wove" (only canonical_path empty_path file_stamp read_file_range same_file_stamp (type FileStamp)))
+	(use wove-file "./files.wove" (only canonical_path empty_path file_stamp read_file_range same_path_identity (type FileIdentity) (type FileStamp)))
 	(use wove-file "./paths.wove" (only join_file_path directory_width))
 	(use wove-file "./prepared/inputs.wove" (only record_source_input))
 	(use wove-file "./protection.wove" (only protected_input_resolved report_input_collision (type BuildProtection)))
@@ -122,21 +124,54 @@
 			(:set rejected/reason reason)
 			(return rejected)))
 
-	(fn find_disk_file (params (files &[]DiskFile) (count i32) (stamp FileStamp)) (returns i32)
-		(@doc "Look up a native identity among completed snapshots.")
+	(fn disk_identity (params (stamp FileStamp)) (returns FileIdentity)
+		(@doc "Use only native identity for aliases. Root length checks remain independent.")
 		(body
-			(let-mut index 0i32)
+			(return
+				(FileIdentity:new
+					(device stamp/device) (inode stamp/inode) (present (:eq? stamp/state 1u8))))))
 
-			(while (:lt? index count)
-				(@doc "Bundled rows have invalid stamps and cannot shadow a disk file.")
-				(body
-					(let known files[index.to-u32]/stamp)
+	(fn identity_hash (params (key FileIdentity)) (returns u32)
+		(@doc "Include both halves of each native number in the lookup hash.")
+		(body
+			(let low (call fnv1a_u32_le fnv1a_seed (:and.to-u32 key/device 0xffffffffu64)))
+			(let device (call fnv1a_u32_le low (:shr.to-u32 key/device 32i32)))
+			(let inode (call fnv1a_u32_le device (:and.to-u32 key/inode 0xffffffffu64)))
+			(return (call fnv1a_u32_le inode (:shr.to-u32 key/inode 32i32)))))
 
-					(if (call same_file_stamp known stamp)
-						(@doc "Aliases of the same completed native file snapshot reuse its original row.")
-						(then (return index)))
+	(fn remember_disk_file (params (identities (mut (specialize HashMap FileIdentity u32))) (stamp FileStamp) (row u32)) (returns void)
+		(@doc "Only completed native snapshots can become alias targets.")
+		(body
+			(if (:eq? stamp/state 1u8)
+				(@doc "An invalid entry stamp cannot identify a file.")
+				(then
+					(let original
+						(call
+							(specialize
+								hash_map_get_or_insert
+								FileIdentity
+								u32
+								identity_hash
+								same_path_identity)
+							(&mut identities) (call disk_identity stamp) row))))))
 
-					(:set index index.inc)))
+	(fn disk_index (params (files &[]DiskFile)) (returns (specialize HashMap FileIdentity u32))
+		(@doc "Only the entry can have a native stamp among the initial bundled rows.")
+		(body
+			(let-mut identities (call (specialize hash_map FileIdentity u32)))
+			(call remember_disk_file (&mut identities) files[0u32]/stamp 0u32)
+			(return (move identities))))
+
+	(fn find_disk_file (params (identities &(specialize HashMap FileIdentity u32)) (stamp FileStamp)) (returns i32)
+		(@doc "Return the first completed row for this native identity.")
+		(body
+			(let known
+				(call (specialize hash_map_get FileIdentity u32 identity_hash same_path_identity)
+					&identities (call disk_identity stamp)))
+
+			(if known.some?
+				(@doc "All row numbers originate from signed file counts.")
+				(then (return known.unwrap.to-i32)))
 
 			(return -1i32)))
 
@@ -239,34 +274,16 @@
 						(reason DiagnosticReason:None))
 					(&mut output)))))
 
-	(fn load_disk_edge (params (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool)) (returns DiskRead)
-		(@doc "Preserve standalone edge loading without retaining an admission outside its invocation owner.")
-		(body
-			(let-mut facts ([]FileFacts:alloc 0u32))
-			(return
-				(call load_disk_edge_with_facts
-					used request protection (&mut arena) (&mut files) (&mut edges) human
-					(&mut facts)))))
-
-	(fn load_project_disk_edge (params (library_paths &LibraryPaths) (kind UseKind) (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool)) (returns DiskRead)
+	(fn load_project_disk_edge (params (identities (mut (specialize HashMap FileIdentity u32))) (library_paths &LibraryPaths) (kind UseKind) (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool)) (returns DiskRead)
 		(@doc "Use the invocation's immutable aliases with the ordinary edge loader and no retained source facts.")
 		(body
 			(let-mut facts ([]FileFacts:alloc 0u32))
 			(return
 				(call load_disk_edge_with_libraries
-					&library_paths kind used request protection (&mut arena) (&mut files)
-					(&mut edges) human (&mut facts)))))
+					(&mut identities) &library_paths kind used request protection (&mut arena)
+					(&mut files) (&mut edges) human (&mut facts)))))
 
-	(fn load_disk_edge_with_facts (params (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool) (facts (mut []FileFacts))) (returns DiskRead)
-		(@doc "Keep standalone requests on the shared loader with no configured aliases, retaining their actual authored provider.")
-		(body
-			(let library_paths (call empty_library_paths))
-			(return
-				(call load_disk_edge_with_libraries
-					&library_paths (call requested_use_kind request) used request protection
-					(&mut arena) (&mut files) (&mut edges) human (&mut facts)))))
-
-	(fn load_disk_edge_with_libraries (params (library_paths &LibraryPaths) (kind UseKind) (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool) (facts (mut []FileFacts))) (returns DiskRead)
+	(fn load_disk_edge_with_libraries (params (identities (mut (specialize HashMap FileIdentity u32))) (library_paths &LibraryPaths) (kind UseKind) (used DiskSpace) (request GraphResult) (protection BuildProtection) (arena (mut []u8)) (files (mut []DiskFile)) (edges (mut []DiskEdge)) (human bool) (facts (mut []FileFacts))) (returns DiskRead)
 		(@doc "Decode the selected use, canonicalize it, and load a new identity only when needed.")
 		(body
 			(let edge used/edges)
@@ -370,7 +387,7 @@
 							(read_path_end 0u32) (space used) (start 0u32) (end 0u32) (error 0u32)
 							(grow false) (exit_status status)))))
 
-			(let known (call find_disk_file &files count stamp))
+			(let known (call find_disk_file &identities stamp))
 			(let recorded (call record_source_input protection/inputs &joined human))
 
 			(if recorded.gtz?
@@ -390,10 +407,21 @@
 						(call disk_read
 							(call disk_space used/bytes count edge.inc) 0u32 0u32 0u32 false))))
 
-			(return
+			(let loaded
 				(call load_new_disk_file_with_facts
 					&canonical stamp used request (&mut arena) (&mut files) (&mut edges)
-					(&mut facts)))))
+					(&mut facts)))
+
+			(if
+				(:and?
+					loaded/grow.not?
+					loaded/error.eqz?
+					loaded/exit_status.eqz?
+					(:gt? loaded/space/files count))
+				(@doc "Growth reports the required capacity before the row exists.")
+				(then (call remember_disk_file (&mut identities) stamp count.to-u32)))
+
+			(return loaded)))
 
 	(fn failed_path_suffix (params (prefix &[]u8) (suffix &[]u8)) (returns []u8)
 		(@doc "Join the physical prefix and unresolved suffix. Retain parent components beyond the first failed lookup.")
