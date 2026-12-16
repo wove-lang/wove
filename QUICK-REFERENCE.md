@@ -207,6 +207,20 @@ matching colon shorthand is ambiguous; use explicit `(enum:new Status new)` or
 | Typed operation | `(fn Before (fn-type (params T T) (returns bool)))` inside `generic`; checked when specialized, even if unused. |
 | Specialize | Type: `(specialize Block u8 4u32)`; call: `(call (specialize identity i32) 42i32)`. Composite type argument: `(specialize Cell (optional i32))`. |
 
+Bind receiver operations in the calling module. The first parameter of
+each function supplies the receiver and its borrowing mode.
+
+```lisp
+(impl Point (fn shift translate))
+(p.shift 2i32)
+
+(impl (specialize HashMap u32 i32)
+    (fn len (specialize hash_map_len u32 i32))
+    (fn insert (specialize hash_map_insert u32 i32 hash equal)))
+(let added (map.insert 1u32 42i32))
+(let count map.len)
+```
+
 A trait binds operations to ordinary functions at compile time. Import a
 contract with `(only (type Counter))` and write the `impl` where you use it.
 

@@ -6,19 +6,19 @@
 	(use wove-file "../../diagnostics/context.wove" (only (type SourceLocation) (type DiagnosticContext)))
 	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_duplicate_function_parameter))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView) (type TraitDispatch) (type TraitOperation) binding_view_row find_view_binding_use))
-	(use wove-file "../../source/generics.wove" (only with_generic_operand (value checked_type_operand) (value checked_operation_operand)))
+	(use wove-file "../../source/generics.wove" (only with_generic_operand (value checked_type_operand) (value checked_operation_operand) (value checked_function_operand)))
 	(use wove-file "../../source/graph.wove" (only (type BindingOrigin)))
 	(use wove-file "../../source/imports.wove" (only import_keyword (type ImportKeyword)))
 	(use wove-file "../../source/module.wove" (only (type ModuleRead)))
 	(use wove-file "../../source/namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
-	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode) is_method_binding))
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter) find_function_instance))
 	(use wove-file "../generics/operations.wove" (only resolve_operation_operand))
 	(use wove-file "../generics/requirements.wove" (only (type OperationRequirementRead) requirement_read check_operation_requirement))
-	(use wove-file "../records.wove" (only (type ScalarRecord) (type TypeScope) scope_at value_type record_receiver_type record_index is_record_type is_fixed_array is_native_record is_enum_layout))
+	(use wove-file "../records.wove" (only (type ScalarRecord) (type TypeScope) scope_at value_type record_receiver_type record_index is_record_type))
 	(use wove-file "../signatures.wove" (only read_signature_head))
-	(use wove-file "../syntax.wove" (only keyword_matches same_name (type EntryRead)))
+	(use wove-file "../syntax.wove" (only keyword_matches same_name entry_at (type EntryRead)))
 	(use wove-file "../trees.wove" (only (type ScalarTree)))
 	(use wove-file "./contracts.wove" (only next member_name check_members find_member operation_index (value self_type) (value self_name)))
 
@@ -121,8 +121,114 @@
 			(:set span/end valid/end)
 			(return (call requirement_read site span valid/error))))
 
+	(fn method_receiver (params (records &[]ScalarRecord) (receiver u32)) (returns bool)
+		(@doc "Only named Wove structures and their canonical specializations own user methods.")
+		(body
+			(if (:not? (call is_record_type receiver))
+				(@doc "Scalar receivers have no record layout.")
+				(then (return false)))
+
+			(let layout records[(:to-u32 (call record_index receiver))])
+			(return (:and? layout/name.gtz? layout/native.eqz? layout/declaration.not-ltz?))))
+
+	(fn operation_target (params (source &[]u8) (nodes (mut []SourceNode)) (bindings (mut BindingView)) (functions &[]ScalarFunction) (trees &[]ScalarTree) (views &[]ModuleRead) (site TypeScope) (root i32) (receiver u32) (operation i32) (context (mut DiagnosticContext))) (returns EntryRead)
+		(@doc "Trait and inherent methods share a single module-local namespace and target ordinary function rows.")
+		(body
+			(let prior
+				(call operation_index
+					&source &nodes &bindings site/file receiver nodes[operation.to-u32]))
+
+			(if prior.not-ltz?
+				(@doc "A repeated key cannot be disambiguated by argument type.")
+				(then
+					(let rows &bindings/operations)
+					(call member_conflict
+						site nodes[rows[prior.to-u32]/name.to-u32] ImportKeyword:Function
+						(&mut context))
+					(return (call entry_at nodes[operation.to-u32] -1i32 30u32))))
+
+			(let rhs (call next &source &nodes operation))
+			(call resolve_operation_operand
+				&source (&mut nodes) (&mut bindings) &trees &views site root rhs)
+			(let target
+				(call find_function_instance &functions nodes[rhs.to-u32]/generic_value.to-i32))
+
+			(if
+				(:or?
+					(:and?
+						(:ne? nodes[rhs.to-u32]/generic_kind checked_operation_operand)
+						(:ne? nodes[rhs.to-u32]/generic_kind checked_function_operand))
+					target.ltz?)
+				(@doc "Only a visible ordinary function supplies a concrete signature.")
+				(then (return (call entry_at nodes[rhs.to-u32] -1i32 23u32))))
+
+			(return (call entry_at nodes[rhs.to-u32] target 0u32))))
+
+	(fn check_inherent (params (source &[]u8) (nodes (mut []SourceNode)) (records &[]ScalarRecord) (bindings (mut BindingView)) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (trees &[]ScalarTree) (views &[]ModuleRead) (site TypeScope) (root i32) (name i32) (first i32) (context (mut DiagnosticContext))) (returns OperationRequirementRead)
+		(@doc "The ordinary target signature supplies the receiver mode, argument types and result without an abstract contract.")
+		(body
+			(let key nodes[name.to-u32])
+			(let receiver
+				(call value_type
+					&source &nodes &records (&mut bindings) site/file site/source_base name))
+
+			(if (:not? (call method_receiver &records receiver))
+				(@doc "Require a concrete Wove struct before reading its target signatures.")
+				(then (return (call requirement_read site key 23u32))))
+
+			(let-mut index first)
+
+			(while index.not-ltz?
+				(@doc "Validate every binding, including operations that no caller uses.")
+				(body
+					(let member nodes[index.to-u32])
+
+					(if
+						(:ne?
+							(call import_keyword &source nodes[member/first_child.to-u32])
+							ImportKeyword:Function)
+						(@doc "Associated types require an explicit trait contract.")
+						(then (return (call requirement_read site member 23u32))))
+
+					(let operation (call member_name &source &nodes index))
+					(let resolved
+						(call operation_target
+							&source (&mut nodes) (&mut bindings) &functions &trees &views site root
+							receiver operation (&mut context)))
+
+					(if resolved/error.gtz?
+						(@doc "Keep the precise source span of a conflict or missing target.")
+						(then
+							(return
+								(call member_result &source &nodes site resolved key (&mut context)))))
+
+					(let target functions[resolved/operand.to-u32])
+
+					(if
+						(:or?
+							target/arity.eqz?
+							target/body.ltz?
+							(:ne?
+								(call record_receiver_type parameters[target/params.to-u32]/type)
+								receiver))
+						(@doc "The first parameter must be the same concrete structure by value or by reference.")
+						(then
+							(return
+								(call requirement_read
+									site nodes[(:to-u32 (call next &source &nodes operation))]
+									23u32))))
+
+					(:push
+						bindings/operations
+						(TraitOperation:new
+							(file site/file) (receiver receiver) (dispatch TraitDispatch:Receiver)
+							(name operation) (target resolved/operand)))
+					(:set index (call next &source &nodes index))))
+
+			(return (call requirement_read site key 0u32))))
+
 	(fn check_trait_form (params (source &[]u8) (nodes (mut []SourceNode)) (records &[]ScalarRecord) (bindings (mut BindingView)) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (trees &[]ScalarTree) (views &[]ModuleRead) (files &[]SuppliedFile) (site TypeScope) (root i32) (form i32) (kind ImportKeyword) (context (mut DiagnosticContext))) (returns OperationRequirementRead)
-		(@doc "Pair an explicitly visible contract and nominal receiver without searching argument shapes or dependencies.")
+		(@doc "Register module-local receiver bindings or pair an explicit contract with its implementation.")
 		(body
 			(let name (call member_name &source &nodes form))
 			(let subject (call next &source &nodes name))
@@ -133,8 +239,9 @@
 
 			(let key nodes[name.to-u32])
 			(let-mut first subject)
+			(let inherent (call is_method_binding &source &nodes nodes[subject.to-u32]))
 
-			(if (:eq? kind ImportKeyword:Implementation)
+			(if (:and? (:eq? kind ImportKeyword:Implementation) inherent.not?)
 				(@doc "The receiver precedes all implementation members.")
 				(then (:set first (call next &source &nodes subject))))
 
@@ -143,6 +250,14 @@
 			(if (:or? valid/error.gtz? (:eq? kind ImportKeyword:Trait))
 				(@doc "A trait declaration never selects a runtime function.")
 				(then (return (call member_result &source &nodes site valid key (&mut context)))))
+
+			(if inherent
+				(@doc "An immediate function member binds an operation directly to the named receiver.")
+				(then
+					(return
+						(call check_inherent
+							&source (&mut nodes) &records (&mut bindings) &functions &parameters
+							&trees &views site root name first (&mut context)))))
 
 			(let found
 				(call find_view_binding_use
@@ -188,18 +303,8 @@
 				(call value_type
 					&source &nodes &records (&mut bindings) site/file site/source_base subject))
 
-			(if (:not? (call is_record_type receiver))
-				(@doc "The initial receiver domain consists of nominal Wove structures.")
-				(then (return (call requirement_read site nodes[subject.to-u32] 23u32))))
-
-			(let layout records[(:to-u32 (call record_index receiver))])
-
-			(if
-				(:or?
-					(call is_fixed_array layout)
-					(call is_enum_layout layout)
-					(call is_native_record layout))
-				(@doc "Arrays, enums and native types retain their existing operation namespaces.")
+			(if (:not? (call method_receiver &records receiver))
+				(@doc "The contract must bind to a concrete Wove struct.")
 				(then (return (call requirement_read site nodes[subject.to-u32] 23u32))))
 
 			(let-mut types ([]AssociatedType:alloc 0u32))
@@ -221,7 +326,7 @@
 								tag
 								(call import_keyword
 									&source nodes[nodes[required.to-u32]/first_child.to-u32])))
-						(@doc "Inherent methods and mismatched member kinds are invalid.")
+						(@doc "A trait implementation cannot introduce extra members or change their kinds.")
 						(then (return (call requirement_read site nodes[label.to-u32] 23u32))))
 
 					(if (:eq? tag ImportKeyword:Type)
@@ -261,35 +366,20 @@
 						(@doc "Operation keys are unique even across different visible traits.")
 						(then
 							(let operation (call member_name &source &nodes member))
-							(let prior
-								(call operation_index
-									&source &nodes &bindings site/file receiver
-									nodes[operation.to-u32]))
-
-							(if prior.not-ltz?
-								(@doc "A repeated key cannot be disambiguated by argument type.")
-								(then
-									(let rows &bindings/operations)
-									(call member_conflict
-										site nodes[rows[prior.to-u32]/name.to-u32]
-										ImportKeyword:Function (&mut context))
-									(return
-										(call requirement_read site nodes[operation.to-u32] 30u32))))
-
 							(let rhs (call next &source &nodes operation))
-							(call resolve_operation_operand
-								&source (&mut nodes) (&mut bindings) &trees &views site root rhs)
-							(let target
-								(call find_function_instance
-									&functions nodes[rhs.to-u32]/generic_value.to-i32))
+							(let resolved
+								(call operation_target
+									&source (&mut nodes) (&mut bindings) &functions &trees &views
+									site root receiver operation (&mut context)))
 
-							(if
-								(:or?
-									(:ne? nodes[rhs.to-u32]/generic_kind checked_operation_operand)
-									target.ltz?)
-								(@doc "Only a visible ordinary function supplies a concrete signature.")
-								(then (return (call requirement_read site nodes[rhs.to-u32] 23u32))))
+							(if resolved/error.gtz?
+								(@doc "Report the original binding or target span.")
+								(then
+									(return
+										(call member_result
+											&source &nodes site resolved key (&mut context)))))
 
+							(let target resolved/operand)
 							(let checked
 								(call check_method
 									&source (&mut nodes) &records (&mut bindings) definition index

@@ -250,6 +250,54 @@ preference-gated parsed-receiver behavior; inference does not supply a guessed
 namespace. Metadata payloads remain descriptive data.
 
 
+## Receiver operations
+
+Use `(impl Receiver (fn operation target) ...)` to give a visible Wove
+struct one or more operations in the current module. Import the type and
+functions explicitly when they live elsewhere. Importing a type or function
+does not bring another module's bindings into scope.
+
+```lisp
+(struct Point (fields (x i32)))
+
+(impl Point
+    (fn shift translate)
+    (fn zero? at_origin))
+
+(fn translate (params (point (mut Point)) (delta i32)) (returns void)
+    (body (:set point/x (:add point/x delta))))
+
+(fn at_origin (params (point &Point)) (returns bool)
+    (body (return point/x.eqz?)))
+```
+
+For a mutable local `p`, `(p.shift 2i32)` calls `(call translate (&mut p) 2i32)`
+and `p.zero?` calls `(call at_origin &p)`. The first parameter may also take
+the receiver by value. Ordinary call rules govern argument order, ownership,
+borrowing and results. The first parameter can have any valid name.
+
+Bind each generic receiver specialization explicitly. The operation target
+can itself be a specialization, including compile-time function arguments.
+
+```lisp
+(use wove-lib "lib:collections/hash_map"
+    (only (type HashMap) hash_map hash_map_insert hash_map_get hash_map_len))
+
+(impl (specialize HashMap u32 i32)
+    (fn insert (specialize hash_map_insert u32 i32 hash equal))
+    (fn lookup (specialize hash_map_get u32 i32 hash equal))
+    (fn len (specialize hash_map_len u32 i32)))
+```
+
+With visible `hash` and `equal` functions for `u32` keys, a local created by
+`(let-mut map (call (specialize hash_map u32 i32)))` supports
+`(map.insert 1u32 42i32)`, `(map.lookup 1u32)` and `map.len`. A different
+key or value type needs its own binding. All targets are checked even when
+unused. The compiler selects one ordinary function by module, concrete
+receiver and operation name. A trait binding with the same key conflicts.
+Struct operations may use array names such as `len`. The struct names
+`new`, `alloc` and `get` remain reserved.
+
 ## Compile-time traits
 
 A `trait` declares signatures and associated type names. An `impl` names the
