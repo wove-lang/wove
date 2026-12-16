@@ -4,6 +4,7 @@
 	(@doc "Require stable original request storage through terminal result collection.")
 
 	(use wove-file "../../ir/expression/kinds.wove" (only (value scoped_native_null_kind) (value native_byte_cursor_kind) (value integer_literal_kind) (value record_constructor_kind) (value c_null_argument_kind) (value c_value_expression)))
+	(use wove-file "../../source/generics.wove" (only (value normalized_i32_literal)))
 	(use wove-file "../../source/integer_compare.wove" (only is_integer_comparison comparison_is_zero comparison_is_negated comparison_symbol))
 	(use wove-file "../../source/literals.wove" (only read_integer_magnitude))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -375,6 +376,26 @@
 
 			(return true)))
 
+	(fn status_zero (params (source &[]u8) (literal ScalarExpression)) (returns bool)
+		(@doc "Only an explicit checked integer zero has the same submission meaning as the unary zero comparison.")
+		(body
+			(if (:or? (:ne? literal/kind integer_literal_kind) (:ne? literal/type 5u32))
+				(@doc "A named status or arbitrary expression does not supply a literal success test.")
+				(then (return false)))
+
+			(if (:eq? literal/target normalized_i32_literal)
+				(@doc "Specialized constants retain the complete signed payload in the normalized word.")
+				(then (return literal/word.eqz?)))
+
+			(if literal/target.not-ltz?
+				(@doc "Inline literal representations already contain their numeric value.")
+				(then (return literal/target.eqz?)))
+
+			(let magnitude
+				(call read_integer_magnitude
+					&source literal/start literal/end (:sub 0i32 literal/target)))
+			(return magnitude/low.eqz?)))
+
 	(fn refine_request (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (condition i32) (truth bool)) (returns void)
 		(@doc "Refine only the direct checked submission status or the declared pending-status comparison at the selected control edge.")
 		(body
@@ -396,15 +417,35 @@
 				(then truth.not?)
 				(else truth)))
 
+			(if test/first.ltz?
+				(@doc "No missing comparison operand may identify an earlier call.")
+				(then (return)))
+
+			(let unary (call comparison_is_zero test/kind))
+			(let right (if unary
+				(@doc "A unary comparison has no second actual.")
+				(then -1i32)
+				(else nodes[test/first.to-u32]/next_sibling)))
+
 			(for (let index) (range 0u32 (call request_call_count &context/requests))
 				(@doc "A different call result cannot discharge this request.")
 				(body
 					(let request (call request_call_at &context/requests index))
 
-					(if (:ne? request/site test/first)
-						(@doc "Only the actual first operand supplies the checked result.")
+					(if (:and? (:ne? request/site test/first) (:ne? request/site right))
+						(@doc "Equality and inequality can observe the original call on either side.")
 						(then (continue)))
 
+					(let other (if (:eq? request/site test/first)
+						(@doc "Compare only against the opposite actual of the same original test.")
+						(then right)
+						(else test/first)))
+					(let zero
+						(:or?
+							unary
+							(:and?
+								other.not-ltz?
+								(call status_zero &source expressions[other.to-u32]))))
 					(let actual expressions[request/argument.to-u32])
 
 					(if (:eq? actual/kind c_null_argument_kind)
@@ -416,7 +457,7 @@
 						(case SubmitList
 							(let _)
 
-							(if (call comparison_is_zero test/kind)
+							(if zero
 								(@doc "On failure retain every potentially accepted member independently.")
 								(then
 									(call resolve_list
@@ -433,7 +474,7 @@
 						(case Submitting
 							(let site)
 
-							(if (:and? (:eq? site request/site) (call comparison_is_zero test/kind))
+							(if (:and? (:eq? site request/site) zero)
 								(@doc "An exact zero edge proves acceptance under the native submission contract.")
 								(then
 									(call set_request_phase
@@ -447,13 +488,12 @@
 								(@doc "Only the request's own pending-status query can prove completion.")
 								(case Poll
 									(let pending)
-									(let next nodes[request/site.to-u32]/next_sibling)
 
-									(if (:or? equal next.ltz? (call comparison_is_zero test/kind))
+									(if (:or? equal other.ltz? unary)
 										(@doc "A pending observation or unrelated comparison cannot permit collection.")
 										(then (return)))
 
-									(let status expressions[next.to-u32])
+									(let status expressions[other.to-u32])
 
 									(if
 										(:and?
