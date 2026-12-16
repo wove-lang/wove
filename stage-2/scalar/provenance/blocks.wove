@@ -13,6 +13,7 @@
 	(use wove-file "../flow.wove" (only (type ScalarStatement) (value break_statement) (value continue_statement) (value for_statement) is_iteration_binding))
 	(use wove-file "../output/refinement.wove" (only refine_output_condition))
 	(use wove-file "../records.wove" (only (type ScalarRecord) slice_element_type is_writable_slice array_owner_element))
+	(use wove-file "../requests/transition.wove" (only scope_retains_request refine_request))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
 	(use wove-file "./array.wove" (only checked_array_element_provenance))
 	(use wove-file "./capture.wove" (only capture_value_loans))
@@ -243,10 +244,19 @@
 									(&mut context/values) &exits/continues &effects/continues))
 							(set exits/continues (move continues))))
 
-					(set
-						index
+					(set index
 						(call next_sequence_statement &source_bytes &nodes nodes[index.to-u32]))
 					(set left left.dec)))
+
+			(if
+				(:or?
+					(call scope_retains_request &context/flow scope)
+					(call scope_retains_request &exits/breaks scope)
+					(call scope_retains_request &exits/continues scope))
+				(@doc "A control edge cannot retire storage still retained by an asynchronous operation.")
+				(then
+					(return
+						(call no_provenance_exits (call entry_at nodes[scope.to-u32] -1i32 24u32)))))
 
 			(let retained (call retained_evaluation_storage (&mut context)))
 			(let retained_loans (call retained_evaluation_loans (&mut context)))
@@ -340,6 +350,12 @@
 
 					(set context/flow/reachable false)))
 
+			(if (:and? (:eq? kind 7u32) (call scope_retains_request &context/flow -1i32))
+				(@doc "A function return must discharge every accepted or uncertain request in the leaving frame.")
+				(then
+					(return
+						(call no_provenance_exits (call entry_at nodes[site.to-u32] -1i32 24u32)))))
+
 			(if (:eq? kind 7u32)
 				(@doc "A return makes the current statement flow unreachable.")
 				(then (set context/flow/reachable false)))
@@ -369,6 +385,9 @@
 			(if (:ne? literal 4u32)
 				(@doc "A false literal contributes no then effects or lexical histories.")
 				(then
+					(call refine_request
+						&source_bytes (&mut context) &nodes &expressions row/value true)
+
 					(if
 						(:not?
 							(call refine_output_condition
@@ -392,6 +411,7 @@
 					(set exits/continues (call copy_provenance_flow &arm/continues))))
 
 			(set context/flow (call copy_provenance_flow &incoming))
+			(call refine_request &source_bytes (&mut context) &nodes &expressions row/value false)
 
 			(if
 				(:not?
@@ -494,8 +514,7 @@
 					(if case/target.ltz?
 						(@doc "The final wildcard retains its original hidden whole-owner cleanup and excludes only proven covered possible variants.")
 						(then
-							(set
-								eligible
+							(set eligible
 								(call owned_wildcard_possible
 									&context &nodes &statements evaluated/value literal/type
 									row/first))))
@@ -503,8 +522,7 @@
 					(if exact
 						(@doc "Only an existing finalized fieldless constructor selects a literal enum arm; other subjects retain all checked possibilities without interpreting source constants.")
 						(then
-							(set
-								eligible
+							(set eligible
 								(:and?
 									selected.not?
 									(:or? (:eq? case/target literal/target) case/target.ltz?)))
@@ -528,8 +546,7 @@
 									(if (call origin_free_value_type &records type)
 										(@doc "An origin-free case payload has a complete loan-free value.")
 										(then
-											(set
-												value
+											(set value
 												(call proven_leaf_value (&mut context/values) type))))
 
 									(match captured
@@ -547,19 +564,16 @@
 													(:ne? fact/type type))
 												(@doc "A real payload binding requires the exact complete canonical value from the active case.")
 												(then
-													(set
-														exits/checked
+													(set exits/checked
 														(call entry_at
 															nodes[site.to-u32] -1i32 24u32))
 													(return (move exits)))))
 										(case Unit
-											(set
-												exits/checked
+											(set exits/checked
 												(call entry_at nodes[site.to-u32] -1i32 24u32))
 											(return (move exits)))
 										(case Impossible
-											(set
-												exits/checked
+											(set exits/checked
 												(call entry_at nodes[site.to-u32] -1i32 24u32))
 											(return (move exits))))
 
@@ -574,8 +588,7 @@
 									(if seeded.not?
 										(@doc "Reject a case whose checked payload binding cannot be seeded.")
 										(then
-											(set
-												exits/checked
+											(set exits/checked
 												(call entry_at nodes[site.to-u32] -1i32 24u32))
 											(return (move exits))))))
 
@@ -727,8 +740,7 @@
 									(if (:or? range (:ne? binding/type element))
 										(@doc "Range variables and an indexed iterator's counter are origin-free checked values, separate from a retaining item snapshot.")
 										(then
-											(set
-												item
+											(set item
 												(call proven_leaf_value
 													(&mut context/values) binding/type))))
 
@@ -756,8 +768,7 @@
 							(&mut context/values) &context/flow &exits/continues))
 					(let joined (call join_provenance_flows (&mut context/values) &entry &back))
 					(set changing (:not? (call same_provenance_flow &head &joined)))
-					(set
-						after
+					(set after
 						(call join_provenance_flows (&mut context/values) &joined &exits/breaks))
 					(set head (move joined))))
 
@@ -818,6 +829,9 @@
 					(if (:ne? literal 5u32)
 						(@doc "Only the compiler's existing true literal excludes the zero/next-iteration false edge.")
 						(then
+							(call refine_request
+								&source_bytes (&mut context) &nodes &expressions row/value false)
+
 							(if
 								(:not?
 									(call refine_output_condition
@@ -833,6 +847,9 @@
 					(if (:and? context/flow/reachable (:ne? literal 4u32))
 						(@doc "A false literal or trapping condition never enters the body or evaluates its accesses.")
 						(then
+							(call refine_request
+								&source_bytes (&mut context) &nodes &expressions row/value true)
+
 							(if
 								(:not?
 									(call refine_output_condition
@@ -850,12 +867,10 @@
 								(@doc "Preserve a while-body failure before computing its back edge.")
 								(then (return exits/checked)))
 
-							(set
-								back
+							(set back
 								(call join_provenance_flows
 									(&mut context/values) &context/flow &exits/continues))
-							(set
-								after
+							(set after
 								(call join_provenance_flows
 									(&mut context/values) &false_edge &exits/breaks)))
 						(else (set after (call copy_provenance_flow &false_edge))))

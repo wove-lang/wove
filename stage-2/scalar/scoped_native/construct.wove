@@ -15,7 +15,7 @@
 	(use wove-file "../provenance/evaluation.wove" (only evaluated_provenance))
 	(use wove-file "../provenance/source_ranges.wove" (only exact_captured_source_window))
 	(use wove-file "../provenance/values.wove" (only provenance_value))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_pointer is_readable_slice is_writable_slice slice_element_type native_cursor_construction cursor_element_type))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_pointer is_readable_slice is_writable_slice slice_element_type native_cursor_construction cursor_element_type place_reference_type record_type place_borrow_kind place_reference_target))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at entry_keyword))
 	(use wove-file "../value_types.wove" (only value_matches_type))
 
@@ -44,6 +44,28 @@
 				(@doc "Only completed explicit construction roles admit original sources; native spelling never supplies the capability.")
 				(case Byte)
 				(case SharedArray (let _))
+				(case Object
+					(let target)
+					(let address operation/next_sibling)
+
+					(if (:or? address.ltz? nodes[address.to-u32]/next_sibling.not-ltz?)
+						(@doc "A stable record address is a single explicit reference, without an inferred index.")
+						(then (return (call entry_at node -1i32 24u32))))
+
+					(let parts (call form_parts &source &nodes nodes[address.to-u32]))
+					(let writable
+						(:and?
+							parts/head.not-ltz?
+							(:eq? (call entry_keyword &source &nodes parts/head) 39u32)))
+					(let ref (call place_reference_type (call record_type target) writable))
+					(:set expressions
+						address.to-u32
+						(call expression_row 0u32 ref -1i32 -1i32 0u32 0u32 false))
+					(:set expressions
+						index.to-u32
+						(call runtime_expression
+							pending_native_byte_cursor type node address caller view_start))
+					(return (call entry_at node index 0u32)))
 				(case _ (return (call entry_at operation -1i32 24u32))))
 
 			(let input operation/next_sibling)
@@ -90,6 +112,29 @@
 		(body
 			(let view expressions[row/first.to-u32]/type)
 
+			(match (call native_cursor_construction &records row/type)
+				(@doc "A direct named native object supplies its own address without any pointer arithmetic.")
+				(case Object
+					(let target)
+					(let address expressions[row/first.to-u32])
+
+					(if
+						(:or?
+							(:ne? address/kind (call place_borrow_kind))
+							address/borrowed_owner.not?
+							address/projection.not-ltz?
+							(:ne?
+								(call place_reference_target &records view)
+								(call record_type target)))
+						(@doc "Reject temporary, projected or unrelated native storage.")
+						(then (return (call entry_at nodes[index.to-u32] -1i32 24u32))))
+
+					(let-mut ready row)
+					(set ready/kind native_byte_cursor_kind)
+					(:set expressions index.to-u32 ready)
+					(return (call entry_at nodes[index.to-u32] index 0u32)))
+				(case _))
+
 			(if (:not? (call is_readable_slice view))
 				(@doc "A raw alias or unrelated value cannot be reinterpreted as an original byte window.")
 				(then (return (call entry_at nodes[row/first.to-u32] -1i32 24u32))))
@@ -122,12 +167,18 @@
 			(:set expressions index.to-u32 complete)
 			(return (call entry_at nodes[index.to-u32] index 0u32))))
 
-	(fn checked_native_byte_cursor (params (context &ProvenanceContext) (row ScalarExpression)) (returns bool)
+	(fn checked_native_byte_cursor (params (records &[]ScalarRecord) (context &ProvenanceContext) (row ScalarExpression)) (returns bool)
 		(@doc "The once-evaluated source must retain its exact original whole or nonrepeatable captured window; ambiguous metadata supplies no construction authority.")
 		(body
 			(let source
 				(call provenance_value
 					&context/values (call evaluated_provenance &context/evaluation row/first)))
+
+			(match (call native_cursor_construction &records row/type)
+				(@doc "Named control-block addresses require a checked place loan instead of an array window.")
+				(case Object (let _) (return source/checked_shape))
+				(case _))
+
 			(return
 				(:and?
 					source/checked_shape

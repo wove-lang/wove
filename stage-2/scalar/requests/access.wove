@@ -1,0 +1,252 @@
+(module scalar_request_access
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Exclude access to physical requests and retained backing through aliases until collection.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value fixed_list_kind) (value native_byte_cursor_kind) (value scoped_native_null_kind)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../provenance/capture.wove" (only capture_value_loans))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../provenance/flow.wove" (only provenance_binding))
+	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
+	(use wove-file "../provenance/values.wove" (only (type LoanOrigins)))
+	(use wove-file "../records.wove" (only is_mutable_place_reference))
+	(use wove-file "./state.wove" (only request_phase retains_request))
+
+	(fn request_list (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (argument i32)) (returns i32)
+		(@doc "Require an original immutable fixed list. Indexed mutations and indirect views cannot preserve member identities.")
+		(body
+			(let row expressions[argument.to-u32])
+
+			(if (:or? row/borrowed_owner.not? row/projection.not-ltz?)
+				(@doc "Projected and indirect address arrays cannot establish the exact list.")
+				(then (return -1i32)))
+
+			(let init (call binding_initializer &nodes &statements row/target argument))
+
+			(if
+				(:or?
+					init.ltz?
+					(:ne? statements[nodes[row/target.to-u32]/parent.to-u32]/kind 15u32)
+					(:ne? expressions[init.to-u32]/kind fixed_list_kind))
+				(@doc "Every slot must have a stable known initializer.")
+				(then (return -1i32)))
+
+			(return init)))
+
+	(fn wait_member (params (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Permit a retained address only as a direct read-only slot of a checked wait list.")
+		(body
+			(for (let request) &context/requests/rows
+				(@doc "A wait borrows original addresses synchronously and cannot release any request.")
+				(body
+					(match request/effect
+						(@doc "Other roles cannot grant access through a list.")
+						(case Wait
+							(let init
+								(call request_list &nodes &statements &expressions request/argument))
+
+							(if init.ltz?
+								(@doc "An invalid list cannot authorize an address.")
+								(then (continue)))
+
+							(if (:eq? site init)
+								(@doc "The list retains every member loan through the wait.")
+								(then (return true)))
+
+							(let-mut slot expressions[init.to-u32]/first)
+
+							(while slot.not-ltz?
+								(@doc "Only the address constructor and its exact original shared reference may observe the pinned object.")
+								(body
+									(let member expressions[slot.to-u32])
+
+									(if
+										(:and?
+											(:eq? member/kind native_byte_cursor_kind)
+											member/first.not-ltz?
+											(:or? (:eq? site slot) (:eq? site member/first))
+											(:not?
+												(call is_mutable_place_reference
+													expressions[member/first.to-u32]/type)))
+										(@doc "No other expression can borrow the object using this exemption.")
+										(then (return true)))
+
+									(set slot nodes[slot.to-u32]/next_sibling))))
+						(case _))))
+
+			(return false)))
+
+	(fn member_reborrow (params (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (loan i32) (target i32)) (returns bool)
+		(@doc "An active member may be polled or collected through its original exclusive list grant. No other access or competing source is a reborrow.")
+		(body
+			(if
+				(:or?
+					loan.ltz?
+					(:not-lt? loan.to-u32 expressions.len)
+					(:not-lt? loan.to-u32 nodes.len)
+					target.ltz?
+					(:ne? expressions[loan.to-u32]/target target)
+					(:ne? expressions[site.to-u32]/target target)
+					(:not? (call request_operand &context site)))
+				(@doc "The conflict must identify a real original address and a direct control operation.")
+				(then (return false)))
+
+			(match (call request_phase &context/flow/requests/rows target)
+				(@doc "An unaccepted, uncertain or retired member cannot supply a native request reborrow.")
+				(case Pending)
+				(case Terminal)
+				(case _ (return false)))
+
+			(for (let request) &context/requests/rows
+				(@doc "Follow only an exclusive address stored in this actual immutable submission array.")
+				(body
+					(match request/effect
+						(@doc "Wait lists grant no authority over the source.")
+						(case SubmitList
+							(let _)
+							(let init
+								(call request_list &nodes &statements &expressions request/argument))
+
+							(if
+								(:and?
+									init.not-ltz?
+									nodes[loan.to-u32]/parent.not-ltz?
+									(:eq? nodes[nodes[loan.to-u32]/parent.to-u32]/parent init)
+									(call is_mutable_place_reference expressions[loan.to-u32]/type))
+								(@doc "The original exclusive address remains held by this same immutable vector.")
+								(then (return true))))
+						(case _))))
+
+			(return false)))
+
+	(fn valid_wait (params (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (argument i32)) (returns bool)
+		(@doc "Every non-null entry must refer to an independently live submitted request, including entries beyond a dynamic count.")
+		(body
+			(let init (call request_list &nodes &statements &expressions argument))
+
+			(if init.ltz?
+				(@doc "An unknown address list cannot authorize a native wait.")
+				(then (return false)))
+
+			(let-mut slot expressions[init.to-u32]/first)
+
+			(while slot.not-ltz?
+				(@doc "A typed null represents an ignored entry and supplies no request.")
+				(body
+					(let member expressions[slot.to-u32])
+
+					(if (:ne? member/kind scoped_native_null_kind)
+						(@doc "Only an original shared record address can observe a request.")
+						(then
+							(if (:or? (:ne? member/kind native_byte_cursor_kind) member/first.ltz?)
+								(@doc "Copied or computed addresses lack a stable original target.")
+								(then (return false)))
+
+							(let address expressions[member/first.to-u32])
+
+							(if (call is_mutable_place_reference address/type)
+								(@doc "Waiting never needs exclusive access to an active record.")
+								(then (return false)))
+
+							(match (call request_phase &context/flow/requests/rows address/target)
+								(@doc "Waiting never changes the independently checked status.")
+								(case Pending)
+								(case Terminal)
+								(case _ (return false)))))
+
+					(set slot nodes[slot.to-u32]/next_sibling)))
+
+			(return true)))
+
+	(fn request_address_allowed (params (context &ProvenanceContext) (binding i32) (site i32) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns bool)
+		(@doc "Only an original request argument can address a pinned control block. Its transition rechecks the exact operation at call completion.")
+		(body
+			(if
+				(:not?
+					(call retains_request (call request_phase &context/flow/requests/rows binding)))
+				(@doc "An inactive request has no address restriction.")
+				(then (return true)))
+
+			(return
+				(:or?
+					(call request_operand &context site)
+					(call wait_member &context &nodes &statements &expressions site)))))
+
+	(fn request_operand (params (context &ProvenanceContext) (site i32)) (returns bool)
+		(@doc "Authorized control operations still require the original exact request at the call boundary.")
+		(body
+			(for (let request) &context/requests/rows
+				(@doc "No other site may read, copy, overwrite or reborrow this binding.")
+				(body
+					(if (:eq? request/argument site)
+						(@doc "A validated request role names the original address actual.")
+						(then (return true)))))
+
+			(return false)))
+
+	(fn disjoint_loans (params (context &ProvenanceContext) (left LoanOrigins) (right LoanOrigins)) (returns bool)
+		(@doc "Retained descriptor copies share the original loan identities even when their native pointer bits advance.")
+		(body
+			(if
+				(:or?
+					(:not? (call known_origin_set &context/values/loan_sets left/identity))
+					(:not? (call known_origin_set &context/values/loan_sets right/identity)))
+				(@doc "Missing backing cannot prove independence.")
+				(then (return false)))
+
+			(let a (call origin_set_row &context/values/loan_sets left/identity))
+			(let b (call origin_set_row &context/values/loan_sets right/identity))
+
+			(for (let i) (range 0u32 a/count)
+				(@doc "Test every original retained component, including nested record fields.")
+				(body
+					(let id (call origin_set_member &context/values/loan_sets (:add a/first i)))
+
+					(for (let j) (range 0u32 b/count)
+						(@doc "Each captured alias requires a distinct original loan.")
+						(body
+							(if
+								(:eq?
+									id
+									(call origin_set_member
+										&context/values/loan_sets (:add b/first j)))
+								(@doc "Equal identity is an actual retained alias.")
+								(then (return false)))))))
+
+			(return true)))
+
+	(fn independent_request_value (params (context (mut ProvenanceContext)) (value u32)) (returns bool)
+		(@doc "Ordinary operations cannot access an alias of storage still in use by the native operation.")
+		(body
+			(for (let request) &context/flow/requests/rows
+				(@doc "Every potential submission competes independently, even after cancellation.")
+				(body
+					(match request/phase
+						(@doc "A plain auxiliary record carries no backing loans. Its address remains pinned separately.")
+						(case Attachment (continue))
+						(case _))
+
+					(if (call retains_request request/phase)
+						(@doc "Compare current transitive captures while the control block remains pinned.")
+						(then
+							(let binding
+								(call provenance_binding &context/flow request/binding.to-u32.inc))
+							(let empty (LoanOrigins:new (identity 0u32)))
+							(let live
+								(call capture_value_loans
+									(&mut context/values) &context/flow binding/value empty))
+							(let other
+								(call capture_value_loans
+									(&mut context/values) &context/flow value empty))
+
+							(if
+								(:or?
+									binding/has_value.not?
+									(:not? (call disjoint_loans &context live other)))
+								(@doc "Disallow missing or aliased current contents before the competing operation.")
+								(then (return false)))))))
+
+			(return true))))

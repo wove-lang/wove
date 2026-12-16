@@ -1,0 +1,171 @@
+(module scalar_request_effect
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Represent declared asynchronous operations independently of native function and record names.")
+
+	(use wove-file "../../source/c_markers.wove" (only matches_pragma))
+	(use wove-file "../../source/module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
+	(use wove-file "../../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+
+	(enum RequestEffect
+		(@doc "A submit borrows a stable control block until collection. Poll names the native pending status. Cancellation never releases the request.")
+		(variants
+			(Ordinary)
+			(SubmitShared)
+			(SubmitExclusive)
+			(Poll i32)
+			(Cancel)
+			(Collect)
+			(Wait)
+			(SubmitList i32)))
+
+	(struct RequestRead
+		(@doc "Keep the first malformed directive location separate from the checked effect.")
+		(fields
+			(effect RequestEffect)
+			(error i32)))
+
+	(let marker "c-ext-request")
+	(let submit_shared "submit-shared")
+	(let submit_exclusive "submit-exclusive")
+	(let poll "poll")
+	(let cancel "cancel")
+	(let wait_role "wait")
+	(let list_role "submit-list")
+	(let collect "collect")
+
+	(fn is_request_effect (params (effect RequestEffect)) (returns bool)
+		(@doc "Unannotated native arguments keep their existing synchronous contract.")
+		(body
+			(return (match effect
+				(@doc "Only the ordinary role has no outstanding request transition.")
+				(case Ordinary false)
+				(case _ true)))))
+
+	(fn read_request_role (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns RequestEffect)
+		(@doc "Read one exact declared role and retain the original native pending constant for poll comparisons.")
+		(body
+			(if first.ltz?
+				(@doc "An empty clause cannot select a transition.")
+				(then (return RequestEffect:Ordinary)))
+
+			(let role nodes[first.to-u32])
+
+			(if (:ne? role/kind SourceNodeKind:Atom)
+				(@doc "Nested forms cannot stand in for bare roles.")
+				(then (return RequestEffect:Ordinary)))
+
+			(if role/next_sibling.not-ltz?
+				(@doc "Only a poll supplies the native status excluded by a terminal edge.")
+				(then
+					(if (call matches_pragma &source role &list_role)
+						(@doc "A list declares the opcode field and the exclusive, shared and ignored constants in that order.")
+						(then
+							(let-mut at role/next_sibling)
+
+							(for (let index) (range 0u32 4u32)
+								(@doc "Every selector must be one bare declaration name.")
+								(body
+									(if
+										(:or?
+											at.ltz?
+											(:ne? nodes[at.to-u32]/kind SourceNodeKind:Atom))
+										(@doc "Missing or structured selectors cannot describe the member contract.")
+										(then (return RequestEffect:Ordinary)))
+
+									(set at nodes[at.to-u32]/next_sibling)))
+
+							(if at.ltz?
+								(@doc "Preserve the exact selector chain until the caller supplies the member values.")
+								(then (return (RequestEffect:SubmitList role/next_sibling))))
+
+							(return RequestEffect:Ordinary)))
+
+					(let pending nodes[role/next_sibling.to-u32])
+
+					(if
+						(:and?
+							(call matches_pragma &source role &poll)
+							(:eq? pending/kind SourceNodeKind:Atom)
+							pending/next_sibling.ltz?)
+						(@doc "Keep the original named status without guessing a numeric value.")
+						(then (return (RequestEffect:Poll role/next_sibling))))
+
+					(return RequestEffect:Ordinary)))
+
+			(if (call matches_pragma &source role &submit_shared)
+				(@doc "The native operation reads the borrowed buffer.")
+				(then (return RequestEffect:SubmitShared)))
+
+			(if (call matches_pragma &source role &submit_exclusive)
+				(@doc "The native operation writes the borrowed buffer.")
+				(then (return RequestEffect:SubmitExclusive)))
+
+			(if (call matches_pragma &source role &cancel)
+				(@doc "A cancellation request may leave the operation running.")
+				(then (return RequestEffect:Cancel)))
+
+			(if (call matches_pragma &source role &wait_role)
+				(@doc "Waiting observes supplied addresses without releasing any result obligation.")
+				(then (return RequestEffect:Wait)))
+
+			(if (call matches_pragma &source role &collect)
+				(@doc "Only collection can retire a terminal operation.")
+				(then (return RequestEffect:Collect)))
+
+			(return RequestEffect:Ordinary)))
+
+	(fn read_request_effect (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts)) (returns RequestRead)
+		(@doc "Accept a single explicit asynchronous transition on the defining native formal.")
+		(body
+			(let-mut effect RequestEffect:Ordinary)
+			(let-mut at parts/metadata)
+
+			(while at.not-ltz?
+				(@doc "Other metadata belongs to its existing reader.")
+				(body
+					(let item nodes[at.to-u32])
+
+					(if (:eq? (call source_keyword &source nodes[item/first_child.to-u32]) 3u32)
+						(@doc "Only attached pragmas can specify a request role.")
+						(then
+							(let pragma (call form_parts &source &nodes item))
+							(let-mut directive pragma/operands)
+
+							(while directive.not-ltz?
+								(@doc "Reject an invalid or repeated marker at its own original directive.")
+								(body
+									(let form
+										(call form_parts &source &nodes nodes[directive.to-u32]))
+
+									(if
+										(:and?
+											form/head.not-ltz?
+											(call matches_pragma
+												&source nodes[form/head.to-u32] &marker))
+										(@doc "A role requires its exact operand count and no nested metadata.")
+										(then
+											(let role
+												(call read_request_role
+													&source &nodes form/operands))
+
+											(if
+												(:or?
+													form/metadata.not-ltz?
+													(call is_request_effect effect)
+													(:not? (call is_request_effect role)))
+												(@doc "No malformed clause can downgrade to an ordinary synchronous call.")
+												(then
+													(return
+														(RequestRead:new
+															(effect RequestEffect:Ordinary)
+															(error directive)))))
+
+											(set effect role)))
+
+									(set directive nodes[directive.to-u32]/next_sibling)))))
+
+					(set at (call next_form_metadata &source &nodes parts item))))
+
+			(return (RequestRead:new (effect effect) (error -1i32))))))
