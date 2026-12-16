@@ -47,6 +47,11 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/bytes/packed/packed.wove \
 	vendor/wove-lib/cli/argv/argv.wove \
 	vendor/wove-lib/io/write/write.wove \
+	vendor/wove-lib/io/process/process.wove \
+	vendor/wove-lib/io/process/files.wove \
+	vendor/wove-lib/io/process/child.wove \
+	vendor/wove-lib/io/process/descriptors.wove \
+	vendor/wove-lib/io/temp/temp.wove \
 	vendor/wove-lib/json/json.wove \
 	vendor/wove-lib/bytes/writer/writer.wove \
 	vendor/wove-lib/text/escape/escape.wove \
