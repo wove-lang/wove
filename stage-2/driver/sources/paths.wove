@@ -5,8 +5,8 @@
 
 	(use c-header "<sys/stat.h>" (only stat S_ISDIR (type Stat)))
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes) bytes_copy))
+	(use wove-lib "lib:path/posix" (only directory_width normalize_rooted relative_start))
 	(use wove-file "../files.wove" (only canonical_path path_identity same_path_identity))
-	(use wove-file "../paths.wove" (only directory_width))
 
 	(let current_directory ".")
 	(let source_suffix ".wove")
@@ -24,13 +24,13 @@
 	(fn source_within (params (path &[]u8) (directory &[]u8)) (returns bool)
 		(@doc "Accept an exact directory or one of its descendants without matching a partial component.")
 		(body
-			(let width directory.len)
 			(return
-				(:and?
-					width.gtz?
-					(:not-lt? path.len width)
-					(call same_bytes &path 0u32 width &directory 0u32 width)
-					(:or? (:eq? path.len width) (:eq? width 1u32) (:eq? path[width] 47u8))))))
+				(:or?
+					(:gt? (call relative_start &path &directory) 0u32)
+					(:and?
+						directory.len.gtz?
+						(:eq? path.len directory.len)
+						(call same_bytes &path 0u32 path.len &directory 0u32 directory.len))))))
 
 	(fn absolute_source_path (params (path &[]u8)) (returns []u8)
 		(@doc "Normalize lexical components only for missing paths whose identities cannot be compared.")
@@ -42,66 +42,15 @@
 				(@doc "The lexical output reserves one additional root slash without overflowing a byte endpoint.")
 				(then (return ([]u8:alloc 0u32))))
 
-			(let-mut full ([]u8:alloc capacity.to-u32))
-			(let-mut width 0u32)
+			(let-mut output ([]u8:alloc capacity.to-u32))
+			(let base (call bytes_copy &cwd (&mut output) 0u32))
+			(let normalized (call normalize_rooted &path (&mut output) base))
 
-			(if (:or? path.len.eqz? (:ne? path[0u32] 47u8))
-				(@doc "Relative spellings inherit the same current directory as project and argv paths.")
-				(then
-					(:set width (call bytes_copy &cwd (&mut full) 0u32))
-					(:set full width 47u8)
-					(:set width width.inc)))
+			(if normalized.none?
+				(@doc "An invalid byte path cannot supply a source identity.")
+				(then (return ([]u8:alloc 0u32))))
 
-			(:set width (call bytes_copy &path (&mut full) width))
-			(let-mut output ([]u8:alloc width.inc))
-			(:set output 0u32 47u8)
-			(let-mut end 1u32)
-			(let-mut at 0u32)
-
-			(while (:lt? at width)
-				(@doc "Dot components disappear and parent components remove one preceding lexical component.")
-				(body
-					(if (:eq? full[at] 47u8)
-						(@doc "Separators delimit components rather than contributing empty normalized names.")
-						(then
-							(:set at at.inc)
-							(continue)))
-
-					(let start at)
-
-					(while (:and? (:lt? at width) (:ne? full[at] 47u8))
-						(@doc "Scan one complete lexical component without reading beyond the input path.")
-						(body
-							(:set at at.inc)))
-
-					(let size (:sub at start))
-
-					(if (:and? (:eq? size 1u32) (:eq? full[start] 46u8))
-						(@doc "A current-directory component contributes no normalized path bytes.")
-						(then (continue)))
-
-					(if (:and? (:eq? size 2u32) (:eq? full[start] 46u8) (:eq? full[start.inc] 46u8))
-						(@doc "Parents cannot escape the absolute filesystem root.")
-						(then
-							(while (:and? (:gt? end 1u32) (:ne? output[end.dec] 47u8))
-								(@doc "Remove one preceding lexical component while retaining the absolute root.")
-								(body
-									(:set end end.dec)))
-
-							(if (:gt? end 1u32)
-								(@doc "Remove the preceding component separator only above the filesystem root.")
-								(then (:set end end.dec)))
-
-							(continue)))
-
-					(if (:gt? end 1u32)
-						(@doc "Insert a separator between retained components without duplicating the root slash.")
-						(then
-							(:set output end 47u8)
-							(:set end end.inc)))
-
-					(:set end (call bytes_copy &full[start..at] (&mut output) end))))
-
+			(let end normalized.unwrap)
 			(let-mut result ([]u8:alloc end))
 			(let copied (call bytes_copy &output[0u32..end] (&mut result) 0u32))
 			(return (move result))))
@@ -149,10 +98,7 @@
 						(body
 							(:set stop stop.dec)))
 
-					(while (:and? stop.gtz? (:ne? path[stop.dec] 47u8))
-						(@doc "The next attempt includes the complete parent separator without splitting a component.")
-						(body
-							(:set stop stop.dec)))))))
+					(:set stop (call directory_width &path[0u32..stop]))))))
 
 	(fn source_skipped (params (path &[]u8) (skips &[][]u8) (count i32)) (returns bool)
 		(@doc "Honor hard links, directory aliases, and the parent of a symlink inside an excluded tree.")
