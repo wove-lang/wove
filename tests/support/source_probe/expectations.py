@@ -84,6 +84,10 @@ def provider_rows(source, nodes, expected):
 		assert json.loads(spelling(source, native)) == expected["native"], expected
 	else:
 		assert kind == "fn" and spelling(source, native) == expected["native"], expected
+	# An imported result type contributes only its defining declaration and native spelling span.
+	if expected.get("native_type") == "reference":
+		assert kind == "type", expected
+		return [f'c-integer {index} {native[2]} {native[3]}']
 	start, end = nodes[index][2:4]
 	# A native function's signature spans its original parameter and result forms.
 	if kind == "fn":
@@ -113,8 +117,10 @@ def expand_provider_expectations(probe, arguments, expected):
 		if isinstance(row, str):
 			expanded.append(row)
 			continue
-		owner = files[row["owner"]].read_bytes()
-		assert owner[row["start"]:row["end"]].decode("utf-8") == row["name"], row
+		# Only direct bindings have a selector in the importing source.
+		if row.get("native_type") != "reference":
+			owner = files[row["owner"]].read_bytes()
+			assert owner[row["start"]:row["end"]].decode("utf-8") == row["name"], row
 		file = row["file"]
 		if file not in trees:
 			trees[file] = provider_tree(probe, files[file])
