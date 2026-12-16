@@ -781,6 +781,14 @@ obligation to be empty. Neither native flags nor the native count is rewritten.
 See the [Darwin regex contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/regex.3.html)
 and [Linux regex contract](https://man7.org/linux/man-pages/man3/regex.3.html).
 
+## Darwin file transfers
+
+Darwin's six-argument `sendfile` accepts a nullable `struct sf_hdtr *`.
+Its header and trailer arrays each have an independent count and retain
+the lenders of their `iovec` entries. The direct vector gather contract
+needs to support both nested pointer/count pairs before this call can
+expose the full native interface.
+
 ## Native vector I/O
 
 `<sys/uio.h>` exposes the actual `Iovec` layout, shared originating `IovecBase`
