@@ -102,7 +102,13 @@ The shared compiler's array type constructors normalize only to existing seed
 operations: `([]u8:alloc count)`, nested named element prefixes, and fixed
 `(([]u32 2):new ...)`/`:repeat` receivers. Counts, element eligibility, exact
 extents and canonical lowering retain their existing restrictions; arbitrary
-value postfixes and generic/layout capabilities are not added to the seed.
+value postfixes remain outside the seed.
+
+The seed expands explicit struct and function applications for the shared
+collections. Arguments are scalar or named record types and ordinary functions
+with typed compile-time contracts. Nested applications reuse the defining
+module and concrete argument identities. The seed does not infer arguments or
+specialize constants.
 
 Flat colon operations in the compiler-needed arithmetic and Boolean subset accept
 at least two operands. Their family resolves once, then they normalize to typed binary left folds:
