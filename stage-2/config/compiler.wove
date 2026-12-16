@@ -16,10 +16,9 @@
 
 	(use wove-lib "lib:base/base10" (only read_decimal_digits))
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
+	(use wove-lib "lib:json" (only (type JsonError) (type JsonParseResult) (type JsonKind) (type JsonNode) jsonc_parse json_decode_string))
 	(use wove-file "../cli/form.wove" (only (type ArgSpecForm)))
-	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureFacts) no_config_failure_facts))
-	(use wove-file "../json/kind.wove" (only (type JsonKind)))
-	(use wove-file "../json/reader.wove" (only (type JsonNode) json_parse json_decode_string))
+	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureFacts) (type ConfigFailureCause) no_config_failure_facts))
 	(use wove-file "./value_kind.wove" (only (type RequiredValueKind)))
 
 	(struct CompilerOptions
@@ -40,7 +39,7 @@
 	(struct ConfigResult
 		(@doc "Retain the byte span of a configuration error so its caller can show the original key or value.")
 		(fields
-			(error u32)
+			(schema_code u32)
 			(start u32)
 			(end u32)
 			(failure ConfigFailureFacts)))
@@ -125,13 +124,35 @@
 
 			(return -1i32)))
 
-	(fn config_result (params (error u32) (start u32) (end u32)) (returns ConfigResult)
+	(fn config_result (params (schema_code u32) (start u32) (end u32)) (returns ConfigResult)
 		(@doc "Return the error and its original byte span.")
 		(body
 			(return
 				(ConfigResult:new
-					(failure (call no_config_failure_facts)) (error error) (start start)
+					(failure (call no_config_failure_facts)) (schema_code schema_code) (start start)
 					(end end)))))
+
+	(fn reader_failure (params (parsed JsonParseResult)) (returns ConfigResult)
+		(@doc "Retain the typed reader failure and original byte span without inventing a schema diagnostic.")
+		(body
+			(let-mut result (call config_result 0u32 parsed/start parsed/end))
+			(:set result/failure/cause ConfigFailureCause:Syntax)
+			(:set result/failure/syntax parsed/error)
+			(return result)))
+
+	(fn config_failed (params (result ConfigResult)) (returns bool)
+		(@doc "Check the reader and schema domains before consuming any settings.")
+		(body
+			(return (:or? (:ne? result/failure/syntax JsonError:None) result/schema_code.nez?))))
+
+	(fn config_diagnostic_code (params (schema_code u32) (facts ConfigFailureFacts)) (returns u32)
+		(@doc "Publish the reader's diagnostic number only at a numeric protocol boundary.")
+		(body
+			(if (:ne? facts/syntax JsonError:None)
+				(@doc "A parser rejection has no schema code.")
+				(then (return (enum:ordinal facts/syntax))))
+
+			(return schema_code)))
 
 	(fn bad_value (params (value JsonNode)) (returns ConfigResult)
 		(@doc "Report a schema type or range failure at the complete value.")
@@ -141,12 +162,11 @@
 	(fn read_compiler_config (params (source &[]u8) (nodes (mut []JsonNode)) (names &[]u8) (output (mut []CompilerOptions))) (returns ConfigResult)
 		(@doc "Validate supplied JSONC and write one options row on success. Pass the packed schema names and at least one output row.")
 		(body
-			(let parsed (call json_parse &source (&mut nodes)))
-			(let parse_code parsed/error)
+			(let parsed (call jsonc_parse &source (&mut nodes)))
 
-			(if parse_code.gtz?
+			(if (:ne? parsed/error JsonError:None)
 				(@doc "Keep malformed JSONC and reader capacity diagnostics in their original source spans.")
-				(then (return (call config_result parse_code parsed/start parsed/end))))
+				(then (return (call reader_failure parsed))))
 
 			(let root nodes[0u32])
 
@@ -172,7 +192,7 @@
 					(let key_end value/key_end)
 					(let decoded (call json_decode_string &source key_start key_end (&mut key)))
 
-					(if decoded/error.gtz?
+					(if (:ne? decoded/error JsonError:None)
 						(@doc "A validated key longer than the largest schema name is unknown.")
 						(then (return (call config_result 14u32 key_start key_end))))
 

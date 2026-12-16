@@ -10,14 +10,12 @@
 	The caller owns the nodes, declaration rows and decoded key bytes.
 	Keep them available through any lookup on the returned index.
 
-	Error codes 1 through 12 are JSON diagnostics. Code 13 is an invalid
-	document offset, 14 is insufficient index rows, and 15 is insufficient
-	decoded key storage. Discard all scratch and index rows on failure.`)
+	Reader failures retain the original JsonError. Index rows and decoded
+	key storage have independent capacity limits. Discard all scratch
+	and index rows on failure.`)
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
-	(use wove-file "../json/frame.wove" (only json_frame))
-	(use wove-file "../json/kind.wove" (only (type JsonKind)))
-	(use wove-file "../json/reader.wove" (only (type JsonNode) json_parse json_decode_string))
+	(use wove-lib "lib:json" (only (type JsonError) json_frame (type JsonKind) (type JsonNode) jsonc_parse json_decode_string))
 	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
 	(use wove-file "./fields.wove" (only clang_field clang_inner (value clang_kind_key) (value clang_name_key)))
 
@@ -32,17 +30,25 @@
 			(name_start u32)
 			(name_end u32)))
 
+	(enum ClangIndexError
+		(@doc "Keep the original reader failure or identify the exhausted declaration or key storage.")
+		(variants
+			(None)
+			(Reader JsonError)
+			(Declarations)
+			(Names)))
+
 	(struct ClangIndex
 		(@doc "Describe one AST document and the populated prefixes of the node, declaration, and name tables.")
 		(fields
-			(error u32)
+			(error ClangIndexError)
 			(start u32)
 			(end u32)
 			(nodes i32)
 			(entries i32)
 			(names u32)))
 
-	(fn clang_index_result (params (error u32) (start u32) (end u32) (nodes i32) (entries i32) (names u32)) (returns ClangIndex)
+	(fn clang_index_result (params (error ClangIndexError) (start u32) (end u32) (nodes i32) (entries i32) (names u32)) (returns ClangIndex)
 		(@doc "Keep the original error location and avoid publishing partial index counts.")
 		(body
 			(return
@@ -68,7 +74,11 @@
 					&source (:add base field/start) (:add base field/end) (&mut decoded)))
 			(let width value/written)
 
-			(if (:or? value/error.gtz? (:gt? at names.len) (:lt? (:sub names.len at) width))
+			(if
+				(:or?
+					(:ne? value/error JsonError:None)
+					(:gt? at names.len)
+					(:lt? (:sub names.len at) width))
 				(@doc "Check remaining arena capacity before adding any offsets or copying bytes.")
 				(then (return (call no_byte_position))))
 
@@ -99,7 +109,10 @@
 
 					(if (:eq? count entries.len.to-i32)
 						(@doc "Report the declaration that could not be added to the row view.")
-						(then (return (call clang_index_result 14u32 at stop 0i32 0i32 0u32))))
+						(then
+							(return
+								(call clang_index_result
+									ClangIndexError:Declarations at stop 0i32 0i32 0u32))))
 
 					(let kind
 						(call clang_field &source start &nodes node &clang_kind_key (&mut decoded)))
@@ -111,7 +124,10 @@
 
 					(if kind_end/known.not?
 						(@doc "A declaration needs both of its decoded keys to be usable.")
-						(then (return (call clang_index_result 15u32 at stop 0i32 0i32 0u32))))
+						(then
+							(return
+								(call clang_index_result
+									ClangIndexError:Names at stop 0i32 0i32 0u32))))
 
 					(let name_end
 						(call append_clang_key
@@ -119,7 +135,10 @@
 
 					(if name_end/known.not?
 						(@doc "Use the original declaration span for either exhausted key.")
-						(then (return (call clang_index_result 15u32 at stop 0i32 0i32 0u32))))
+						(then
+							(return
+								(call clang_index_result
+									ClangIndexError:Names at stop 0i32 0i32 0u32))))
 
 					(:set entries
 						count.to-u32
@@ -131,29 +150,36 @@
 					(:set count count.inc)
 					(:set node value/next_sibling)))
 
-			(return (call clang_index_result 0u32 start end rows count cursor))))
+			(return (call clang_index_result ClangIndexError:None start end rows count cursor))))
 
 	(fn clang_index (params (source &[]u8) (offset u32) (nodes (mut []JsonNode)) (entries (mut []ClangDeclaration)) (names (mut []u8))) (returns ClangIndex)
 		(@doc "Frame, validate, and index the next supplied Clang document at or after offset.")
 		(body
 			(let frame (call json_frame &source offset))
-			(let error frame/error)
 			(let start frame/start)
 			(let end frame/end)
 
-			(if (:or? error.gtz? (:eq? start end))
-				(@doc "An empty frame is EOF, while a framing error already has absolute coordinates.")
-				(then (return (call clang_index_result error start end 0i32 0i32 0u32))))
+			(if (:ne? frame/error JsonError:None)
+				(@doc "Framing errors already carry absolute coordinates.")
+				(then
+					(return
+						(call clang_index_result
+							(ClangIndexError:Reader frame/error) start end 0i32 0i32 0u32))))
 
-			(let parsed (call json_parse &source[start..end] (&mut nodes)))
+			(if (:eq? start end)
+				(@doc "An empty frame marks a clean end of stream.")
+				(then
+					(return (call clang_index_result ClangIndexError:None start end 0i32 0i32 0u32))))
 
-			(if parsed/error.gtz?
+			(let parsed (call jsonc_parse &source[start..end] (&mut nodes)))
+
+			(if (:ne? parsed/error JsonError:None)
 				(@doc "Translate diagnostics from the bounded JSON view back to the original stream.")
 				(then
 					(return
 						(call clang_index_result
-							parsed/error (:add start parsed/start) (:add start parsed/end) 0i32 0i32
-							0u32))))
+							(ClangIndexError:Reader parsed/error) (:add start parsed/start)
+							(:add start parsed/end) 0i32 0i32 0u32))))
 
 			(return
 				(call index_clang_rows

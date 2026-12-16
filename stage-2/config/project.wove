@@ -21,11 +21,9 @@
 	profile, and 20 insufficient setting rows.`)
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
+	(use wove-lib "lib:json" (only (type JsonKind) (type JsonNode) jsonc_parse_with_options json_decode_string (type JsonError)))
 	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureCause) (type ConfigFailureFacts) no_config_failure_facts))
-	(use wove-file "../json/kind.wove" (only (type JsonKind)))
-	(use wove-file "../json/reader.wove" (only (type JsonNode) json_parse_with_options json_decode_string))
-	(use wove-file "../json/syntax.wove" (only (type JsonSyntaxCause)))
-	(use wove-file "./compiler.wove" (only (type ConfigResult) config_result copy_config_name))
+	(use wove-file "./compiler.wove" (only (type ConfigResult) reader_failure config_failed config_diagnostic_code config_result copy_config_name))
 	(use wove-file "./defaults.wove" (only project_default_scalar))
 	(use wove-file "./entries.wove" (only validate_entry_map))
 	(use wove-file "./libraries.wove" (only validate_library_paths))
@@ -36,7 +34,7 @@
 	(struct ProjectRead
 		(@doc "Report profile selection and any error against the original project configuration.")
 		(fields
-			(error u32)
+			(schema_code u32)
 			(start u32)
 			(end u32)
 			(default_profile i32)
@@ -62,13 +60,19 @@
 
 	(let default_profile_name "default")
 
-	(fn project_failure (params (error u32) (start u32) (end u32)) (returns ProjectRead)
+	(fn project_diagnostic_code (params (project ProjectRead)) (returns u32)
+		(@doc "Publish the project failure for a command or diagnostic consumer.")
+		(body
+			(return (call config_diagnostic_code project/schema_code project/failure))))
+
+	(fn project_failure (params (schema_code u32) (start u32) (end u32)) (returns ProjectRead)
 		(@doc "Report an error with its original byte span and no usable profile rows.")
 		(body
 			(return
 				(ProjectRead:new
-					(unknown_profile false) (failure (call no_config_failure_facts)) (error error)
-					(start start) (end end) (default_profile -1i32) (selected_profile -1i32)))))
+					(unknown_profile false) (failure (call no_config_failure_facts))
+					(schema_code schema_code) (start start) (end end) (default_profile -1i32)
+					(selected_profile -1i32)))))
 
 	(fn project_schema_failure (params (result ConfigResult) (cause ConfigFailureCause) (scope u32) (rule i32) (expected RequiredValueKind) (field JsonNode) (bad JsonNode)) (returns ConfigResult)
 		(@doc "Decorate only an original schema rejection with its already selected field, offending value, scope and validator; no key lookup, decode or profile provenance is reconstructed.")
@@ -101,14 +105,13 @@
 						(@doc "Keep the original value end only when the failing JSON value is known.")
 						(then bad/end)
 						(else 0u32)))
-					(key_known field/key_known) (value_known value_known)
-					(syntax JsonSyntaxCause:None)))
+					(key_known field/key_known) (value_known value_known) (syntax JsonError:None)))
 			(return rejected)))
 
 	(fn project_read_failure (params (result ConfigResult)) (returns ProjectRead)
 		(@doc "Forward the original config code/span and retained schema authority through project preparation and profile validation.")
 		(body
-			(let-mut rejected (call project_failure result/error result/start result/end))
+			(let-mut rejected (call project_failure result/schema_code result/start result/end))
 			(:set rejected/failure result/failure)
 			(return rejected)))
 
@@ -162,7 +165,7 @@
 					(let end value/key_end)
 					(let decoded (call json_decode_string &source start end (&mut key)))
 
-					(if decoded/error.gtz?
+					(if (:ne? decoded/error JsonError:None)
 						(@doc "A decoded spelling longer than any schema key is unknown.")
 						(then
 							(return
@@ -225,13 +228,13 @@
 						(case LibraryPaths
 							(let checked_paths (call validate_library_paths &source &nodes child))
 
-							(if checked_paths/error.gtz?
+							(if (call config_failed checked_paths)
 								(@doc "Invalid aliases retain their original config key/value spans before publication.")
 								(then (return checked_paths))))
 						(case EntryMap
 							(let checked_map (call validate_entry_map &source &nodes child))
 
-							(if checked_map/error.gtz?
+							(if (call config_failed checked_map)
 								(@doc "Preserve the entry map's original failure before publishing its project setting.")
 								(then (return checked_map))))
 						(case _))
@@ -253,7 +256,7 @@
 											&source &nodes (&mut settings) &names &rules child
 											rule/child))
 
-									(if section/error.gtz?
+									(if (call config_failed section)
 										(@doc "Preserve the nested field's original diagnostic.")
 										(then (return section))))))
 						(case _))
@@ -340,7 +343,7 @@
 						(call validate_project_object
 							&source &nodes (&mut settings) &names &rules profile 1u32))
 
-					(if checked/error.gtz?
+					(if (call config_failed checked)
 						(@doc "Forward the original profile field error.")
 						(then (return (call project_read_failure checked))))
 
@@ -390,27 +393,18 @@
 
 			(return
 				(ProjectRead:new
-					(failure (call no_config_failure_facts)) (unknown_profile false) (error 0u32)
-					(start 0u32) (end 0u32) (default_profile defaults)
+					(failure (call no_config_failure_facts)) (unknown_profile false)
+					(schema_code 0u32) (start 0u32) (end 0u32) (default_profile defaults)
 					(selected_profile selected)))))
 
 	(fn prepare_project_settings (params (source &[]u8) (nodes (mut []JsonNode)) (settings (mut []ProjectSetting))) (returns ConfigResult)
 		(@doc "Parse JSONC and initialize the settings rows before applying the project schema.")
 		(body
-			(let parsed (call json_parse_with_options &source (&mut nodes) true))
+			(let parsed (call jsonc_parse_with_options &source (&mut nodes) true))
 
-			(if parsed/error.gtz?
+			(if (:ne? parsed/error JsonError:None)
 				(@doc "Syntax failures preserve the JSONC reader's original code and byte span.")
-				(then
-					(let-mut rejected (call config_result parsed/error parsed/start parsed/end))
-
-					(if (:eq? parsed/cause JsonSyntaxCause:ExpectedColon)
-						(@doc "Only the reader's actual retained expected-colon cause receives syntax meaning; other JSON errors keep their original generic contract.")
-						(then
-							(:set rejected/failure/cause ConfigFailureCause:Syntax)
-							(:set rejected/failure/syntax parsed/cause)))
-
-					(return rejected)))
+				(then (return (call reader_failure parsed))))
 
 			(let rows parsed/rows)
 
@@ -435,7 +429,7 @@
 				(call validate_project_object
 					&source &nodes (&mut settings) &names &rules 0i32 0u32))
 
-			(if root/error.gtz?
+			(if (call config_failed root)
 				(@doc "The root must be a project settings object before selecting a profile.")
 				(then (return (call project_read_failure root))))
 
@@ -449,7 +443,7 @@
 		(body
 			(let prepared (call prepare_project_settings &source (&mut nodes) (&mut settings)))
 
-			(if prepared/error.gtz?
+			(if (call config_failed prepared)
 				(@doc "Syntax and setting capacity errors precede schema validation.")
 				(then (return (call project_read_failure prepared))))
 
@@ -461,7 +455,7 @@
 		(body
 			(let prepared (call prepare_project_settings &source (&mut nodes) (&mut settings)))
 
-			(if prepared/error.gtz?
+			(if (call config_failed prepared)
 				(@doc "Only a complete parse and settings table need a standalone schema.")
 				(then (return (call project_read_failure prepared))))
 
