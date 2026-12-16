@@ -12,6 +12,7 @@
 	Retain source-level call sites before either inspection or lowering.
 	Array borrow inference uses expectation codes below defining record types.`)
 
+	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index hash_index_insert))
 	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed)))
 	(use wove-file "../c/arguments.wove" (only is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
@@ -193,7 +194,7 @@
 	(use wove-file "./generics/value_types.wove" (only generic_constant_builtin_mismatch_at))
 	(use wove-file "./integer_literals.wove" (only plan_integer_value))
 	(use wove-file "./loans.wove" (only (value inline_owner_argument_guard) no_loan_conflict is_c_inline_projection is_buffered_field_projection buffered_field_projection indexed_array_origin find_conflicting_loan find_scoped_place_loan loan_conflict_at resolved_local_loan_conflict_at indexed_owner_base runtime_expression writable_place check_writable_field mutable_parameter_place call_loan_keyword inferred_array_loan store_place_loan plan_owned_field_loan plan_owned_field_view plan_scoped_field_loan plan_carrier_field_loan plan_carrier_readonly_view read_borrow_source read_argument_borrow_source finish_indexed_array_loan is_local_slice_view (value scoped_array_initializer) (value infer_shared_array) (value infer_mut_array) (value infer_shared_record_place) (value indirect_local_place)))
-	(use wove-file "./locals.wove" (only find_local check_binding_name unresolved_value_at unresolved_storage_value_at (value storage_value_lookup) (value ordinary_value_lookup) (value callable_value_lookup)))
+	(use wove-file "./locals.wove" (only local_name_hash find_local check_binding_name unresolved_value_at unresolved_storage_value_at (value storage_value_lookup) (value ordinary_value_lookup) (value callable_value_lookup)))
 	(use wove-file "./loops.wove" (only read_for_names read_iteration_source register_iteration_bindings is_iteration_statement enter_consuming_iteration))
 	(use wove-file "./loops/bounds.wove" (only range_upper_type_context))
 	(use wove-file "./loops/calls.wove" (only direct_call_range_upper_mismatch call_range_upper_mismatch pending_call_range_upper_context))
@@ -1951,7 +1952,7 @@
 								(call is_readable_slice actual)
 								(:not? (call is_writable_slice actual)))))))))
 
-	(fn plan_local (params (lookup u32) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (expected u32) (index i32) (caller ScalarFunction) (statement i32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_local (params (locals &HashIndex) (lookup u32) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (expected u32) (index i32) (caller ScalarFunction) (statement i32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Resolve a read to a checked binding and retain its defining name or parameter row. Distinguish ordinary values from callable fallback and named storage contracts.")
 		(body
 			(let for_call (:eq? lookup callable_value_lookup))
@@ -1979,7 +1980,8 @@
 				(then
 					(:set binding
 						(call find_local
-							&source &nodes &statements caller/first_statement statement name))))
+							&locals &source &nodes &statements caller/first_statement statement
+							name))))
 
 			(let-mut parameter -1i32)
 
@@ -2574,7 +2576,7 @@
 				(call expression_row parameter_reference_kind actual target -1i32 0u32 0u32 false))
 			(return (call entry_at node index 0u32))))
 
-	(fn check_statement_binding (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (records &[]ScalarRecord) (index i32) (statement StatementRead) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn check_statement_binding (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (records &[]ScalarRecord) (index i32) (statement StatementRead) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Check a declaration name or identify the binding written by an assignment.
 
 		Return the name node for let or let-mut, the defining row for a set
@@ -2613,7 +2615,8 @@
 					(return failed)))
 
 			(let binding
-				(call find_local &source &nodes &statements caller/first_statement index name))
+				(call find_local
+					&locals &source &nodes &statements caller/first_statement index name))
 
 			(if binding.not-ltz?
 				(@doc "A known local is either a duplicate declaration or a possible assignment target.")
@@ -2825,7 +2828,7 @@
 			(let tag (call entry_keyword &source &nodes parts/head))
 			(return (:or? (:eq? tag 15u32) (:eq? tag 16u32)))))
 
-	(fn plan_worker_local (params (source &[]u8) (nodes &[]SourceNode) (reference SourceNode) (index i32) (caller ScalarFunction) (statement i32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_worker_local (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (reference SourceNode) (index i32) (caller ScalarFunction) (statement i32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Resolve an existing local slot and retain prior ownership-transfer diagnostics.")
 		(body
 			(let form (call check_binding_name &source reference))
@@ -2836,10 +2839,11 @@
 
 			(return
 				(call plan_local
-					storage_value_lookup &source &nodes reference 57u32 index caller statement
-					&parameters &records &statements (&mut expressions) (&mut loan_context)))))
+					&locals storage_value_lookup &source &nodes reference 57u32 index caller
+					statement &parameters &records &statements (&mut expressions)
+					(&mut loan_context)))))
 
-	(fn plan_worker_pool (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_worker_pool (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Check pool sizes or resolve the live pool slot for admission and close.")
 		(body
 			(let form (call entry_form &source &nodes node kind 24u32))
@@ -2904,8 +2908,8 @@
 
 			(let checked
 				(call plan_local
-					storage_value_lookup &source &nodes reference worker_pool_type first caller
-					statement &parameters &records &statements (&mut expressions)
+					&locals storage_value_lookup &source &nodes reference worker_pool_type first
+					caller statement &parameters &records &statements (&mut expressions)
 					(&mut loan_context)))
 
 			(if checked/error.gtz?
@@ -2938,7 +2942,7 @@
 				(call worker_expression kind result pool/target first 0i32 node caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_worker_permit (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_worker_permit (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Consume an exact permit slot before evaluating the job it admits.")
 		(body
 			(if index.ltz?
@@ -2960,8 +2964,8 @@
 
 			(let checked
 				(call plan_worker_local
-					&source &nodes nodes[reference.to-u32] index caller statement &parameters
-					&records &statements (&mut expressions) (&mut loan_context)))
+					&locals &source &nodes nodes[reference.to-u32] index caller statement
+					&parameters &records &statements (&mut expressions) (&mut loan_context)))
 
 			(if checked/error.gtz?
 				(@doc "Report a failed transfer at the original owner-use site.")
@@ -3138,7 +3142,7 @@
 					caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_worker_push (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (statement i32) (caller ScalarFunction) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_worker_push (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (statement i32) (caller ScalarFunction) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Move one type-matched receipt into a writable lexical queue.")
 		(body
 			(let form (call entry_form &source &nodes node worker_push_kind 24u32))
@@ -3162,7 +3166,7 @@
 
 			(let queue_read
 				(call plan_worker_local
-					&source &nodes queue_node operand caller statement &parameters &records
+					&locals &source &nodes queue_node operand caller statement &parameters &records
 					&statements (&mut expressions) (&mut loan_context)))
 
 			(if queue_read/error.gtz?
@@ -3190,8 +3194,8 @@
 
 			(let receipt_read
 				(call plan_worker_local
-					&source &nodes nodes[reference.to-u32] move_index caller statement &parameters
-					&records &statements (&mut expressions) (&mut loan_context)))
+					&locals &source &nodes nodes[reference.to-u32] move_index caller statement
+					&parameters &records &statements (&mut expressions) (&mut loan_context)))
 
 			(if receipt_read/error.gtz?
 				(@doc "A rejected receipt operand retains its original diagnostic before planning the operation.")
@@ -3219,7 +3223,7 @@
 					worker_push_kind 0u32 queue/target move_index 0i32 node caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_worker_queue_access (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (expected u32) (statement i32) (caller ScalarFunction) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_worker_queue_access (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (expected u32) (statement i32) (caller ScalarFunction) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Read a live queue's length or transfer its first receipt with its exact result type.")
 		(body
 			(let form (call entry_form &source &nodes node kind 24u32))
@@ -3242,8 +3246,8 @@
 					(:set pool operand)
 					(let checked
 						(call plan_local
-							storage_value_lookup &source &nodes nodes[pool.to-u32] worker_pool_type
-							pool caller statement &parameters &records &statements
+							&locals storage_value_lookup &source &nodes nodes[pool.to-u32]
+							worker_pool_type pool caller statement &parameters &records &statements
 							(&mut expressions) (&mut loan_context)))
 
 					(if checked/error.gtz?
@@ -3268,8 +3272,8 @@
 			(let reference nodes[operand.to-u32])
 			(let checked
 				(call plan_worker_local
-					&source &nodes reference index caller statement &parameters &records &statements
-					(&mut expressions) (&mut loan_context)))
+					&locals &source &nodes reference index caller statement &parameters &records
+					&statements (&mut expressions) (&mut loan_context)))
 
 			(if checked/error.gtz?
 				(@doc "Preserve the checked result's original failure before using its payload.")
@@ -3312,7 +3316,7 @@
 				(call worker_expression kind type queue/target pool result node caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_worker_join (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (expected u32) (statement i32) (caller ScalarFunction) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_worker_join (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (kind u32) (expected u32) (statement i32) (caller ScalarFunction) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Consume a receipt or queue and check the exact value that it delivers.")
 		(body
 			(let form (call entry_form &source &nodes node kind 24u32))
@@ -3330,8 +3334,8 @@
 			(let reference nodes[operand.to-u32])
 			(let checked
 				(call plan_worker_local
-					&source &nodes reference index caller statement &parameters &records &statements
-					(&mut expressions) (&mut loan_context)))
+					&locals &source &nodes reference index caller statement &parameters &records
+					&statements (&mut expressions) (&mut loan_context)))
 
 			(if checked/error.gtz?
 				(@doc "Preserve the checked result's original failure before using its payload.")
@@ -3426,8 +3430,9 @@
 					(:set permit job)
 					(let checked
 						(call plan_worker_permit
-							&source &nodes node permit caller statement view_start &parameters
-							&records &statements (&mut expressions) (&mut loan_context)))
+							&bindings/local_index &source &nodes node permit caller statement
+							view_start &parameters &records &statements (&mut expressions)
+							(&mut loan_context)))
 
 					(if checked/error.gtz?
 						(@doc "Preserve the checked result's original failure before using its payload.")
@@ -3441,8 +3446,8 @@
 
 			(let checked_queue
 				(call plan_worker_local
-					&source &nodes queue_node queue caller statement &parameters &records
-					&statements (&mut expressions) (&mut loan_context)))
+					&bindings/local_index &source &nodes queue_node queue caller statement
+					&parameters &records &statements (&mut expressions) (&mut loan_context)))
 
 			(if checked_queue/error.gtz?
 				(@doc "A failed queue check keeps its original failure before using queue facts.")
@@ -3710,7 +3715,7 @@
 					(:sub end base) false))
 			(return (call entry_at argument index 0u32))))
 
-	(fn find_c_null_operand (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32) (statement i32) (name SourceNode) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns i32)
+	(fn find_c_null_operand (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32) (statement i32) (name SourceNode) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns i32)
 		(@doc "Resolve a selected null constant while respecting lexical and generic bindings.")
 		(body
 			(if (:or? (:ne? name/kind SourceNodeKind:Atom) name/generic_kind.nez?)
@@ -3731,7 +3736,8 @@
 							&source &nodes &statements &expressions index statement name))
 					(:not-ltz?
 						(call find_local
-							&source &nodes &statements caller/first_statement statement name))
+							&locals &source &nodes &statements caller/first_statement statement
+							name))
 					(:not-ltz?
 						(call find_function_parameter &source &nodes caller &parameters name)))
 				(@doc "Case payloads, locals, and parameters take precedence over an imported name.")
@@ -3827,9 +3833,9 @@
 				(then
 					(let resolved
 						(call plan_local
-							callable_value_lookup &source &nodes name 42u32 operand caller statement
-							&parameters &records &statements (&mut expressions)
-							(&mut loan_context)))
+							&bindings/local_index callable_value_lookup &source &nodes name 42u32
+							operand caller statement &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))
 					(let error resolved/error)
 
 					(if error.eqz?
@@ -4172,8 +4178,9 @@
 				(then
 					(let checked
 						(call plan_worker_permit
-							&source &nodes node first caller statement view_start &parameters
-							&records &statements (&mut expressions) (&mut loan_context)))
+							&bindings/local_index &source &nodes node first caller statement
+							view_start &parameters &records &statements (&mut expressions)
+							(&mut loan_context)))
 
 					(if checked/error.gtz?
 						(@doc "Preserve the checked result's original failure before using its payload.")
@@ -4282,8 +4289,8 @@
 						(then
 							(:set native_null
 								(call find_c_null_operand
-									&source &nodes caller argument statement operand &parameters
-									&statements &expressions))))
+									&bindings/local_index &source &nodes caller argument statement
+									operand &parameters &statements &expressions))))
 
 					(let null (:or? literal_null native_null.not-ltz?))
 
@@ -4870,7 +4877,7 @@
 			(:set located/resolved_mismatch (call no_resolved_type_mismatch))
 			(return located)))
 
-	(fn plan_named_view (params (source &[]u8) (nodes &[]SourceNode) (use SourceNode) (reference SourceNode) (index i32) (caller ScalarFunction) (statement i32) (expectation u32) (range_source bool) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_named_view (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (use SourceNode) (reference SourceNode) (index i32) (caller ScalarFunction) (statement i32) (expectation u32) (range_source bool) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Resolve an access or call loan from a named slice, owner, or fixed array.")
 		(body
 			(let form (call check_binding_name &source reference))
@@ -4894,8 +4901,9 @@
 
 			(let checked
 				(call plan_local
-					storage_value_lookup &source &nodes reference lookup index caller statement
-					&parameters &records &statements (&mut expressions) (&mut loan_context)))
+					&locals storage_value_lookup &source &nodes reference lookup index caller
+					statement &parameters &records &statements (&mut expressions)
+					(&mut loan_context)))
 
 			(if checked/error.gtz?
 				(@doc "A use-after-move diagnostic identifies the attempted operation.")
@@ -5091,7 +5099,7 @@
 			(:set expressions index.to-u32 expression_result)
 			(return checked)))
 
-	(fn plan_range_borrow (params (source &[]u8) (nodes &[]SourceNode) (loan SourceNode) (index i32) (projection i32) (caller ScalarFunction) (statement i32) (expectation u32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_range_borrow (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (loan SourceNode) (index i32) (projection i32) (caller ScalarFunction) (statement i32) (expectation u32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Plan a supported element range loan with an evaluated view and two exact u32 endpoints.
 
 		The wrapper keeps the original loan identity for later arguments.
@@ -5125,7 +5133,7 @@
 
 			(let checked
 				(call plan_named_view
-					&source &nodes loan reference receiver caller statement expectation true
+					&locals &source &nodes loan reference receiver caller statement expectation true
 					&parameters &records &statements (&mut expressions) (&mut loan_context)))
 
 			(if checked/error.gtz?
@@ -5251,8 +5259,8 @@
 								(call is_scoped_native_value
 									&records
 									(call receiver_binding_type
-										&source &nodes caller statement reference_index &parameters
-										&statements &expressions)))))
+										&bindings/local_index &source &nodes caller statement
+										reference_index &parameters &statements &expressions)))))
 
 					(if (:or? scoped (:eq? reference/kind SourceNodeKind:Form))
 						(@doc "Computed native results and exact scoped bindings keep the ordinary child-first initialized-value and lender proof exactly once.")
@@ -5275,9 +5283,9 @@
 
 			(let checked
 				(call plan_local
-					storage_value_lookup &source &nodes reference access reference_index caller
-					statement &parameters &records &statements (&mut expressions)
-					(&mut loan_context)))
+					&bindings/local_index storage_value_lookup &source &nodes reference access
+					reference_index caller statement &parameters &records &statements
+					(&mut expressions) (&mut loan_context)))
 
 			(if checked/error.gtz?
 				(@doc "Report the complete use span and preserve the prior transfer as related context.")
@@ -5351,7 +5359,7 @@
 			(set row/argument_mode mode)
 			(return row)))
 
-	(fn plan_handle_borrow (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (reference_index i32) (caller ScalarFunction) (statement i32) (expected u32) (mode CArgumentMode) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_handle_borrow (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (reference_index i32) (caller ScalarFunction) (statement i32) (expected u32) (mode CArgumentMode) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Borrow the exact resource and record whether the original place is held exclusively.
 
 		Keep the evaluated owner or foreign pointer as the loan operand. The loan
@@ -5373,9 +5381,9 @@
 
 			(let checked
 				(call plan_local
-					storage_value_lookup &source &nodes reference c_handle_reference reference_index
-					caller statement &parameters &records &statements (&mut expressions)
-					(&mut loan_context)))
+					&locals storage_value_lookup &source &nodes reference c_handle_reference
+					reference_index caller statement &parameters &records &statements
+					(&mut expressions) (&mut loan_context)))
 
 			(if checked/error.gtz?
 				(@doc "A transfer remains related context for a borrow of a moved owner.")
@@ -5614,7 +5622,7 @@
 				(call native_owner_argument_row kind expected node place caller view_start mode))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_place_borrow (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (reference_index i32) (caller ScalarFunction) (statement i32) (expected u32) (view_start u32) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_place_borrow (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (reference_index i32) (caller ScalarFunction) (statement i32) (expected u32) (view_start u32) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Borrow a named place or reborrow a reference for a call or immutable local binding.")
 		(body
 			(if
@@ -5648,8 +5656,8 @@
 
 			(let checked
 				(call plan_local
-					storage_value_lookup &source &nodes reference lookup reference_index caller
-					statement &parameters &records &statements (&mut expressions)
+					&locals storage_value_lookup &source &nodes reference lookup reference_index
+					caller statement &parameters &records &statements (&mut expressions)
 					(&mut loan_context)))
 
 			(if (:eq? checked/error 24u32)
@@ -6143,9 +6151,9 @@
 						(then
 							(return
 								(call plan_handle_borrow
-									&source &nodes node index index caller statement expected mode
-									view_start &parameters &records &statements (&mut expressions)
-									(&mut loan_context)))))))
+									&bindings/local_index &source &nodes node index index caller
+									statement expected mode view_start &parameters &records
+									&statements (&mut expressions) (&mut loan_context)))))))
 
 			(let-mut keyword (call call_loan_keyword expected))
 
@@ -6187,8 +6195,9 @@
 				(then
 					(return
 						(call plan_view_option
-							&source &nodes reference index expected tag caller statement view_start
-							&parameters &statements (&mut expressions) &records))))
+							&bindings/local_index &source &nodes reference index expected tag caller
+							statement view_start &parameters &statements (&mut expressions)
+							&records))))
 
 			(if (call is_native_owner expected)
 				(@doc "A resource formal can lend a projected owner slot or a named handle.")
@@ -6213,9 +6222,9 @@
 
 					(return
 						(call plan_handle_borrow
-							&source &nodes node index reference_index caller statement expected mode
-							view_start &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes node index reference_index caller
+							statement expected mode view_start &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(if (:eq? tag 52u32)
 				(@doc "A projected loan retains its checked field path.")
@@ -6271,9 +6280,9 @@
 
 					(return
 						(call plan_place_borrow
-							&source &nodes node index reference_index caller statement expected
-							view_start &records &parameters &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes node index reference_index caller
+							statement expected view_start &records &parameters &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(if
 				(:and?
@@ -6286,14 +6295,15 @@
 				(then
 					(return
 						(call plan_range_borrow
-							&source &nodes node index reference_index caller statement expected
-							view_start &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes node index reference_index caller
+							statement expected view_start &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(return
 				(call plan_named_view
-					&source &nodes node reference index caller statement expected false &parameters
-					&records &statements (&mut expressions) (&mut loan_context)))))
+					&bindings/local_index &source &nodes node reference index caller statement
+					expected false &parameters &records &statements (&mut expressions)
+					(&mut loan_context)))))
 
 	(fn plan_scoped_array_loan (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (caller ScalarFunction) (statement i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Check an immutable binding's shared record place or exact array and range loan.")
@@ -6329,8 +6339,9 @@
 				(then
 					(return
 						(call plan_view_option
-							&source &nodes reference index infer_shared_array tag caller statement
-							view_start &parameters &statements (&mut expressions) &records))))
+							&bindings/local_index &source &nodes reference index infer_shared_array
+							tag caller statement view_start &parameters &statements
+							(&mut expressions) &records))))
 
 			(let-mut inferred infer_shared_array)
 
@@ -6347,8 +6358,8 @@
 				(then
 					(let type
 						(call receiver_binding_type
-							&source &nodes caller statement reference_index &parameters &statements
-							&expressions))
+							&bindings/local_index &source &nodes caller statement reference_index
+							&parameters &statements &expressions))
 					(let-mut request
 						(call shared_record_reference_type
 							&records (call record_receiver_type type)))
@@ -6373,9 +6384,9 @@
 						(then
 							(return
 								(call plan_place_borrow
-									&source &nodes node index reference_index caller statement
-									request view_start &records &parameters &statements
-									(&mut expressions) (&mut loan_context)))))))
+									&bindings/local_index &source &nodes node index reference_index
+									caller statement request view_start &records &parameters
+									&statements (&mut expressions) (&mut loan_context)))))))
 
 			(if (:eq? tag 52u32)
 				(@doc "A projected field loan keeps its exact storage and written access mode.")
@@ -6400,14 +6411,15 @@
 				(then
 					(return
 						(call plan_range_borrow
-							&source &nodes node index reference_index caller statement inferred
-							view_start &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes node index reference_index caller
+							statement inferred view_start &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(return
 				(call plan_named_view
-					&source &nodes node reference index caller statement inferred false &parameters
-					&records &statements (&mut expressions) (&mut loan_context)))))
+					&bindings/local_index &source &nodes node reference index caller statement
+					inferred false &parameters &records &statements (&mut expressions)
+					(&mut loan_context)))))
 
 	(fn plan_array_receiver (params (source &[]u8) (nodes &[]SourceNode) (reference SourceNode) (receiver i32) (tag u32) (expected u32) (store bool) (caller ScalarFunction) (statement i32) (projected bool) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Resolve named storage or an inline array expression without losing the original writable place.")
@@ -6417,9 +6429,9 @@
 				(then
 					(return
 						(call plan_named_view
-							&source &nodes reference reference receiver caller statement expected
-							false &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes reference reference receiver caller
+							statement expected false &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(if projected
 				(@doc "A field can yield a fixed layout or a readable scoped descriptor.")
@@ -7481,9 +7493,10 @@
 						(then
 							(:set value
 								(call plan_local
-									native_field_receiver_lookup &source &nodes nodes[root.to-u32]
-									53u32 root caller statement &parameters &records &statements
-									(&mut expressions) (&mut loan_context))))
+									&bindings/local_index native_field_receiver_lookup &source
+									&nodes nodes[root.to-u32] 53u32 root caller statement
+									&parameters &records &statements (&mut expressions)
+									(&mut loan_context))))
 						(else
 							(set value
 								(call plan_expression
@@ -7931,9 +7944,9 @@
 
 					(return
 						(call plan_local
-							storage_value_lookup &source &nodes site 57u32 receiver caller statement
-							&parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index storage_value_lookup &source &nodes site 57u32
+							receiver caller statement &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(return (call entry_at site -1i32 24u32))))
 
@@ -8202,7 +8215,7 @@
 				(call expression_row unvisited_expression_kind shared -1i32 -1i32 0u32 0u32 false))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_native_tail_access (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (kind u32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_native_tail_access (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (kind u32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Borrow the original byte-tail owner for a count read or a bounded byte load.")
 		(body
 			(let load (:eq? kind native_tail_load_kind))
@@ -8244,8 +8257,8 @@
 
 			(let resolved
 				(call plan_local
-					storage_value_lookup &source &nodes reference c_handle_reference owner caller
-					statement &parameters &records &statements (&mut expressions)
+					&locals storage_value_lookup &source &nodes reference c_handle_reference owner
+					caller statement &parameters &records &statements (&mut expressions)
 					(&mut loan_context)))
 
 			(if resolved/error.gtz?
@@ -8277,7 +8290,7 @@
 
 					(let loan
 						(call plan_handle_borrow
-							&source &nodes borrow operand owner caller statement type
+							&locals &source &nodes borrow operand owner caller statement type
 							CArgumentMode:StorageShared view_start &parameters &records &statements
 							(&mut expressions) (&mut loan_context)))
 
@@ -8309,7 +8322,7 @@
 				(call runtime_expression kind result node operand caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_native_cstrs_view (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_native_cstrs_view (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Tie an immutable native string vector binding to a checked shared loan of its storage owner.")
 		(body
 			(if
@@ -8336,8 +8349,8 @@
 			(let reference nodes[owner.to-u32])
 			(let resolved
 				(call plan_local
-					storage_value_lookup &source &nodes reference c_handle_reference owner caller
-					statement &parameters &records &statements (&mut expressions)
+					&locals storage_value_lookup &source &nodes reference c_handle_reference owner
+					caller statement &parameters &records &statements (&mut expressions)
 					(&mut loan_context)))
 
 			(if resolved/error.gtz?
@@ -8360,7 +8373,7 @@
 
 			(let loan
 				(call plan_handle_borrow
-					&source &nodes borrow operand owner caller statement type
+					&locals &source &nodes borrow operand owner caller statement type
 					CArgumentMode:StorageShared view_start &parameters &records &statements
 					(&mut expressions) (&mut loan_context)))
 
@@ -8374,7 +8387,7 @@
 					native_cstrs_view_kind native_cstrs_type node operand caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_native_cstrs_access (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (kind u32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+	(fn plan_native_cstrs_access (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (kind u32) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Read the count or lend one row from a named, scoped native string vector.")
 		(body
 			(let load (:eq? kind native_cstrs_load_kind))
@@ -8403,7 +8416,7 @@
 			(let-mut vector_type native_cstrs_type)
 			(let binding
 				(call find_local
-					&source &nodes &statements caller/first_statement statement reference))
+					&locals &source &nodes &statements caller/first_statement statement reference))
 
 			(if (:and? binding.not-ltz? (:eq? statements[binding.to-u32]/type buffered_cstrs_type))
 				(@doc "A caller-backed table uses the same Wove operations with its own bounded descriptor.")
@@ -8411,7 +8424,7 @@
 
 			(let checked
 				(call plan_local
-					storage_value_lookup &source &nodes reference vector_type operand caller
+					&locals storage_value_lookup &source &nodes reference vector_type operand caller
 					statement &parameters &records &statements (&mut expressions)
 					(&mut loan_context)))
 
@@ -8538,8 +8551,8 @@
 
 					(return
 						(call plan_place_borrow
-							&source &nodes node index index caller statement expected view_start
-							&records &parameters &statements (&mut expressions)
+							&bindings/local_index &source &nodes node index index caller statement
+							expected view_start &records &parameters &statements (&mut expressions)
 							(&mut loan_context)))))
 
 			(if
@@ -8804,9 +8817,9 @@
 				(then
 					(let checked
 						(call plan_local
-							ordinary_value_lookup &source &nodes node expected index caller
-							statement &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))
+							&bindings/local_index ordinary_value_lookup &source &nodes node expected
+							index caller statement &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))
 					(let row expressions[index.to-u32])
 					(let type row/type)
 
@@ -8898,8 +8911,8 @@
 						(then
 							(let binding
 								(call find_local
-									&source &nodes &statements caller/first_statement statement
-									nodes[operand.to-u32]))
+									&bindings/local_index &source &nodes &statements
+									caller/first_statement statement nodes[operand.to-u32]))
 							(let-mut option 0u32)
 
 							(if binding.not-ltz?
@@ -8960,10 +8973,10 @@
 
 									(let checked
 										(call plan_local
-											storage_value_lookup &source &nodes
-											nodes[operand.to-u32] 57u32 operand caller statement
-											&parameters &records &statements (&mut expressions)
-											(&mut loan_context)))
+											&bindings/local_index storage_value_lookup &source
+											&nodes nodes[operand.to-u32] 57u32 operand caller
+											statement &parameters &records &statements
+											(&mut expressions) (&mut loan_context)))
 
 									(if checked/error.gtz?
 										(@doc "Report a rejected optional payload access at its original owner use.")
@@ -9040,8 +9053,9 @@
 				(then
 					(return
 						(call plan_view_option
-							&source &nodes node index expected tag caller statement view_start
-							&parameters &statements (&mut expressions) &records))))
+							&bindings/local_index &source &nodes node index expected tag caller
+							statement view_start &parameters &statements (&mut expressions)
+							&records))))
 
 			(if (:eq? tag fn_ref_kind)
 				(@doc "A function reference yields the checked defining function's address.")
@@ -9185,9 +9199,9 @@
 				(then
 					(return
 						(call plan_native_tail_access
-							&source &nodes node index parts/operands tag expected caller statement
-							view_start &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes node index parts/operands tag
+							expected caller statement view_start &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(if (:eq? tag native_position_kind)
 				(@doc "The projection uses ordinary child-first checking and the shared source's canonical descriptor inference.")
@@ -9202,18 +9216,18 @@
 				(then
 					(return
 						(call plan_native_cstrs_view
-							&source &nodes node index parts/operands expected caller statement
-							view_start &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes node index parts/operands expected
+							caller statement view_start &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(if (:or? (:eq? tag native_cstrs_len_kind) (:eq? tag native_cstrs_load_kind))
 				(@doc "Inspect a checked native string vector without exposing its C pointers.")
 				(then
 					(return
 						(call plan_native_cstrs_access
-							&source &nodes node index parts/operands tag expected caller statement
-							view_start &parameters &records &statements (&mut expressions)
-							(&mut loan_context)))))
+							&bindings/local_index &source &nodes node index parts/operands tag
+							expected caller statement view_start &parameters &records &statements
+							(&mut expressions) (&mut loan_context)))))
 
 			(if (:eq? tag (call owner_is_null_kind))
 				(@doc "The null predicate reads an initialized pointer-qualified scoped value or the existing absence state of an owner.")
@@ -9295,8 +9309,8 @@
 				(then
 					(return
 						(call plan_worker_queue_access
-							&source &nodes node index tag expected statement caller view_start
-							&parameters &records &statements (&mut expressions)
+							&bindings/local_index &source &nodes node index tag expected statement
+							caller view_start &parameters &records &statements (&mut expressions)
 							(&mut loan_context)))))
 
 			(if (call is_worker_collect tag)
@@ -9304,8 +9318,8 @@
 				(then
 					(return
 						(call plan_worker_join
-							&source &nodes node index tag expected statement caller view_start
-							&parameters &records &statements (&mut expressions)
+							&bindings/local_index &source &nodes node index tag expected statement
+							caller view_start &parameters &records &statements (&mut expressions)
 							(&mut loan_context)))))
 
 			(if (call is_worker_pool_operation tag)
@@ -9313,8 +9327,8 @@
 				(then
 					(return
 						(call plan_worker_pool
-							&source &nodes node index tag expected caller statement view_start
-							&parameters &records &statements (&mut expressions)
+							&bindings/local_index &source &nodes node index tag expected caller
+							statement view_start &parameters &records &statements (&mut expressions)
 							(&mut loan_context)))))
 
 			(if (:eq? tag worker_queue_kind)
@@ -9339,8 +9353,9 @@
 				(then
 					(return
 						(call plan_worker_push
-							&source &nodes node index statement caller view_start &parameters
-							&records &statements (&mut expressions) (&mut loan_context)))))
+							&bindings/local_index &source &nodes node index statement caller
+							view_start &parameters &records &statements (&mut expressions)
+							(&mut loan_context)))))
 
 			(if (:eq? tag worker_map_kind)
 				(@doc "A blocking batch has its own context and batch signature, independent of asynchronous handlers.")
@@ -9514,9 +9529,9 @@
 						(then
 							(let path
 								(call plan_local
-									storage_value_lookup &source &nodes nodes[operand.to-u32] 34u32
-									operand caller statement &parameters &records &statements
-									(&mut expressions) (&mut loan_context)))
+									&bindings/local_index storage_value_lookup &source &nodes
+									nodes[operand.to-u32] 34u32 operand caller statement &parameters
+									&records &statements (&mut expressions) (&mut loan_context)))
 
 							(if path/error.gtz?
 								(@doc "A rejected projection path retains its original failure before using the selected place.")
@@ -10516,8 +10531,9 @@
 
 			(let checked
 				(call plan_local
-					storage_value_lookup &source &nodes reference 57u32 capture caller statement
-					&parameters &records &statements (&mut expressions) (&mut loan_context)))
+					&bindings/local_index storage_value_lookup &source &nodes reference 57u32
+					capture caller statement &parameters &records &statements (&mut expressions)
+					(&mut loan_context)))
 
 			(if checked/error.gtz?
 				(@doc "A repeated transfer points at the attempted move and the move that consumed its source.")
@@ -12715,9 +12731,9 @@
 				(then
 					(let checked
 						(call plan_local
-							native_field_receiver_lookup &source &nodes reference 53u32 receiver
-							caller statement &parameters &records &statements (&mut expressions)
-							(&mut context)))
+							&bindings/local_index native_field_receiver_lookup &source &nodes
+							reference 53u32 receiver caller statement &parameters &records
+							&statements (&mut expressions) (&mut context)))
 
 					(if checked/error.nez?
 						(@doc "A missing or unavailable local cannot be recovered by field metadata.")
@@ -12868,8 +12884,8 @@
 
 			(return
 				(call check_statement_binding
-					&source &nodes caller &parameters &statements &records index statement
-					(&mut expressions) (&mut loan_context)))))
+					&bindings/local_index &source &nodes caller &parameters &statements &records
+					index statement (&mut expressions) (&mut loan_context)))))
 
 	(fn plan_for (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32) (statement StatementRead) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)) (sites (mut []CallSite)) (site_count i32) (view_start u32) (previous_owner i32) (previous_loan i32) (loan_context (mut ProvenanceContext))) (returns BodyPlan)
 		(@doc "Keep standalone loop-header planning isolated with its own completion scratch owner.")
@@ -14073,6 +14089,7 @@
 				(then (set loan_context/requires_flow true)))
 
 			(let-mut site_count site_start)
+			(set bindings/local_index (call hash_index))
 			(let-mut index caller/first_statement)
 			(let outer caller/body)
 			(let-mut block outer)
@@ -14221,6 +14238,15 @@
 							(:set site_count checked/count)
 							(let statement statements[index.to-u32])
 							(let kind statement/kind)
+
+							(if (:or? (:eq? kind 15u32) (:eq? kind 16u32))
+								(@doc "Publish a local only after its complete initializer and declaration have passed checking.")
+								(then
+									(call hash_index_insert
+										(&mut bindings/local_index)
+										(call local_name_hash
+											&source nodes[statement/target.to-u32])
+										index.to-u32)))
 
 							(if
 								(:and?
@@ -14497,7 +14523,7 @@
 
 			(return (call body_success site_count))))
 
-	(fn receiver_binding_type (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (statement i32) (index i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns u32)
+	(fn receiver_binding_type (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (statement i32) (index i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns u32)
 		(@doc "Read a receiver's lexical type without evaluating the receiver or reserving loans.")
 		(body
 			(let name nodes[index.to-u32])
@@ -14516,7 +14542,8 @@
 				(then
 					(:set binding
 						(call find_local
-							&source &nodes &statements caller/first_statement statement name))))
+							&locals &source &nodes &statements caller/first_statement statement
+							name))))
 
 			(if binding.not-ltz?
 				(@doc "Ordinary lexical locals shadow parameters and module values.")
@@ -14773,7 +14800,8 @@
 
 			(let-mut type
 				(call receiver_binding_type
-					&source &nodes caller statement cursor &parameters &statements &expressions))
+					&bindings/local_index &source &nodes caller statement cursor &parameters
+					&statements &expressions))
 
 			(if
 				(:and?

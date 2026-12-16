@@ -3,9 +3,11 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve local names against checked declarations and the enclosing body scopes.")
 
+	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index_candidates hash_index_next))
+	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed) fnv1a_span))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../source/enum_forms.wove" (only (value match_statement)))
-	(use wove-file "../source/module.wove" (only sequence_parent first_sequence_statement next_sequence_statement))
+	(use wove-file "../source/module.wove" (only sequence_parent))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/scan.wove" (only is_value_name (type SourceNode)))
 	(use wove-file "./flow.wove" (only (type ScalarStatement) (value for_statement) (value case_payload_binding)))
@@ -30,14 +32,20 @@
 			(:set result/reason DiagnosticReason:StorageValueUnresolved)
 			(return result)))
 
-	(fn find_local (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (first i32) (statement i32) (name SourceNode)) (returns i32)
+	(fn local_name_hash (params (source &[]u8) (name SourceNode)) (returns u32)
+		(@doc "Index the same original spelling bytes used for exact local comparison.")
+		(body
+			(return (call fnv1a_span fnv1a_seed &source name/start name/end))))
+
+	(fn find_local (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (first i32) (statement i32) (name SourceNode)) (returns i32)
 		(@doc `Find the nearest declaration visible before a statement.
 
-		Search earlier siblings in the current block. At a block boundary,
+		Search indexed declarations in the current block. At a block boundary,
 		check iteration and case bindings before resuming in the enclosing block.
 		Statements follow their previous siblings in the node table.`)
 		(body
 			(let outer (call sequence_parent &source &nodes nodes[first.to-u32]))
+			(let hash (call local_name_hash &source name))
 			(let-mut limit statement)
 
 			(while limit.not-ltz?
@@ -45,34 +53,27 @@
 				(body
 					(let block (call sequence_parent &source &nodes nodes[limit.to-u32]))
 					(let top (:eq? block outer))
-					(let-mut index (call first_sequence_statement &source &nodes first))
+					(let-mut cursor (call hash_index_candidates &locals hash))
 
-					(if top.not?
-						(@doc "A nested block starts after its head and metadata.")
-						(then
-							(:set
-								index
-								(call first_sequence_statement
-									&source &nodes statements[block.to-u32]/first))))
-
-					(while (:and? index.not-ltz? (:lt? index limit))
-						(@doc "Stop before the current statement or the control that enters the inner scope.")
+					(while true
+						(@doc "Only previously checked declarations in this lexical sequence can shadow outer names.")
 						(body
-							(let checked statements[index.to-u32])
-							(let kind checked/kind)
+							(let next (call hash_index_next &locals (&mut cursor)))
 
-							(if (:or? (:eq? kind 15u32) (:eq? kind 16u32))
-								(@doc "Only let and let-mut introduce names.")
-								(then
-									(let declaration nodes[checked/target.to-u32])
+							(if next.none?
+								(@doc "Continue at the boundary of this scope when no declaration matches.")
+								(then (break)))
 
-									(if (call same_name &source declaration name)
-										(@doc "Compare the original identifier bytes in this scope.")
-										(then (return index)))))
+							(let id next.unwrap)
 
-							(:set
-								index
-								(call next_sequence_statement &source &nodes nodes[index.to-u32]))))
+							(if
+								(:and?
+									(:lt? id limit.to-u32)
+									(:eq? block (call sequence_parent &source &nodes nodes[id]))
+									(call same_name
+										&source nodes[statements[id]/target.to-u32] name))
+								(@doc "Exact spelling and scope distinguish collisions and already completed sibling blocks.")
+								(then (return id.to-i32)))))
 
 					(if top
 						(@doc "Parameters are resolved separately once all statement scopes have been searched.")
