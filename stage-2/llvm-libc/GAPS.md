@@ -30,7 +30,7 @@ that capability is not a policy for bundled standard header APIs.
 | `libproc.h` | Version-specific `proc_pid_rusage` companions. The raw flavor and matching native result layout must be supplied and checked together. |
 | `locale.h` | The hidden-null-base `newlocale` specialization stays removed. Full Darwin acquisition is supported through `xlocale.h`; Linux existing-base replacement requires success-dependent ownership transfer. Ambient `uselocale` and Darwin integer/error-preserving explicit release remain blocked. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. Actual-name type-generic declarations need supported native operand/result selection without renamed APIs. |
-| `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. |
+| `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. Linux `semtimedop` can use a counted operation array and nullable timeout, but its private-set test needs guaranteed removal through `semctl` on all paths. |
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
 | `wordexp.h` | Fresh `wordexp` with hidden `WRDE_DOOFFS`. Raw flags require correct offsets, callback-free native execution semantics, partial-result ownership and append/reuse transitions. Existing release/type declarations do not imply an available initializer. |
 

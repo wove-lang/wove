@@ -1,0 +1,65 @@
+(module timed_queue_transfers
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "<mqueue.h>" (only (type Queue) (type Attributes) mq_timedsend mq_timedreceive mq_receive mq_setattr mq_close mq_unlink))
+	(use c-header "<time.h>" (only (type Stamp)))
+	(use c-header "<unistd.h>" (only (type Size)))
+	(use c-header "<errno.h>" (only (value errno) ETIMEDOUT))
+	(use c-header "./oracle.h" (only fixture_open fixture_name fixture_valid))
+	(use c-header "./transfer-oracle.h" (only transfer_removed))
+
+	(bridge c-header "./oracle.h"
+		(use c-header "<mqueue.h>" (only (type Queue)))
+		(fn fixture_open (params) (returns Queue))
+		(fn fixture_valid (params (queue Queue)) (returns bool))
+		(fn fixture_name (@pragma (c-ext-snapshot cstr)) (params) (returns (optional []u8))))
+
+	(bridge c-header "./transfer-oracle.h"
+		(fn transfer_removed (@pragma (c-ext-cstr name)) (params (name &[]u8)) (returns bool)))
+
+	(fn exercise (params (queue Queue)) (returns i32)
+		(body
+			(let blocking (struct:new Attributes))
+			(if (i32:not-eqz? (call mq_setattr queue &blocking null)) (then (return 3i32)))
+			(let expired (struct:new Stamp))
+			(let input ([]u8{2}:new 0u8 255u8))
+			(let-mut output ([]u8:alloc 8u32))
+			(let capacity (int:convert Size output.len))
+			(let-mut priority 0u32)
+			(set errno 0i32)
+			(let empty (call mq_timedreceive queue (&mut output) capacity null &expired))
+			(let error errno)
+			(if (i64:not-eq? (int:convert i64 empty) -1i64) (then (return 4i32)))
+			(if (i32:not-eq? error ETIMEDOUT) (then (return 5i32)))
+
+			(let length (int:convert Size input.len))
+			(if (i32:not-eqz? (call mq_timedsend queue &input length 2u32 &expired)) (then (return 6i32)))
+			(if (i32:not-eqz? (call mq_timedsend queue &input length 3u32 &expired)) (then (return 7i32)))
+			(set errno 0i32)
+			(let full (call mq_timedsend queue &input length 1u32 &expired))
+			(let reason errno)
+			(if (i32:not-eq? full -1i32) (then (return 8i32)))
+			(if (i32:not-eq? reason ETIMEDOUT) (then (return 9i32)))
+
+			(let received (call mq_timedreceive queue (&mut output) capacity (&mut priority) &expired))
+			(if (i64:not-eq? (int:convert i64 received) 2i64) (then (return 10i32)))
+			(if (u32:not-eq? priority 3u32) (then (return 11i32)))
+			(if (bool:or? (u8:not-eq? output[0u32] 0u8) (u8:not-eq? output[1u32] 255u8)) (then (return 12i32)))
+			(let last (call mq_receive queue (&mut output) capacity null))
+			(if (i64:not-eq? (int:convert i64 last) 2i64) (then (return 13i32)))
+			(return 42i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let name_result (call fixture_name))
+			(if (owner:is-null name_result) (then (return 1i32)))
+			(let name (move (optional:unwrap name_result)))
+			(let queue (call fixture_open))
+			(if ((call fixture_valid queue).not?) (then (return 2i32)))
+			(let result (call exercise queue))
+			(let closed (call mq_close queue))
+			(let removed (call mq_unlink &name))
+			(if (closed.not-eqz?.or? removed.not-eqz?) (then (return 14i32)))
+			(if ((call transfer_removed &name).not?) (then (return 15i32)))
+			(return result))))
