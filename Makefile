@@ -44,6 +44,7 @@ SELF_HOST_FIXTURES := tests/stage-2/self_host
 LIB_HASHING := vendor/wove-lib/hashing
 LIB_BASE_INPUTS := $(addprefix vendor/wove-lib/base/,base16/base16.wove base62/base62.wove encoder/encoder.wove)
 LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
+	vendor/wove-lib/collections/hash_filter/hash_filter.wove \
 	vendor/wove-lib/collections/hash_index/hash_index.wove \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
 LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
