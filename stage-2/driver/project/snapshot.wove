@@ -3,6 +3,8 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Load all discovered project roots and their active imports into one immutable source graph.")
 
+	(use wove-lib "lib:collections/hash_map" (only (type HashMap)))
+	(use wove-lib "lib:collections/hash_set" (only hash_set_with_capacity hash_set_insert hash_set_contains))
 	(use wove-file "../../source/c_header_candidates.wove" (only excluded_c_header_bits))
 	(use wove-file "../../source/graph.wove" (only graph_result graph_with_admission_reason (type GraphModule) (type GraphBinding) (type GraphUse) (type GraphSelector) (type GraphResult) (type GraphProgress) (type DiskEdge)))
 	(use wove-file "../../source/library_paths.wove" (only (type LibraryPaths) empty_library_paths))
@@ -15,8 +17,8 @@
 	(use wove-file "../../text/copy.wove" (only append_bytes))
 	(use wove-file "../bundled.wove" (only measure_bundled_sources write_bundled_sources))
 	(use wove-file "../disk.wove" (only grow_capacity copy_disk_rows seed_disk_rows))
-	(use wove-file "../disk_files.wove" (only remember_disk_failure failed_disk_edge find_disk_file load_project_disk_edge disk_space (type DiskFile) (type DiskSpace)))
-	(use wove-file "../files.wove" (only canonical_path file_stamp read_source_file))
+	(use wove-file "../disk_files.wove" (only disk_index remember_disk_file remember_disk_failure failed_disk_edge find_disk_file load_project_disk_edge disk_space (type DiskFile) (type DiskSpace)))
+	(use wove-file "../files.wove" (only (type FileIdentity) canonical_path file_stamp read_source_file))
 	(use wove-file "../graph_storage.wove" (only copy_disk_edges copy_graph_modules copy_graph_imports))
 	(use wove-file "../protection.wove" (only no_destination_protection))
 	(use wove-file "../published.wove" (only publish_bundled_files publish_disk_paths (type PublishedFiles)))
@@ -133,7 +135,7 @@
 					(call graph_result context 0i32 0i32 -1i32 0u32 0u32 error)
 					(call new_source_facts 0u32)))))
 
-	(fn load_project_root (params (path &[]u8) (used DiskSpace) (arena (mut []u8)) (disk (mut []DiskFile))) (returns ProjectRootRead)
+	(fn load_project_root (params (identities (mut (specialize HashMap FileIdentity u32))) (path &[]u8) (used DiskSpace) (arena (mut []u8)) (disk (mut []DiskFile))) (returns ProjectRootRead)
 		(@doc "Admit a discovered root through the same canonical path, inode and exact read contracts as imported sources.")
 		(body
 			(let canonical (call canonical_path &path))
@@ -148,7 +150,7 @@
 				(@doc "A discovered root must describe an admitted regular file snapshot.")
 				(then (return (call root_read_result used -1i32 27u32 false))))
 
-			(let known (call find_disk_file &disk used/files stamp))
+			(let known (call find_disk_file &identities stamp))
 
 			(if known.not-ltz?
 				(@doc "An aliased root reuses its first snapshot and cannot silently change the measured extent.")
@@ -196,9 +198,10 @@
 							(source_kind disk_source_kind) (bundled false)
 							(c_header_exclusions (call excluded_c_header_bits &source))))
 					(stamp stamp)))
+			(call remember_disk_file (&mut identities) stamp used/files.to-u32)
 			(return (call root_read_result needed used/files 0u32 false))))
 
-	(fn load_project_workspace (params (library_paths &LibraryPaths) (paths &[][]u8) (order &[]i32) (context SelectionContext) (flags &[]u8) (initial DiskSpace) (next_root i32) (storage ProjectWorkspace) (published PublishedFiles) (facts SourceFacts)) (returns ProjectSnapshot)
+	(fn load_project_workspace (params (identities (mut (specialize HashMap FileIdentity u32))) (library_paths &LibraryPaths) (paths &[][]u8) (order &[]i32) (context SelectionContext) (flags &[]u8) (initial DiskSpace) (next_root i32) (storage ProjectWorkspace) (published PublishedFiles) (facts SourceFacts)) (returns ProjectSnapshot)
 		(@doc "Retain published files, root inventory, resolver and syntax owners through growth for the final snapshot or first-check handoff.")
 		(body
 			(let-mut work (move storage))
@@ -219,8 +222,8 @@
 						(then
 							(let loaded
 								(call load_project_root
-									&paths[order[next.to-u32].to-u32] used (&mut work/arena)
-									(&mut work/disk)))
+									(&mut identities) &paths[order[next.to-u32].to-u32] used
+									(&mut work/arena) (&mut work/disk)))
 
 							(if loaded/grow
 								(@doc "Grow the workspace only after the root reader reports its required capacity.")
@@ -264,8 +267,9 @@
 							(let provider)
 							(let loaded
 								(call load_project_disk_edge
-									&library_paths provider used resolved protection
-									(&mut work/arena) (&mut work/disk) (&mut work/edges) false))
+									(&mut identities) &library_paths provider used resolved
+									protection (&mut work/arena) (&mut work/disk) (&mut work/edges)
+									false))
 
 							(if loaded/grow
 								(@doc "Grow the workspace only after the import reader reports its required capacity.")
@@ -367,8 +371,8 @@
 			(call grow_file_facts (&mut retained) file_capacity.to-u32)
 			(return
 				(call load_project_workspace
-					&library_paths &paths &order context &flags used next (move grown) (move files)
-					(move retained)))))
+					(&mut identities) &library_paths &paths &order context &flags used next
+					(move grown) (move files) (move retained)))))
 
 	(fn load_project_snapshot (params (paths &[][]u8) (order &[]i32) (count i32) (context SelectionContext) (flags &[]u8)) (returns ProjectSnapshot)
 		(@doc "Standalone callers retain literal filesystem imports through an explicit empty library context.")
@@ -449,34 +453,44 @@
 					(root_progress ([]RootProgress:alloc 1u32))))
 			(let-mut facts (call new_source_facts capacity.to-u32))
 			(:set facts/retain retain_syntax)
+			(let-mut identities (call disk_index &workspace/disk))
 			(return
 				(call load_project_workspace
-					&library_paths &paths &order context &flags
+					(&mut identities) &library_paths &paths &order context &flags
 					(call disk_space written size/count 0i32) 1i32 (move workspace) (move published)
 					(move facts)))))
 
-	(fn project_root_file (params (roots &[]i32) (file i32)) (returns bool)
-		(@doc "Only canonical files in the discovered writable root inventory may receive generated metadata.")
+	(fn root_hash (params (row i32)) (returns u32)
+		(@doc "Root identifiers are already dense nonnegative row numbers.")
 		(body
-			(for (let root) &roots
-				(@doc "Aliases can repeat an identity without widening the project boundary.")
-				(body
-					(if (:eq? root file)
-						(@doc "Only an exact discovered root identity admits generated metadata publication.")
-						(then (return true)))))
+			(return row.to-u32)))
 
-			(return false)))
+	(fn same_root (params (left i32) (right i32)) (returns bool)
+		(@doc "Each canonical native file has one stable row.")
+		(body
+			(return (:eq? left right))))
 
 	(fn writable_project_snapshot (params (files &[]SuppliedFile) (roots &[]i32)) (returns bool)
 		(@doc "Imported files outside the discovered writable set cannot silently acquire partial callers lists.")
 		(body
+			(let-mut writable (call (specialize hash_set_with_capacity i32) roots.len))
+
+			(for (let root) &roots
+				(@doc "Duplicate aliases authorize only the original file.")
+				(body
+					(let ordinal
+						(call (specialize hash_set_insert i32 root_hash same_root)
+							(&mut writable) root))))
+
 			(for (let index file) &files
 				(@doc "Bundled providers are compiler inputs and never editable project declarations.")
 				(body
 					(if
 						(:and?
 							file/bundled.not?
-							(:not? (call project_root_file &roots index.to-i32)))
+							(:not?
+								(call (specialize hash_set_contains i32 root_hash same_root)
+									&writable index.to-i32)))
 						(@doc "Every authored imported file must also be in the writable discovered inventory.")
 						(then (return false)))))
 
