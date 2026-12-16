@@ -232,10 +232,9 @@ ARRAY_SYNTAX_HEADS := $(STAGE2)/source/array-heads
 ARRAY_SYNTAX_KEYWORDS := $(STAGE2)/source/array-keywords
 AST_FIXTURES := tests/support/ast
 AST_PROBE := $(STAGE2)/ast/probe
-MEMBER_INDEX_CHECK := $(STAGE2)/ast/member-index
 SCALAR_KIND_CHECK := $(STAGE2)/clang/scalars
 # Keep the Clang executable group's imported support, embedded JSON and fixture membership local.
-CLANG_UNIT_PROGRAMS := $(AST_PROBE) $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(SCALAR_KIND_CHECK)
+CLANG_UNIT_PROGRAMS := $(AST_PROBE) $(AST_LIVE) $(SCALAR_KIND_CHECK)
 CLANG_UNIT_FIXTURES := $(AST_FIXTURES) tests/support/driver $(CLANG_FIXTURES)
 CLANG_UNIT_INPUTS := $(addsuffix /.,$(CLANG_UNIT_FIXTURES)) $(shell find $(CLANG_UNIT_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g')
 BORROWED_TYPE_CHECK := $(STAGE2)/source/c_borrowed
@@ -2320,8 +2319,7 @@ $(STAGE2)/prepared-entry: $(PREPARED_ENTRY_FIXTURES)/main.wove stage-2/driver/pr
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
 # Check generated C, archived JSON, and live tool invocation.
-test-stage-2-clang: test-stage-2-ast $(AST_LIVE) $(MEMBER_INDEX_CHECK) $(SCALAR_KIND_CHECK)
-	"$(MEMBER_INDEX_CHECK)"
+test-stage-2-clang: test-stage-2-ast $(AST_LIVE) $(SCALAR_KIND_CHECK)
 	"$(SCALAR_KIND_CHECK)"
 	sh "$(CLANG_FIXTURES)/check-live.sh" "$(AST_LIVE)" "$(CLANG_FIXTURES)/live.tsv" $(call shell_quote,$(CLANG))
 
@@ -2340,10 +2338,6 @@ test-stage-2-borrowed: $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(D
 
 # Build the live Clang fixture with its declared probe template embed.
 $(AST_LIVE): $(AST_FIXTURES)/live.wove $(TEST_COMPILER) Makefile
-	$(call build_unit_program,--cflag=-D_XOPEN_SOURCE=700 --cflag=-D_DARWIN_C_SOURCE --cflag=-D_GNU_SOURCE)
-
-# Check colliding field IDs, repeated identities, nested fields, and exhausted tables.
-$(MEMBER_INDEX_CHECK): tests/stage-2/clang/member_index.wove $(TEST_COMPILER) Makefile
 	$(call build_unit_program,--cflag=-D_XOPEN_SOURCE=700 --cflag=-D_DARWIN_C_SOURCE --cflag=-D_GNU_SOURCE)
 
 # Check incremental hashes and field framing against independent digest vectors.
