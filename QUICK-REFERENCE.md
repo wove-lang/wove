@@ -227,6 +227,8 @@ contract with `(only (type Counter))` and write the `impl` where you use it.
 (let result s.finish)
 ```
 
+Trait methods can end in `?`. Bind `(fn eq? foo_equals)` in the `impl` and call `(a.eq? b)`.
+
 ## Workers
 
 Handlers take/return one owned array or named Wove struct; move existing jobs. Borrowed/native values cannot cross the boundary.
