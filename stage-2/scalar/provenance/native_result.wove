@@ -1,0 +1,80 @@
+(module native_result
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Retain the original exclusive handle lease in each scoped pointer of a native by-value result.")
+
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument))
+	(use wove-file "../native_owner_types.wove" (only is_native_owner))
+	(use wove-file "../owners.wove" (only native_storage_mut_borrow_kind))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_record_type is_scoped_native_pointer record_index native_field_type is_readonly_scalar_type))
+	(use wove-file "./capture.wove" (only capture_value_loans))
+	(use wove-file "./context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./evaluation.wove" (only evaluated_provenance))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) unknown_provenance_transfer known_origin_transfer))
+	(use wove-file "./native_borrows.wove" (only checked_native_borrow_value))
+	(use wove-file "./values.wove" (only (type LoanOrigins) (type StorageOrigins) (type ValueComponent) (type EnumCaseValue) provenance_value intern_provenance_value retain_checked_shape proven_leaf_value))
+
+	(fn handle_record_result (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns bool)
+		(@doc "Distinguish a direct exclusive handle call from constructors and ordinary record forwarding.")
+		(body
+			(let argument (call returned_call_argument row))
+			(return
+				(:and?
+					argument.not-ltz?
+					(call is_scoped_native_record_type &records row/type)
+					(:eq? expressions[argument.to-u32]/kind (call native_storage_mut_borrow_kind))))))
+
+	(fn checked_handle_record (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (row ScalarExpression)) (returns ProvenanceTransfer)
+		(@doc "Project the evaluated loan onto pointer members only. Independent native scalar copies may outlive the handle.")
+		(body
+			(let captured
+				(call evaluated_provenance &context/evaluation (call returned_call_argument row)))
+			(let fact (call provenance_value &context/values captured))
+
+			(if (:or? fact/checked_shape.not? (:not? (call is_native_owner fact/type)))
+				(@doc "Only the original checked active resource supplies a result lifetime.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let loans
+				(call capture_value_loans
+					(&mut context/values) &context/flow captured (LoanOrigins:new (identity 0u32))))
+			(let layout records[(:to-u32 (call record_index row/type))])
+			(let-mut field layout/first)
+			(let-mut children ([]ValueComponent:alloc 0u32))
+
+			(for (let index) (range 0i32 layout/count)
+				(@doc "Use canonical field order so an extracted pointer retains the lease independently of the containing record.")
+				(body
+					(let type (call native_field_type &source &nodes &records layout field))
+					(let-mut value 0u32)
+
+					(if (call is_scoped_native_pointer &records type)
+						(@doc "No address, pointee access or window proof accompanies a handle-derived pointer.")
+						(then
+							(let child (call checked_native_borrow_value (&mut context) type loans))
+
+							(if child/known.not?
+								(@doc "An empty or unknown lender set cannot protect a field.")
+								(then (return (call unknown_provenance_transfer))))
+
+							(set value child/value))
+						(else
+							(if (:not? (call is_readonly_scalar_type &records type))
+								(@doc "Nested aggregates and other retaining roles require their own complete component proof.")
+								(then (return (call unknown_provenance_transfer))))
+
+							(set value (call proven_leaf_value (&mut context/values) type))
+							(set value (call retain_checked_shape (&mut context/values) value true))))
+
+					(:push
+						children
+						(ValueComponent:new (key index) (value (EnumCaseValue:Payload value))))
+					(set field nodes[field.to-u32]/next_sibling)))
+
+			(let result
+				(call intern_provenance_value
+					(&mut context/values) row/type (LoanOrigins:new (identity 0u32))
+					(StorageOrigins:new (identity 0u32)) &children))
+			(let checked (call retain_checked_shape (&mut context/values) result true))
+			(return (call known_origin_transfer &context checked)))))

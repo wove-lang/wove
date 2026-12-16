@@ -17,6 +17,33 @@ retained as disabled declarations, or counted as implemented native APIs.
 The language still supports user-authored bridge aliases and fixed operands;
 that capability is not a policy for bundled standard header APIs.
 
+## LLVM checklist coverage
+
+Compare the [upstream headers](https://libc.llvm.org/headers/index.html)
+with the active target and feature profile. File presence alone does not
+establish member coverage.
+
+| Missing provider | Required support |
+| --- | --- |
+| `aio.h` | Retain submitted control blocks, buffers and notification state through asynchronous completion, cancellation and result collection. Lists need independent nullable entries and partial submission tracking. |
+| `iconv.h` | Preserve the failure sentinel and descriptor state. Original nullable pointer slots and remaining byte counts must advance together on success and partial error. Darwin also has caller-owned storage and retained callback contracts. |
+| `setjmp.h` | Preserve the live calling frame, legal macro context, returns-twice state and nonlocal exits across live loans and cleanup. An ordinary function call cannot model these transfers. |
+| `stdfix.h` | The Darwin SDK and staged Linux system headers lack this header. A providing target needs fixed-point and saturating types, scale-preserving conversions and type-generic operations. |
+
+### Target-specific providers
+
+* [complex.h](https://libc.llvm.org/headers/complex.html) covers the standard
+  float, double and long double function families using the native `complex`
+  type specifier. `I` and `_Complex_I` retain their expression types. The
+  component constructors and version constant depend on the selected header.
+  LLVM's extended float16 and float128 complex typedefs, constructors and
+  functions require corresponding target declarations and native real types.
+* [ndbm.h](https://libc.llvm.org/headers/ndbm.html) uses Darwin's original
+  `datum` fields and handle lifetime. Darwin declares `dbm_forder` but the
+  system linker reports an undefined symbol. The Linux system include set
+  lacks `ndbm.h`. Third-party compatibility libraries need their own ABI and
+  linkage profile. The caller must supply valid binary pointer/count pairs.
+
 ## Removed specializations
 
 | Header | Removed surface and remaining requirement |

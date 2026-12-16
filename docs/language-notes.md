@@ -1914,8 +1914,11 @@ native record. A native readonly `let` may expose a complete non-owning record
 object. Function-local reads and copies keep its canonical type; `&object` lends
 the original native storage to an exact shared native or Wove helper formal for
 the call. Local mutable copies can change without changing the native object.
-This adds no writable record global, integral `const`, expression/initializer
-macro, stored or returned reference, or pointer-handle contract. Clang owns
+A readonly expression macro or a fixed-arity macro call may also produce
+a complete independent native value, including a fieldless representation
+such as C `double complex`. The value is copied at its declared native type.
+An expression supplies no addressable global storage. Lossless numeric macro
+conversion, writable globals, integral `const` and handle contracts remain separate. Clang owns
 native completeness and the actual declaration. A record is never an integer extent.
 
 Ordinary native scalar typedefs and complete non-owning native records can also
@@ -2182,6 +2185,15 @@ record's containing slot. Native field mutation still excludes live loans of
 the whole native object. The marker grants no ownership, writable pointee access,
 per-field disjointness, pointee bounds or native pointer/length validity promise.
 Clang continues to own native representation and member semantics.
+
+A synchronous native function can return a record by value with
+`(returns Datum (from handle))` when `handle` is an active, exclusively
+borrowed pointer owner. Each direct `c-ext-scoped-field` pointer retains
+that owner's loan, including a null pointer. Other fields must be independent
+native or builtin scalars. A named result prevents reuse or release of the
+owner for the enclosing scope. An immediate by-value consumer holds the loan
+through the call. The native pointer carries no inferred length or permission
+to dereference the address.
 
 A synchronous native bridge may additionally declare
 `(@pragma (c-ext-interior-result input))` on a pointer-qualified scoped result,
