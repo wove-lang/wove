@@ -240,7 +240,7 @@ objects with configured native inputs. See the
 checked terminated inputs can use the [optional offset contract](c/return-offsets.md).
 
 The [C name generator](emit/text.wove) writes `wg<role><id>_<name>`.
-IDs are unpadded [Base62](hashing/base62.wove) ordinals. Unnamed symbols end
+IDs are unpadded [Base62](../vendor/wove-lib/base/README.md) ordinals. Unnamed symbols end
 at the ordinal. `wg`, `wwg`, and longer prefixes reserve a namespace distinct
 from selected native declarations. Native bridge symbols, public exports,
 runtime symbols, and the ABI entry `main` use their declared spellings.
@@ -257,8 +257,10 @@ runtime symbols, and the ABI entry `main` use their declared spellings.
 
 The emitter assigns ordinals before measuring or partitioning the C output,
 so declarations and references agree in one or many translation units.
-`encode_base62_padded` also supports fixed-width unit and staging names.
-BLAKE2b digest text uses 43 Base62 digits. [FNV-1a](../vendor/wove-lib/hashing/fnv1a/fnv1a.wove) is used
+[Filename encoding](emit/naming/filename.wove) uses the library's
+`base62_encode_u32` and escapes uppercase letters for case-insensitive filesystems.
+[Compiler identities](emit/naming/digest.wove) frame BLAKE2b inputs and
+encode the full digest as 43 Base62 digits. [FNV-1a](../vendor/wove-lib/hashing/fnv1a/fnv1a.wove) is used
 for lookup fingerprints alongside exact declaration, layout, and specialization keys.
 `fnv1a_span` updates an incoming state with a half-open byte span.
 `fnv1a_u32_le` updates it with four little-endian bytes. Callers supply

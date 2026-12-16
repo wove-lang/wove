@@ -42,7 +42,8 @@ SELF_HOST_SMOKE := $(BUILD_DIR)/self-host-smoke
 SELF_HOST_FIXTURES := tests/stage-2/self_host
 # Name library inputs explicitly so a first build can populate the submodule.
 LIB_HASHING := vendor/wove-lib/hashing
-LIB_COMPILER_INPUTS := $(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
+LIB_BASE_INPUTS := $(addprefix vendor/wove-lib/base/,base16/base16.wove base62/base62.wove)
+LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) $(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
 LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
 COMPILER_INPUTS := wovec.jsonc $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))

@@ -178,8 +178,8 @@ build_fixture "$output/$hash" "$output/$json"
 save_products
 build_fixture "$output/$hash" "$output/$json"
 check_unchanged
-utility_importer=stage-2/hashing/base62.wove
-utility_provider=stage-2/hashing/incremental/nested/provider.wove
+utility_importer=stage-2/emit/naming/digest.wove
+utility_provider=stage-2/emit/naming/incremental/nested/provider.wove
 mkdir -p "$(dirname "$utility_provider")"
 cat > "$utility_provider" <<'WOVE'
 (module incremental_digest_width

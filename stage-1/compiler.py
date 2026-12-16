@@ -2369,6 +2369,15 @@ class FunctionEmitter:
 			return self.temporary(prefix, f"({c_type(prefix)})wvrt_int_from_bytes("
 				f"{data.c}, {width}, {endian}, -1, {node.line}, {node.line})")
 
+		# The library codecs check output sizes before allocating their byte buffers.
+		if expr.tag in {"u32:add-checked", "u32:mul-checked"}:
+			left, right = form(expr, arity=2).operands
+			first = self.typed(left, U32)
+			second = self.typed(right, U32)
+			check = "__builtin_add_overflow" if expr.tag == "u32:add-checked" else "__builtin_mul_overflow"
+			return self.temporary(U32, f"wvrt_int_checked({check}, uint32_t, "
+				f"{first.c}, {second.c}, -1, {node.line}, {node.line})")
+
 		step = STEP_OPS.get(predicate)
 		wrapping = WRAPPING_OPS.get(f"{prefix}:{step}" if step is not None else expr.tag)
 		# Evaluate exact-type operands in order before performing wrapping arithmetic.
