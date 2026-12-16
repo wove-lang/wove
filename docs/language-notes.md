@@ -1523,6 +1523,20 @@ specialized record loan also supports `c-ext-record-storage` for an
 explicit native storage pointer type. The concrete pointee must be a
 complete native record.
 
+For an open variadic call, use `...` as the destination to select the
+entire tail by command.
+
+```wove
+(@pragma (c-ext-variadic ...)
+         (c-ext-selects command ... (UL_GETFSIZE) (UL_SETFSIZE LimitBlocks)))
+```
+
+A command alone requires an empty tail. A command followed by a native
+integer type requires exactly one operand of that nominal type, before
+C argument promotions. The same direct-constant rule applies. A single
+selector controls the tail, and commands may share a signature. Without
+this relation the existing open scalar tail is unchanged.
+
 
 ### Retained static character inputs
 

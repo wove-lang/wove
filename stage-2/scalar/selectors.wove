@@ -1,18 +1,21 @@
 (module scalar_native_selectors
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc "Resolve an authored native selector against the canonical record of the specialized formal.")
+	(@doc "Resolve native selectors against nominal records or caller-supplied variadic tails.")
 
+	(use wove-file "../c/arguments.wove" (only (value c_open_variadic_tail)))
+	(use wove-file "../c/choice.wove" (only (type NativeChoice)))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
-	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) (type NativeChoices) (type NativeChoice) read_native_choices))
+	(use wove-file "../source/bindings.wove" (only (type BindingView)))
+	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) (type NativeChoices) read_native_choices))
 	(use wove-file "../source/module.wove" (only (type FormParts)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
 	(use wove-file "../source/types.wove" (only is_builtin_integer))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter) find_parameter))
-	(use wove-file "./records.wove" (only (type ScalarRecord) is_place_reference place_reference_target is_record_type record_index find_native_node is_native_integer))
+	(use wove-file "./records.wove" (only (type ScalarRecord) is_place_reference place_reference_target is_record_type record_index find_native_node native_row_type is_native_integer))
 
-	(fn attach_native_selectors (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (start i32) (limit i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns i32)
+	(fn attach_native_selectors (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (start i32) (limit i32) (variadic i32) (bindings (mut BindingView)) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns i32)
 		(@doc "Resolve selector clauses after ordinary native argument modes have been attached.")
 		(body
 			(let-mut choices (NativeChoices:new (rows ([]NativeChoice:alloc 0u32))))
@@ -27,6 +30,7 @@
 
 			(let rows &choices/rows)
 			(let-mut i 0u32)
+			(let-mut selected_tail false)
 
 			(while (:lt? i rows.len)
 				(@doc "Each clause contributes a contiguous group of canonical alternatives.")
@@ -36,35 +40,87 @@
 					(let selector
 						(call find_parameter
 							&source &nodes nodes[first.to-u32] &parameters start limit))
-					(let object
-						(call find_parameter
-							&source &nodes nodes[second.to-u32] &parameters start limit))
 
-					(if (:or? selector.ltz? object.ltz?)
+					(if selector.ltz?
 						(@doc "Only formals in this signature can participate.")
 						(then (return first)))
 
 					(let control parameters[selector.to-u32])
-					(let storage parameters[object.to-u32])
 
 					(if
 						(:or?
 							(match control/c_mode
-								(@doc "Require an independently declared selector without replacing an inference constraint.")
+								(@doc "Do not replace an existing argument contract.")
 								(case Value false)
 								(case _ true))
 
+							(:or?.not?
+								(call is_builtin_integer control/type)
+								(call is_native_integer control/type)))
+						(@doc "The selector must be an unadapted integer.")
+						(then (return first)))
+
+					(match rows[i]/operand
+						(@doc "Resolve a variadic relation once for all calls, independently of record specialization.")
+						(case Record (let _))
+						(case _
+							(if (:or? (:ne? variadic c_open_variadic_tail) selected_tail)
+								(@doc "Only one command may determine an open tail.")
+								(then (return second)))
+
+							(set selected_tail true)
+							(let-mut command control)
+							(set command/c_mode CArgumentMode:SelectedTail)
+							(:set parameters selector.to-u32 command)
+
+							(while (:and? (:lt? i rows.len) (:eq? rows[i]/selector first))
+								(@doc "Publish every arm under the selector formal's canonical name.")
+								(body
+									(let-mut row rows[i])
+
+									(match row/operand
+										(@doc "The existing open ABI accepts nominal integer aliases, never records.")
+										(case Integer
+											(let member)
+											(let id (call find_native_node &records member))
+
+											(if
+												(:or?
+													id.ltz?
+													(:not?
+														(call is_native_integer
+															(call native_row_type &records id))))
+												(@doc "Reject an unresolved type or a noninteger before admitting the declaration.")
+												(then (return member))))
+										(case Empty)
+										(case Record (let _) (return second)))
+
+									(set row/selector control/name)
+									(:push bindings/tails row)
+									(set i i.inc)))
+
+							(continue)))
+
+					(let object
+						(call find_parameter
+							&source &nodes nodes[second.to-u32] &parameters start limit))
+
+					(if object.ltz?
+						(@doc "Record storage requires a named parameter.")
+						(then (return second)))
+
+					(let storage parameters[object.to-u32])
+
+					(if
+						(:or?
 							(match storage/c_mode
 								(@doc "An explicit native storage pointer still lends the same complete record.")
 								(case Value false)
 								(case RecordStorage false)
 								(case _ true))
 
-							(:or?.not?
-								(call is_builtin_integer control/type)
-								(call is_native_integer control/type))
 							(:not? (call is_place_reference storage/type)))
-						(@doc "Require an unadapted integer and a shared or exclusive object loan.")
+						(@doc "Require a shared or exclusive object loan.")
 						(then (return first)))
 
 					(let target (call place_reference_target &records storage/type))
@@ -78,15 +134,18 @@
 					(while (:and? (:lt? i rows.len) (:eq? rows[i]/selector first))
 						(@doc "Use only the alternative for the specialized record.")
 						(body
-							(let member rows[i]/member)
-							(let name rows[i]/constant)
+							(match rows[i]/operand
+								(@doc "The relation uses the specialized record identity.")
+								(case Record
+									(let member)
 
-							(if
-								(:eq?
-									(call find_native_node &records member)
-									(call record_index target))
-								(@doc "Match by nominal identity after generic specialization, independent of layout or C spelling.")
-								(then (set selected name)))
+									(if
+										(:eq?
+											(call find_native_node &records member)
+											(call record_index target))
+										(@doc "Match by nominal identity independent of layout or C spelling.")
+										(then (set selected rows[i]/constant))))
+								(case _ (return second)))
 
 							(set i i.inc)))
 
