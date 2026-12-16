@@ -90,7 +90,7 @@ and the partial member contracts below still limit coverage.
 | `arpa/inet.h` | IPv4/IPv6-specific `inet_pton` and `inet_ntop` companions. Raw APIs need caller-selected address families, native address storage and destination extents without a hidden selector. |
 | `dirent.h` | Renamed `readdir_entry` and `readdir64_entry` record views. Existing actual-name declarations remain; further raw record results need correct stream-associated lifetimes and nullable results. |
 | `fcntl.h` | Fixed-command `fcntl`/`fcntl64`, typed property companions and fixed-null extended opens. Raw command-dependent record/pointer/union operands need generic variadic contracts. `name_to_handle_at` needs caller-supplied flags with the corresponding mount-ID representation. |
-| `fenv.h` | Named default-environment, no-mask and mode companions. Native sentinel values need representation in the actual pointer contracts. |
+| `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | Fresh fixed-flag `glob`/`glob64` companions. Raw flags, callbacks, offset state, append/reuse transitions and result ownership must remain consistent. |
 | `langinfo.h`, `xlocale.h` | Fixed-item `nl_langinfo`/`nl_langinfo_l` companions. Arbitrary native items can return binary or non-string data; a general item must not be reinterpreted as a C string. Result representation and locale-associated validity need generic support. |
 | `libproc.h` | Version-specific `proc_pid_rusage` companions. The raw flavor and matching native result layout must be supplied and checked together. |
