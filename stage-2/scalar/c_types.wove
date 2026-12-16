@@ -32,7 +32,7 @@
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "../source/types.wove" (only is_builtin_integer))
 	(use wove-file "./callable_types.wove" (only read_callable_syntax))
-	(use wove-file "./records.wove" (only find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
+	(use wove-file "./records.wove" (only is_native_record find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only scalar_type entry_at (type EntryRead) entry_span))
 	(use wove-file "./trees.wove" (only tree_owner (type ScalarTree)))
 
@@ -157,55 +157,82 @@
 	(fn complete_cursor_construction (params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord) (index i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (next i32) (flags &[]u8)) (returns EntryRead)
 		(@doc "Resolve an authored read-only element through the normal native array reader and register its canonical dependency before any constructor expression.")
 		(body
+			(let element
+				(match row/cursor
+					(@doc "Resolve both authored target kinds before accepting any address operation.")
+					(case AuthoredArray (let item) item)
+					(case AuthoredObject (let item) item)
+					(case _ -1i32)))
+
+			(if element.ltz?
+				(@doc "Plain byte cursors and already completed targets need no registration.")
+				(then (return (call entry_span 0u32 0u32 next 0u32))))
+
+			(let node nodes[element.to-u32])
+			(let bridge (call declaring_c_bridge &arena &nodes nodes[row/name.to-u32]))
+			(let checked
+				(call read_c_array_element
+					&arena &nodes node element bridge context &flags CRecordScope:Prepared
+					&no_c_record_cache 0i32))
+
+			(if checked/error.nez?
+				(@doc "Unknown, scoped, owning or malformed element declarations keep the original array admission diagnostic.")
+				(then (return (call entry_span checked/start checked/end -1i32 checked/error))))
+
+			(let-mut complete row)
+			(let builtin (call scalar_type &arena &nodes element))
+
 			(match row/cursor
-				(@doc "Only the authored array phase needs element resolution; existing byte and absent roles keep their original paths.")
-				(case AuthoredArray
-					(let element)
-					(let node nodes[element.to-u32])
-					(let bridge (call declaring_c_bridge &arena &nodes nodes[row/name.to-u32]))
-					(let checked
-						(call read_c_array_element
-							&arena &nodes node element bridge context &flags CRecordScope:Prepared
-							&no_c_record_cache 0i32))
-
-					(if checked/error.nez?
-						(@doc "Unknown, scoped, owning or malformed element declarations keep the original array admission diagnostic.")
-						(then
-							(return (call entry_span checked/start checked/end -1i32 checked/error))))
-
-					(let-mut complete row)
-					(let builtin (call scalar_type &arena &nodes element))
+				(@doc "A primitive cannot provide a native control block.")
+				(case AuthoredObject
+					(let _)
 
 					(if builtin.nez?
-						(@doc "Primitive array elements already have their complete canonical Wove type.")
-						(then
-							(set complete/cursor
-								(CursorConstruction:SharedArray (CursorElement:Builtin builtin)))
-							(:set records index.to-u32 complete)
-							(return (call entry_at node next 0u32))))
+						(@doc "Only named records can supply stable address storage.")
+						(then (return (call entry_at node -1i32 23u32)))))
+				(case _))
 
-					(if checked/declaration.ltz?
-						(@doc "A nonprimitive descriptor or missing native declaration cannot manufacture an element layout.")
-						(then (return (call entry_at node -1i32 23u32))))
-
-					(let owner (call tree_owner &trees checked/declaration))
-					(let base trees[owner.to-u32]/base)
-					(let appended
-						(call remember_native_type
-							&arena &nodes owner base files[owner.to-u32] checked/declaration
-							(&mut records) next context &flags))
-					(let target
-						(call find_native_definition &records owner (:sub checked/declaration base)))
-
-					(if target.ltz?
-						(@doc "Only the actual registered defining declaration supplies the canonical element identity.")
-						(then (return (call entry_at node -1i32 23u32))))
-
+			(if builtin.nez?
+				(@doc "Primitive array elements already have their complete canonical Wove type.")
+				(then
 					(set complete/cursor
-						(CursorConstruction:SharedArray (CursorElement:Native target)))
+						(CursorConstruction:SharedArray (CursorElement:Builtin builtin)))
 					(:set records index.to-u32 complete)
-					(return (call entry_at node appended 0u32)))
-				(case _ (return (call entry_span 0u32 0u32 next 0u32))))))
+					(return (call entry_at node next 0u32))))
+
+			(if checked/declaration.ltz?
+				(@doc "A nonprimitive descriptor or missing native declaration cannot manufacture an element layout.")
+				(then (return (call entry_at node -1i32 23u32))))
+
+			(let owner (call tree_owner &trees checked/declaration))
+			(let base trees[owner.to-u32]/base)
+			(let appended
+				(call remember_native_type
+					&arena &nodes owner base files[owner.to-u32] checked/declaration (&mut records)
+					next context &flags))
+			(let target
+				(call find_native_definition &records owner (:sub checked/declaration base)))
+
+			(if target.ltz?
+				(@doc "Only the actual registered defining declaration supplies the canonical element identity.")
+				(then (return (call entry_at node -1i32 23u32))))
+
+			(match row/cursor
+				(@doc "Keep the exact object layout separate from the element of an indexed array.")
+				(case AuthoredObject
+					(let _)
+
+					(if (:not? (call is_native_record records[target.to-u32]))
+						(@doc "An object address contract requires a genuine native record.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(set complete/cursor (CursorConstruction:Object target)))
+				(case _
+					(set complete/cursor
+						(CursorConstruction:SharedArray (CursorElement:Native target)))))
+
+			(:set records index.to-u32 complete)
+			(return (call entry_at node appended 0u32))))
 
 	(fn register_borrowed_owner (params (arena &[]u8) (nodes &[]SourceNode) (row ScalarRecord) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (next i32) (flags &[]u8)) (returns i32)
 		(@doc "Register the canonical lending handle privately so selecting only a descriptor still checks its original owner contract.")

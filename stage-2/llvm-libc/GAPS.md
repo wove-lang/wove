@@ -25,11 +25,21 @@ establish member coverage.
 
 | Missing provider | Required support |
 | --- | --- |
-| `aio.h` | Retain submitted control blocks, buffers and notification state through asynchronous completion, cancellation and result collection. Lists need independent nullable entries and partial submission tracking. |
 | `setjmp.h` | Preserve the live calling frame, legal macro context, returns-twice state and nonlocal exits across live loans and cleanup. An ordinary function call cannot model these transfers. |
 | `stdfix.h` | The Darwin SDK and staged Linux system headers lack this header. A providing target needs fixed-point and saturating types, scale-preserving conversions and type-generic operations. |
 
 ### Target-specific providers
+
+* [aio.h](https://libc.llvm.org/headers/aio.html) exposes the eight POSIX
+  calls and their cancellation, mode and operation constants on Darwin and
+  Linux. Link with `--ldlib=rt` on Linux. Use named requests, valid byte
+  counts and stable buffers. The caller must keep file descriptors valid.
+  Fixed lists require known member selectors and a literal submission count.
+  On partial failure each possible submission remains pinned. Returning
+  after partial failure still needs proof of individual acceptance and
+  non-submission. Notification records expose only the notification method
+  and signal number. Union payloads, thread callbacks and attributes,
+  Darwin vector requests and Linux extension profiles remain outstanding.
 
 * [complex.h](https://libc.llvm.org/headers/complex.html) covers the standard
   float, double and long double function families using the native `complex`

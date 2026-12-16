@@ -1,0 +1,473 @@
+(module scalar_request_transition
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Require stable original request storage through terminal result collection.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value scoped_native_null_kind) (value native_byte_cursor_kind) (value integer_literal_kind) (value record_constructor_kind) (value c_null_argument_kind) (value c_value_expression)))
+	(use wove-file "../../source/integer_compare.wove" (only is_integer_comparison comparison_is_zero comparison_is_negated comparison_symbol))
+	(use wove-file "../../source/literals.wove" (only read_integer_magnitude))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../provenance/access.wove" (only provenance_access provenance_access_count))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../provenance/flow.wove" (only (type ProvenanceFlow) provenance_binding))
+	(use wove-file "../provenance/grants/call_arguments.wove" (only (type CallLender) (type CallLenders) compatible_call_lenders))
+	(use wove-file "../provenance/scatter.wove" (only append_scatter_components))
+	(use wove-file "../records.wove" (only (type ScalarRecord) place_borrow_kind is_record_type is_native_record record_index is_scoped_native_record_type place_reference_target is_mutable_place_reference))
+	(use wove-file "../syntax.wove" (only same_name))
+	(use wove-file "./access.wove" (only independent_request_value valid_wait request_list))
+	(use wove-file "./calls.wove" (only (type RequestCall) request_call_count request_call_at))
+	(use wove-file "./state.wove" (only resolve_list (type RequestPhase) request_phase set_request_phase retains_request))
+
+	(fn scope_retains_request (params (flow &ProvenanceFlow) (scope i32)) (returns bool)
+		(@doc "A return exits every scope. Break, continue and fallthrough exit only the original block being retired.")
+		(body
+			(if flow/reachable.not?
+				(@doc "An unreachable predecessor supplies no outstanding obligation.")
+				(then (return false)))
+
+			(for (let row) &flow/requests/rows
+				(@doc "An uncertain or terminal request pins the same caller storage as a pending request.")
+				(body
+					(match row/phase
+						(@doc "An auxiliary list record has no independent result. The request rows in this same scope enforce collection.")
+						(case Attachment (continue))
+						(case _))
+
+					(if
+						(:and?
+							(:or? scope.ltz? (:eq? scope row/scope))
+							(call retains_request row/phase))
+						(@doc "The original request must be collected before this frame can leave.")
+						(then (return true)))))
+
+			(return false)))
+
+	(fn writable_request (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (value u32) (type u32)) (returns bool)
+		(@doc "Check each original buffer component for exclusive access and disjointness.")
+		(body
+			(let-mut direct (CallLenders:new (rows ([]CallLender:alloc 0u32))))
+			(return
+				(:and?
+					(call append_scatter_components
+						(&mut context) &records &expressions value type expressions.len
+						(&mut direct))
+					(call compatible_call_lenders (&mut context) &records &expressions &direct)))))
+
+	(enum MemberOperation
+		(@doc "A known selector determines the actual backing access and whether this entry will have a result.")
+		(variants
+			(Unknown)
+			(Ignored)
+			(Exclusive)
+			(Shared)))
+
+	(fn member_operation (params (source &[]u8) (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (address i32) (selector i32)) (returns MemberOperation)
+		(@doc "Require a fresh named control block with its original selector unchanged up to the exclusive address capture.")
+		(body
+			(let name expressions[address.to-u32]/target)
+			(let init (call binding_initializer &nodes &statements name address))
+
+			(if (:or? init.ltz? (:ne? expressions[init.to-u32]/kind record_constructor_kind))
+				(@doc "A computed or copied request supplies no proved per-entry operation.")
+				(then (return MemberOperation:Unknown)))
+
+			(for (let i) (range 0u32 (call provenance_access_count &context/accesses))
+				(@doc "Reject an intervening mutation or exclusive escape of the original request.")
+				(body
+					(let access (call provenance_access &context/accesses i))
+
+					(if
+						(:and?
+							access/exclusive
+							access/origin/local
+							(:eq? access/origin/target name)
+							(:gt? access/site init)
+							(:lt? access/site address))
+						(@doc "A stale selector cannot establish which buffers native code will write.")
+						(then (return MemberOperation:Unknown)))))
+
+			(let-mut field expressions[init.to-u32]/first)
+
+			(while field.not-ltz?
+				(@doc "Inspect only the checked Wove initializer for the declared selector field.")
+				(body
+					(if
+						(call same_name
+							&source nodes[nodes[field.to-u32]/first_child.to-u32]
+							nodes[selector.to-u32])
+						(@doc "The actual native constant must be a declared selector, independently of its numeric value.")
+						(then
+							(let op expressions[expressions[field.to-u32]/first.to-u32])
+
+							(if (:or? (:ne? op/kind c_value_expression) op/target.ltz?)
+								(@doc "Dynamic selectors require path-dependent request state.")
+								(then (return MemberOperation:Unknown)))
+
+							(let constant nodes[op/target.to-u32])
+							(let write nodes[selector.to-u32]/next_sibling)
+							(let read nodes[write.to-u32]/next_sibling)
+							(let skip nodes[read.to-u32]/next_sibling)
+
+							(if (call same_name &source constant nodes[write.to-u32])
+								(@doc "This operation writes the caller buffer.")
+								(then (return MemberOperation:Exclusive)))
+
+							(if (call same_name &source constant nodes[read.to-u32])
+								(@doc "This operation only reads its buffer.")
+								(then (return MemberOperation:Shared)))
+
+							(if (call same_name &source constant nodes[skip.to-u32])
+								(@doc "The native operation ignores the slot entirely.")
+								(then (return MemberOperation:Ignored)))
+
+							(return MemberOperation:Unknown)))
+
+					(set field nodes[field.to-u32]/next_sibling)))
+
+			(return MemberOperation:Unknown)))
+
+	(fn submit_list (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (request RequestCall) (selector i32)) (returns bool)
+		(@doc "Pin each possibly submitted member of the checked prefix. A failed native call cannot establish rejection of any particular entry.")
+		(body
+			(let init (call request_list &nodes &statements &expressions request/argument))
+			(let bound nodes[request/argument.to-u32]/next_sibling)
+
+			(if
+				(:or?
+					init.ltz?
+					bound.ltz?
+					(:ne? expressions[bound.to-u32]/kind integer_literal_kind))
+				(@doc "A dynamic prefix cannot prove which operations were submitted.")
+				(then (return false)))
+
+			(let literal expressions[bound.to-u32])
+
+			(if
+				(:or?
+					(:ne? literal/type 5u32)
+					literal/target.not-ltz?
+					literal/negative
+					(:not-lt? literal/start literal/end))
+				(@doc "A prefix needs a known nonnegative length.")
+				(then (return false)))
+
+			(let count
+				(call read_integer_magnitude
+					&source literal/start literal/end (:sub 0i32 literal/target)))
+			(let list
+				(call provenance_binding
+					&context/flow expressions[request/argument.to-u32]/target.to-u32.inc))
+			(let auxiliary nodes[bound.to-u32]/next_sibling)
+
+			(if auxiliary.not-ltz?
+				(@doc "A final optional notification record remains stable until its shared enclosing scope ends.")
+				(then
+					(let record expressions[auxiliary.to-u32])
+
+					(if nodes[auxiliary.to-u32]/next_sibling.not-ltz?
+						(@doc "The list contract permits at most one auxiliary pointer following the count.")
+						(then (return false)))
+
+					(if (:ne? record/kind c_null_argument_kind)
+						(@doc "An explicit absent pointer has no storage obligation.")
+						(then
+							(if
+								(:or?
+									(:ne? record/kind (call place_borrow_kind))
+									record/borrowed_owner.not?
+									record/projection.not-ltz?
+									record/target.ltz?)
+								(@doc "A temporary notification record cannot be retained.")
+								(then (return false)))
+
+							(let attachment
+								(call provenance_binding &context/flow record/target.to-u32.inc))
+							(let type (call place_reference_target &records record/type))
+
+							(if
+								(:or?
+									(:not? (call is_record_type type))
+									(:not?
+										(call is_native_record
+											records[(:to-u32 (call record_index type))]))
+									(call is_scoped_native_record_type &records type)
+									(:ne? attachment/scope list/scope)
+									(call retains_request
+										(call request_phase
+											&context/flow/requests/rows record/target)))
+								(@doc "Only an independent native value with the same scope as all requests can remain pinned without additional pointee obligations.")
+								(then (return false)))
+
+							(call set_request_phase
+								(&mut context/flow/requests) record/target list/scope
+								RequestPhase:Attachment)))))
+
+			(let-mut slot expressions[init.to-u32]/first)
+
+			(for (let index) (range 0u32 count/low)
+				(@doc "Member identity and backing remain independent across a partial failure.")
+				(body
+					(if slot.ltz?
+						(@doc "No request may be inferred beyond the initialized entries.")
+						(then (return false)))
+
+					(let entry expressions[slot.to-u32])
+					(set slot nodes[slot.to-u32]/next_sibling)
+
+					(if (:eq? entry/kind scoped_native_null_kind)
+						(@doc "Explicit null entries are ignored.")
+						(then (continue)))
+
+					(if (:or? (:ne? entry/kind native_byte_cursor_kind) entry/first.ltz?)
+						(@doc "Only the original stable request address is admissible.")
+						(then (return false)))
+
+					(let address expressions[entry/first.to-u32])
+					(let binding (call provenance_binding &context/flow address/target.to-u32.inc))
+
+					(if
+						(:or?
+							(:not? (call is_mutable_place_reference address/type))
+							binding/has_value.not?
+							(:ne? binding/scope list/scope)
+							(call retains_request
+								(call request_phase &context/flow/requests/rows address/target))
+							(:not? (call independent_request_value (&mut context) binding/value)))
+						(@doc "The immutable array and every control block must remain in the same live scope with distinct unsubmitted storage.")
+						(then (return false)))
+
+					(match
+						(call member_operation
+							&source &context &nodes &statements &expressions entry/first selector)
+						(@doc "Only active operations require result collection.")
+						(case Unknown (return false))
+						(case Ignored (continue))
+						(case Shared)
+						(case Exclusive
+							(if
+								(:not?
+									(call writable_request
+										(&mut context) &records &expressions binding/value
+										binding/type))
+								(@doc "An input operation requires a genuinely writable buffer.")
+								(then (return false)))))
+
+					(call set_request_phase
+						(&mut context/flow/requests) address/target binding/scope
+						(RequestPhase:Submitting request/site))))
+
+			(return true)))
+
+	(fn request_transition (params (source &[]u8) (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (nodes &[]SourceNode) (statements &[]ScalarStatement)) (returns bool)
+		(@doc "Publish a submission or collection only after all checked actuals are available. Poll and cancel do not release storage.")
+		(body
+			(for (let index) (range 0u32 (call request_call_count &context/requests))
+				(@doc "Only the original direct call has authority over this request.")
+				(body
+					(let request (call request_call_at &context/requests index))
+
+					(if (:ne? request/site site)
+						(@doc "Other native calls retain their own associations.")
+						(then (continue)))
+
+					(let actual expressions[request/argument.to-u32])
+
+					(if (:eq? actual/kind c_null_argument_kind)
+						(@doc "Cancellation by descriptor leaves every individual request live.")
+						(then (return (match request/effect
+							(@doc "Other operations require original request storage.")
+							(case Cancel true)
+							(case _ false)))))
+
+					(match request/effect
+						(@doc "Address lists have a checked member contract instead of one direct request place.")
+						(case SubmitList
+							(let field)
+							(return
+								(call submit_list
+									&source (&mut context) &nodes &statements &records &expressions
+									request field)))
+						(case Wait
+							(return
+								(call valid_wait
+									&context &nodes &statements &expressions request/argument)))
+						(case _))
+
+					(if
+						(:or?
+							(:ne? actual/kind (call place_borrow_kind))
+							actual/borrowed_owner.not?
+							actual/projection.not-ltz?
+							actual/target.ltz?)
+						(@doc "Only the direct address of a stable named local may cross a submission boundary.")
+						(then (return false)))
+
+					(let binding (call provenance_binding &context/flow actual/target.to-u32.inc))
+
+					(if
+						(:or?
+							binding/has_value.not?
+							binding/scope.ltz?
+							(:ne? binding/type (call place_reference_target &records actual/type)))
+						(@doc "A stale address or an incomplete descriptor supplies no buffer lifetime.")
+						(then (return false)))
+
+					(let phase (call request_phase &context/flow/requests/rows actual/target))
+
+					(match request/effect
+						(@doc "Only the declared operation may change this request's state.")
+						(case Ordinary (return false))
+						(case Wait (return false))
+						(case SubmitList (let _) (return false))
+						(case Poll
+							(let _)
+							(return
+								(match phase
+									(@doc "Only an accepted operation may be polled.")
+									(case Pending true)
+									(case Terminal true)
+									(case _ false))))
+						(case Cancel
+							(return
+								(match phase
+									(@doc "Cancellation cannot discharge a result obligation.")
+									(case Pending true)
+									(case Terminal true)
+									(case _ false))))
+						(case Collect
+							(match phase
+								(@doc "A pending, failed or already collected operation cannot supply another result.")
+								(case Terminal
+									(call set_request_phase
+										(&mut context/flow/requests) actual/target binding/scope
+										RequestPhase:Idle)
+									(return true))
+								(case _ (return false))))
+						(case SubmitShared)
+						(case SubmitExclusive))
+
+					(if
+						(:or?
+							(call retains_request phase)
+							(:not? (call is_mutable_place_reference actual/type))
+							(:not? (call independent_request_value (&mut context) binding/value)))
+						(@doc "Submission requires an idle request and the caller's original exclusive control block.")
+						(then (return false)))
+
+					(match request/effect
+						(@doc "A writer needs actual exclusive data access before submission.")
+						(case SubmitExclusive
+							(if
+								(:not?
+									(call writable_request
+										(&mut context) &records &expressions binding/value
+										binding/type))
+								(@doc "Shared backing cannot authorize writes.")
+								(then (return false))))
+						(case _))
+
+					(call set_request_phase
+						(&mut context/flow/requests) actual/target binding/scope
+						(RequestPhase:Submitting site))
+					(return true)))
+
+			(return true)))
+
+	(fn refine_request (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (condition i32) (truth bool)) (returns void)
+		(@doc "Refine only the direct checked submission status or the declared pending-status comparison at the selected control edge.")
+		(body
+			(if (:eqz? (call request_call_count &context/requests))
+				(@doc "Synchronous functions have no pending statuses.")
+				(then (return)))
+
+			(let test expressions[condition.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_integer_comparison test/kind))
+					(:ne? (call comparison_symbol test/kind) 61u8))
+				(@doc "Arithmetic and ordering comparisons do not prove a specific terminal state.")
+				(then (return)))
+
+			(let equal (if (call comparison_is_negated test/kind)
+				(@doc "Negation exchanges the two status edges.")
+				(then truth.not?)
+				(else truth)))
+
+			(for (let index) (range 0u32 (call request_call_count &context/requests))
+				(@doc "A different call result cannot discharge this request.")
+				(body
+					(let request (call request_call_at &context/requests index))
+
+					(if (:ne? request/site test/first)
+						(@doc "Only the actual first operand supplies the checked result.")
+						(then (continue)))
+
+					(let actual expressions[request/argument.to-u32])
+
+					(if (:eq? actual/kind c_null_argument_kind)
+						(@doc "Descriptor-wide cancellation never certifies a particular request.")
+						(then (return)))
+
+					(match request/effect
+						(@doc "A list status refines all and only members associated with this original call.")
+						(case SubmitList
+							(let _)
+
+							(if (call comparison_is_zero test/kind)
+								(@doc "On failure retain every potentially accepted member independently.")
+								(then
+									(call resolve_list
+										(&mut context/flow/requests) request/site equal)))
+
+							(return))
+						(case _))
+
+					(let binding (call provenance_binding &context/flow actual/target.to-u32.inc))
+					(let phase (call request_phase &context/flow/requests/rows actual/target))
+
+					(match phase
+						(@doc "A checked zero submission result begins retention. Only a definitely unsuccessful single submission can release without collection.")
+						(case Submitting
+							(let site)
+
+							(if (:and? (:eq? site request/site) (call comparison_is_zero test/kind))
+								(@doc "An exact zero edge proves acceptance under the native submission contract.")
+								(then
+									(call set_request_phase
+										(&mut context/flow/requests) actual/target binding/scope
+										(if equal
+											(@doc "The unsuccessful edge retains no native request.")
+											(then RequestPhase:Pending)
+											(else RequestPhase:Idle))))))
+						(case Pending
+							(match request/effect
+								(@doc "Only the request's own pending-status query can prove completion.")
+								(case Poll
+									(let pending)
+									(let next nodes[request/site.to-u32]/next_sibling)
+
+									(if (:or? equal next.ltz? (call comparison_is_zero test/kind))
+										(@doc "A pending observation or unrelated comparison cannot permit collection.")
+										(then (return)))
+
+									(let status expressions[next.to-u32])
+
+									(if
+										(:and?
+											(:eq? status/kind c_value_expression)
+											status/target.not-ltz?
+											(call same_name
+												&source nodes[status/target.to-u32]
+												nodes[pending.to-u32]))
+										(@doc "Only the declared native status binding distinguishes a terminal result from a pending operation.")
+										(then
+											(call set_request_phase
+												(&mut context/flow/requests) actual/target
+												binding/scope RequestPhase:Terminal))))
+								(case _)))
+						(case _))
+
+					(return))))))

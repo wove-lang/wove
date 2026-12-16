@@ -1,0 +1,231 @@
+(module scalar_request_state
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Track each original asynchronous request across control edges independently of its native status bits.")
+
+	(enum RequestPhase
+		(@doc "Only proven rejection or result collection ends retention. Completion alone never releases storage.")
+		(variants
+			(Idle)
+			(Submitting i32)
+			(Pending)
+			(Terminal)
+			(Attachment)
+			(Uncertain)))
+
+	(struct RequestState
+		(@doc "An exact named local keeps its own retention obligation and the scope where its address expires.")
+		(fields
+			(binding i32)
+			(scope i32)
+			(phase RequestPhase)))
+
+	(fn request_phase (params (rows &[]RequestState) (binding i32)) (returns RequestPhase)
+		(@doc "Absence from the sparse map means this binding has never been submitted on the current path.")
+		(body
+			(for (let row) &rows
+				(@doc "Look up only the original declaration, never an equal native value.")
+				(body
+					(if (:eq? row/binding binding)
+						(@doc "Only the same physical request receives the recorded status.")
+						(then (return row/phase)))))
+
+			(return RequestPhase:Idle)))
+
+	(fn retains_request (params (phase RequestPhase)) (returns bool)
+		(@doc "All states except definite inactivity retain the original record and backing loans.")
+		(body
+			(return (match phase
+				(@doc "Uncertain submission must remain pinned.")
+				(case Idle false)
+				(case _ true)))))
+
+	(struct Requests
+		(@doc "Each reachable flow owns an independent sparse request map.")
+		(fields
+			(rows []RequestState)))
+
+	(fn new_requests (params) (returns Requests)
+		(@doc "An empty frame has no outstanding asynchronous accesses.")
+		(body
+			(return (Requests:new (rows ([]RequestState:alloc 0u32))))))
+
+	(fn copy_requests (params (source &Requests)) (returns Requests)
+		(@doc "Control edges preserve every current request and list attachment.")
+		(body
+			(return (call outer_requests &source -1i32))))
+
+	(fn outer_requests (params (source &Requests) (scope i32)) (returns Requests)
+		(@doc "Outer requests remain live across nested scope exits and receive independent branch state.")
+		(body
+			(let-mut copied (call new_requests))
+
+			(for (let row) &source/rows
+				(@doc "An idle request needs no retained backing.")
+				(body
+					(if (:and? (:ne? row/scope scope) (call retains_request row/phase))
+						(@doc "Copy all possible active states, including uncertain submissions.")
+						(then (:push copied/rows row)))))
+
+			(return (move copied))))
+
+	(fn request_position (params (rows &[]RequestState) (binding i32)) (returns i32)
+		(@doc "Look up a physical request without extending the map loan past a subsequent update.")
+		(body
+			(for (let index) (range 0u32 rows.len)
+				(@doc "Only the exact declaration identifies a submitted request.")
+				(body
+					(if (:eq? rows[index]/binding binding)
+						(@doc "The sparse map holds one row per binding.")
+						(then (return index.to-i32)))))
+
+			(return -1i32)))
+
+	(fn set_request_phase (params (requests (mut Requests)) (binding i32) (scope i32) (phase RequestPhase)) (returns void)
+		(@doc "Update one request without changing the state of another list entry.")
+		(body
+			(let next (RequestState:new (binding binding) (scope scope) (phase phase)))
+			(let index (call request_position &requests/rows binding))
+
+			(if index.not-ltz?
+				(@doc "A binding owns at most one outstanding submission.")
+				(then (:set requests/rows index.to-u32 next))
+				(else (:push requests/rows next)))))
+
+	(fn same_request_phase (params (left RequestPhase) (right RequestPhase)) (returns bool)
+		(@doc "A submission result can refine only its own original call.")
+		(body
+			(return
+				(match left
+					(@doc "Compare alternatives and any retained original site.")
+					(case Idle (match right
+						(@doc "Both paths permit submission.")
+						(case Idle true)
+						(case _ false)))
+					(case Submitting
+						(let site)
+
+						(match right
+							(@doc "A different submission cannot reuse this status.")
+							(case Submitting (let other) (:eq? site other))
+							(case _ false)))
+					(case Pending (match right
+						(@doc "Both paths require a terminal observation.")
+						(case Pending true)
+						(case _ false)))
+					(case Terminal (match right
+						(@doc "Both paths allow collection.")
+						(case Terminal true)
+						(case _ false)))
+					(case Attachment (match right
+						(@doc "The list retains a separate non-request record.")
+						(case Attachment true)
+						(case _ false)))
+					(case Uncertain (match right
+						(@doc "Neither path guarantees submission.")
+						(case Uncertain true)
+						(case _ false)))))))
+
+	(fn joined_request_phase (params (left RequestPhase) (right RequestPhase)) (returns RequestPhase)
+		(@doc "An outstanding request on one edge remains retained. Mixing terminal and pending still requires a terminal observation.")
+		(body
+			(if (call same_request_phase left right)
+				(@doc "Preserve identical states, including the original site for an untested result.")
+				(then (return left)))
+
+			(match right
+				(@doc "A conditional list attachment must stay pinned when the alternate edge supplied no attachment.")
+				(case Attachment (return RequestPhase:Attachment))
+				(case _))
+
+			(match left
+				(@doc "A definitely accepted request remains accepted only if the other edge proves it too.")
+				(case Attachment (return RequestPhase:Attachment))
+				(case Pending)
+				(case Terminal)
+				(case _ (return RequestPhase:Uncertain)))
+
+			(return
+				(match right
+					(@doc "Completion must hold on every incoming edge to allow immediate collection.")
+					(case Terminal RequestPhase:Pending)
+					(case Pending RequestPhase:Pending)
+					(case _ RequestPhase:Uncertain)))))
+
+	(fn join_requests (params (left &[]RequestState) (right &[]RequestState)) (returns []RequestState)
+		(@doc "Keep the union of possible outstanding submissions by stable local identity.")
+		(body
+			(let-mut joined ([]RequestState:alloc 0u32))
+
+			(for (let row) &left
+				(@doc "Merge each left identity once, treating absence on the right as idle.")
+				(body
+					(let phase
+						(call joined_request_phase
+							row/phase (call request_phase &right row/binding)))
+
+					(if (call retains_request phase)
+						(@doc "Idle rows need no space in the merged map.")
+						(then
+							(:push
+								joined
+								(RequestState:new
+									(binding row/binding) (scope row/scope) (phase phase)))))))
+
+			(for (let row) &right
+				(@doc "A request outstanding only on the right still prevents release.")
+				(body
+					(if
+						(:and?
+							(call retains_request row/phase)
+							(:not? (call retains_request (call request_phase &joined row/binding))))
+						(@doc "A missing live predecessor cannot establish acceptance.")
+						(then
+							(:push
+								joined
+								(RequestState:new
+									(binding row/binding) (scope row/scope)
+									(phase (call joined_request_phase RequestPhase:Idle row/phase))))))))
+
+			(return (move joined))))
+
+	(fn requests_included (params (left &[]RequestState) (right &[]RequestState)) (returns bool)
+		(@doc "Compare semantic retention obligations independently of insertion order or idle map entries.")
+		(body
+			(for (let row) &left
+				(@doc "Every live request must have the same phase at convergence.")
+				(body
+					(if
+						(:not?
+							(call same_request_phase
+								row/phase (call request_phase &right row/binding)))
+						(@doc "A changed submission or completion state needs another control pass.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn resolve_list (params (requests (mut Requests)) (site i32) (accepted bool)) (returns void)
+		(@doc "Success accepts every active member. Failure may leave any subset outstanding.")
+		(body
+			(let rows (&mut requests/rows))
+
+			(for (let i) (range 0u32 rows.len)
+				(@doc "Match by original submission identity, leaving unrelated requests untouched.")
+				(body
+					(let-mut row rows[i])
+
+					(match row/phase
+						(@doc "Previously active or terminal requests cannot be refined by a different status.")
+						(case Submitting
+							(let origin)
+
+							(if (:eq? origin site)
+								(@doc "A failed list never proves individual rejection.")
+								(then
+									(set row/phase
+										(if accepted
+											(@doc "Keep uncertain members pinned until a separate proof is available.")
+											(then RequestPhase:Pending)
+											(else RequestPhase:Uncertain)))
+									(:set rows i row))))
+						(case _)))))))

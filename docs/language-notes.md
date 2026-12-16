@@ -2609,6 +2609,59 @@ this contract infers no relation between an arbitrary native length member and
 a cursor's source extent. Native counts, offsets, results and errors remain
 unchanged, with no sidecar or replacement record.
 
+### Asynchronous native requests
+
+A fixed direct native call can declare one request parameter. Its role
+describes the contract of the supplied native operation. Wove keeps the
+original control block and its buffer loans live across calls.
+
+```wove
+(fn submit (params (r (@pragma (c-ext-request submit-exclusive)) (mut Request))) (returns i32))
+(fn status (params (r (@pragma (c-ext-request poll EINPROGRESS)) &Request)) (returns i32))
+(fn finish (params (r (@pragma (c-ext-request collect)) (mut Request))) (returns SSize))
+```
+
+Use a named mutable local of a native record type with scoped fields.
+`submit-exclusive` requires writable, disjoint backing. `submit-shared`
+permits readable backing. Callers remain responsible for valid native
+arguments, including buffer lengths, flags, descriptors and notifications.
+The bridge promises a zero result on acceptance and no retained access on
+single-request submission failure.
+
+```wove
+(if (call submit (&mut request)).nez? (then (return 1i32)))
+(while (:eq? (call status &request) EINPROGRESS) (body (continue)))
+(let result (call finish (&mut request)))
+```
+
+Test the original submission result directly against zero. Poll the same
+request against the declared native pending constant. The unequal edge
+allows one collection, including when the operation completed with an
+error. A `cancel` argument can also be nullable. Neither cancellation nor a
+`wait` call releases a request. Pending requests, uncollected results and
+uncertain submissions block scope exit. A control block cannot be copied,
+overwritten or reused while active. Its captured buffer loans remain
+unavailable through other aliases.
+
+Use a scoped native pointer alias with `(c-ext-object-address Request)`
+for array slots. Construct each slot directly from the named object with
+`(Observer:at &request)` for a wait or `(Slot:at (&mut request))` for a
+submission. A typed `(Slot:null)` is an ignored entry. Supply an immutable
+fixed list and a checked `c-ext-array` count. End a wait list's borrow before
+collecting its members.
+
+`(c-ext-request submit-list opcode INPUT OUTPUT SKIP)` declares a selector
+field and three native constants. They select exclusive buffer access,
+shared access and no operation respectively. The next argument must be a
+nonnegative literal i32 count. Each selected member needs a fresh record
+initializer with a known selector. Keep the list, requests and any final
+auxiliary record in the same scope. A supplied auxiliary record must be
+an independent native value and remains pinned to scope exit. A zero result
+accepts all active entries. A failed list may have submitted any subset, so
+each potentially submitted entry remains pinned. Returning from that path
+is unsupported until individual acceptance can be proved. The compiler
+never inserts a wait, cancellation, collection or failure handler.
+
 ## Configured local libraries
 
 Shared `wovec.jsonc` configuration may declare local alias roots alongside
