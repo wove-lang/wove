@@ -89,7 +89,7 @@ and the partial member contracts below still limit coverage.
 | --- | --- |
 | `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_neta` and `inet_net_ntop` lend the destination. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. |
 | `dirent.h` | Renamed `readdir_entry` and `readdir64_entry` record views. Existing actual-name declarations remain; further raw record results need correct stream-associated lifetimes and nullable results. |
-| `fcntl.h` | Fixed-command `fcntl`/`fcntl64`, typed property companions and fixed-null extended opens. Raw command-dependent record/pointer/union operands need generic variadic contracts. `name_to_handle_at` needs caller-supplied flags with the corresponding mount-ID representation. |
+| `fcntl.h` | `fcntl` and Linux `fcntl64` require a declared command and its empty, integer or exact lock, timed-lock or signal-owner operand. Darwin `openx_np` accepts explicit null security. Computed commands, other command-specific pointer and union shapes, typed file-security properties and `name_to_handle_at` flag-dependent mount-ID types remain open. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |
 | `langinfo.h`, `xlocale.h` | `nl_langinfo` and `nl_langinfo_l` accept caller-supplied items and return opaque immediate-use pointers. Arbitrary items can be binary. Item-dependent interpretation and storage across calls remain unsupported. |
@@ -484,13 +484,13 @@ fixtures use only owned pipe descriptors, compare native results, flags and
 errno, and release every descriptor on normal and early exits. See the
 [native duplication contract](https://man7.org/linux/man-pages/man2/dup.2.html).
 
-`fcntl(fd, command, ...)` is exposed under its actual name. The existing generic
-scalar variadic contract supports a caller-selected command and promoted scalar
-tail arguments. Production callers pass `F_SETFL` or `F_DUPFD_CLOEXEC` explicitly.
-Native constants and records remain available under their existing target gates.
-This scalar tail does not claim support for command-dependent pointer, record
-or union arguments. Native errors and descriptor ownership remain the caller's
-responsibility.
+`fcntl(fd, command, ...)` and Linux `fcntl64` require a declared command or
+its import alias. Production callers pass `F_SETFL` or `F_DUPFD_CLOEXEC`
+explicitly. Lock queries borrow initialized mutable requests and lock setters
+read shared requests. Linux supports explicit large-file and signal-owner
+records. Darwin also accepts timed lock inputs. Unlisted commands and computed
+selectors cannot supply a proven signature. Native errors and descriptor
+ownership remain the caller's responsibility.
 
 ## Calendar records and caller-owned text
 

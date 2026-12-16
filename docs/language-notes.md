@@ -1531,11 +1531,18 @@ entire tail by command.
          (c-ext-selects command ... (UL_GETFSIZE) (UL_SETFSIZE LimitBlocks)))
 ```
 
-A command alone requires an empty tail. A command followed by a native
-integer type requires exactly one operand of that nominal type, before
-C argument promotions. The same direct-constant rule applies. A single
-selector controls the tail, and commands may share a signature. Without
-this relation the existing open scalar tail is unchanged.
+A command alone requires an empty tail. An integer type requires one
+operand of that exact built-in or nominal integer type before C promotions.
+A synchronous record operand may be shared for input or exclusive for
+input and output. For example, `(F_SETLK (& Lock))` reads a lock and
+`(F_GETLK (mut Lock))` reads the initialized request and updates it.
+The record must be complete and independent of borrowed or owned fields.
+
+One selector controls the whole tail. Commands may share a signature.
+Pass a listed native constant or its import alias directly. A local,
+computed value or unlisted command cannot prove the signature, including
+for `fcntl` and `fcntl64`. A bridge without a selector keeps its open
+scalar tail.
 
 
 ### Retained static character inputs

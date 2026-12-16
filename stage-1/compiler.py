@@ -279,6 +279,7 @@ class Binding:
 	writable: bool = False
 	native: bool = False
 	snapshot_vector: bool = False
+	native_constant: tuple[str, str] | None = None
 
 
 @dataclass
@@ -326,6 +327,7 @@ class NativeFunction:
 	snapshot: NativeStringResult | None
 	macro: bool
 	variadic_start: int | None
+	selected_tail: tuple[int, dict[tuple[str, str], tuple[Node, ...]]] | None
 	constants: dict[int, str]
 	array_extents: tuple[tuple[int, int | str], ...]
 	vectors: tuple[int, ...]
@@ -1602,6 +1604,20 @@ class FunctionEmitter:
 		required = len(parameters) - len(constants)
 		if len(args) < required or (not open_tail and len(args) != required):
 			raise SourceError(node.line)
+		selected = None
+		# Bootstrap calls use a direct imported constant and a single built-in integer.
+		if native is not None and native.selected_tail is not None:
+			position, choices = native.selected_tail
+			if not open_tail or constants:
+				raise SourceError(node.line)
+			command = self.binding(args[position]).native_constant
+			arm = choices.get(command)
+			# Other arities and native record operands are outside the seed subset.
+			if arm is None or len(arm) != 1 or len(args) != required + 1:
+				raise SourceError(node.line)
+			selected = identifier(arm[0])
+			if selected not in SCALAR_LIMITS:
+				raise SourceError(node.line)
 		values = []
 		sites = []
 		arguments = iter(args)
@@ -1647,6 +1663,9 @@ class FunctionEmitter:
 		# Capture each open-tail expression in source order; Clang applies the native default promotions.
 		for argument in arguments:
 			value = self.expression(argument)
+			# Match the selected Wove type before any native promotion.
+			if selected is not None and value.kind != selected:
+				raise SourceError(argument.line)
 			values.append(value.c)
 			sites.append(argument.line)
 		# Apply C adaptations only after evaluating the original source arguments.
@@ -3668,6 +3687,7 @@ class NativeDeclarations:
 		snapshot = None
 		macro = False
 		variadic_start = None
+		selected_tail = None
 		# Recover adaptation contracts using the names in the original signature.
 		for pragma in native_pragmas(node):
 			# Selection was applied before the declaration was resolved.
@@ -3689,6 +3709,23 @@ class NativeDeclarations:
 			if pragma.tag == "c-ext-macro":
 				form(pragma, arity=0)
 				macro = True
+				continue
+			# Retain the bridge keys for direct commands. Only bootstrap integer arms are lowered.
+			if pragma.tag == "c-ext-selects":
+				if selected_tail is not None or len(pragma.operands) < 3:
+					raise SourceError(pragma.line)
+				command, tail, *arms = pragma.operands
+				position = positions.get(identifier(command))
+				# Only an open variadic destination can supply command-dependent arguments.
+				if position is None or not isinstance(tail, Atom) or tail.quoted or tail.text != "...":
+					raise SourceError(pragma.line)
+				choices = {}
+				# Retain even unsupported arms so duplicate declarations cannot pick a different ABI.
+				for arm in arms:
+					if not isinstance(arm, Form) or (key, arm.tag) in choices:
+						raise SourceError(arm.line)
+					choices[key, arm.tag] = arm.operands
+				selected_tail = position, choices
 				continue
 			# An open tail follows all declared fixed parameters; named tails retain their fixed Wove arity.
 			if pragma.tag == "c-ext-variadic":
@@ -3837,7 +3874,7 @@ class NativeDeclarations:
 			null_only=frozenset(positions[name] for name in null_only),
 			nullable=frozenset(positions[name] for name in nullable),
 			initializers=frozenset(positions[name] for name in initializers),
-			snapshot=snapshot, macro=macro, variadic_start=variadic_start,
+			snapshot=snapshot, macro=macro, variadic_start=variadic_start, selected_tail=selected_tail,
 			constants={positions[name]: symbol for name, symbol in constants.items()},
 			array_extents=tuple(arrays.values()),
 			vectors=tuple(positions[name] for name in parameters if name in vectors),
@@ -3868,7 +3905,9 @@ class NativeDeclarations:
 				raise SourceError(node.line)
 		else:
 			kind = self.scalar(key, operand)
-		return Binding(Value(kind, identifier(node.names[0])), writable=writable, native=True)
+		name = identifier(node.names[0])
+		return Binding(Value(kind, name), writable=writable, native=True,
+			native_constant=(key, name) if node.tag == "const" else None)
 
 	# Bind explicit selections without opening declarations outside the seed's current subset.
 	def bind(self, module: Module, use: Form, key: str) -> None:
