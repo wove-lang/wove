@@ -41,7 +41,8 @@
 	(use wove-file "./init_bits.wove" (only write_init_bit_frontier))
 	(use wove-file "./integers.wove" (only write_c_macro_integer_token))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
-	(use wove-file "./owners.wove" (only write_native_type))
+	(use wove-file "./owned_fields.wove" (only write_native_handle_slot))
+	(use wove-file "./owners.wove" (only write_native_type handle_failure open_handle_presence close_handle_presence))
 	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes)))
 	(use wove-file "./prepared_reads.wove" (only write_prepared_consumer_checks))
 	(use wove-file "./records.wove" (only write_value_type))
@@ -492,6 +493,8 @@
 					(match mode
 						(@doc "Only the actual NullableHandleShared contract selects this native argument policy.")
 						(case NullableHandleShared true)
+						(case ReplaceHandle true)
+						(case ReleaseHandle (let _) true)
 						(case _ false)))
 				(@doc "A typed loan preserves its exact pointee and const qualification even when absent.")
 				(then
@@ -1155,6 +1158,48 @@
 
 			(return cursor)))
 
+	(let replace_open "WVRT_REPLACE_HANDLE(")
+	(let replace_end ");")
+
+	(fn write_handle_replacement (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (first i32) (tree_base i32) (callee ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Clear an exclusive base slot only when the saved native result passes its declared presence predicate.")
+		(body
+			(let-mut argument first)
+
+			(for (let formal) (range callee/params (:add callee/params callee/arity))
+				(@doc "At most one original input supplies a conditional ownership transfer.")
+				(body
+					(match parameters[formal.to-u32]/c_mode
+						(@doc "Only the explicit replacement effect changes the original handle.")
+						(case ReplaceHandle
+							(let actual expressions[argument.to-u32])
+
+							(if (:eq? actual/kind c_null_argument_kind)
+								(@doc "A native null has no backing owner.")
+								(then (return offset)))
+
+							(let failure (call handle_failure &source &nodes callee/result))
+							(let-mut cursor
+								(call c_literal_text &replace_open (&mut output) offset writing))
+							(set cursor
+								(call write_native_handle_slot
+									&source &nodes &parameters &expressions &records actual/first
+									tree_base (&mut output) cursor &name_plan writing))
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(set cursor
+								(call open_handle_presence failure (&mut output) cursor writing))
+							(set cursor
+								(call write_temporary_name
+									&nodes index (&mut output) cursor &name_plan writing))
+							(set cursor
+								(call close_handle_presence failure (&mut output) cursor writing))
+							(return (call c_literal_text &replace_end (&mut output) cursor writing)))
+						(case _))
+
+					(set argument nodes[argument.to-u32]/next_sibling)))
+
+			(return offset)))
+
 	(fn write_c_argument_call (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (expression ScalarExpression) (caller ScalarFunction) (callee ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Check, prepare, invoke, and release in one evaluation step with a saved result.")
 		(body
@@ -1278,6 +1323,14 @@
 							&source &nodes &records &parameters &expressions expression/first caller
 							callee release_terminated_arrays (&mut output) cursor &name_plan
 							writing))))
+
+			(if callee/c_nulls.gtz?
+				(@doc "A nullable replacement may invalidate its original owner before any later result use.")
+				(then
+					(set cursor
+						(call write_handle_replacement
+							&source &nodes &parameters &records &expressions expression/first
+							tree_base callee index (&mut output) cursor &name_plan writing))))
 
 			(if (:or? callee/c_storage callee/c_handle_out)
 				(@doc "Normalize pointer sentinels, activate storage, and release consumed wrappers after C.")

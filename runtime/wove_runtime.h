@@ -599,6 +599,9 @@ wvrt_slice wvrt_c_buffered_string_load(wvrt_c_buffered_strings wvrt_strings, uin
 		wvrt_c_string_vector_load((paths), (index), (file), (start), (end)); \
 	})
 
+// A successful native replacement consumes the old handle even if the pointer value is unchanged.
+#define WVRT_REPLACE_HANDLE(slot, present) do { if (present) (slot) = NULL; } while (0)
+
 // Transfer one owning array pointer and leave the original slot empty.
 static inline wvrt_array *wvrt_array_take(wvrt_array **wvrt_slot) {
 	wvrt_array *wvrt_result = *wvrt_slot;

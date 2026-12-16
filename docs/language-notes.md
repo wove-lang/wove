@@ -2463,6 +2463,22 @@ and fails the presence check on a borrow or consuming call. An initializer
 can retry with the original empty slot. Other pointer owners retain their
 null-only behavior.
 
+For a fixed native call returning the same pointer owner type,
+`(c-ext-replace-on-success base)` takes an explicit null or an exclusive
+loan of a live, writable owning local. The native argument is the pointer
+value. If the returned handle is present, the original slot becomes empty
+without a destructor call, even when both pointer values are equal. A
+failed replacement preserves the input and its cleanup obligation. A
+borrowed parameter, indexed element or projected field cannot serve as the
+base.
+
+A fixed native release returning `i32` can declare
+`(c-ext-release-errors handle GLOBAL_HANDLE)`. Callers can move a live
+owner, supply null, or name the declared nonowning native symbol of that
+same type. The latter two inputs go directly to the release function and
+have no ownership effect. The native return and error state remain
+available. Neither contract changes unmarked consuming calls.
+
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping
 loans. The same rules apply to managed native storage: helpers borrow the active
