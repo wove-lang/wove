@@ -11,7 +11,7 @@ integer. A one-element typed array supplies writable output storage; allocation
 does not make it a saved position. Restore is called only after successful
 capture on the same live stream, and failed output is never read or restored.
 
-Both bridge origins and ordinary counterparts compare actual native capture
+The bundled C17 fixtures compare ordinary and explicit 64-bit capture
 and restoration, status/errno, EOF clearing, discarded pushed-back input and
 the subsequent byte. The tests never inspect opaque bytes or compare padding.
 Normal and early paths retain canonical File cleanup.
@@ -29,3 +29,8 @@ conversion passes Wove check but Clang rejects it for the native GNU position
 objects during build. These tests do not promise stronger static provenance:
 successful capture and association with the original stream are native caller
 obligations. Ordinary Position is unchanged.
+
+The strict ISO run exercises ordinary positions. Linux also runs ordinary
+capture with `_FILE_OFFSET_BITS=64` and checks that this alone leaves the
+explicit position type hidden. With `_LARGEFILE64_SOURCE`, Clang selects
+the explicit operations where available. Darwin checks the missing bindings.
