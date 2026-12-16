@@ -18,15 +18,19 @@ rule that prerequisites precede their public selection:
 1. `sys/wait.h.wove` requires ResourceUsage from `sys/resource.h`.
 2. `sys/resource.h.wove` requires Timeval from `sys/time.h`.
 3. `sys/time.h.wove` requires Stamp from `time.h`.
-4. `time.h.wove` requires Size and CharCursor from `stddef.h`, Char from
-   `stdio.h`, then Pid from `unistd.h`. On Linux it also requires Locale
-   from `locale.h` for explicit-locale calendar formatting.
+4. `time.h.wove` requires Size and CharCursor from `stddef.h`. On macOS
+   10.12 and newer it next imports UInt64 from `stdint.h` for the result of
+   `clock_gettime_nsec_np`. Selecting Stamp still traverses this active
+   header prerequisite even though the fixture never uses the clock query.
+   Char from `stdio.h` and Pid from `unistd.h` follow. On Linux the provider
+   also requires Locale from `locale.h` for explicit-locale calendar formatting.
 5. `stdio.h.wove` requires Offset from `sys/types.h` before its own selection.
 6. `unistd.h.wove` requires the canonical CharCursor from `stddef.h`.
 
-The Darwin bundled oracle is therefore `stddef.h`, `sys/types.h`, `stdio.h`,
-`unistd.h`, `time.h`, `sys/time.h`, `sys/resource.h`, `sys/wait.h`.
-The Linux oracle inserts `locale.h` immediately before `time.h`.
+The Darwin bundled oracle is therefore `stddef.h`, `stdint.h`, `sys/types.h`,
+`stdio.h`, `unistd.h`, `time.h`, `sys/time.h`, `sys/resource.h`, `sys/wait.h`.
+The Linux oracle omits `stdint.h` and inserts `locale.h` immediately before
+`time.h`.
 Later direct and alias selections reuse these exact operands. The project
 fixture replaces the wait bridge and declares an include-only `limits.h`
 prerequisite before ResourceUsage, so its oracle starts with `limits.h`,
