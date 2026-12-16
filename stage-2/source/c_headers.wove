@@ -23,7 +23,7 @@
 	(use wove-file "./c_formals.wove" (only is_c_fixed_formal read_c_fixed_formal c_formal_name next_c_value_formal find_c_fixed_formal))
 	(use wove-file "./c_generics.wove" (only check_c_generic_parameters c_generic_type c_dependent_parameter))
 	(use wove-file "./c_header_candidates.wove" (only c_header_key_filter))
-	(use wove-file "./c_markers.wove" (only read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
+	(use wove-file "./c_markers.wove" (only matches_pragma read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "./c_owners.wove" (only is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
 	(use wove-file "./c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
@@ -1135,6 +1135,177 @@
 
 			(return (struct:alloc CMarker))))
 
+	(let selector_marker "c-ext-selects")
+
+	(struct NativeChoice
+		(@doc "Associate two authored formal names with one canonical native constant and record pair.")
+		(fields
+			(selector i32)
+			(object i32)
+			(constant i32)
+			(member i32)))
+
+	(struct NativeChoices
+		(@doc "Accumulate selector cases while linking the active native signature.")
+		(fields
+			(rows []NativeChoice)))
+
+	(fn choice_count (params (choices &NativeChoices)) (returns u32)
+		(@doc "Release the row view before extending the relation.")
+		(body
+			(let rows &choices/rows)
+			(return rows.len)))
+
+	(fn read_choice_clause (params (source &[]u8) (nodes &[]SourceNode) (site SourceNode) (form FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choices (mut NativeChoices))) (returns CMemberRead)
+		(@doc "Resolve every record and integer constant in one native selector relation before matching a specialized call.")
+		(body
+			(let first form/operands)
+
+			(if
+				(:or?
+					form/metadata.not-ltz?
+					first.ltz?
+					(:ne? nodes[first.to-u32]/kind SourceNodeKind:Atom)
+					nodes[first.to-u32]/next_sibling.ltz?)
+				(@doc "Both formals are mandatory.")
+				(then (return (call c_member_error site/start site/end 23u32))))
+
+			(let second nodes[first.to-u32]/next_sibling)
+
+			(if
+				(:or?
+					(:ne? nodes[second.to-u32]/kind SourceNodeKind:Atom)
+					nodes[second.to-u32]/next_sibling.ltz?)
+				(@doc "A selector with no cases has no usable contract.")
+				(then (return (call c_member_error site/start site/end 23u32))))
+
+			(let base (call choice_count &choices))
+			(let-mut cursor nodes[second.to-u32]/next_sibling)
+
+			(while cursor.not-ltz?
+				(@doc "Each pair supplies a native constant and one record declaration.")
+				(body
+					(let pair nodes[cursor.to-u32])
+					(let key pair/first_child)
+
+					(if
+						(:or?
+							key.ltz?
+							(:ne? nodes[key.to-u32]/kind SourceNodeKind:Atom)
+							nodes[key.to-u32]/next_sibling.ltz?)
+						(@doc "Refuse a missing or computed key before resolving any declaration.")
+						(then (return (call c_member_error pair/start pair/end 23u32))))
+
+					(let value nodes[nodes[key.to-u32]/next_sibling.to-u32])
+
+					(if (:or? value/next_sibling.not-ltz? (:ne? value/kind SourceNodeKind:Atom))
+						(@doc "A selector arm always has exactly two names.")
+						(then (return (call c_member_error pair/start pair/end 23u32))))
+
+					(let constant
+						(call read_c_extent
+							&source &nodes key bridge context &flags record_scope &records
+							record_count))
+					(let record
+						(call read_c_named_type
+							&source &nodes value bridge context &flags record_scope &records
+							record_count))
+
+					(if (:or? constant/error.nez? (call c_member_pending constant))
+						(@doc "Propagate a pending private value without classifying it as a missing record.")
+						(then (return constant)))
+
+					(if (:or? record/error.nez? (call c_member_pending record))
+						(@doc "Preserve the nominal dependency until its defining module is ready.")
+						(then (return record)))
+
+					(if
+						(:or?
+							constant/value_macro
+							constant/declaration.ltz?
+							record/declaration.ltz?
+							(:not?
+								(call is_c_record &source &nodes nodes[record/declaration.to-u32])))
+						(@doc "Only native constants and complete record declarations define cases.")
+						(then (return (call c_member_error pair/start pair/end 23u32))))
+
+					(let name
+						(:get
+							(call form_parts &source &nodes nodes[constant/declaration.to-u32])
+							name))
+					(let member
+						(:get
+							(call form_parts &source &nodes nodes[record/declaration.to-u32])
+							name))
+
+					(for (let previous) (range base (call choice_count &choices))
+						(@doc "Reject aliases of a previous key or record to keep the mapping unambiguous.")
+						(body
+							(let seen &choices/rows)
+
+							(if
+								(:or?
+									(:eq? seen[previous]/constant name)
+									(:eq? seen[previous]/member member))
+								(@doc "A second spelling of the same declaration is still a duplicate.")
+								(then (return (call c_member_error pair/start pair/end 23u32))))))
+
+					(:push
+						choices/rows
+						(NativeChoice:new
+							(selector first) (object second) (constant name) (member member)))
+					(set cursor pair/next_sibling)))
+
+			(return (call c_member_error 0u32 0u32 0u32))))
+
+	(fn read_native_choices (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choices (mut NativeChoices))) (returns CMemberRead)
+		(@doc "Demand all selector dependencies through normal bridge lookup, including names omitted from the signature types.")
+		(body
+			(let-mut at parts/metadata)
+
+			(while at.not-ltz?
+				(@doc "Scan attached metadata in authored order.")
+				(body
+					(let item nodes[at.to-u32])
+
+					(if (:eq? (call source_keyword &source nodes[item/first_child.to-u32]) 3u32)
+						(@doc "Only pragma entries contain native argument contracts.")
+						(then
+							(let-mut directive
+								(:get (call form_parts &source &nodes item) operands))
+
+							(while directive.not-ltz?
+								(@doc "Leave other directives to their existing readers.")
+								(body
+									(let form
+										(call form_parts &source &nodes nodes[directive.to-u32]))
+
+									(if
+										(:and?
+											form/head.not-ltz?
+											(call matches_pragma
+												&source nodes[form/head.to-u32] &selector_marker))
+										(@doc "Demand private dependencies even when the ordinary parameter type is generic.")
+										(then
+											(let result
+												(call read_choice_clause
+													&source &nodes nodes[directive.to-u32] form
+													bridge context &flags record_scope &records
+													record_count (&mut choices)))
+
+											(if
+												(:or?
+													result/error.nez?
+													(call c_member_pending result))
+												(@doc "Resume incomplete declarations before advancing to the next relation.")
+												(then (return result)))))
+
+									(set directive nodes[directive.to-u32]/next_sibling)))))
+
+					(set at (call next_form_metadata &source &nodes parts item))))
+
+			(return (call c_member_error 0u32 0u32 0u32))))
+
 	(fn read_c_function (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (form SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Check the selected foreign function's parameter and result forms and retain its exact signature.")
 		(body
@@ -1530,7 +1701,9 @@
 
 							(if dependent
 								(@doc "Dependent type contracts are classified again from exact types before any native call is planned.")
+
 								(then
+									(@doc "An exclusive generic loan can supply record storage only after the concrete formal passes the same check in the scalar graph.")
 									(:set integer true)
 									(let shape (call form_parts &source &nodes type_node))
 									(let access (call reference_mode &source &nodes shape/head))
@@ -1539,6 +1712,7 @@
 										(@doc "A shared type parameter may be a native owner or record; enforce scalar-only prototype restrictions after its exact type is known.")
 										(then (:set scalar_ref access)))
 
+									(:set record_reference (:eq? access 2u32))
 									(:set nullable_reference true)))
 
 							(call mark_c_argument_type
@@ -1628,6 +1802,16 @@
 					(return
 						(call c_member_error
 							offset_checked/start offset_checked/end offset_checked/error))))
+
+			(let-mut choices (NativeChoices:new (rows ([]NativeChoice:alloc 0u32))))
+			(let resolved_choices
+				(call read_native_choices
+					&source &nodes parts bridge context &flags record_scope &records record_count
+					(&mut choices)))
+
+			(if (:or? resolved_choices/error.gtz? (call c_member_pending resolved_choices))
+				(@doc "Link private constants and record types used only by selector clauses before specializing.")
+				(then (return resolved_choices)))
 
 			(let extents
 				(call read_c_array_constants
