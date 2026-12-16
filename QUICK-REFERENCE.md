@@ -308,7 +308,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | `wovec build hello.wove -o ./hello` | Build an executable. |
 | `wovec check --human hello.wove` | Check sources; terminal diagnostics. Default: JSON Lines. |
 | `wovec format hello.wove` | Format in place. |
-| `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list inline tests in reachable modules. |
+| `wovec test checks.wove`, `wovec test checks.wove --list` | Run / list tests in the named file. Add `--recursive` to include imported modules. |
 | `wovec inspect function --name answer --file hello.wove` | One checked contract/reference/call bundle by declared name and defining file. |
 | `wovec inspect symbols answer hello.wove` | Discover names and follow the returned locations when selection is ambiguous. |
 | `wovec inspect declaration --name answer --file hello.wove` | Authored declaration; `--checked` adds supported checked facts. |

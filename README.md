@@ -57,7 +57,8 @@ about `twice`, including its parameter and return types.
 
 Change `42i32` to `41i32` and rerun the test to see it fail. Each test runs in
 a separate process. Use `build/wovec test checks.wove --list` to list tests
-without running them.
+without running them. Both commands select tests defined in the named file.
+Add `--recursive` to include tests from imported modules.
 
 The [quick start](QUICK-REFERENCE.md#quick-start) shows how to build and run
 a standalone program.
