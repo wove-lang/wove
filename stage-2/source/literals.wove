@@ -5,6 +5,7 @@
 
 	(use wove-lib "lib:base/base10" (only read_bounded_decimal_spelling))
 	(use wove-lib "lib:base/base16" (only (as base16_digit_value hex_digit_value)))
+	(use wove-lib "lib:math/uint128" (only (type IntegerMagnitude) integer_multiply_add))
 	(use wove-file "../text/integer_limits.wove" (only (value decimal_bounds) bound_start))
 	(use wove-file "./integer_bounds.wove" (only read_integer_bound))
 	(use wove-file "./integer_words.wove" (only integer_magnitude_start integer_radix radix_digits_start))
@@ -159,20 +160,6 @@
 		(@doc "Retain the spelling failure category independently of the unused digit offset.")
 		(body
 			(return (IntegerDigits:new (digits 0u32) (issue issue)))))
-
-	(struct IntegerMagnitude
-		(@doc "Accumulate an integer as four words so range checks retain the full 128-bit magnitude.")
-		(fields
-			(highest u32)
-			(upper u32)
-			(high u32)
-			(low u32)))
-
-	(struct ScaledWord
-		(@doc "Carry one scaled digit word and its carry into the next word of a wide literal.")
-		(fields
-			(value u32)
-			(carry u32)))
 
 	(let hexadecimal_bounds `0
 7f
@@ -416,30 +403,7 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 					(digits digits/digits) (issue 0u32) (radix radix)
 					(negative (:and? negative (:ne? source[digits/digits] 48u8)))))))
 
-	(fn scale_integer_limb (params (limb u32) (radix i32) (carry u32)) (returns u32)
-		(@doc "Multiply a 16-bit limb by the radix and add its carry within u32.")
-		(body
-			(if (:eq? radix 2i32)
-				(@doc "Binary accumulation multiplies the current limb by two before adding carry.")
-				(then (return (:add (:shl limb 1i32) carry))))
-
-			(if (:eq? radix 16i32)
-				(@doc "Hexadecimal accumulation multiplies the current limb by sixteen before adding carry.")
-				(then (return (:add (:shl limb 4i32) carry))))
-
-			(return (:add (:shl limb 3i32) (:shl limb 1i32) carry))))
-
-	(fn scale_integer_word (params (word u32) (radix i32) (carry u32)) (returns ScaledWord)
-		(@doc "Propagate a radix carry across two 16-bit limbs without widened arithmetic.")
-		(body
-			(let low (call scale_integer_limb (:and word 65535u32) radix carry))
-			(let high (call scale_integer_limb (:shr word 16i32) radix (:shr low 16i32)))
-			(return
-				(ScaledWord:new
-					(value (:or (:shl high 16i32) (:and low 65535u32)))
-					(carry (:shr high 16i32))))))
-
-	(fn read_integer_magnitude (params (source &[]u8) (start u32) (end u32) (radix i32) (wide bool)) (returns IntegerMagnitude)
+	(fn read_integer_magnitude (params (source &[]u8) (start u32) (end u32) (radix i32)) (returns IntegerMagnitude)
 		(@doc "Read either checked source digits or the canonical decimal magnitude of a typed bound using the same limb accumulator.")
 		(body
 			(let bound (call integer_bound_digits &source start end))
@@ -449,40 +413,26 @@ ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 				(then
 					(return
 						(call read_integer_digits_magnitude
-							&decimal_bounds bound/start bound/end 10i32 wide))))
+							&decimal_bounds bound/start bound/end 10i32))))
 
-			(return (call read_integer_digits_magnitude &source start end radix wide))))
+			(return (call read_integer_digits_magnitude &source start end radix))))
 
-	(fn read_integer_digits_magnitude (params (source &[]u8) (start u32) (end u32) (radix i32) (wide bool)) (returns IntegerMagnitude)
-		(@doc "Accumulate validated digits as two or four u32 words. Separators contribute no bits.")
+	(fn read_integer_digits_magnitude (params (source &[]u8) (start u32) (end u32) (radix i32)) (returns IntegerMagnitude)
+		(@doc "Apply each validated digit to the magnitude. Source separators contribute no bits.")
 		(body
-			(let-mut low 0u32)
-			(let-mut high 0u32)
-			(let-mut upper 0u32)
-			(let-mut highest 0u32)
+			(let-mut value (struct:alloc IntegerMagnitude))
 			(let-mut cursor start)
 
 			(while (:lt? cursor end)
-				(@doc "Visit the significant digits in source order and carry from the low word upward.")
+				(@doc "Process the spelling in source order after the caller has checked its range.")
 				(body
 					(let digit (call hex_digit_value source[cursor]))
 
 					(if digit.not-ltz?
-						(@doc "Each digit scales the lower pair. Only a validated 128-bit literal needs the upper pair.")
+						(@doc "Only digits advance the radix accumulator.")
 						(then
-							(let a (call scale_integer_word low radix digit.to-u32))
-							(let b (call scale_integer_word high radix a/carry))
-							(:set low a/value)
-							(:set high b/value)
-
-							(if wide
-								(@doc "Preserve carries across the 64-bit boundary.")
-								(then
-									(let c (call scale_integer_word upper radix b/carry))
-									(let d (call scale_integer_word highest radix c/carry))
-									(:set upper c/value)
-									(:set highest d/value)))))
+							(:set value (call integer_multiply_add value radix.to-u32 digit.to-u32))))
 
 					(:set cursor cursor.inc)))
 
-			(return (IntegerMagnitude:new (highest highest) (upper upper) (high high) (low low))))))
+			(return value))))
