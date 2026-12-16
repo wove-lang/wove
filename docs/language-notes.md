@@ -2091,6 +2091,15 @@ retain the caller's actual captured lenders. They grant no ownership,
 pointee layout, bounds or dereference rights. Another raw alias with the same
 C representation cannot erase the scoped capability.
 
+A fixed native function can instead declare `(@pragma (c-ext-static-result))`
+with a nominal `(c-ext-scoped pointer)` result. The bridge promises that
+a non-null pointer refers to immutable storage valid for the program's
+lifetime. No input supplies a lender. The original pointer can be tested
+for null, copied and passed to a matching native input. This promise
+supplies no length, writable storage, destructor or position relative to
+an array. It cannot describe text invalidated by a later call, a locale
+change or thread exit.
+
 A native result source must use an original byte/array view or
 present `c-ext-cstr-view` (with or without an independent byte bound), or be another scoped alias passed by value. An
 original mutable byte/array view retains its exclusive source restrictions

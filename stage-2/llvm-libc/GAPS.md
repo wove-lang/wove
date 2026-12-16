@@ -118,16 +118,12 @@ on later calls. An owned snapshot would lose pointer identity and hide that
 invalidation. Preserve the native null result and errno on failure.
 See the [native ptsname contract](https://man7.org/linux/man-pages/man3/ptsname.3.html).
 
-GNU `strerrorname_np`, `strerrordesc_np`, `sigabbrev_np` and `sigdescr_np` instead
-return nullable immutable native strings that remain valid for the program's
-lifetime. They require a pointer result with no input lender, no destructor and
-no write or unproved extent grant. The existing scoped-result contract requires
-an authored input origin and rejects independent native factories. Raw aliases
-lack the corresponding pointer/null authority; copied snapshots change the
-original result. This static-result gap is distinct from ambient message-storage
-invalidation. Both error APIs retain the complete native int error number; both
-signal APIs retain the complete native int signal number. Header and feature
-profiles select native availability. See the [GNU error contract](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html)
+GNU `strerrorname_np`, `strerrordesc_np`, `sigabbrev_np` and `sigdescr_np`
+now return the native nullable `ConstCharCursor` with immutable static
+storage, no destructor and no extent grant. Their original integer inputs
+remain explicit. Availability depends on the selected Linux header and
+feature profile. These results have no ambient invalidation contract.
+See the [GNU error contract](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html)
 and [GNU signal contract](https://man7.org/linux/man-pages/man3/sigabbrev_np.3.html).
 
 ## Retained severity text
