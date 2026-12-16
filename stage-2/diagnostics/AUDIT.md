@@ -2720,8 +2720,8 @@ foreign cause values are rejected at the two real stored-field boundaries.
 
 `JsonParseResult.error` carries a single `JsonError`. The reader emits
 `ExpectedColon` at the object-key delimiter guard. Project configuration
-forwards that alternative to `ConfigFailureFacts.syntax` and leaves other
-syntax details unset. Public diagnostic codes are serialized at the compiler
+retains reader failures in `ConfigFailureFacts.syntax` independently of
+schema codes. Only `ExpectedColon` supplies the colon-specific wording. Public diagnostic codes are serialized at the compiler
 boundary. A numeric code alone cannot establish the expected-colon cause.
 
 Expected-colon token/EOF spans, other malformed JSON behavior and exact owned
