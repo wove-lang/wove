@@ -5,14 +5,95 @@
 
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/c_arguments.wove" (only read_c_view_type))
+	(use wove-file "../source/c_generics.wove" (only c_generic_parameter))
+	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_owners.wove" (only is_c_storage_type))
-	(use wove-file "../source/generics.wove" (only (value checked_type_operand)))
+	(use wove-file "../source/generics.wove" (only (value checked_type_operand) function_generic_list))
+	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/type_forms.wove" (only read_type_shape))
-	(use wove-file "../source/types.wove" (only is_builtin_scalar))
+	(use wove-file "../source/types.wove" (only is_builtin_scalar source_builtin_type))
 	(use wove-file "./native_owner_types.wove" (only is_native_owner native_owner_declaration))
 	(use wove-file "./parameter_types.wove" (only (type ParameterTypeRead) parameter_type_at parameter_owner_at))
 	(use wove-file "./records.wove" (only (type ScalarRecord) (type TypeScope) read_parameter_type is_record_type is_native_record record_index native_scalar_kind place_reference_type resolved_parameter_view))
+
+	(fn direct_native_signature (params (source &[]u8) (nodes &[]SourceNode) (function SourceNode)) (returns bool)
+		(@doc "Register concrete declarations and templates whose entire substitution is determined by bare scalar inputs.")
+		(body
+			(let generic (call function_generic_list &source &nodes function))
+
+			(if generic.ltz?
+				(@doc "Concrete bridges retain their ordinary signature.")
+				(then (return true)))
+
+			(let opening
+				(call c_function_opening &source &nodes (call form_parts &source &nodes function)))
+			(let result (call form_parts &source &nodes nodes[opening/result.to-u32]))
+
+			(if (:eqz? (call source_builtin_type &source nodes[result/operands.to-u32]))
+				(@doc "Results requiring substitution or ownership must use the explicit specialization path.")
+				(then (return false)))
+
+			(let params_form (call form_parts &source &nodes nodes[opening/params.to-u32]))
+			(let types (call form_parts &source &nodes nodes[generic.to-u32]))
+			(let-mut variable types/operands)
+
+			(while variable.not-ltz?
+				(@doc "Every type parameter must have at least one runtime witness.")
+				(body
+					(let-mut witness false)
+					(let-mut arg params_form/operands)
+
+					(while arg.not-ltz?
+						(@doc "A nested substitution, callback or loan still needs the explicit checked clone.")
+						(body
+							(let entry (call form_parts &source &nodes nodes[arg.to-u32]))
+
+							(if entry/operands.ltz?
+								(@doc "Native syntax operands are not typed witnesses.")
+								(then (return false)))
+
+							(let type nodes[entry/operands.to-u32])
+							(let binding (call c_generic_parameter &source &nodes generic type))
+
+							(if
+								(:and?
+									binding.ltz?
+									(:not?
+										(call is_builtin_scalar
+											(call source_builtin_type &source type))))
+								(@doc "Only fixed scalar inputs may accompany the inferred types.")
+								(then (return false)))
+
+							(if (:eq? binding variable)
+								(@doc "Repeated uses are checked for exact type identity at each call.")
+								(then (set witness true)))
+
+							(set arg nodes[arg.to-u32]/next_sibling)))
+
+					(if witness.not?
+						(@doc "An unused type parameter has no unique substitution.")
+						(then (return false)))
+
+					(set variable nodes[variable.to-u32]/next_sibling)))
+
+			(return true)))
+
+	(fn inferred_native_parameter (params (source &[]u8) (nodes &[]SourceNode) (parameter SourceNode) (type SourceNode)) (returns i32)
+		(@doc "Recover the selected declaration from a direct formal without treating a substituted clone as another inference site.")
+		(body
+			(if
+				(:or?
+					type/generic_kind.nez?
+					parameter/parent.ltz?
+					nodes[parameter/parent.to-u32]/parent.ltz?)
+				(@doc "Only original formal types in a complete signature may request inference.")
+				(then (return -1i32)))
+
+			(let function nodes[nodes[parameter/parent.to-u32]/parent.to-u32])
+			(return
+				(call c_generic_parameter
+					&source &nodes (call function_generic_list &source &nodes function) type))))
 
 	(fn checked_c_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Only substituted type operands use the instantiated native reader; ordinary concrete syntax keeps its existing path.")

@@ -1374,6 +1374,16 @@ Selected native aliases retain their canonical declaration identity, and aliases
 of one function share an instance for equal arguments. Native names and header
 context remain attached to the original bridge.
 
+A direct native call can infer bare scalar inputs when every type
+parameter occurs as a bare input and the result is a fixed builtin.
+Other inputs must be builtin scalars. Each operand retains its checked
+type, including nominal native scalar aliases. Repeated occurrences of
+one type parameter must agree. Distinct parameters can have different
+widths, as in `(call isgreater 2.0f32 1.0f64)`. The explicit form
+`(call (specialize isgreater f32 f64) 2.0f32 1.0f64)` remains available.
+Use explicit specialization for dependent results, loans, arrays and
+other composite signatures.
+
 This supports type parameters in native value, named-reference and typed-array
 element positions. For example, `(data (mut []T))` with an explicit
 `(c-ext-array data 1)` specializes the element while preserving the original
