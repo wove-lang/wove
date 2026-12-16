@@ -2388,7 +2388,7 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 
 # Verify compiler-used unsigned scalar optional presence and full-range transport.
 .PHONY: test-seed-optional-u32
-test-seed-optional-u32: $(addprefix $(STAGE1)/optional_u32/,main body_only absent)
+test-seed-optional-u32: $(addprefix $(STAGE1)/optional_u32/,main body_only absent signed_payload)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/optional_u32" "$(OWNERSHIP_TESTS)/optional_u32/cases.tsv"
 
 # Exercise original mutable backing, borrowed native pointer/null results and termination in the seed.
