@@ -7,9 +7,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 The complete original `mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` calls use canonical native Char/WChar/Size and opaque `mbstate_t`. Ordinary native record construction initializes the real state; no destructor, wrapper layout or hidden operand is added.
 
-Bundled and equivalent user declarations run the same C11/C17/C23 profile contexts with O3, strict warnings and ASan/UBSan. Independent native reference states compare original results, errno, guards and output through original fixed/owned indexed elements and named fields, including ASCII, NUL, reset with SIZE_MAX count, zero-count/incomplete and invalid input. Invalid states are replaced before reuse. UTF-8 is required, with partial continuation, independent copied/indexed states and real anonymous-state sequences. The anonymous oracle resets and replays after the Wove sequence, preserving hidden native state between actual calls. Locale setup reuses the multibyte group's owned test scope and restores locale/errno on normal and early exits.
+The bundled declarations run under C17 with O3, strict warnings and ASan/UBSan. Independent native reference states compare original results, errno, guards and output through original fixed/owned indexed elements and named fields, including ASCII, NUL, reset with SIZE_MAX count, zero-count/incomplete and invalid input. Invalid states are replaced before reuse. UTF-8 is required, with partial continuation, independent copied/indexed states and real anonymous-state sequences. The anonymous oracle resets and replays after the Wove sequence, preserving hidden native state between actual calls. Locale setup reuses the multibyte group's owned test scope and restores locale/errno on normal and early exits.
 
-Encoding compares original bytes, full native results, errno and the guard beyond the current live `MB_CUR_MAX`, imported through the ordinary declaring module in both providers. The same helper runs in C, UTF-8 and C again. ASCII, NUL, multibyte and invalid characters use independent explicit native states; invalid states are replaced before reuse. Null-output reset retains its ignored character argument. Anonymous encoding finishes before a separate native reset/replay.
+Encoding compares original bytes, full native results, errno and the guard beyond the current live `MB_CUR_MAX`, imported through the ordinary declaring module of the bundled bridge. The same helper runs in C, UTF-8 and C again. ASCII, NUL, multibyte and invalid characters use independent explicit native states; invalid states are replaced before reuse. Null-output reset retains its ignored character argument. Anonymous encoding finishes before a separate native reset/replay.
 
 Original `mbrlen` and `mbrtowc` source operands are canonical `ConstCharCursor`
 values over the original backing. Their complete native Size count is a maximum,
@@ -44,13 +44,10 @@ Both output types retain a bounds-before-native-entry control with sufficient
 physical backing, so bypassing the logical extent precondition would return42
 rather than producing the expected fatal diagnostic.
 
-The manifest now uses the runner's existing profile-only rows to exercise all
-original negative/runtime controls as well as the separate optimized sanitizer
-positive probes. Explicit positive variants previously bypassed those profile
-rows. Genuine output-bound runtime byte anchors use exact provider-specific
-copies of their staged source. The artificial full-count mbrlen input refusal
-is replaced by the larger-count native positives above. All other flags, error
-codes, reason checks and execution behavior are retained. The runner is unchanged.
+ISO C17 covers the state and full-string calls. POSIX C17 covers the
+bounded conversions, with Clang selecting available declarations for the
+sanitized runs. Each short-output diagnostic uses its exact bundled source
+for the runtime byte offsets.
 
 The full-string output-bound controls use a native record containing the original
 `A, NUL` byte/wide arrays. The fixture returns this record by value and lends its
