@@ -8,12 +8,12 @@
 
 	(use wove-lib "lib:base/base10" (only read_decimal_digits))
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
-	(use wove-file "../c/arguments.wove" (only c_array_count_formal is_c_through_zero_mode same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
+	(use wove-file "../c/arguments.wove" (only c_array_count_formal is_c_scanned_array_mode same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
 	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
 	(use wove-file "../c/count_domain.wove" (only (type CountDomainArray)))
 	(use wove-file "../c/gather.wove" (only (type NativeVectorArray) (type NativeVectorAccess) (type NativeCountDomain)))
 	(use wove-file "../c/init_bit.wove" (only (type InitBitCapture) (type InitBitUse) (type InitBitIdentity) (type InitBitArray) (type InitBitArrayNullPolicy)))
-	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../c/mode.wove" (only (type CArgumentMode) (type ByteStop)))
 	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
 	(use wove-file "../c/record_range.wove" (only (type RecordRangeGuard) (type RecordRangeRequirement) (type AuthoredRecordRange) record_range_array))
 	(use wove-file "../c/source_end.wove" (only (type SourceEndRequirement) (type SourceEndGuard)))
@@ -407,6 +407,8 @@
 
 			(if (match mode
 				(@doc "Only the implicitly related original typed source requires shared view access.")
+				(case BoundedByteArray (let _) true)
+				(case RequiredByteArray (let _) true)
 				(case OriginalZeroArray true)
 				(case BoundedZeroArray (let _) true)
 				(case _ false))
@@ -888,6 +890,106 @@
 							(count formal/position) (maximum maximum/magnitude)))
 					-1i32 -1i32 0u32))))
 
+	(let through_byte_keyword "through-byte")
+	(let require_byte_keyword "require-byte")
+
+	(fn read_byte_stop (params (source &[]u8) (nodes &[]SourceNode) (first i32) (view CFormal) (extent SourceNode) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Resolve a required byte match or a count-bounded inclusive copy without adding native operands.")
+		(body
+			(let parts (call form_parts &source &nodes extent))
+			(let required
+				(call matches_pragma &source nodes[parts/head.to-u32] &require_byte_keyword))
+			(let name nodes[parts/operands.to-u32])
+			(let selector (if required
+				(@doc "A search uses its own view. A copy names its shared source first.")
+				(then parts/operands)
+				(else name/next_sibling)))
+
+			(if selector.ltz?
+				(@doc "Both forms require a caller-supplied native int operand.")
+				(then (return (call c_argument_error_at extent))))
+
+			(let selected nodes[selector.to-u32])
+			(let character (call find_named_c_formal &source &nodes first selected))
+
+			(if character/position.ltz?
+				(@doc "A missing selector keeps its authored name span.")
+				(then (return (call c_formal_reference_error character))))
+
+			(let type nodes[character/type_node.to-u32])
+
+			(if (:ne? (call source_builtin_type &source type) 5u32)
+				(@doc "Only the original i32 value has the native int selector contract.")
+				(then (return (call c_argument_error_at type))))
+
+			(let data nodes[view/type_node.to-u32])
+			(let access (call c_byte_slice_type &source &nodes data false))
+
+			(if required
+				(@doc "A search must prove a match before an unbounded native read.")
+				(then
+					(if (:or? (:ne? access 34u32) selected/next_sibling.not-ltz?)
+						(@doc "A required match has one selector and a shared byte view.")
+						(then (return (call c_argument_error_at extent))))
+
+					(return
+						(call reserve_c_argument
+							(&mut contracts) view
+							(CArgumentMode:RequiredByteArray character/position) -1i32 -1i32
+							0u32))))
+
+			(if (:or? (:ne? access 38u32) selected/next_sibling.ltz?)
+				(@doc "A copy needs exclusive byte storage and a bound for the no-match path.")
+				(then (return (call c_argument_error_at extent))))
+
+			(let bound nodes[selected/next_sibling.to-u32])
+
+			(if bound/next_sibling.not-ltz?
+				(@doc "The original by-value count is the last operand.")
+				(then (return (call c_argument_error_at extent))))
+
+			(let count (call find_named_c_formal &source &nodes first bound))
+
+			(if count/position.ltz?
+				(@doc "An unknown count is reported at its own name.")
+				(then (return (call c_formal_reference_error count))))
+
+			(if (:not? (call accepts_c_integer_count contracts[count/position.to-u32] false))
+				(@doc "A count must be an unadapted integer value.")
+				(then (return (call c_argument_error_at nodes[count/type_node.to-u32]))))
+
+			(let mode
+				(CArgumentMode:BoundedByteArray
+					(ByteStop:new (character character/position) (count count/position))))
+			(let input (call find_c_formal &source &nodes first name mode &contracts))
+
+			(if input/position.ltz?
+				(@doc "A copied source must be a distinct shared array.")
+				(then (return (call c_formal_reference_error input))))
+
+			(let origin nodes[input/type_node.to-u32])
+
+			(if (:ne? (call c_byte_slice_type &source &nodes origin false) 34u32)
+				(@doc "The scan and the native operation use identical byte units.")
+				(then (return (call c_argument_error_at origin))))
+
+			(let checked (call reserve_c_argument (&mut contracts) input mode -1i32 -1i32 0u32))
+
+			(if checked/error.nez?
+				(@doc "Reused sources must agree on selector and count.")
+				(then (return checked)))
+
+			(let-mut destination
+				(call reserve_c_argument
+					(&mut contracts) view (CArgumentMode:ThroughByteArray input/position) -1i32
+					-1i32 0u32))
+
+			(if destination/error.eqz?
+				(@doc "Count only newly normalized contracts.")
+				(then (set destination/extents (:add destination/extents checked/extents))))
+
+			(return destination)))
+
 	(let through_zero_keyword "through-zero")
 	(let append_zero_keyword "append-zero")
 
@@ -964,6 +1066,14 @@
 				(then (return (call c_argument_error_at count))))
 
 			(let name nodes[parts/operands.to-u32])
+
+			(if
+				(:or?
+					(call matches_pragma &source nodes[parts/head.to-u32] &through_byte_keyword)
+					(call matches_pragma &source nodes[parts/head.to-u32] &require_byte_keyword))
+				(@doc "Caller-selected bytes use a fixed unsigned-byte comparison and preserve the original int argument.")
+				(then
+					(return (call read_byte_stop &source &nodes first view count (&mut contracts)))))
 
 			(if (call matches_pragma &source nodes[parts/head.to-u32] &append_zero_keyword)
 				(@doc "Append relations retain their own source policy while sharing the existing normalization boundary.")
@@ -2877,8 +2987,8 @@
 					(let-mut mode slot/mode)
 					(let count (call c_array_count_formal mode slot/count))
 
-					(if (call is_c_through_zero_mode mode)
-						(@doc "Original typed zero relations require a fixed synchronous prototype and present unadapted views.")
+					(if (call is_c_scanned_array_mode mode)
+						(@doc "Original scanned arrays require a fixed synchronous prototype and present unadapted views.")
 						(then
 							(if
 								(:or?
@@ -2904,6 +3014,22 @@
 									(:not?
 										(call is_c_value_mode contracts[bound/count.to-u32]/mode)))
 								(@doc "Original by-value count capture and unmodified native forwarding are required before adapting nullable transport.")
+								(then (return (call c_argument_error_at type)))))
+						(case BoundedByteArray
+							(let stop)
+
+							(if
+								(:or?
+									(:not? (call is_c_value_mode contracts[stop/count.to-u32]/mode))
+									(:not?
+										(call is_c_value_mode contracts[stop/character.to-u32]/mode)))
+								(@doc "A later adapter cannot change the captured count or selector.")
+								(then (return (call c_argument_error_at type)))))
+						(case RequiredByteArray
+							(let character)
+
+							(if (:not? (call is_c_value_mode contracts[character.to-u32]/mode))
+								(@doc "The original native selector must remain a by-value integer.")
 								(then (return (call c_argument_error_at type)))))
 						(case BoundedZeroArray
 							(let count)

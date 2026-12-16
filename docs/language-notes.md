@@ -1743,6 +1743,24 @@ null path. Plain storage globals and noninteger expressions remain invalid. Conv
 cannot supply this native call bound.
 This runtime call contract does not admit expression macros in inline array
 layouts or native bit selectors, which retain their constant requirements.
+
+A byte copy can declare
+`(@pragma (c-ext-array destination (through-byte source character count)))`.
+The original shared `&[]u8` source and writable `(mut []u8)` destination
+must both cover the prefix through the first matching byte, inclusive,
+or all `count` bytes when there is no earlier match. A match can stop
+the scan before either view reaches the count. The count must be a
+nonnegative by-value integer. Both views require backing even at zero.
+
+For an unbounded search,
+`(@pragma (c-ext-array input (require-byte character)))` requires a
+match inside the original shared byte view. Missing matches trap at the
+input. Both forms compare the low byte of the supplied `i32` selector,
+capture the arguments once and pass the original pointers and scalar
+values unchanged to the fixed native function. An explicit interior
+result may retain the search input. A copy result can retain the
+destination without promising an in-view position.
+
 A fixed native function can derive a writable element requirement from an
 original typed source with
 `(@pragma (c-ext-array destination (through-zero source)))`.

@@ -358,6 +358,15 @@ int64_t wvrt_c_zero_count(int64_t wvrt_count, int32_t wvrt_file,
 void wvrt_check_c_bounded_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
  int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
+// Require an in-view match before an unbounded native search.
+void wvrt_require_c_byte(wvrt_slice view, int character, int32_t file, uint32_t start, uint32_t end);
+// Count through the first matching byte, or require the original count.
+uint32_t wvrt_c_byte_prefix(wvrt_slice view, int character, int64_t count,
+ int32_t file, uint32_t start, uint32_t end);
+// A count of zero still requires genuine writable backing.
+void wvrt_check_c_byte_destination(wvrt_slice view, uint32_t prefix,
+ int32_t file, uint32_t start, uint32_t end);
+
 // Search typed elements within an already validated window; zero bytes inside wide values do not terminate it.
 #define WVRT_C_ZERO_SEARCH(type, view, limit) \
  __extension__ ({ \
