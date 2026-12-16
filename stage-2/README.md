@@ -613,7 +613,13 @@ Run inline tests through the installed compiler:
 ```sh
 build/wovec test path/to/module.wove
 build/wovec test --list path/to/module.wove
+build/wovec test --recursive path/to/module.wove
 ```
+
+By default, execution and listing select only tests defined in the entry
+module. Imported modules still provide their `cfg test` helpers. Use
+`--recursive` with either command to include tests from every active
+module once, in graph discovery order.
 
 The Wove parent captures the complete escaped inventory, runs each test in a
 fresh child, drains child stdout, inherits child stderr and continues after
