@@ -40,8 +40,12 @@ TEST_COMPILER ?= $(FINAL_COMPILER)
 SELF_HOST_VERIFIED := $(STAGE2)/wovec-self-hosted
 SELF_HOST_SMOKE := $(BUILD_DIR)/self-host-smoke
 SELF_HOST_FIXTURES := tests/stage-2/self_host
+# Name library inputs explicitly so a first build can populate the submodule.
+LIB_HASHING := vendor/wove-lib/hashing
+LIB_COMPILER_INPUTS := $(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
+LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
-COMPILER_INPUTS := wovec.jsonc vendor/wove-lib/hashing/fnv1a.wove stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
+COMPILER_INPUTS := wovec.jsonc $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
@@ -52,9 +56,9 @@ BLAKE2B_FIXTURES := $(HASHING_FIXTURES)/blake2b
 BLAKE2B_PROBE := $(STAGE2)/hashing/blake2b
 SHA_FIXTURES := $(HASHING_FIXTURES)/sha
 SHA_PROBE := $(STAGE2)/hashing/sha
-SHA_INPUTS := $(wildcard stage-2/hashing/sha*.wove) $(wildcard $(SHA_FIXTURES)/*) tests/support/source_probe/arguments.wove
+SHA_INPUTS := $(LIB_SHA_INPUTS) $(wildcard $(SHA_FIXTURES)/*) tests/support/source_probe/arguments.wove
 # Runtime vector/driver files are consumed after the hashing helpers are built.
-HASHING_DRIVER_INPUTS := $(HASHING_CASES) $(addprefix $(BLAKE2B_FIXTURES)/,cases.tsv check.sh driver.wove driver.jsonc)
+HASHING_DRIVER_INPUTS := $(HASHING_CASES) $(addprefix $(BLAKE2B_FIXTURES)/,cases.tsv check.sh driver.wove driver.jsonc project.jsonc)
 HASHING_FIXTURE_INPUTS := $(HASHING_FIXTURES)/. \
 	$(filter-out $(HASHING_DRIVER_INPUTS),$(shell find $(HASHING_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g'))
 BLAKE2B_SHARED_INPUTS := tests/support/source_probe/arguments.wove
@@ -344,6 +348,15 @@ NATIVE_INTEROP_CHECKS := $(NATIVE_INTEROP_TESTS) test-native-numeric test-native
 .SECONDARY: $(SEED_GRAPH_C) $(STAGE1_FIXTURE_OBJECTS)
 
 all: $(FINAL_COMPILER)
+
+# Follow the superproject pin on first checkout and after a revision change.
+.PHONY: submodule
+submodule:
+	@if test -e .git; then git submodule update --init --checkout -- vendor/wove-lib; fi
+
+# Share preparation across parallel builds without forcing a compiler rebuild.
+$(LIB_COMPILER_INPUTS) $(LIB_SHA_INPUTS): | submodule
+	@test -f "$@" || { echo "Missing library input $@" >&2; exit 1; }
 
 # Remove the selected build tree, including retained C and compiler caches.
 clean: export WOVE_CLEAN_BUILD_DIR = $(BUILD_DIR)
@@ -695,7 +708,7 @@ test-stage-2-runtime: test-stage-2-foreign-units test-stage-2-array-copy test-st
 test-stage-2-self-host: self-host test-stage-2-version
 
 # Exercise real incremental builds in a disposable source archive.
-test-stage-2-self-host-incremental: $(BUILD_VERSION)
+test-stage-2-self-host-incremental: $(BUILD_VERSION) | submodule
 	sh "$(SELF_HOST_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(BUILD_VERSION)" "$(PYTHON)"
 
 # Structural source kinds reject both numeric tags and unrelated lexical enum values.
@@ -2570,7 +2583,7 @@ $(BLAKE2B_PROBE): $(BLAKE2B_FIXTURES)/probe.wove $(TEST_COMPILER) $(COMPILER_BUI
 test-stage-1-blake2b: $(SEED_BLAKE2B_PROBE)
 	sh "$(BLAKE2B_FIXTURES)/check.sh" "$(SEED_BLAKE2B_PROBE)" "$(BLAKE2B_FIXTURES)/cases.tsv"
 
-$(SEED_BLAKE2B_PROBE).c: $(BLAKE2B_FIXTURES)/probe.wove $(SEED)
+$(SEED_BLAKE2B_PROBE).c: $(BLAKE2B_FIXTURES)/probe.wove $(SEED) $(LIB_COMPILER_INPUTS)
 	$(call emit_seed_graph,$(SEED_COMPILER))
 
 # Keep the Python seed as the explicit subject while using the same ordinary Wove entry.

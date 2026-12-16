@@ -332,6 +332,12 @@ class NativeFunction:
 
 
 @dataclass(frozen=True)
+class TraitOperation:
+	target: Atom
+	receiver: Type | None
+
+
+@dataclass(frozen=True)
 class Module:
 	filename: str
 	function_index: int
@@ -345,6 +351,10 @@ class Module:
 	value_bindings: dict[str, Binding] = field(default_factory=dict)
 	syntax: Form | None = None
 	environment: CompileTimeEnvironment = field(default_factory=CompileTimeEnvironment.capture, repr=False)
+	traits: dict[str, Form] = field(default_factory=dict)
+	trait_bindings: dict[str, Form] = field(default_factory=dict)
+	implementations: list[Form] = field(default_factory=list)
+	operations: dict[tuple[Record, str], TraitOperation] = field(default_factory=dict)
 
 
 # Identify values whose storage must transfer or be released.
@@ -948,23 +958,8 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	return BufferType(access, records.get(element, element))
 
 
-# Read the signature before lowering calls, including forward calls.
-def read_function(
-	name: str, node: Form, index: int, records: dict[str, NamedType], *, entry_module: bool
-) -> Function:
-	fields = {}
-	# Keep each tagged field at its original line for validation and lowering.
-	for child in node.operands:
-		field = form(child)
-		# An unknown or repeated field is invalid at that occurrence.
-		if field.tag not in ("params", "returns", "body") or field.tag in fields:
-			raise SourceError(field.line)
-		fields[field.tag] = field
-	# An absent slot has no field location, so use the declaration line.
-	if len(fields) != 3:
-		raise SourceError(node.line)
-	params_node, returns_node, body_node = (fields[tag] for tag in ("params", "returns", "body"))
-
+# Resolve both ordinary and specialized trait signatures through the same ABI rules.
+def read_signature(params_node: Form, returns_node: Form, records: dict[str, NamedType]) -> tuple[dict[str, Type], Type]:
 	params = {}
 	# Preserve parameter order for the generated C signature.
 	for param in checked_form(params_node, "params").operands:
@@ -993,6 +988,27 @@ def read_function(
 		# Borrowed results have no seed return representation.
 		if result != VOID and not isinstance(result, Record) and not copyable(result):
 			raise SourceError(result_node.line)
+	return params, result
+
+
+# Read the signature before lowering calls, including forward calls.
+def read_function(
+	name: str, node: Form, index: int, records: dict[str, NamedType], *, entry_module: bool
+) -> Function:
+	fields = {}
+	# Keep each tagged field at its original line for validation and lowering.
+	for child in node.operands:
+		field = form(child)
+		# An unknown or repeated field is invalid at that occurrence.
+		if field.tag not in ("params", "returns", "body") or field.tag in fields:
+			raise SourceError(field.line)
+		fields[field.tag] = field
+	# An absent slot has no field location, so use the declaration line.
+	if len(fields) != 3:
+		raise SourceError(node.line)
+	params_node, returns_node, body_node = (fields[tag] for tag in ("params", "returns", "body"))
+
+	params, result = read_signature(params_node, returns_node, records)
 	entry = entry_module and name == "main"
 	# The application entry implements the shared host argument ABI.
 	if entry and (result != I32 or tuple(params.values()) != (_HOST_ARGV,)):
@@ -1037,6 +1053,7 @@ class FunctionEmitter:
 		self.function = function
 		self.functions = module.bindings
 		self.records = module.type_bindings
+		self.operations = module.operations
 		self.values = module.value_bindings
 		self.filename = module.filename
 		self.source = c_string(module.filename)
@@ -1139,6 +1156,12 @@ class FunctionEmitter:
 		spelling = node.text if is_atom else node.tag
 		line = node.line if is_atom else node.tag_line
 		qualifier, separator, operation = spelling.partition(":")
+		# Associated trait functions resolve to the checked local implementation.
+		if separator and not is_atom and isinstance(record := self.records.get(qualifier), Record):
+			method = self.operations.get((record, operation))
+			# Receiver methods require an instance.
+			if method is not None and method.receiver is None:
+				return replace(node, tag="call", operands=(method.target, *node.operands))
 		# Typed aliases retain the same legacy handler and cannot relabel a bitwise result as Boolean.
 		alias = boolean_alias(operation) if separator else None
 		# A typed alias selects its original handler before ordinary operand checking.
@@ -1253,6 +1276,12 @@ class FunctionEmitter:
 			if alias in {"and", "or", "not"} and kind != BOOL:
 				raise SourceError(node.tag_line)
 			operation = alias
+		# Pass the implicit receiver through ordinary borrow and call checking.
+		if isinstance(kind, Record) and (method := self.operations.get((kind, operation))) and method.receiver is not None:
+			# A borrowed self parameter takes the address of the original place.
+			if isinstance(method.receiver, RecordRef):
+				receiver = Form("&mut" if method.receiver.writable else "&", (receiver,), node.line, tag_line=node.tag_line)
+			return replace(node, tag="call", operands=(method.target, receiver, *node.operands))
 		# Native conversions retain their existing explicit destination handling.
 		if isinstance(kind, NativeType) and operation in {"to-i32", "to-u32", "to-i64", "to-u64"}:
 			tag = "int:convert"
@@ -3134,6 +3163,8 @@ def read_module(
 			return Module(filename, function_index, environment=environment)
 		records = {}
 		function_declarations = {}
+		traits = {}
+		implementations = []
 		uses = []
 		values = {}
 		# Select active declarations before looking at any import's operands or path.
@@ -3141,6 +3172,16 @@ def read_module(
 			# Collect imports for the dependency walk.
 			if node.tag == "use":
 				uses.append(node)
+			# Imported traits share the type namespace with records.
+			elif node.tag == "trait" and node.operands:
+				name = identifier(node.operands[0])
+				# Keep the contract in its defining module.
+				if name in traits or name in records:
+					raise SourceError(node.line)
+				traits[name] = node
+			# Bind local implementations after resolving imports and signatures.
+			elif node.tag == "impl":
+				implementations.append(node)
 			# Collect nominal record names before resolving any field type.
 			elif node.tag in ("struct", "enum"):
 				# Compiler-used fieldless enums and the retained worker outcome preserve nominal identity.
@@ -3150,7 +3191,7 @@ def read_module(
 				else:
 					name, record = read_record(node, record_index + len(records))
 				# A file has one declaration per record name.
-				if name in records:
+				if name in records or name in traits:
 					raise SourceError(node.line)
 				records[name] = record
 			# Seed module storage only accepts immutable literal declarations.
@@ -3171,7 +3212,78 @@ def read_module(
 		if entry and "main" not in function_declarations:
 			raise SourceError(module.line)
 		return Module(filename, function_index, records, function_declarations, uses, records.copy(),
-			values=values, syntax=module, environment=environment)
+			values=values, syntax=module, environment=environment,
+			traits=traits, trait_bindings=traits.copy(), implementations=implementations)
+
+
+# Substitute Self and associated types only inside the contract signature.
+def specialize(node: Node, types: dict[str, Node]) -> Node:
+	# Leave scalar and other concrete type names intact.
+	if isinstance(node, Atom):
+		return types.get(node.text, node)
+	return replace(node, operands=tuple(specialize(child, types) for child in node.operands))
+
+
+# Index the seed subset of named associated types and functions.
+def trait_members(nodes: tuple[Node, ...]) -> dict[tuple[str, str], Form]:
+	members = {}
+	# Require a single declaration of each member in its namespace.
+	for node in nodes:
+		item = checked_form(node)
+		# Only named members participate in a seed implementation.
+		if item.tag not in ("type", "fn") or not item.operands:
+			raise SourceError(item.line)
+		key = item.tag, identifier(item.operands[0])
+		# Avoid replacing an earlier contract or mapping.
+		if key in members:
+			raise SourceError(item.line)
+		members[key] = item
+	return members
+
+
+# Resolve the local record implementations used by the shared hashing modules.
+def bind_implementation(module: Module, node: Form) -> None:
+	# Both the contract and the implementing record must be available.
+	if len(node.operands) < 2:
+		raise SourceError(node.line)
+	name, subject, *items = node.operands
+	trait = module.trait_bindings.get(identifier(name))
+	record = module.records.get(identifier(subject))
+	# Keep implementation lookup local to the defining record.
+	if trait is None or record is None:
+		raise SourceError(node.line)
+	contract = trait_members(trait.operands[1:])
+	mappings = trait_members(tuple(items))
+	# Specialization requires a complete mapping.
+	if contract.keys() != mappings.keys():
+		raise SourceError(node.line)
+	types = {"Self": subject}
+	# Resolve associated types before checking any operation.
+	for key, item in mappings.items():
+		# Every mapping has one target.
+		_, target = checked_form(item, arity=2).operands
+		# Associated types have no default in the seed subset.
+		if item.tag == "type":
+			checked_form(contract[key], arity=1)
+			types[key[1]] = target
+	# Match every specialized signature against its ordinary function.
+	for key, item in mappings.items():
+		# Type mappings were collected above.
+		if item.tag != "fn":
+			continue
+		target = item.operands[1]
+		function = module.functions.get(identifier(target))
+		_, params, result = checked_form(contract[key], arity=3).operands
+		fields, returns = read_signature(specialize(params, types), specialize(result, types), module.type_bindings)
+		method = record, key[1]
+		# Reject ambiguous dispatch and mismatched parameters or result types.
+		if method in module.operations or function is None or returns != function.result or tuple(fields.values()) != tuple(kind for _, kind in function.params):
+			raise SourceError(item.line)
+		receiver = fields.get("self")
+		# A receiver must be first and refer to the implementing record.
+		if receiver is not None and (next(iter(fields)) != "self" or receiver not in (record, RecordRef(record), RecordRef(record, True))):
+			raise SourceError(item.line)
+		module.operations[method] = TraitOperation(target, receiver)
 
 
 # Resolve record fields and signatures in the defining module's complete type namespace.
@@ -3210,6 +3322,9 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 		# Number only local definitions, in their original declaration order.
 		for index, (name, node) in enumerate(module.function_declarations.items(), module.function_index):
 			module.functions[name] = read_function(name, node, index, module.type_bindings, entry_module=entry)
+		# Trait calls lower to ordinary functions in the implementing module.
+		for declaration in module.implementations:
+			bind_implementation(module, declaration)
 	module.bindings.update(module.functions)
 	module.value_bindings.update((name, declaration.binding) for name, declaration in module.values.items())
 
@@ -3799,8 +3914,13 @@ def bind_use(only: Form, provider: Module, importer: Module) -> None:
 		else:
 			original, local = checked_form(item, "as", 2).operands
 		spelling = identifier(original)
+		# A trait selector imports the contract without importing implementation methods.
+		if namespace == "type" and spelling in provider.traits:
+			target = provider.traits[spelling]
+			bindings = importer.trait_bindings
+			reserved = importer.type_bindings
 		# An explicit type selector always uses the provider's own type definitions.
-		if namespace == "type":
+		elif namespace == "type":
 			target = provider.records.get(spelling)
 			bindings = importer.type_bindings
 			reserved = C_TYPE
@@ -3820,7 +3940,7 @@ def bind_use(only: Form, provider: Module, importer: Module) -> None:
 			raise SourceError(original.line)
 		name = identifier(local) if namespace == "type" else value_identifier(local)
 		# Keep builtins and local declarations distinct from imports in their own namespace.
-		if name in bindings or name in reserved:
+		if name in bindings or name in reserved or (namespace == "type" and (name in importer.trait_bindings or name in C_TYPE)):
 			raise SourceError(local.line)
 		bindings[name] = target
 

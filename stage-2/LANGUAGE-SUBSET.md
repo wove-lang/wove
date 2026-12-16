@@ -310,10 +310,15 @@ to the compiler's `main`.
 ## Imports and C headers
 
 Use `wove-file` with a path relative to the importer or `wove-lib` with a
-configured alias such as `lib:hashing/fnv1a.wove`. Both require an explicit
-`(only ...)` list. Select functions, immutable module values, or record
+configured alias such as `lib:hashing/fnv1a`. Both require an explicit
+`(only ...)` list. Select functions, immutable module values, or named
 types by name or alias. An empty list visits the provider without binding
 names. Each function resolves names in its defining file.
+
+The seed supports the library's record implementations of imported traits.
+An implementation maps associated types and functions to concrete types
+and local functions. The seed checks the specialized signatures and lowers
+associated calls and receiver calls to those functions in the defining module.
 
 An active `(use c-header "<stdint.h>" (only ...))` contributes a system
 include. A project header can use `"./local.h"`. Explicit relative paths
