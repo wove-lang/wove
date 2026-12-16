@@ -96,8 +96,8 @@ and the partial member contracts below still limit coverage.
 | `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record. Computed selectors and unrelated process APIs remain outside this provider. |
 | `locale.h`, `xlocale.h` | Linux `newlocale` replaces a live owning local only on success. Darwin `freelocale` preserves its integer result for live owners, null and the global sentinel. `uselocale` still requires retained loans and previous-handle provenance. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. The native classification and comparison macros infer independent scalar input widths, including native long double. Optional macros still require a providing target. Type-dependent results require explicit specialization. |
-| `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. Linux `semtimedop` can use a counted operation array and nullable timeout, but its private-set test needs guaranteed removal through `semctl` on all paths. |
-| `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
+| `sys/sem.h` | `semctl` supports the four single-semaphore queries and `IPC_RMID` with no variadic operand. Linux `semtimedop` accepts a counted operation prefix and nullable timeout. Other commands need native union arguments and member-specific storage bounds. The caller must remove private sets. |
+| `ulimit.h` | `ulimit` takes the original command, no tail for `UL_GETFSIZE` and one native long for `UL_SETFSIZE`. Computed commands cannot establish the tail signature. |
 | `wordexp.h` | `wordexp` now accepts fresh, append and reuse calls with the original flags and reserved prefix. `WRDE_NOSPACE` permits partial words and cleanup. Other failed appends retain cleanup without granting further reads. Updates after partial returns and changes of prefix mode during reuse remain unsupported. |
 
 ## Raw contracts awaiting generic support

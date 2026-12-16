@@ -9,6 +9,7 @@
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-lib "lib:collections/hash_filter" (only hash_filter_may_contain))
 	(use wove-file "../c/arguments.wove" (only (value c_open_variadic_tail) (value c_constant_array_count)))
+	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type NativeOperand)))
 	(use wove-file "../c/count_domain.wove" (only (type NativeCountBound) (type NativeCountInterval)))
 	(use wove-file "../c/gather.wove" (only (type NativeCountDomain)))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
@@ -1136,14 +1137,7 @@
 			(return (struct:alloc CMarker))))
 
 	(let selector_marker "c-ext-selects")
-
-	(struct NativeChoice
-		(@doc "Associate two authored formal names with one canonical native constant and record pair.")
-		(fields
-			(selector i32)
-			(object i32)
-			(constant i32)
-			(member i32)))
+	(let variadic_destination "...")
 
 	(struct NativeChoices
 		(@doc "Accumulate selector cases while linking the active native signature.")
@@ -1156,8 +1150,22 @@
 			(let rows &choices/rows)
 			(return rows.len)))
 
+	(fn same_record_choice (params (left NativeOperand) (right NativeOperand)) (returns bool)
+		(@doc "Only record specialization selects a command in the reverse direction.")
+		(body
+			(match left
+				(@doc "Different commands can have identical variadic signatures.")
+				(case Record
+					(let a)
+
+					(match right
+						(@doc "Compare nominal declaration identities.")
+						(case Record (let b) (return (:eq? a b)))
+						(case _ (return false))))
+				(case _ (return false)))))
+
 	(fn read_choice_clause (params (source &[]u8) (nodes &[]SourceNode) (site SourceNode) (form FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choices (mut NativeChoices))) (returns CMemberRead)
-		(@doc "Resolve every record and integer constant in one native selector relation before matching a specialized call.")
+		(@doc "Resolve native command constants and operand types before checking the selected call.")
 		(body
 			(let first form/operands)
 
@@ -1167,7 +1175,7 @@
 					first.ltz?
 					(:ne? nodes[first.to-u32]/kind SourceNodeKind:Atom)
 					nodes[first.to-u32]/next_sibling.ltz?)
-				(@doc "Both formals are mandatory.")
+				(@doc "Require a selector and a destination.")
 				(then (return (call c_member_error site/start site/end 23u32))))
 
 			(let second nodes[first.to-u32]/next_sibling)
@@ -1179,81 +1187,103 @@
 				(@doc "A selector with no cases has no usable contract.")
 				(then (return (call c_member_error site/start site/end 23u32))))
 
+			(let tail (call matches_pragma &source nodes[second.to-u32] &variadic_destination))
 			(let base (call choice_count &choices))
 			(let-mut cursor nodes[second.to-u32]/next_sibling)
 
 			(while cursor.not-ltz?
-				(@doc "Each pair supplies a native constant and one record declaration.")
+				(@doc "Each arm supplies a native constant and its operand contract.")
 				(body
 					(let pair nodes[cursor.to-u32])
 					(let key pair/first_child)
 
-					(if
-						(:or?
-							key.ltz?
-							(:ne? nodes[key.to-u32]/kind SourceNodeKind:Atom)
-							nodes[key.to-u32]/next_sibling.ltz?)
+					(if (:or? key.ltz? (:ne? nodes[key.to-u32]/kind SourceNodeKind:Atom))
 						(@doc "Refuse a missing or computed key before resolving any declaration.")
-						(then (return (call c_member_error pair/start pair/end 23u32))))
-
-					(let value nodes[nodes[key.to-u32]/next_sibling.to-u32])
-
-					(if (:or? value/next_sibling.not-ltz? (:ne? value/kind SourceNodeKind:Atom))
-						(@doc "A selector arm always has exactly two names.")
 						(then (return (call c_member_error pair/start pair/end 23u32))))
 
 					(let constant
 						(call read_c_extent
 							&source &nodes key bridge context &flags record_scope &records
 							record_count))
-					(let record
-						(call read_c_named_type
-							&source &nodes value bridge context &flags record_scope &records
-							record_count))
 
 					(if (:or? constant/error.nez? (call c_member_pending constant))
-						(@doc "Propagate a pending private value without classifying it as a missing record.")
+						(@doc "Resolve the command through the defining bridge even when the caller imports only the function.")
 						(then (return constant)))
 
-					(if (:or? record/error.nez? (call c_member_pending record))
-						(@doc "Preserve the nominal dependency until its defining module is ready.")
-						(then (return record)))
-
-					(if
-						(:or?
-							constant/value_macro
-							constant/declaration.ltz?
-							record/declaration.ltz?
-							(:not?
-								(call is_c_record &source &nodes nodes[record/declaration.to-u32])))
-						(@doc "Only native constants and complete record declarations define cases.")
+					(if (:or? constant/value_macro constant/declaration.ltz?)
+						(@doc "Only actual native constants select an argument shape.")
 						(then (return (call c_member_error pair/start pair/end 23u32))))
 
 					(let name
 						(:get
 							(call form_parts &source &nodes nodes[constant/declaration.to-u32])
 							name))
-					(let member
-						(:get
-							(call form_parts &source &nodes nodes[record/declaration.to-u32])
-							name))
+					(let arg nodes[key.to-u32]/next_sibling)
+					(let-mut operand NativeOperand:Empty)
+
+					(if arg.not-ltz?
+						(@doc "Resolve a single nominal type after the command. An omitted type selects an empty variadic tail.")
+						(then
+							(let value nodes[arg.to-u32])
+
+							(if
+								(:or?
+									value/next_sibling.not-ltz?
+									(:ne? value/kind SourceNodeKind:Atom))
+								(@doc "Each arm accepts at most one type name.")
+								(then (return (call c_member_error pair/start pair/end 23u32))))
+
+							(let record
+								(call read_c_named_type
+									&source &nodes value bridge context &flags record_scope &records
+									record_count))
+
+							(if (:or? record/error.nez? (call c_member_pending record))
+								(@doc "Preserve the nominal dependency until its defining module is ready.")
+								(then (return record)))
+
+							(if
+								(:or?
+									record/declaration.ltz?
+									(:and?
+										tail.not?
+										(:not?
+											(call is_c_record
+												&source &nodes nodes[record/declaration.to-u32]))))
+								(@doc "A named destination always requires a native record.")
+								(then (return (call c_member_error pair/start pair/end 23u32))))
+
+							(let member
+								(:get
+									(call form_parts
+										&source &nodes nodes[record/declaration.to-u32])
+									name))
+
+							(if tail
+								(@doc "Validate scalar representation once the native type registry is available.")
+								(then (set operand (NativeOperand:Integer member)))
+								(else (set operand (NativeOperand:Record member)))))
+						(else
+							(if tail.not?
+								(@doc "A selected record cannot omit its nominal type.")
+								(then (return (call c_member_error pair/start pair/end 23u32))))))
 
 					(for (let previous) (range base (call choice_count &choices))
-						(@doc "Reject aliases of a previous key or record to keep the mapping unambiguous.")
+						(@doc "Reject duplicate keys and duplicate destination records. Many commands may share a tail signature.")
 						(body
 							(let seen &choices/rows)
 
 							(if
 								(:or?
 									(:eq? seen[previous]/constant name)
-									(:eq? seen[previous]/member member))
+									(call same_record_choice seen[previous]/operand operand))
 								(@doc "A second spelling of the same declaration is still a duplicate.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))))
 
 					(:push
 						choices/rows
 						(NativeChoice:new
-							(selector first) (object second) (constant name) (member member)))
+							(selector first) (object second) (constant name) (operand operand)))
 					(set cursor pair/next_sibling)))
 
 			(return (call c_member_error 0u32 0u32 0u32))))
@@ -1828,7 +1858,7 @@
 					(&mut choices)))
 
 			(if (:or? resolved_choices/error.gtz? (call c_member_pending resolved_choices))
-				(@doc "Link private constants and record types used only by selector clauses before specializing.")
+				(@doc "Link private constants and native types used only by selector clauses before specializing.")
 				(then (return resolved_choices)))
 
 			(let extents
