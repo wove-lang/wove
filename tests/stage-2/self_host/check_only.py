@@ -48,12 +48,17 @@ def check_warnings(arguments, result):
 
 
 # Retain existing products across every explicit and configured check-only mode.
-def check(compiler, version):
+def check(compiler, version, library_inputs):
 	source = Path(__file__).resolve().parents[3]
 	with TemporaryDirectory(prefix="wove-self-host-check-only-") as temporary:
 		root = Path(temporary)
-		for name in ("stage-2", "runtime", "vendor/wove-lib/base", "vendor/wove-lib/hashing"):
+		# Keep the compiler and native runtime complete in the isolated project.
+		for name in ("stage-2", "runtime"):
 			shutil.copytree(source / name, root / name)
+		# Use the same library sources that Make tracks for compiler builds.
+		for name in library_inputs:
+			(root / name).parent.mkdir(parents=True, exist_ok=True)
+			shutil.copyfile(source / name, root / name)
 		shutil.copyfile(source / "wovec.jsonc", root / "wovec.jsonc")
 		products = ["build/wovec", "products/override"]
 		for mode in ("default", "debug", "release"):
@@ -86,4 +91,4 @@ def check(compiler, version):
 
 
 if __name__ == "__main__":
-	check(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+	check(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3:])
