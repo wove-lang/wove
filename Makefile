@@ -57,6 +57,7 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/collections/hash_set/hash_set.wove \
 	vendor/wove-lib/collections/integer_keys/integer_keys.wove \
 	vendor/wove-lib/collections/sort/sort.wove \
+	vendor/wove-lib/text/width/width.wove \
 	vendor/wove-lib/text/utf8/utf8.wove \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
 LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
