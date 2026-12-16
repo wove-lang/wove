@@ -2418,6 +2418,14 @@ class FunctionEmitter:
 				return self.temporary(result, f"{left} {operator} {right}")
 
 		# Fieldless comparisons preserve nominal identity and evaluate each operand exactly once.
+		# Use the fieldless enum's own zero-based discriminant for explicit ordinal reads.
+		if expr.tag == "enum:ordinal":
+			value = self.expression(form(expr, arity=1).operands[0])
+			# Payload-bearing enums and non-enums have no ordinal operation.
+			if not isinstance(value.kind, Record) or value.kind.tag_variants is None:
+				raise SourceError(expr.line)
+			return self.temporary(U32, f"(uint32_t){value.c}")
+
 		if expr.tag in {"enum:eq", "enum:not-eq"}:
 			left, right = form(expr, arity=2).operands
 			first = self.expression(left)

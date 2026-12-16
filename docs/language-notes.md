@@ -722,6 +722,11 @@ For an eligible native pointer owner, a helper result can use `(& T)` with
 pointer-owner type. Its
 specialization uses the concrete result's existing carrier and lender checks.
 
+`(enum:ordinal value)` evaluates a fieldless enum value once and returns the
+zero-based declaration position of its active variant as `u32`. Reordering
+variants changes their ordinals. Keep declaration order stable when writing
+ordinals into a public protocol. Payload enums cannot be used here.
+
 Fieldless enum values support equality and inequality only with the same canonical
 enum type. Use `(:eq? left right)` and `(:ne? left right)`, or the corresponding
 `left.eq? right` and `left.ne? right` receiver forms. Canonical `(enum:eq? left right)` and `(enum:ne? left right)` take the same
