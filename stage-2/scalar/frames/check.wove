@@ -1,0 +1,271 @@
+(module scalar_frame_check
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Require the same automatic environment and an uninterrupted path from the original save to its transfer.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value direct_call_kind) (value integer_literal_kind) (value record_constructor_kind) (value parameter_reference_kind)))
+	(use wove-file "../../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated comparison_symbol is_integer_comparison))
+	(use wove-file "../../source/module.wove" (only form_parts first_sequence_statement))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/types.wove" (only void_type))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../function_rows.wove" (only (type ScalarParameter) (type ScalarFunction)))
+	(use wove-file "../integer_literals.wove" (only checked_i32_zero))
+	(use wove-file "../provenance/order.wove" (only source_contains_site))
+	(use wove-file "../records.wove" (only (type ScalarRecord) frame_type is_place_reference place_reference_target place_borrow_kind is_mutable_place_reference))
+	(use wove-file "./role.wove" (only (type FrameRole)))
+
+	(fn frame_action (params (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (call_row ScalarExpression)) (returns FrameRole)
+		(@doc "Only a direct checked call can target the current frame.")
+		(body
+			(if
+				(:or?
+					(:ne? call_row/kind direct_call_kind)
+					call_row/target.ltz?
+					(:not-lt? call_row/target.to-u32 functions.len))
+				(@doc "Computed operations have no control authority.")
+				(then (return FrameRole:Ordinary)))
+
+			(let fn_row functions[call_row/target.to-u32])
+
+			(if
+				(:or?
+					fn_row/body.not-ltz?
+					fn_row/arity.eqz?
+					fn_row/params.ltz?
+					(:not-lt? fn_row/params.to-u32 parameters.len))
+				(@doc "A foreign environment must be the first formal.")
+				(then (return FrameRole:Ordinary)))
+
+			(return parameters[fn_row/params.to-u32]/frame)))
+
+	(fn saved_call (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (condition i32)) (returns i32)
+		(@doc "Use only an equality or inequality against zero directly controlling an if statement.")
+		(body
+			(if condition.ltz?
+				(@doc "A missing condition cannot select a save.")
+				(then (return -1i32)))
+
+			(let test expressions[condition.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_integer_comparison test/kind))
+					(:ne? (call comparison_symbol test/kind) 61u8)
+					test/first.ltz?)
+				(@doc "A stored result or compound expression cannot host a returns-twice invocation.")
+				(then (return -1i32)))
+
+			(let-mut operand test/first)
+
+			(if (:not? (call comparison_is_zero test/kind))
+				(@doc "An explicit comparison may put the checked integer zero on either side.")
+				(then
+					(let right nodes[test/first.to-u32]/next_sibling)
+
+					(if right.ltz?
+						(@doc "The second operand must be present in a binary comparison.")
+						(then (return -1i32)))
+
+					(if (call checked_i32_zero &source expressions[test/first.to-u32])
+						(@doc "A leading zero selects the call on the right.")
+						(then (set operand right))
+						(else
+							(if (:not? (call checked_i32_zero &source expressions[right.to-u32]))
+								(@doc "Only zero distinguishes the original save from every possible nonzero return.")
+								(then (return -1i32)))))))
+
+			(return
+				(match (call frame_action &functions &parameters expressions[operand.to-u32])
+					(@doc "Require the exact checked save operand.")
+					(case Save operand)
+					(case _ -1i32)))))
+
+	(fn same_frame_transfer (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (environment i32)) (returns bool)
+		(@doc "A transfer can start only the initial-return arm of the original save with no intervening effects or cleanup.")
+		(body
+			(let block nodes[site.to-u32]/parent)
+			(let branch nodes[block.to-u32]/parent)
+
+			(if
+				(:or?
+					branch.ltz?
+					(:ne? statements[site.to-u32]/kind 9u32)
+					(:ne? statements[site.to-u32]/value site)
+					statements[site.to-u32]/previous_owner.not-ltz?
+					(:ne? statements[branch.to-u32]/kind 22u32))
+				(@doc "A different frame, pending owner or indirect transfer cannot be unwound.")
+				(then (return false)))
+
+			(let condition statements[branch.to-u32]/value)
+			(let save
+				(call saved_call &source &nodes &functions &parameters &expressions condition))
+
+			(if
+				(:or?
+					save.ltz?
+					(:ne? expressions[expressions[save.to-u32]/first.to-u32]/target environment))
+				(@doc "A distinct lexical environment cannot stand in for the saved frame.")
+				(then (return false)))
+
+			(let first statements[branch.to-u32]/first)
+			(let initial
+				(if (call comparison_is_negated expressions[condition.to-u32]/kind)
+					(@doc "The nonzero test reaches the initial save in its else arm.")
+					(then nodes[first.to-u32]/next_sibling)
+					(else first)))
+
+			(if (:ne? initial block)
+				(@doc "A resumed arm cannot jump to itself.")
+				(then (return false)))
+
+			(let body (call form_parts &source &nodes nodes[block.to-u32]))
+			(return (:eq? (call first_sequence_statement &source &nodes body/operands) site))))
+
+	(fn check_frames (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns i32)
+		(@doc "A frame object can only be initialized in place and used directly by the checked save and transfer statements.")
+		(body
+			(for (let index) (range caller/body caller/tree_limit)
+				(@doc "All sites belong to the same canonical function body.")
+				(body
+					(if (:not? (call source_contains_site &nodes caller/body index))
+						(@doc "The next declaration has an independent frame.")
+						(then (break)))
+
+					(let row expressions[index.to-u32])
+
+					(if row/kind.eqz?
+						(@doc "Skip rows without a canonical expression.")
+						(then (continue)))
+
+					(let parent nodes[index.to-u32]/parent)
+
+					(if (call frame_type &source &nodes &records row/type)
+						(@doc "Only a fresh automatic environment can enter the current frame.")
+						(then
+							(if
+								(:and?
+									(:eq? row/kind local_reference_kind)
+									parent.not-ltz?
+									(:eq? expressions[parent.to-u32]/kind (call place_borrow_kind))
+									(:eq? expressions[parent.to-u32]/target row/target))
+								(@doc "The checked borrow already validates this local place. It does not evaluate a copy of the object.")
+								(then (continue)))
+
+							(if
+								(:or?
+									(:ne? row/kind record_constructor_kind)
+									row/first.not-ltz?
+									parent.ltz?
+									(:ne? statements[parent.to-u32]/kind 16u32)
+									(:ne? statements[parent.to-u32]/value index))
+								(@doc "Environment copies, returned values and temporary addresses are invalid.")
+								(then (return index)))))
+
+					(if
+						(:and?
+							(call is_place_reference row/type)
+							(call frame_type
+								&source &nodes &records
+								(call place_reference_target &records row/type)))
+						(@doc "A frame reference never enters a binding, helper or unrelated native operation.")
+						(then
+							(if
+								(:or?
+									parent.ltz?
+									(:ne? row/kind (call place_borrow_kind))
+									row/borrowed_owner.not?
+									row/projection.not-ltz?
+									(:ne? expressions[parent.to-u32]/first index))
+								(@doc "Only an original local address in first position is admissible.")
+								(then (return index)))
+
+							(match
+								(call frame_action
+									&functions &parameters expressions[parent.to-u32])
+								(@doc "Both authorized actions preserve the same environment identity.")
+								(case Save)
+								(case Transfer)
+								(case _ (return index)))))
+
+					(let action (call frame_action &functions &parameters row))
+
+					(match action
+						(@doc "Other operations follow their ordinary checked lowering.")
+						(case Ordinary (continue))
+						(case Invalid (return index))
+						(case _))
+
+					(let callee functions[row/target.to-u32])
+
+					(if (:or? row/first.ltz? (:not-lt? row/first.to-u32 expressions.len))
+						(@doc "An omitted argument cannot provide a saved environment.")
+						(then (return index)))
+
+					(let env expressions[row/first.to-u32])
+					(let init (call binding_initializer &nodes &statements env/target index))
+
+					(if
+						(:or?
+							init.ltz?
+							(:ne? env/kind (call place_borrow_kind))
+							env/borrowed_owner.not?
+							env/projection.not-ltz?
+							(:not? (call is_mutable_place_reference env/type))
+							(:ne? expressions[init.to-u32]/kind record_constructor_kind)
+							callee/c_fixed
+							callee/c_variadic.nez?
+							callee/c_macro.not?)
+						(@doc "The caller supplies stable storage and every real operand of the direct macro or function.")
+						(then (return index)))
+
+					(let argument nodes[row/first.to-u32]/next_sibling)
+
+					(if argument.not-ltz?
+						(@doc "An optional native integer operand must be safe to evaluate directly at the controlling site.")
+						(then
+							(let value expressions[argument.to-u32])
+
+							(if
+								(:or?
+									nodes[argument.to-u32]/next_sibling.not-ltz?
+									(:ne? value/type 5u32)
+									(:and?
+										(:ne? value/kind integer_literal_kind)
+										(:ne? value/kind parameter_reference_kind)))
+								(@doc "Computed and mutable local operands could depend on indeterminate state after transfer.")
+								(then (return argument)))))
+
+					(match action
+						(@doc "Control roles must fit the exact C invocation context before emission.")
+						(case Save
+							(let branch nodes[parent.to-u32]/parent)
+
+							(if
+								(:or?
+									(:ne? callee/result 5u32)
+									branch.ltz?
+									(:ne? statements[branch.to-u32]/kind 22u32)
+									(:ne? statements[branch.to-u32]/value parent)
+									(:ne?
+										(call saved_call
+											&source &nodes &functions &parameters &expressions
+											parent)
+										index))
+								(@doc "Only the original controlling comparison can consume a returns-twice result.")
+								(then (return index))))
+						(case Transfer
+							(if
+								(:or?
+									(:ne? callee/result (call void_type))
+									argument.ltz?
+									(:not?
+										(call same_frame_transfer
+											&source &nodes &functions &parameters &statements
+											&expressions index env/target)))
+								(@doc "The transfer must target the current save before any local change or cleanup becomes possible.")
+								(then (return index))))
+						(case _ (return index)))))
+
+			(return -1i32))))

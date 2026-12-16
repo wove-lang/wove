@@ -18,6 +18,7 @@
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) is_static_array_view is_indexed_record_place is_reference_element_value))
 	(use wove-file "../scalar/fields/destination.wove" (only (type NativePreparationDestination)))
 	(use wove-file "../scalar/flow.wove" (only after_block is_loop_exit (value break_statement) (value for_statement) (value for_source_owner) (value for_element_assignment) (type ScalarStatement) is_c_value_expression (value c_value_assignment) (value field_assignment) (value parameter_assignment) (value owner_assignment) (value owner_field_assignment)))
+	(use wove-file "../scalar/frames/check.wove" (only saved_call frame_action))
 	(use wove-file "../scalar/function_refs.wove" (only register_callable_references))
 	(use wove-file "../scalar/function_rows.wove" (only is_foreign_entry checked_function_count (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/loans.wove" (only is_local_slice_view indexed_growth_receiver is_c_inline_projection is_buffered_field_projection (value indirect_local_place) (value inline_owner_argument_guard)))
@@ -28,7 +29,7 @@
 	(use wove-file "../scalar/owners.wove" (only is_owned_parameter is_nullable_worker_owner native_handle_borrow_kind owner_is_null_kind native_handle_consume_kind owned_aggregate_take_kind owned_array_take_kind owned_field_loan_kind is_native_storage_write_loan native_handle_init_borrow_kind optional_unwrap_kind))
 	(use wove-file "../scalar/places.wove" (only indexed_field_path))
 	(use wove-file "../scalar/plan.wove" (only read_module_declarations_with_sections plan_bodies_for_target (type CallSite)))
-	(use wove-file "../scalar/records.wove" (only is_optional_output_slot_reference is_exclusive_carrier is_owned_row_layout owning_element_index count_declarations record_index is_record_type is_native_record is_buffered_record buffered_record_layout place_reference_type is_payload_enum is_place_reference is_mutable_place_reference record_receiver_type place_borrow_kind is_native_integer is_typed_slice slice_element_type is_readable_slice is_writable_slice is_owning_record is_initialized_array_element is_initialized_value_layout array_owner_element (type ScalarRecord) native_cursor_construction cursor_element_type))
+	(use wove-file "../scalar/records.wove" (only frame_type is_optional_output_slot_reference is_exclusive_carrier is_owned_row_layout owning_element_index count_declarations record_index is_record_type is_native_record is_buffered_record buffered_record_layout place_reference_type is_payload_enum is_place_reference is_mutable_place_reference record_receiver_type place_borrow_kind is_native_integer is_typed_slice slice_element_type is_readable_slice is_writable_slice is_owning_record is_initialized_array_element is_initialized_value_layout array_owner_element (type ScalarRecord) native_cursor_construction cursor_element_type))
 	(use wove-file "../scalar/signature_sections.wove" (only function_section_context))
 	(use wove-file "../scalar/syntax.wove" (only is_direct_call is_worker_launch is_worker_collect is_worker_pool_operation is_worker_queue_access scalar_operator is_reborrow_keyword is_fixed_access is_fixed_initializer native_alloc_kind native_empty_kind (value buffered_cstrs_type) (type ScalarOperator)))
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
@@ -58,7 +59,7 @@
 	(use wove-file "./array_replace.wove" (only write_array_replacement write_inline_owner_replacement))
 	(use wove-file "./arrays.wove" (only write_slice_copy write_fixed_list write_fixed_repeat shared_fixed_parameter_place shared_fixed_field_read write_fixed_access write_fixed_slice write_fixed_length))
 	(use wove-file "./bindings.wove" (only write_binding_name write_module_binding_modes (value static_module_bindings) (value linked_module_bindings)))
-	(use wove-file "./c_arguments.wove" (only write_c_argument_call write_static_c_string write_string_view_literal))
+	(use wove-file "./c_arguments.wove" (only write_c_invocation_target write_c_argument_call write_static_c_string write_string_view_literal))
 	(use wove-file "./c_callbacks.wove" (only write_callback_adapters))
 	(use wove-file "./c_constant_text.wove" (only write_c_value_name))
 	(use wove-file "./c_init.wove" (only write_init_status_constants))
@@ -2988,6 +2989,37 @@
 			(let name nodes[destination/field.to-u32])
 			(return (call c_span &source name/start name/end (&mut output) member writing))))
 
+	(let frame_initializer "{0}")
+
+	(fn write_frame_call (params (source &[]u8) (nodes &[]SourceNode) (site i32) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Emit the checked environment as the original C array lvalue, with every supplied scalar operand at the real caller site.")
+		(body
+			(let row expressions[site.to-u32])
+			(let callee functions[row/target.to-u32])
+			(let symbol nodes[callee/name.to-u32])
+			(let target
+				(call write_c_invocation_target
+					&source symbol false callee/c_macro row/target.to-u32 site.to-u32 &name_plan
+					(&mut output) offset writing))
+			(let open (call c_byte (&mut output) target 40u8 writing))
+			(let env expressions[row/first.to-u32])
+			(let-mut cursor
+				(call write_local_place
+					&source &nodes env/target caller/name_base false (&mut output) open &name_plan
+					writing))
+			(let extra nodes[row/first.to-u32]/next_sibling)
+
+			(if extra.not-ltz?
+				(@doc "The checked second operand is a caller-supplied integer literal or scalar parameter.")
+				(then
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor
+						(call write_value
+							&source &nodes extra caller/name_base &functions &parameters &records
+							&expressions (&mut output) cursor &name_plan writing))))
+
+			(return (call c_byte (&mut output) cursor 41u8 writing))))
+
 	(fn write_statement (params (source &[]u8) (nodes &[]SourceNode) (index i32) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Write one checked statement after evaluating its nested values.")
 		(body
@@ -3144,6 +3176,42 @@
 									&source &nodes statement/target statement/target caller
 									&functions &parameters &statements &records &members
 									&expressions (&mut output) cursor &name_plan writing))))))
+
+			(if (:eq? kind 22u32)
+				(@doc "Save directly in an if condition. Capturing the return in an ordinary temporary would violate the native returns-twice context.")
+				(then
+					(let save
+						(call saved_call &source &nodes &functions &parameters &expressions root))
+
+					(if save.not-ltz?
+						(@doc "Use only the complete controlling expression or its direct logical negation.")
+						(then
+							(set cursor
+								(call c_text_fragment (&mut output) cursor condition_prefix writing))
+
+							(if (:not? (call comparison_is_negated value/kind))
+								(@doc "The zero branch is the initial return from the save.")
+								(then (set cursor (call c_byte (&mut output) cursor 33u8 writing))))
+
+							(set cursor
+								(call write_frame_call
+									&source &nodes save caller &functions &parameters &records
+									&expressions (&mut output) cursor &name_plan writing))
+							(set cursor (call c_byte (&mut output) cursor 41u8 writing))
+							(return (call c_byte (&mut output) cursor 123u8 writing))))))
+
+			(if (:eq? kind 9u32)
+				(@doc "Transfer directly with the original automatic environment and caller-supplied result.")
+				(then
+					(match (call frame_action &functions &parameters value)
+						(@doc "Ordinary calls retain their normal capture and cleanup sequence.")
+						(case Transfer
+							(let end
+								(call write_frame_call
+									&source &nodes root caller &functions &parameters &records
+									&expressions (&mut output) cursor &name_plan writing))
+							(return (call c_byte (&mut output) end 59u8 writing)))
+						(case _))))
 
 			(:set cursor
 				(call write_nested_values
@@ -3354,10 +3422,16 @@
 
 							(:set cursor (call c_byte (&mut output) cursor 61u8 writing))))))
 
-			(:set cursor
-				(call write_value
-					&source &nodes root tree_base &functions &parameters &records &expressions
-					(&mut output) cursor &name_plan writing))
+			(if (:and? declaring (call frame_type &source &nodes &records value/type))
+				(@doc "Initialize native array storage in place. Copying an array compound literal is not a standard C initializer.")
+				(then
+					(set cursor
+						(call c_literal_text &frame_initializer (&mut output) cursor writing)))
+				(else
+					(:set cursor
+						(call write_value
+							&source &nodes root tree_base &functions &parameters &records
+							&expressions (&mut output) cursor &name_plan writing))))
 
 			(if loop
 				(@doc "Leave the loop before any body statement when the condition is false.")

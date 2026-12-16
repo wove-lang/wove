@@ -2711,6 +2711,39 @@ each potentially submitted entry remains pinned. Returning from that path
 is unsupported until individual acceptance can be proved. The compiler
 never inserts a wait, cancellation, collection or failure handler.
 
+### Same-frame native transfers
+
+Declare a noncopyable native environment as a fieldless bridge record with
+`(@pragma (c-ext-frame))`. The bridge promises an array type such as
+`jmp_buf`. Declare distinct nominal types for incompatible save and
+transfer pairs, even when both use the same C type. A frame cannot be
+an array element or a record field. A fixed direct `c-ext-macro` declaration marks its first mutable
+parameter with `(c-ext-save-frame)` or `(c-ext-transfer-frame)`. The save
+returns i32. The transfer takes an additional i32 and returns void. A save
+can also take an explicit i32, as in `sigsetjmp`. Each integer operand must
+be a literal or a scalar parameter.
+
+```wove
+(use c-header "<setjmp.h>" (only (type Environment) setjmp longjmp))
+
+(fn resume (params (code i32)) (returns i32)
+ (body
+  (let-mut env (struct:alloc Environment))
+  (if (call setjmp (&mut env)).nez?
+   (then (return 42i32))
+   (else (call longjmp (&mut env) code)))
+  (return 1i32)))
+```
+
+The save must be the direct operand of an equality or inequality test
+against zero controlling an `if`. The unary `.eqz?` and `.nez?` forms also work. Emission keeps the invocation in that condition at
+the original caller. Only the initial-return arm may transfer. Its first
+statement must perform the transfer to that same local, with no pending
+owner cleanup. A transfer with code zero follows the native rule and
+returns through the nonzero arm. The compiler rejects stored save results,
+environment copies, forwarding, intervening local mutations and cross-frame
+transfers. The environment is initialized directly in its automatic slot.
+
 ## Configured local libraries
 
 Shared `wovec.jsonc` configuration may declare local alias roots alongside
