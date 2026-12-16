@@ -57,6 +57,14 @@ invalidation behavior. Preserve all original operands, native error/null and
 successful-call errno behavior; do not introduce a replacement owner or lender.
 See [glibc message lifetimes](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html).
 
+The nullable `char *` returned by `ptsname(fd)` points into libc's static
+storage. A later `ptsname` call can overwrite the name even while the original
+descriptor remains open. The descriptor supplies no storage lifetime. Wove
+needs a non-owning result with an independent storage origin and invalidation
+on later calls. An owned snapshot would lose pointer identity and hide that
+invalidation. Preserve the native null result and errno on failure.
+See the [native ptsname contract](https://man7.org/linux/man-pages/man3/ptsname.3.html).
+
 GNU `strerrorname_np`, `strerrordesc_np`, `sigabbrev_np` and `sigdescr_np` instead
 return nullable immutable native strings that remain valid for the program's
 lifetime. They require a pointer result with no input lender, no destructor and
