@@ -1232,3 +1232,10 @@ Darwin's `issetugid()` returns the native `int` for the calling process.
 The bridge preserves the result without comparing process IDs or changing
 credentials. Clang controls visibility under restricted feature profiles.
 The Linux provider does not export this Darwin interface.
+
+## Darwin filesystem enumeration
+
+Darwin's `getfsstat` takes a nullable array of `struct statfs` and an
+independent signed byte capacity. The array contract counts records and
+`c-ext-bytes` requires a byte view. Exposing the native call needs a byte
+bound on a typed record loan while preserving the null count query.
