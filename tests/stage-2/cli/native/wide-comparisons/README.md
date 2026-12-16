@@ -4,9 +4,10 @@
 # Explicit-locale wide comparisons
 
 Exercise the original `wcscasecmp_l`, `wcsncasecmp_l` and `wcscoll_l` calls
-through bundled and user bridges. Darwin includes `wchar.h` before `xlocale.h`;
-Linux uses `wchar.h` under POSIX, X/Open and extension profiles. The stock owner
-retains C11/C17/C23 and all four standard/feature shards.
+through bundled bridges in C17. Darwin includes `wchar.h` before `xlocale.h`.
+Its project bridge rejects null locales for all three calls where the bundled
+declarations permit them. Linux uses `wchar.h` under POSIX, X/Open and
+extension profiles.
 
 The fixture obtains an actual native C locale with `newlocale`, returning the
 canonical `Locale` owner for ordinary `freelocale` cleanup. No production
