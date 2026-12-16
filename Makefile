@@ -46,6 +46,7 @@ LIB_BASE_INPUTS := $(addprefix vendor/wove-lib/base/,base16/base16.wove base62/b
 LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/bytes/packed/packed.wove \
 	vendor/wove-lib/cli/argv/argv.wove \
+	vendor/wove-lib/io/write/write.wove \
 	vendor/wove-lib/json/json.wove \
 	vendor/wove-lib/bytes/writer/writer.wove \
 	vendor/wove-lib/text/escape/escape.wove \
