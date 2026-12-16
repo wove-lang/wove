@@ -183,7 +183,7 @@ graphs retain their existing status and coverage limits.
 wovec inspect symbols blake2b
 wovec inspect declaration --name blake2b_mix
 wovec inspect callers --name blake2b_mix
-wovec inspect references --name blake2b_mix --file stage-2/hashing/blake2b.wove
+wovec inspect references --name blake2b_mix --file vendor/wove-lib/hashing/blake2b/blake2b.wove
 ```
 
 Discovery compares a case-sensitive literal substring of declared names, rather

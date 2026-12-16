@@ -2572,7 +2572,7 @@ unchanged, with no sidecar or replacement record.
 
 Shared `wovec.jsonc` configuration may declare local alias roots alongside
 `profiles`, for example `"paths": {"lib": "vendor/wove-lib"}`. Import a module
-with `(use wove-lib "lib:hashing/blake2b.wove" (only blake2b))`. Selectors,
+with `(use wove-lib "lib:hashing/blake2b" (only blake2b))`. Selectors,
 renaming, metadata and conditional selection behave as for `wove-file`.
 
 For both `wove-file` and `wove-lib`, a path to a directory selects the file

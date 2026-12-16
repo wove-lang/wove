@@ -198,7 +198,7 @@ matching colon shorthand is ambiguous; use explicit `(enum:new Status new)` or
 
 | Use | Write / rule |
 | --- | --- |
-| Local library | `(use wove-lib "lib:hashing/blake2b.wove" (only blake2b))`; shared `wovec.jsonc` has `"paths": {"lib": "vendor/wove-lib"}`. |
+| Local library | `(use wove-lib "lib:hashing/blake2b" (only blake2b))`; shared `wovec.jsonc` has `"paths": {"lib": "vendor/wove-lib"}`. |
 | Directory import | Both `(use wove-lib "lib:hash/blake2b" (only blake2b))` and `(use wove-file "./hash/blake2b" (only blake2b))` select `blake2b/blake2b.wove` under their respective `hash/` directories. |
 | Select exports | `(only scan (type Token) (value alphabet))`; paths relative to importing file. |
 | Rename an import | `(as scan_next next)`, `(type (as Token ScanToken))`. |
