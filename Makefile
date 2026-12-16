@@ -2621,6 +2621,9 @@ wove_dep_target :=
 endef
 $(foreach program,$(NATIVE_DEPENDENCY_PROGRAMS),$(eval $(call native_program_dependencies,$(program))))
 
+# The imported collection must be available before first-time seed fixture discovery.
+$(STAGE1)/instances/map.c: | submodule
+
 # Manifest-driven Stage 1 fixtures use the same successful-build sidecar rule.
 $(STAGE1_FIXTURE_C): $(STAGE1)/%.c: $(OWNERSHIP_TESTS)/%.wove $(SEED)
 	$(call emit_seed_graph,$(SEED_COMPILER))

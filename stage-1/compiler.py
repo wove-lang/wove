@@ -355,6 +355,7 @@ class Module:
 	trait_bindings: dict[str, Form] = field(default_factory=dict)
 	implementations: list[Form] = field(default_factory=list)
 	operations: dict[tuple[Record, str], TraitOperation] = field(default_factory=dict)
+	templates: dict[tuple[str, str], Form] = field(default_factory=dict)
 
 
 # Identify values whose storage must transfer or be released.
@@ -3173,6 +3174,7 @@ def read_module(
 		records = {}
 		function_declarations = {}
 		traits = {}
+		templates = {}
 		implementations = []
 		uses = []
 		values = {}
@@ -3181,6 +3183,14 @@ def read_module(
 			# Collect imports for the dependency walk.
 			if node.tag == "use":
 				uses.append(node)
+			# Delay explicit generic layouts and bodies until their concrete uses are known.
+			elif (node.tag in ("fn", "struct") and node.operands
+					and isinstance(node.operands[0], Form) and node.operands[0].tag == "generic"):
+				key = ("type" if node.tag == "struct" else "fn", identifier(node.names[0]))
+				# Reject a duplicate template before materializing any applications.
+				if key in templates:
+					raise SourceError(node.line)
+				templates[key] = node
 			# Imported traits share the type namespace with records.
 			elif node.tag == "trait" and node.operands:
 				name = identifier(node.operands[0])
@@ -3222,7 +3232,7 @@ def read_module(
 			raise SourceError(module.line)
 		return Module(filename, function_index, records, function_declarations, uses, records.copy(),
 			values=values, syntax=module, environment=environment,
-			traits=traits, trait_bindings=traits.copy(), implementations=implementations)
+			traits=traits, trait_bindings=traits.copy(), implementations=implementations, templates=templates)
 
 
 # Substitute Self and associated types only inside the contract signature.
@@ -3908,8 +3918,8 @@ class NativeDeclarations:
 				bindings[name] = target
 
 
-# Bind provider declarations directly so aliases retain the defining identity.
-def bind_use(only: Form, provider: Module, importer: Module) -> None:
+# Share explicit selection and alias syntax between discovery and binding.
+def selections(only: Form):
 	# Each item selects a definition in its provider, including an immutable value.
 	for item in only.operands:
 		namespace = item.tag if isinstance(item, Form) and item.tag in ("type", "value") else None
@@ -3922,7 +3932,17 @@ def bind_use(only: Form, provider: Module, importer: Module) -> None:
 		# A renamed import carries both the defining and local names.
 		else:
 			original, local = checked_form(item, "as", 2).operands
+		yield namespace, original, local
+
+
+# Bind provider declarations directly so aliases retain the defining identity.
+def bind_use(only: Form, provider: Module, importer: Module) -> None:
+	# Resolve concrete definitions after the template walk has registered its instances.
+	for namespace, original, local in selections(only):
 		spelling = identifier(original)
+		# Explicit applications have already been bound in the template pass.
+		if (namespace or "fn", spelling) in provider.templates:
+			continue
 		# A trait selector imports the contract without importing implementation methods.
 		if namespace == "type" and spelling in provider.traits:
 			target = provider.traits[spelling]
@@ -3967,6 +3987,181 @@ def read_provider(path: Path, filename: str, use: Form) -> str:
 		raise SourceError(line, filename) from None
 
 
+class SeedInstances:
+	"""Expand explicit named types and function arguments in the defining module."""
+
+	# Keep imported aliases tied to their original declarations through nested applications.
+	def __init__(self, modules, pending):
+		self.modules = modules
+		self.pending = pending
+		self.names = {}
+		self.cache = {}
+		self.calls = {}
+		self.prefix = "wv_instance_"
+		self.record_index = sum(len(m.records) for m in modules.values())
+
+	# Resolve each named argument once, including callbacks passed on by another template.
+	def resolve(self, owner, namespace, node):
+		name = identifier(node)
+		return self.names.get((owner, namespace, name), (owner, name))
+
+	# Instantiate each requested combination once, in its original lexical namespace.
+	def instance(self, owner, namespace, app):
+		target, *args = app.operands
+		provider, name = self.resolve(owner, namespace, target)
+		module = self.modules[provider]
+		template = module.templates.get((namespace, name))
+		# This slice supports only explicit applications with one named argument per formal.
+		if template is None or len(args) != len(template.operands[0].operands):
+			raise SourceError(app.line)
+		params = template.operands[0].operands
+		actuals = []
+		# Canonicalize aliases before interning either a nested type or a function.
+		for param, arg in zip(params, args):
+			# Constants and higher-order type expressions are outside the bootstrap subset.
+			if param.tag not in ("type", "fn") or len(param.names) != 1:
+				raise SourceError(param.line)
+			origin, spelling = self.resolve(owner, param.tag, arg)
+			# Scalar identities are shared across modules.
+			if param.tag == "type" and spelling in SCALAR_TYPES:
+				origin = None
+			actuals.append((origin, spelling))
+		key = provider, namespace, name, tuple(actuals)
+		# Register the name before descending into further specializations.
+		if key not in self.cache:
+			concrete = f"{self.prefix}{len(self.cache)}"
+			self.cache[key] = concrete
+			arguments = {}
+			# Install unique local names for foreign callbacks and nominal argument types.
+			for i, (param, (origin, spelling)) in enumerate(zip(params, actuals)):
+				local = spelling
+				# Reuse scalar spellings in every module.
+				if origin is not None:
+					local = f"{concrete}_arg_{i}"
+					self.names[provider, param.tag, local] = origin, spelling
+					# Callback signatures are checked after all importing modules are prepared.
+					if param.tag == "fn":
+						self.calls[provider, local] = origin, spelling, param
+					else:
+						record = self.modules[origin].records.get(spelling)
+						# Nominal key arguments must already exist.
+						if record is None:
+							raise SourceError(app.line)
+						module.type_bindings[local] = record
+				arguments[param.names[0].text] = Atom(local, app.line)
+			# Check typed function arguments even when the body does not call them.
+			for param in params:
+				if param.tag == "fn":
+					local = arguments[param.names[0].text].text
+					origin, spelling, _ = self.calls[provider, local]
+					self.calls[provider, local] = origin, spelling, specialize(param, arguments)
+			body = replace(template, names=(Atom(concrete, template.line),), operands=template.operands[1:])
+			body = self.lower(provider, specialize(body, arguments))
+			# Reuse the normal layout and function readers, including ownership checks.
+			if namespace == "type":
+				_, record = read_record(body, self.record_index)
+				self.record_index += 1
+				module.records[concrete] = module.type_bindings[concrete] = record
+			else:
+				module.function_declarations[concrete] = body
+		concrete = self.cache[key]
+		# Imported applications reference the same concrete definition as local ones.
+		if namespace == "type":
+			self.modules[owner].type_bindings[concrete] = module.records[concrete]
+		else:
+			self.calls[owner, concrete] = provider, concrete, app
+		return Atom(concrete, app.line)
+
+	# Only a call target selects a function template. Other applications name record types.
+	def lower(self, owner, node, namespace="type"):
+		# Ordinary operands already carry their concrete spelling.
+		if isinstance(node, Atom):
+			return node
+		# Applications require a target before their explicit argument list.
+		if node.tag == "specialize":
+			# Reject a missing name at the application site.
+			if not node.operands:
+				raise SourceError(node.line)
+			return self.instance(owner, namespace, node)
+		return replace(node, operands=tuple(self.lower(owner, child,
+			"fn" if node.tag == "call" and i == 0 else "type") for i, child in enumerate(node.operands)))
+
+	# Gather explicit imports before requesting concrete layouts in dependency order.
+	def expand(self):
+		# Ordinary seeds need no extra syntax walk.
+		if not any(m.templates for m in self.modules.values()):
+			return
+		users = set()
+		reserved = set()
+		# Establish source identities independently of traversal order.
+		for owner, edges in self.pending.items():
+			module = self.modules[owner]
+			reserved.update(module.records)
+			reserved.update(module.function_declarations)
+			# Local templates can call other templates without an import.
+			if module.templates:
+				users.add(owner)
+			# Only Wove providers supply generic declarations.
+			for only, provider in edges:
+				# Native selections are resolved by the bridge reader.
+				if only.tag == "use":
+					continue
+				# Follow aliases for both templates and their actual arguments.
+				for namespace, original, local in selections(only):
+					# Immutable values cannot name seed operations or types.
+					if namespace == "value":
+						continue
+					namespace = namespace or "fn"
+					spelling = identifier(original)
+					name = identifier(local)
+					reserved.add(name)
+					key = owner, namespace, name
+					# An imported template cannot shadow a declaration or another selected operation.
+					if (namespace, spelling) in self.modules[provider].templates:
+						local_names = module.records if namespace == "type" else module.function_declarations
+						# Imported and local declarations share their ordinary namespace.
+						if key in self.names or (namespace, name) in module.templates or name in local_names:
+							raise SourceError(local.line)
+						users.add(owner)
+					self.names[key] = provider, spelling
+		# Never replace a visible source binding with a generated name.
+		while any(name.startswith(self.prefix) for name in reserved):
+			self.prefix += "_"
+		# New instances lower their nested requests immediately.
+		for owner, module in self.modules.items():
+			# Skip modules with no visible templates.
+			if owner not in users:
+				continue
+			with source_file(module.filename):
+				# Keep iteration stable when this module also defines a requested template.
+				for name, fn in list(module.function_declarations.items()):
+					module.function_declarations[name] = self.lower(owner, fn)
+		# Extra concrete functions need distinct native indices across the graph.
+		offset = 0
+		for owner, module in self.modules.items():
+			self.modules[owner] = replace(module, function_index=offset)
+			offset += len(module.function_declarations)
+
+	# A caller can supply a function defined later in the dependency walk.
+	def bind(self):
+		for (owner, local), (origin, spelling, site) in self.calls.items():
+			target = self.modules[origin].functions.get(spelling)
+			# Function arguments always select an ordinary concrete declaration.
+			if target is None:
+				raise SourceError(site.line)
+			# Resolve each typed callback contract against the concrete nominal types.
+			if site.tag == "fn":
+				signature, = checked_form(site, "fn", 1).operands
+				params, result = checked_form(signature, "fn-type", 2).operands
+				records = self.modules[owner].type_bindings
+				expected = tuple(parameter_type(t, records) for t in checked_form(params, "params").operands)
+				payload, = checked_form(result, "returns", 1).operands
+				# Only exact signatures can supply a typed compile-time operation.
+				if expected != tuple(t for _, t in target.params) or parameter_type(payload, records) != target.result:
+					raise SourceError(site.line)
+			self.modules[owner].bindings[local] = target
+
+
 # Identify files across spelling aliases, symbolic links, and hard links.
 def file_identity(path: Path) -> tuple[int, int]:
 	status = path.stat()
@@ -3979,7 +4174,10 @@ def load_modules(
 ) -> tuple[list[Module], list[str]]:
 	# A file with no uses only needs signature preparation.
 	if not root.uses:
+		instances = SeedInstances({0: root}, {0: []})
+		instances.expand()
 		prepare_functions(root, entry=True)
+		instances.bind()
 		return [root], [RUNTIME_INCLUDE]
 	path = Path(root.filename).resolve()
 	# The root text can also be supplied in memory under a prospective filename.
@@ -4067,6 +4265,9 @@ def load_modules(
 				yield module.filename, module.syntax
 
 	native = NativeDeclarations(native_declaration_index(declaration_sources()), headers)
+	# Materialize the explicit seed applications before resolving signatures.
+	instances = SeedInstances(modules, pending)
+	instances.expand()
 	# The imports of each Wove provider are ready before any importer binds it.
 	for identity in order:
 		module = modules[identity]
@@ -4079,6 +4280,7 @@ def load_modules(
 				else:
 					bind_use(selection, modules[provider], module)
 			prepare_functions(module, entry=identity == root_identity)
+	instances.bind()
 	return list(modules.values()), list(headers.values())
 
 
