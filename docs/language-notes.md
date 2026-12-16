@@ -1998,6 +1998,15 @@ An expression supplies no addressable global storage. Lossless numeric macro
 conversion, writable globals, integral `const` and handle contracts remain separate. Clang owns
 native completeness and the actual declaration. A record is never an integer extent.
 
+A pointer-valued header macro such as
+`(let FE_DFL_ENV (@pragma (c-ext-macro)) &Environment)` can denote a
+sentinel without accessible storage. A native parameter such as
+`(environment (@pragma (c-ext-sentinel)) &Environment)` accepts either an
+ordinary shared borrow or the named macro directly. The record type must
+match exactly. The call passes the original expression to C. Wove cannot
+store, return, address or dereference the sentinel, or use it to back a
+borrowed result or a retained request.
+
 Ordinary native scalar typedefs and complete non-owning native records can also
 occupy Wove struct fields, fixed arrays and owned arrays, including nested and
 generic layouts and Wove helper parameters and results. These storage forms
