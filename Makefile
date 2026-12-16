@@ -50,6 +50,7 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/collections/hash_index/hash_index.wove \
 	vendor/wove-lib/collections/hash_map/hash_map.wove \
 	vendor/wove-lib/collections/hash_set/hash_set.wove \
+	vendor/wove-lib/collections/integer_keys/integer_keys.wove \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
 LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
