@@ -92,7 +92,7 @@ and the partial member contracts below still limit coverage.
 | `fcntl.h` | Fixed-command `fcntl`/`fcntl64`, typed property companions and fixed-null extended opens. Raw command-dependent record/pointer/union operands need generic variadic contracts. `name_to_handle_at` needs caller-supplied flags with the corresponding mount-ID representation. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |
-| `langinfo.h`, `xlocale.h` | Fixed-item `nl_langinfo`/`nl_langinfo_l` companions. Arbitrary native items can return binary or non-string data; a general item must not be reinterpreted as a C string. Result representation and locale-associated validity need generic support. |
+| `langinfo.h`, `xlocale.h` | `nl_langinfo` and `nl_langinfo_l` accept caller-supplied items and return opaque immediate-use pointers. Arbitrary items can be binary. Item-dependent interpretation and storage across calls remain unsupported. |
 | `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record. Computed selectors and unrelated process APIs remain outside this provider. |
 | `locale.h`, `xlocale.h` | Linux `newlocale` replaces a live owning local only on success. Darwin `freelocale` preserves its integer result for live owners, null and the global sentinel. `uselocale` still requires retained loans and previous-handle provenance. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. The native classification and comparison macros infer independent scalar input widths, including native long double. Optional macros still require a providing target. Type-dependent results require explicit specialization. |
@@ -102,21 +102,15 @@ and the partial member contracts below still limit coverage.
 
 ## Raw contracts awaiting generic support
 
-An original borrowed `strerror_l(error, locale)` result needs ambient thread
-storage provenance and invalidation by later `strerror`/`strerror_l` calls and
-thread exit. A locale loan alone cannot represent those effects. A static
-lifetime overstates validity, while a snapshot changes the original pointer and
-invalidation behavior. Preserve all original operands, native error/null and
-successful-call errno behavior; do not introduce a replacement owner or lender.
-See [glibc message lifetimes](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html).
-
-The nullable `char *` returned by `ptsname(fd)` points into libc's static
-storage. A later `ptsname` call can overwrite the name even while the original
-descriptor remains open. The descriptor supplies no storage lifetime. Wove
-needs a non-owning result with an independent storage origin and invalidation
-on later calls. An owned snapshot would lose pointer identity and hide that
-invalidation. Preserve the native null result and errno on failure.
-See the [native ptsname contract](https://man7.org/linux/man-pages/man3/ptsname.3.html).
+Linux `strerror_l(error, locale)` and `ptsname(fd)` expose original nullable
+pointers through the readonly `ConstCharCursor` contract. Their backing can
+change on later calls. A direct null test or an immediate nullable reader
+such as `mblen` consumes the result without a copy or a new owner. Neither
+the locale nor the descriptor supplies a lasting storage guarantee.
+Callers must serialize conflicting ambient operations. Storing results
+across calls would require invalidation and thread-lifetime tracking.
+See [glibc message lifetimes](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html)
+and the [native ptsname contract](https://man7.org/linux/man-pages/man3/ptsname.3.html).
 
 GNU `strerrorname_np`, `strerrordesc_np`, `sigabbrev_np` and `sigdescr_np`
 now return the native nullable `ConstCharCursor` with immutable static

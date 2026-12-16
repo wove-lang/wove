@@ -2114,6 +2114,23 @@ supplies no length, writable storage, destructor or position relative to
 an array. It cannot describe text invalidated by a later call, a locale
 change or thread exit.
 
+For ambient storage, `(@pragma (c-ext-immediate-result))` restricts the
+original nullable pointer to a direct `.is-null` test or one argument
+of a fixed native function marked `(@pragma (c-ext-immediate-reader))`.
+The reader promises to accept null and to read a present pointer without
+writing, invalidating, retaining or returning it. The reader takes one
+matching nominal pointer and returns an integer or void. Other arguments
+must be integer literals, locals or parameters, so no expression can call
+back into native code between production and consumption.
+
+For example, with `one` already bound to the native size value,
+`(call mblen (call ptsname master) one)` passes the original pointer
+once, including a possible null. A null test on a separate call cannot
+prove presence. Neither the pointer nor its inputs may be captured by
+the reader. Callers must serialize conflicting external activity.
+An opaque item result may contain binary data. It grants no string,
+extent, position or write permission.
+
 A native result source must use an original byte/array view or
 present `c-ext-cstr-view` (with or without an independent byte bound), or be another scoped alias passed by value. An
 original mutable byte/array view retains its exclusive source restrictions
