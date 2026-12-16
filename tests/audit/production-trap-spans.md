@@ -7,10 +7,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 Part of [#1911](https://github.com/wove-lang/wove/issues/1911). The
 `unsigned_arrays/cases.tsv` case “bounded compiler copy checks its unsigned end
-before accessing storage” imports production `stage-2/text/copy.wove`.
+before accessing storage” imports production `vendor/wove-lib/bytes/bytes.wove`.
 A spelling cleanup shortened the checked conversion, requiring #2091 to repair
 its exact end coordinate. The runtime contract is the conversion trap before
-storage access, with a meaningful location in the public `append_bytes`
+storage access, with a meaningful location in the public `bytes_copy`
 function. Its private binding names and absolute production offsets are not
 fixture contracts.
 

@@ -446,7 +446,7 @@ keeps genuine producer `a078dacf26eae889773730f4c67159b3d9bb7d46` and its actual
 version/tree/hash. The newer carry base is recorded separately.
 
 The [production runtime-location record](audit/production-trap-spans.md) covers
-one unsigned-arrays trap in imported `append_bytes`. Existing Wove-tree
+one unsigned-arrays trap in imported `bytes_copy`. Existing Wove-tree
 authority bounds its reported nonempty span by that public declaration, while
 file, message, status and complete stream framing stay exact. All 51 other
 literal native traps and imported fixture spans remain unchanged. The focused
