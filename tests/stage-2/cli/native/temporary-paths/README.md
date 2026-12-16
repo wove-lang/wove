@@ -11,6 +11,10 @@ Clang selects available declarations under C17 with extensions.
 `mkstemp` uses stdlib; Darwin's other declarations use unistd, and Linux's
 use stdlib. No renamed creators or fixed native operands are substituted.
 
+One Linux extensions run shares the same guarded templates and cleanup checks
+across `mkstemp64`, `mkstemps64`, `mkostemp64` and `mkostemps64`. It also
+checks rejection of a negative suffix length on the combined call.
+
 Each original mutable view starts inside an owned buffer, contains NUL and has
 prefix, suffix and post-NUL guards. Native observers compare the original
 storage, regular-file/directory kind and private permissions. Descriptor cases
