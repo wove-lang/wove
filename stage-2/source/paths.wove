@@ -11,7 +11,7 @@
 	absent from the virtual graph.`)
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes) bytes_copy))
-	(use wove-file "../text/position.wove" (only byte_position no_byte_position (type BytePosition)))
+	(use wove-lib "lib:path/posix" (only directory_width append_component normalize_rooted))
 
 	(let supplied_source_kind 0u32)
 	(let disk_source_kind 1u32)
@@ -38,116 +38,12 @@
 					(source_start file/source_start) (source_end file/source_end) (source_kind kind)
 					(bundled file/bundled) (c_header_exclusions file/c_header_exclusions)))))
 
-	(fn directory_end (params (arena &[]u8) (file SuppliedFile)) (returns u32)
-		(@doc "Find the end of an absolute path's directory prefix, including its slash.")
-		(body
-			(let-mut cursor file/path_end.dec)
-
-			(while (:ne? arena[cursor] 47u8)
-				(@doc "The leading slash guarantees a directory boundary.")
-				(body
-					(:set cursor cursor.dec)))
-
-			(return cursor.inc)))
-
-	(fn parent_width (params (path &[]u8) (width u32)) (returns u32)
-		(@doc "Return the retained path width after removing the last component.")
-		(body
-			(let-mut cursor width)
-
-			(while cursor.gtz?
-				(@doc "Walk back to the leading slash of the last component, if any.")
-				(body
-					(:set cursor cursor.dec)
-
-					(if (:eq? path[cursor] 47u8)
-						(@doc "The removed component includes its slash.")
-						(then (return cursor)))))
-
-			(return 0u32)))
-
-	(fn append_component (params (request &[]u8) (start u32) (end u32) (output (mut []u8)) (offset u32)) (returns u32)
-		(@doc "Copy a component into the reserved path scratch after a leading slash.")
-		(body
-			(:set output offset 47u8)
-			(let-mut written offset.inc)
-			(let-mut index start)
-
-			(while (:lt? index end)
-				(@doc "Copy only bytes between the component's checked bounds.")
-				(body
-					(:set output written request[index])
-					(:set index index.inc)
-					(:set written written.inc)))
-
-			(return written)))
-
-	(fn normalize_path (params (request &[]u8) (output (mut []u8)) (base u32)) (returns BytePosition)
-		(@doc `Append the request as normalized components after its optional base directory.
-
-		Width zero denotes the virtual root. The reserved capacity covers the
-		base prefix and the entire request. A NUL byte makes the request invalid.`)
-		(body
-			(let-mut written base)
-			(let-mut cursor 0u32)
-			(let length request.len)
-
-			(while (:lt? cursor length)
-				(@doc "Read one component at a time, accepting repeated or trailing separators.")
-				(body
-					(let start cursor)
-
-					(while (:and? (:lt? cursor length) (:ne? request[cursor] 47u8))
-						(@doc "Find the component boundary without reading beyond the request.")
-						(body
-							(if request[cursor].eqz?
-								(@doc "Paths containing NUL cannot name a supplied file.")
-								(then (return (call no_byte_position))))
-
-							(:set cursor cursor.inc)))
-
-					(let width (:sub cursor start))
-
-					(if width.gtz?
-						(@doc "An empty component is already represented by the surrounding separators.")
-						(then
-							(let dot (:eq? request[start] 46u8))
-
-							(if (:and? (:eq? width 2u32) dot (:eq? request[start.inc] 46u8))
-								(@doc "A parent component removes one directory, stopping at the root.")
-								(then (:set written (call parent_width &output written)))
-								(else
-									(if (:and?.not? (:eq? width 1u32) dot)
-										(@doc "A single dot leaves the directory unchanged.")
-										(then
-											(:set written
-												(call append_component
-													&request start cursor (&mut output)
-													written))))))))
-
-					(if (:lt? cursor length)
-						(@doc "Advance past a separator only when it is inside the request.")
-						(then (:set cursor cursor.inc)))))
-
-			(return (call byte_position written))))
-
-	(fn copy_directory (params (arena &[]u8) (start u32) (width u32) (output (mut []u8))) (returns void)
-		(@doc "Copy a verified importer directory into the reserved scratch prefix.")
-		(body
-			(let-mut index 0u32)
-
-			(while (:lt? index width)
-				(@doc "Leave the final slash for the next appended component.")
-				(body
-					(:set output index arena[(:add start index)])
-					(:set index index.inc)))))
-
 	(let module_extension ".wove")
 
 	(fn directory_module_path (params (path &[]u8) (directory &[]u8)) (returns []u8)
 		(@doc "Append the resolved directory's own name and .wove to the reached path, retaining any symlink spelling for dependency tracking.")
 		(body
-			(let start (:inc (call parent_width &directory directory.len)))
+			(let start (call directory_width &directory))
 
 			(if (:gte? start directory.len)
 				(@doc "The filesystem root has no basename.")
@@ -196,7 +92,7 @@
 
 			(if (:ne? request[0u32] 47u8)
 				(@doc "A relative request starts from the importer's directory.")
-				(then (:set base (:sub (call directory_end &arena importer) start.inc))))
+				(then (:set base (:dec (call directory_width &arena[start..importer/path_end])))))
 
 			(let wide_capacity (:add.inc length.to-u64 base.to-u64))
 
@@ -205,14 +101,14 @@
 				(then (return -2i32)))
 
 			(let-mut output ([]u8:alloc wide_capacity.to-u32))
-			(call copy_directory &arena start base (&mut output))
-			(let width (call normalize_path &request (&mut output) base))
+			(let prefix (call bytes_copy &arena[start..(:add start base)] (&mut output) 0u32))
+			(let width (call normalize_rooted &request (&mut output) prefix))
 
-			(if (:or? width/known.not? width/value.eqz?)
+			(if (:or? width.none? (:eq? width.unwrap 1u32))
 				(@doc "Invalid requests and the virtual root do not name files.")
 				(then (return -1i32)))
 
-			(let path &output[0u32..width/value])
+			(let path &output[0u32..width.unwrap])
 			(let exact (call supplied_path_index &arena &files &path))
 
 			(if (:or? exact.not-ltz? (:eq? lookup PathLookup:Asset))
