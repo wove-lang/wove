@@ -5,11 +5,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Native terminal constants
 
-This group checks 86 added constants independently through bundled
-`<termios.h>` and exact-key project `./user.h` providers. `probe.wove` passes
-each of the 67 core values through its declared native type to a C function that evaluates
-the matching header expression. Each failed comparison has a distinct exit
-status, avoiding the successful status 42.
+This group checks 86 bundled `<termios.h>` constants. The core probe passes
+each of the 67 core values through its declared native type to a C function
+that evaluates the matching header expression. Each failed comparison has
+a distinct exit status, avoiding the successful status 42.
 
 | Family | Members | Wove identity |
 | --- | --- | --- |
@@ -27,26 +26,17 @@ are encodings rather than portable decimal rates. Character indices designate
 or changed here. The existing settings group covers initialized records,
 indexed access, native terminal behavior and cleanup.
 
-The shared installed-compiler runner retains C11/C17/C23 and all four feature
-profiles, and compares real executables outside the source checkout. The three
-negative fixtures pass each unchanged macro to a Wove function parameter from
-a different declared family, checking Speed, TcFlag and index values at the
-macro argument through both origins. Referenced native types remain explicitly
-imported so the failure tests the parameter contract. The fixture selects each macro explicitly; an unsupported native
-context must retain Clang's failure rather than substituting a common value.
+The installed compiler runs the core and type checks under POSIX C17.
+The three negative fixtures pass a baud selector, flag or index to a
+parameter from a different declared family. Each diagnostic identifies
+the macro argument.
 
-The separate `delays.wove` uses a selectively renamed `TcFlag` and compares
-all 19 X/Open delay expressions. Its `optional.tsv` requirements come from
-Clang JSON facts, so it runs only when the selected native context exposes
-the complete family. Darwin exposes it in all four feature profiles; the
-inspected glibc 2.41 exposes it under X/Open and extension settings. Linux
-ISO/POSIX C17 rows build a use of each missing macro through both providers and
-require Clang's actual undeclared-identifier diagnostic. They do not replace
-native failure with a Wove admission or library-specific availability check.
+Under X/Open C17, Clang selects `delays.wove` when the entire delay family
+is available. The fixture compares all 19 expressions using a renamed
+`TcFlag`. Under POSIX C17, Linux builds each hidden delay name separately
+and checks Clang's undeclared-identifier error for that name.
 
-The combined terminal providers now declare all 99 macro names in the finite
-LLVM checklist. This is a declaration inventory, not full header completeness.
+The combined terminal providers declare all 99 macro names in the
+[LLVM member checklist](https://libc.llvm.org/headers/termios.html).
 Extension baud rates, platform-only flags, `struct winsize` and the newer
-`tcgetwinsize`/`tcsetwinsize` interface remain outside this batch. The delay
-selectors retain native encodings without promising device delay behavior.
-No new native record, lifetime or compiler contract is introduced. See the [LLVM member checklist](https://libc.llvm.org/headers/termios.html).
+`tcgetwinsize` and `tcsetwinsize` interface remain outside this group.
