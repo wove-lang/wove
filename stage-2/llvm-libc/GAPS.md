@@ -94,7 +94,7 @@ and the partial member contracts below still limit coverage.
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |
 | `langinfo.h`, `xlocale.h` | Fixed-item `nl_langinfo`/`nl_langinfo_l` companions. Arbitrary native items can return binary or non-string data; a general item must not be reinterpreted as a C string. Result representation and locale-associated validity need generic support. |
 | `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record. Computed selectors and unrelated process APIs remain outside this provider. |
-| `locale.h` | The hidden-null-base `newlocale` specialization stays removed. Full Darwin acquisition is supported through `xlocale.h`; Linux existing-base replacement requires success-dependent ownership transfer. Ambient `uselocale` and Darwin integer/error-preserving explicit release remain blocked. |
+| `locale.h`, `xlocale.h` | Linux `newlocale` replaces a live owning local only on success. Darwin `freelocale` preserves its integer result for live owners, null and the global sentinel. `uselocale` still requires retained loans and previous-handle provenance. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. The native classification and comparison macros infer independent scalar input widths, including native long double. Optional macros still require a providing target. Type-dependent results require explicit specialization. |
 | `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. Linux `semtimedop` can use a counted operation array and nullable timeout, but its private-set test needs guaranteed removal through `semctl` on all paths. |
 | `ulimit.h` | Fixed-command query/set companions. The actual API needs caller-selected commands and a matching native variadic tail and result. |
@@ -723,9 +723,8 @@ The existing actual-name `wctype_l` and `iswctype_l` contracts preserve the
 producing locale association of `Class` descriptors. A descriptor must remain
 associated with that live locale; a global or unrelated locale is not a
 substitute. The corresponding transformation contracts retain their own locale
-association. These declarations do not supply a replacement for the removed
-narrowed `newlocale` initializer. Full locale acquisition and ambient-locale
-invalidation remain separate native contracts.
+association. A Linux locale replacement therefore needs exclusive access
+to its original base until the call returns.
 
 Darwin synchronous `_l` convenience calls accept an explicit null locale to
 select C, independently of the ambient locale. The supported fixed-function
@@ -739,7 +738,9 @@ Four Darwin descriptor calls (`wctype_l`, `wctrans_l`, `iswctype_l`,
 locale` contract cannot represent the static C provenance of an absent owner
 loan. Preserve the producing-owner association rather than fabricating a locale.
 Variadic `strfmon_l` separately needs nullable owner borrowing in its fixed prefix;
-existing support admits fixed native functions only. Neither gap changes these
+existing support admits fixed native functions only. A direct Darwin SDK
+probe with a null locale succeeded with literal text, but numeric formatting
+failed under AddressSanitizer. Native validation remains outstanding. Neither gap changes these
 native APIs' documented null/C behavior. The [per-function nullability audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7716717274)
 records the 78 bindings examined at that time, the 77 fixed-function native
 comparisons and the separate incomplete monetary control. Acquisition/release exceptions remain distinct.
@@ -754,14 +755,16 @@ present owner with its actual void result. Native null/global release is
 undefined on Linux. Canonical implicit cleanup skips missing results and
 discards the exact native destructor result, including Darwin's integer result.
 
-Linux `newlocale` remains unsupported: success invalidates a non-null base,
-while failure leaves that base valid and unchanged. An unconditional move or
-shared loan cannot express both outcomes. Darwin explicit `freelocale` remains
-unsupported because its null/global error returns cannot pass through today's
-present consuming-owner endpoint. `uselocale` needs provenance for the previous
-ambient handle and a retained loan lasting until restoration/uninstall, rather
-than an owner result or a loan of its new argument. Minimal reproducers and
-required generic transitions are recorded in [the lifecycle audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7715132380).
+Linux `newlocale(mask, name, base)` accepts null or an exclusive loan of a
+live owning local. A present result retires the original base without a
+second release. Failure leaves it intact. Projected and indexed bases remain
+unsupported. Darwin `freelocale` accepts a moved live owner, null or the
+borrowed global sentinel. The latter two preserve the native error return
+without a transfer.
+
+`uselocale` needs provenance for the previous ambient handle and a retained
+loan lasting until restoration or uninstall. The [lifecycle audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7715132380)
+records the original acquisition and release constraints.
 
 [Native member coverage tracker](https://github.com/wove-lang/wove/issues/318)
 
