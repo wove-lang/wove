@@ -341,6 +341,19 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 		wvrt_check_c_array((view), (element_size), wvrt_extent, (file), (start), (end)); \
 	})
 
+// Reduce the original count once before computing a scaled element requirement.
+#define wvrt_check_c_array_scaled_native(view, element_size, count, factor, bias, divisor, file, start, end) \
+ __extension__ ({ \
+  int64_t wvrt_scaled = WVRT_INTEGER_EXTENT(count); \
+  /* Preserve invalid counts for the shared diagnostic before any unsigned arithmetic. */ \
+  if (wvrt_scaled >= 0 && wvrt_scaled <= UINT32_MAX) { \
+   /* Two u32 factors plus a u32 bias fit in u64, and the divisor is positive. */ \
+   const uint64_t wvrt_required = ((uint64_t)wvrt_scaled * (factor) + (bias)) / (divisor); \
+   wvrt_scaled = wvrt_required > UINT32_MAX ? (int64_t)UINT32_MAX + 1 : (int64_t)wvrt_required; \
+  } \
+  wvrt_check_c_array((view), (element_size), wvrt_scaled, (file), (start), (end)); \
+ })
+
 // Validate original typed source storage before a bounded zero search.
 void wvrt_check_c_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
  int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);

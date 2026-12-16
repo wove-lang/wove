@@ -16,6 +16,7 @@
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode) (type ByteStop)))
 	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
 	(use wove-file "../c/record_range.wove" (only (type RecordRangeGuard) (type RecordRangeRequirement) (type AuthoredRecordRange) record_range_array))
+	(use wove-file "../c/scaled_array.wove" (only (type ScaledArrayRequirement)))
 	(use wove-file "../c/source_end.wove" (only (type SourceEndRequirement) (type SourceEndGuard)))
 	(use wove-file "../diagnostics/array_count_facts.wove" (only (value count_shared_data) (value count_mutable_data)))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference))
@@ -890,6 +891,61 @@
 							(count formal/position) (maximum maximum/magnitude)))
 					-1i32 -1i32 0u32))))
 
+	(let scaled_keyword "scaled")
+
+	(fn read_scaled_array (params (source &[]u8) (nodes &[]SourceNode) (first i32) (view CFormal) (name SourceNode) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Resolve one named native integer and three unsigned coefficients before reserving the original view.")
+		(body
+			(let formal (call find_named_c_formal &source &nodes first name))
+
+			(if formal/position.ltz?
+				(@doc "Preserve the unresolved count location.")
+				(then (return (call c_formal_reference_error formal))))
+
+			(if (:not? (call accepts_c_integer_count contracts[formal/position.to-u32] false))
+				(@doc "Only an original by-value native count supplies a scaled requirement.")
+				(then (return (call c_argument_error_at nodes[formal/type_node.to-u32]))))
+
+			(let-mut terms ([]u32:alloc 3u32))
+			(let-mut next name/next_sibling)
+			(let-mut index 0u32)
+
+			(while (:lt? index 3u32)
+				(@doc "Require the complete factor, bias and divisor in declaration order.")
+				(body
+					(if next.ltz?
+						(@doc "A missing coefficient makes the relation incomplete.")
+						(then (return (call c_argument_error_at name))))
+
+					(let term nodes[next.to-u32])
+					(let parsed
+						(call read_decimal_digits &source term/start term/end 429496729u32 5u32))
+
+					(if
+						(:or?
+							(:ne? term/kind SourceNodeKind:Atom)
+							parsed/valid.not?
+							(:and? (:ne? index 1u32) parsed/magnitude.eqz?))
+						(@doc "Only the additive bias may be zero.")
+						(then (return (call c_argument_error_at term))))
+
+					(:set terms index parsed/magnitude)
+					(set next term/next_sibling)
+					(set index index.inc)))
+
+			(if next.not-ltz?
+				(@doc "Reject any trailing operand.")
+				(then (return (call c_argument_error_at nodes[next.to-u32]))))
+
+			(return
+				(call reserve_c_argument
+					(&mut contracts) view
+					(CArgumentMode:ScaledArray
+						(ScaledArrayRequirement:new
+							(count formal/position) (factor terms[0u32]) (bias terms[1u32])
+							(divisor terms[2u32])))
+					-1i32 -1i32 0u32))))
+
 	(let through_byte_keyword "through-byte")
 	(let require_byte_keyword "require-byte")
 
@@ -1056,16 +1112,22 @@
 
 			(return destination)))
 
-	(fn read_c_through_zero (params (source &[]u8) (nodes &[]SourceNode) (first i32) (view CFormal) (count SourceNode) (contracts (mut []CArgument))) (returns CArguments)
+	(fn read_computed_array_extent (params (source &[]u8) (nodes &[]SourceNode) (first i32) (view CFormal) (count SourceNode) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Resolve one shared source formal into the existing typed argument modes; no hidden native count or copied preparation is introduced.")
 		(body
 			(let parts (call form_parts &source &nodes count))
 
 			(if (:or? parts/head.ltz? parts/operands.ltz? count/next_sibling.not-ltz?)
-				(@doc "The zero-inclusive source relation is one complete extent operand.")
+				(@doc "The computed relation is one complete extent operand.")
 				(then (return (call c_argument_error_at count))))
 
 			(let name nodes[parts/operands.to-u32])
+
+			(if (call matches_pragma &source nodes[parts/head.to-u32] &scaled_keyword)
+				(@doc "Scaled storage depends only on the captured count and authored constants.")
+				(then
+					(return
+						(call read_scaled_array &source &nodes first view name (&mut contracts)))))
 
 			(if
 				(:or?
@@ -1160,7 +1222,8 @@
 				(@doc "A typed zero relation resolves once before ordinary literal, formal and native-constant bounds.")
 				(then
 					(return
-						(call read_c_through_zero &source &nodes first view count (&mut contracts)))))
+						(call read_computed_array_extent
+							&source &nodes first view count (&mut contracts)))))
 
 			(let literal (call read_decimal_digits &source count/start count/end 429496729u32 5u32))
 
@@ -3002,7 +3065,20 @@
 								(then (return (call c_argument_error_at type))))))
 
 					(match mode
-						(@doc "Capped access remains a fixed synchronous contract and cannot replace an exact initialized-prefix or callback count relation.")
+						(@doc "Computed access remains a fixed synchronous contract and cannot replace an exact initialized-prefix or callback count relation.")
+						(case ScaledArray
+							(let bound)
+
+							(if
+								(:or?
+									arguments/macro
+									arguments/variadic.nez?
+									slot/spare_from.nez?
+									slot/nullable_count.not-ltz?
+									(:not?
+										(call is_c_value_mode contracts[bound/count.to-u32]/mode)))
+								(@doc "Scaled checks require unmodified count capture and no secondary margin or conditional absence.")
+								(then (return (call c_argument_error_at type)))))
 						(case NegativeCappedArray
 							(let bound)
 
@@ -3192,6 +3268,9 @@
 									(:set mode
 										(match mode
 											(@doc "Absence policy composes without erasing the capped count identity or its explicit negative policy.")
+											(case ScaledArray
+												(let bound)
+												(CArgumentMode:NullableScaledArray bound))
 											(case NegativeCappedArray
 												(let bound)
 

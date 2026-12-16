@@ -1895,6 +1895,22 @@ interval; unconditional `c-ext-nullable` retains its existing promise.
 This first slice does not compose domains with capped, initializer-conditioned,
 spare-margin or referenced-count relations, macros or variadic signatures.
 
+A fixed native signature can declare
+`(c-ext-array buffer (scaled count factor bias divisor))`. The required
+element count is `floor((count * factor + bias) / divisor)`. The three
+coefficients are unsigned decimal u32 literals with positive factor and
+divisor. The original by-value integer count is captured once and forwarded
+unchanged. For present storage, Wove rejects negative counts and counts above
+u32 before evaluating the formula in u64, then checks the result against the
+view length. An unconditional `c-ext-nullable` skips this check for null.
+
+For example, `(scaled bits 1 7 8)` requires enough octets for a bit prefix.
+The NSAP formatter needs two digits per octet, a dot after each odd octet
+that has a successor, and a final NUL. The bound is `(scaled length 5 2 2)`
+on Linux and `(scaled length 5 6 2)` on Darwin to include the `0x` prefix.
+Its result is immediate even with a caller destination because null selects
+shared storage.
+
 A bridge can author a capped maximum access requirement with
 `(c-ext-array buffer count (cap N) (negative cap))`. This fixed-prototype
 contract requires an original by-value integer count formal and an unsigned
