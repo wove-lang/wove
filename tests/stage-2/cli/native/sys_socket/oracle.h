@@ -9,6 +9,8 @@
 static int observed_errno;
 // Save the native invalid-descriptor listening result and errno together.
 static inline int fixture_listen(void) { errno = 0; int value = listen(-1, 1); observed_errno = errno; return value; }
+// Some local socket implementations do not support out-of-band marks.
+static inline int fixture_sockatmark(int descriptor) { errno = 0; int value = sockatmark(descriptor); observed_errno = errno; return value; }
 // Save the native invalid-descriptor shutdown result and errno together.
 static inline int fixture_shutdown(void) { errno = 0; int value = shutdown(-1, SHUT_RDWR); observed_errno = errno; return value; }
 // Read the errno saved immediately after the independent native operation.
