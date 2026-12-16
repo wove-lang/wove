@@ -2718,12 +2718,11 @@ foreign cause values are rejected at the two real stored-field boundaries.
 
 ## Shared JSON syntax-detail authority (#2672)
 
-`JsonSyntaxCause` is shared directly by `JsonParseResult.cause` and
-`ConfigFailureFacts.syntax`. `ExpectedColon` is retained only by the actual
-object-key delimiter guard and forwarded unchanged into config facts; `None`
-means no retained detail, including other parse failures. The general JSON
-parse-error code remains separate and determines parse failure independently.
-No syntax-number adapter, config copy or code-based cause inference remains.
+`JsonParseResult.error` carries a single `JsonError`. The reader emits
+`ExpectedColon` at the object-key delimiter guard. Project configuration
+forwards that alternative to `ConfigFailureFacts.syntax` and leaves other
+syntax details unset. Public diagnostic codes are serialized at the compiler
+boundary. A numeric code alone cannot establish the expected-colon cause.
 
 Expected-colon token/EOF spans, other malformed JSON behavior and exact owned
 JSON/human packets remain covered. A missing-authority refusal replaces the
