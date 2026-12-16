@@ -165,6 +165,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Return a Carrier reborrow | A nonconsuming `(mut Window)` source can supply `(returns (mut ([] u8)) (from window))`; the result retains its actual parent. |
 | Return the same Carrier target | `(returns &Window (from window))` from `&Window` or `(mut Window)`; `(returns (mut Window) (from window))` requires `(mut Window)`. |
 | Allocate a struct | `Header:alloc` = `(struct:alloc Header)`; copyable fields zeroed, owning locals unfilled. |
+| Fieldless enum ordinal | `(enum:ordinal status)` returns the zero-based variant position as `u32`. |
 | Construct an enum | `(Status:new Failed 7i32)`, `Status:Ok`, `(Status:Failed 7i32)`; canonical `(enum:new Status Failed 7i32)`. |
 | Default a copyable enum | `Status:alloc`: first variant, zeroed payload. |
 | `(:eq? state State:Ready)` / `(:ne? state State:Empty)` | Equality and inequality for values of the same fieldless enum type; receiver forms also work. |
