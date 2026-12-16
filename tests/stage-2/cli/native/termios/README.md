@@ -9,8 +9,10 @@ verify cleanup after partial setup and after releasing the owned PTY,
 including an early return.
 
 The normal run also opens a master with `posix_openpt(O_RDWR | O_NOCTTY)`,
-calls `grantpt` and `unlockpt` on that descriptor, then closes it before
-checking the three results.
+then calls `grantpt` and `unlockpt`. On Linux and macOS 10.13.4 or newer,
+`ptsname_r` uses that same descriptor and a buffer filled with nonzero bytes.
+The fixture closes the master before checking results. A successful name
+must be nonempty and NUL-terminated within the supplied capacity.
 
 Strict ISO cases check selection of `tcgetsid` and the diagnostic for a
 wrong descriptor type. Linux also checks the session call without requiring
