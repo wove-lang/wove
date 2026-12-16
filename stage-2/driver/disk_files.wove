@@ -7,13 +7,14 @@
 	to reuse an immutable snapshot reached through any other spelling.`)
 
 	(use c-header "<sys/stat.h>" (only stat S_ISDIR (type Stat)))
-	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
+	(use wove-lib "lib:collections/byte_keys" (only bytes_get_or_insert))
+	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index_with_capacity))
 	(use wove-lib "lib:collections/hash_map" (only (type HashMap) hash_map hash_map_get hash_map_get_or_insert))
 	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed) fnv1a_u32_le))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../source/c_header_candidates.wove" (only source_header_candidates))
 	(use wove-file "../source/graph.wove" (only (type GraphResult) (type DiskEdge) requested_use_kind))
-	(use wove-file "../source/library_paths.wove" (only (type LibraryPaths) read_library_request empty_library_paths library_path_width write_library_path))
+	(use wove-file "../source/library_paths.wove" (only (type LibraryPaths) read_library_request library_path_width write_library_path))
 	(use wove-file "../source/paths.wove" (only append_component directory_module_path (value disk_source_kind) (type SuppliedFile)))
 	(use wove-file "../source/prepared.wove" (only retain_source_admission (type FileFacts)))
 	(use wove-file "../source/scan.wove" (only (type Token)))
@@ -470,12 +471,6 @@
 			(let copied (call append_bytes &bytes[0u32..end] (&mut exact) 0u32))
 			(return (move exact))))
 
-	(fn disk_failure_key (params (arena &[]u8) (files &[]SuppliedFile) (edge DiskEdge)) (returns []u8)
-		(@doc "Standalone failure keys use the same path rules with no configured aliases.")
-		(body
-			(let library_paths (call empty_library_paths))
-			(return (call disk_failure_key_with_libraries &library_paths &arena &files edge))))
-
 	(fn disk_failure_key_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (edge DiskEdge)) (returns []u8)
 		(@doc "Identify a failed disk target by its physical ancestor and remaining path components.")
 		(body
@@ -559,44 +554,62 @@
 			(let empty ([]u8:alloc 0u32))
 			(return (call failed_path_suffix &empty &joined))))
 
-	(fn duplicate_disk_failure (params (arena &[]u8) (files &[]SuppliedFile) (edges &[]DiskEdge) (current i32)) (returns bool)
-		(@doc "Keep standalone cached-read comparisons explicit about the absence of configured aliases.")
+	(struct DiskFailures
+		(@doc "One walk owns canonical failed targets and remembers the result for each visited edge.")
+		(fields
+			(targets HashIndex)
+			(keys [][]u8)
+			(duplicates []bool)))
+
+	(fn disk_failures (params) (returns DiskFailures)
+		(@doc "Defer canonicalization until a missing import actually needs a diagnostic.")
 		(body
-			(let library_paths (call empty_library_paths))
 			(return
-				(call duplicate_disk_failure_with_libraries
-					&library_paths &arena &files &edges current))))
+				(DiskFailures:new
+					(targets (call hash_index_with_capacity 0u32)) (keys ([]([] u8):alloc 0u32))
+					(duplicates ([]bool:alloc 0u32))))))
 
-	(fn duplicate_disk_failure_with_libraries (params (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (edges &[]DiskEdge) (current i32)) (returns bool)
-		(@doc "Report the first importing span for the same unavailable source, even through a different relative spelling.")
+	(fn visited_edges (params (failures &DiskFailures)) (returns u32)
+		(@doc "End the prefix loan before growing the edge table.")
 		(body
-			(let key
-				(call disk_failure_key_with_libraries
-					&library_paths &arena &files edges[current.to-u32]))
-			(let width key.len)
+			(let rows &failures/duplicates)
+			(return rows.len)))
 
-			(if width.eqz?
-				(@doc "An unavailable failure key cannot establish a duplicate importing target.")
-				(then (return false)))
+	(fn duplicate_disk_failure (params (failures (mut DiskFailures)) (library_paths &LibraryPaths) (arena &[]u8) (files &[]SuppliedFile) (edges &[]DiskEdge) (current i32)) (returns bool)
+		(@doc "Extend the cached prefix in edge order. Reports may revisit any earlier edge after recovery.")
+		(body
+			(let start (call visited_edges &failures))
 
-			(let-mut index 0i32)
+			(if (:lt? current.to-u32 start)
+				(@doc "A replay must reuse the originally determined result.")
+				(then
+					(let known &failures/duplicates)
+					(return known[current.to-u32])))
 
-			(while (:lt? index current)
-				(@doc "The disk request cache follows the same Wove-edge walk as final binding.")
+			(for (let index) (range start current.to-u32.inc)
+				(@doc "Only unavailable sources compete for the same diagnostic.")
 				(body
-					(let earlier edges[index.to-u32])
+					(let edge edges[index])
+					(let-mut duplicate false)
 
-					(if (:eq? earlier/error 27u32)
-						(@doc "Only an earlier unavailable source competes for this diagnostic.")
+					(if (:eq? edge/error 27u32)
+						(@doc "Build the same physical ancestor and unresolved suffix as the original read.")
 						(then
-							(let prior
+							(let key
 								(call disk_failure_key_with_libraries
-									&library_paths &arena &files earlier))
+									&library_paths &arena &files edge))
 
-							(if (call same_bytes &key 0u32 width &prior 0u32 prior.len)
-								(@doc "Equal physical prefixes and unresolved components represent one failed source.")
-								(then (return true)))))
+							(if key.len.gtz?
+								(@doc "An empty key cannot suppress a diagnostic. Exact bytes decide collisions.")
+								(then
+									(:push failures/keys (move key))
+									(let keys &failures/keys)
+									(let row keys.len.dec)
+									(let first
+										(call bytes_get_or_insert (&mut failures/targets) &keys row))
+									(:set duplicate (:ne? first row))))))
 
-					(:set index index.inc)))
+					(:push failures/duplicates duplicate)))
 
-			(return false))))
+			(let results &failures/duplicates)
+			(return results[current.to-u32]))))
