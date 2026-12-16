@@ -17,3 +17,9 @@ positive limit and priority fixtures retain their native runtime assertions.
 The bundled C17 fixtures check the POSIX counter rejection on Darwin and
 exercise the exposed counters in the extensions profile. The larger Darwin
 I/O policy constant set runs only when the SDK exposes all its members.
+
+The optional Linux system statistics case uses the native kernel record
+from glibc's `<sys/sysinfo.h>`. It checks the three load slots and raw memory
+counts within one snapshot. Processor and page queries are sampled separately
+because their results can change between calls. Native storage retains the
+target's alignment and reserved bytes without exposing padding as data.
