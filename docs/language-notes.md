@@ -2335,11 +2335,27 @@ history or establish a precise pointer position. A null slot argument is distinc
 from a null pointer stored in a present slot. This role grants no pointee access,
 raw-to-scoped conversion, default initialization or ordinary self-output contract.
 
+On a native self-source parameter, `(@pragma (c-ext-write-through))` also
+authorizes writes through the incoming pointer. A non-null pointer must come
+from a live mutable byte cursor. Copied pointers to the same storage cannot
+supply simultaneous input and output. The bridge promises to keep the updated
+pointer within that backing or clear it. A retry retains the backing loan
+without a precise position. The caller must supply valid remaining lengths
+and combinations of nullable arguments. For example, `iconv` can advance
+both cursors and reduce both counts before reporting `E2BIG`.
+
 Defaults, uninitialized slots, independent native factories, aggregates, arrays,
 ordinary reference wrappers, field/indexed/computed output destinations,
 conditional initialization, ordinary descriptor may-write contracts, macros and variadic scoped
 output/result contracts remain excluded. Native Owner borrowing continues to
 use its existing separate contracts.
+
+A pointer owner can declare `(c-ext-owned (drop release) (failure -1))`
+when acquisition returns the native pointer cast of −1 on failure. The slot
+retains that exact value. Like null, it satisfies `.is-null`, incurs no drop,
+and fails the presence check on a borrow or consuming call. An initializer
+can retry with the original empty slot. Other pointer owners retain their
+null-only behavior.
 
 Native owner parameters borrow the caller's resource for the call. Shared loans
 permit reads; mutable loans require writable ownership and exclude overlapping

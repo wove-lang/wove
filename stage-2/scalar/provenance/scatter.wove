@@ -7,11 +7,12 @@
 	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../output/schema.wove" (only incoming_output_argument))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_fixed_array fixed_array_element is_scoped_native_record_layout is_scoped_native_pointer slice_element_type))
 	(use wove-file "../scoped_native/mutable.wove" (only checked_mutable_native_cursor))
 	(use wove-file "./array_occurrences.wove" (only checked_array_occurrences))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
-	(use wove-file "./evaluation.wove" (only evaluated_provenance))
+	(use wove-file "./evaluation.wove" (only incoming_slot_provenance evaluated_provenance))
 	(use wove-file "./gather.wove" (only complete_readonly_gather))
 	(use wove-file "./grants/call_arguments.wove" (only (type CallLender) (type CallLenders) append_call_argument_lenders append_captured_call_lenders compatible_call_lenders))
 	(use wove-file "./grants/call_schema.wove" (only (type CarrierCallOperand) (value ordinary_call_operand)))
@@ -238,7 +239,7 @@
 			(let-mut budget nodes.len)
 
 			(while argument.not-ltz?
-				(@doc "Only an actual explicit exclusive vector role enables this additional native call boundary; unrelated calls keep their existing contracts.")
+				(@doc "Only an explicit writable cursor or vector role enables this additional native call boundary; unrelated calls keep their existing contracts.")
 				(body
 					(if
 						(:or?
@@ -247,6 +248,11 @@
 							(:not-lt? argument.to-u32 nodes.len))
 						(@doc "Original operand chains must be complete and acyclic.")
 						(then (return false)))
+
+					(match (call incoming_output_argument &context/outputs argument)
+						(@doc "A writable incoming pointer needs the same complete occurrence proof as a scatter entry.")
+						(case WritableSlot (set selected true))
+						(case _))
 
 					(match expressions[argument.to-u32]/argument_mode
 						(@doc "Canonical typed access selects scatter independently of native API names.")
@@ -284,6 +290,44 @@
 					(if (:ne? row/kind c_null_argument_kind)
 						(@doc "An independently checked explicit native null supplies no Wove storage or lender.")
 						(then
+							(let value (call incoming_slot_provenance &context/evaluation argument))
+
+							(if value.nez?
+								(@doc "Compare each captured pointer separately from the independently checked physical slot address.")
+								(then
+									(let-mut direct
+										(CallLenders:new (rows ([]CallLender:alloc 0u32))))
+
+									(match (call incoming_output_argument &context/outputs argument)
+										(@doc "Readonly slots contribute all captured restrictions. A writable slot additionally requires an actual live mutable acquisition.")
+										(case IncomingSlot)
+										(case WritableSlot
+											(let fact (call provenance_value &context/values value))
+
+											(if
+												(:not?
+													(call append_scatter_components
+														(&mut context) &records &expressions value
+														fact/type 1u32 (&mut direct)))
+												(@doc "A shared pointer, invalidated grant or incomplete payload cannot supply writable native storage.")
+												(then (return false))))
+										(case _ (return false)))
+
+									(if
+										(:not?
+											(call append_captured_call_lenders
+												(&mut context) value &direct (&mut lenders)))
+										(@doc "Keep the complete captured restrictions for the all-pairs check.")
+										(then (return false)))
+
+									(set argument nodes[argument.to-u32]/next_sibling)
+									(continue)))
+
+							(match (call incoming_output_argument &context/outputs argument)
+								(@doc "A present write-through argument cannot fall back to an address-only loan when its payload is missing.")
+								(case WritableSlot (return false))
+								(case _))
+
 							(let operand
 								(CarrierCallOperand:new
 									(parameter -1i32) (argument argument) (parameter_type row/type)

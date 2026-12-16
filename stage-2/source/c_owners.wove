@@ -20,9 +20,16 @@
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 
+	(enum HandleFailure
+		(@doc "Determine which native pointer values represent unsuccessful acquisition. A cleared slot is always empty.")
+		(variants
+			(Null)
+			(MinusOne)))
+
 	(struct COwnerRead
 		(@doc "Describe the native owner's destructor and the storage, count, and layout evidence its contract requires.")
 		(fields
+			(failure HandleFailure)
 			(reason DiagnosticReason)
 			(native i32)
 			(drop i32)
@@ -48,11 +55,13 @@
 		(body
 			(return
 				(COwnerRead:new
-					(reason DiagnosticReason:None) (native -1i32) (drop -1i32) (storage false)
-					(tail -1i32) (count -1i32) (vector -1i32) (vector_count -1i32)
-					(vector_offset -1i32) (scoped false) (exact_typedef 0u32) (start marker/start)
-					(end marker/end) (error marker/error)))))
+					(failure HandleFailure:Null) (reason DiagnosticReason:None) (native -1i32)
+					(drop -1i32) (storage false) (tail -1i32) (count -1i32) (vector -1i32)
+					(vector_count -1i32) (vector_offset -1i32) (scoped false) (exact_typedef 0u32)
+					(start marker/start) (end marker/end) (error marker/error)))))
 
+	(let failure_keyword "failure")
+	(let minus_one "-1")
 	(let storage_flag "storage")
 	(let drop_void_pointer "void-pointer")
 	(let tail_clause "tail")
@@ -73,10 +82,10 @@
 		(body
 			(return
 				(COwnerRead:new
-					(reason DiagnosticReason:None) (native native) (drop drop) (storage storage)
-					(tail -1i32) (count -1i32) (vector -1i32) (vector_count -1i32)
-					(vector_offset -1i32) (scoped false) (exact_typedef 0u32) (start site/start)
-					(end site/end) (error error)))))
+					(failure HandleFailure:Null) (reason DiagnosticReason:None) (native native)
+					(drop drop) (storage storage) (tail -1i32) (count -1i32) (vector -1i32)
+					(vector_count -1i32) (vector_offset -1i32) (scoped false) (exact_typedef 0u32)
+					(start site/start) (end site/end) (error error)))))
 
 	(fn owner_keyword (params (source &[]u8) (node SourceNode)) (returns u32)
 		(@doc "Recognize the tags in native type and ownership contracts.")
@@ -169,10 +178,10 @@
 
 			(return
 				(COwnerRead:new
-					(reason DiagnosticReason:None) (native -1i32) (drop destructor) (storage true)
-					(tail -1i32) (count -1i32) (vector data) (vector_count count)
-					(vector_offset offset) (scoped false) (exact_typedef 0u32) (start clause/start)
-					(end clause/end) (error 0u32)))))
+					(failure HandleFailure:Null) (reason DiagnosticReason:None) (native -1i32)
+					(drop destructor) (storage true) (tail -1i32) (count -1i32) (vector data)
+					(vector_count count) (vector_offset offset) (scoped false) (exact_typedef 0u32)
+					(start clause/start) (end clause/end) (error 0u32)))))
 
 	(fn read_owner_drop (params (source &[]u8) (nodes &[]SourceNode) (directive SourceNode)) (returns COwnerRead)
 		(@doc "Read a native destructor contract or the caller-owned byte-tail members.")
@@ -215,9 +224,9 @@
 
 					(return
 						(COwnerRead:new
-							(reason DiagnosticReason:None) (native -1i32) (drop -1i32)
-							(storage true) (tail tail) (count count) (vector -1i32)
-							(vector_count -1i32) (vector_offset -1i32) (scoped false)
+							(failure HandleFailure:Null) (reason DiagnosticReason:None)
+							(native -1i32) (drop -1i32) (storage true) (tail tail) (count count)
+							(vector -1i32) (vector_count -1i32) (vector_offset -1i32) (scoped false)
 							(exact_typedef 0u32) (start drop/start) (end drop/end) (error 0u32)))))
 
 			(if (:ne? tag 3u32)
@@ -225,7 +234,44 @@
 				(then (return (call owner_read -1i32 -1i32 false directive 23u32))))
 
 			(let flag drop/next_sibling)
-			(let storage (:lt? -1i32 flag))
+			(let-mut failure HandleFailure:Null)
+			(let-mut storage flag.not-ltz?)
+
+			(if (:and? storage (:eq? nodes[flag.to-u32]/kind SourceNodeKind:Form))
+				(@doc "A pointer failure clause is distinct from managed storage and must be the final operand.")
+				(then
+					(let policy nodes[flag.to-u32])
+					(let rule (call form_parts &source &nodes policy))
+
+					(if
+						(:or?
+							policy/next_sibling.not-ltz?
+							rule/head.ltz?
+							rule/operands.ltz?
+							rule/metadata.not-ltz?)
+						(@doc "Require one complete unannotated failure clause.")
+						(then (return (call owner_read -1i32 -1i32 false policy 23u32))))
+
+					(let key nodes[rule/head.to-u32])
+					(let value nodes[rule/operands.to-u32])
+
+					(if
+						(:or?
+							value/next_sibling.not-ltz?
+							(:ne? value/kind SourceNodeKind:Atom)
+							(:not?
+								(call same_bytes
+									&source key/start key/end &failure_keyword 0u32
+									failure_keyword.len))
+							(:not?
+								(call same_bytes
+									&source value/start value/end &minus_one 0u32 minus_one.len)))
+						(@doc "Only the explicit integer-to-pointer minus-one sentinel extends the default null policy.")
+						(then (return (call owner_read -1i32 -1i32 false policy 23u32))))
+
+					(set storage false)
+					(set failure HandleFailure:MinusOne)))
+
 			(let-mut vector -1i32)
 
 			(if storage
@@ -280,12 +326,15 @@
 				(@doc "A declared vector shares the storage owner's exact layout and lifetime.")
 				(then (return (call read_owned_vector &source &nodes nodes[vector.to-u32] name))))
 
-			(return (call owner_read -1i32 name storage directive 0u32))))
+			(let-mut owner (call owner_read -1i32 name storage directive 0u32))
+			(set owner/failure failure)
+			(return owner)))
 
 	(fn owner_destructor (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (site SourceNode)) (returns COwnerRead)
 		(@doc "Find and validate the single c-ext-owned directive on the native type declaration.")
 		(body
 			(let-mut metadata parts/metadata)
+			(let-mut failure HandleFailure:Null)
 			(let-mut drop -1i32)
 			(let-mut storage false)
 			(let-mut tail -1i32)
@@ -331,6 +380,7 @@
 												(@doc "A malformed destructor contract stops lifecycle registration before any partial fields are retained.")
 												(then (return checked)))
 
+											(set failure checked/failure)
 											(:set drop checked/drop)
 											(:set storage checked/storage)
 											(:set tail checked/tail)
@@ -345,10 +395,10 @@
 
 			(return
 				(COwnerRead:new
-					(reason DiagnosticReason:None) (native -1i32) (drop drop) (storage storage)
-					(tail tail) (count count) (vector vector) (vector_count vector_count)
-					(vector_offset vector_offset) (scoped false) (exact_typedef 0u32)
-					(start site/start) (end site/end) (error 0u32)))))
+					(failure failure) (reason DiagnosticReason:None) (native -1i32) (drop drop)
+					(storage storage) (tail tail) (count count) (vector vector)
+					(vector_count vector_count) (vector_offset vector_offset) (scoped false)
+					(exact_typedef 0u32) (start site/start) (end site/end) (error 0u32)))))
 
 	(fn read_c_type_form (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns COwnerRead)
 		(@doc "Read a c-type form and its single quoted representation.")
@@ -367,9 +417,9 @@
 				(then
 					(return
 						(COwnerRead:new
-							(reason choice/failure/reason) (native -1i32) (drop -1i32)
-							(storage false) (tail -1i32) (count -1i32) (vector -1i32)
-							(vector_count -1i32) (vector_offset -1i32) (scoped false)
+							(failure HandleFailure:Null) (reason choice/failure/reason)
+							(native -1i32) (drop -1i32) (storage false) (tail -1i32) (count -1i32)
+							(vector -1i32) (vector_count -1i32) (vector_offset -1i32) (scoped false)
 							(exact_typedef 0u32) (start choice/start) (end choice/end)
 							(error choice/error)))))
 
@@ -536,11 +586,11 @@
 
 			(return
 				(COwnerRead:new
-					(reason DiagnosticReason:None) (native native/native) (drop drop/drop)
-					(storage drop/storage) (tail drop/tail) (count drop/count) (vector drop/vector)
-					(vector_count drop/vector_count) (vector_offset drop/vector_offset)
-					(scoped scoped/present) (exact_typedef exact) (start node/start) (end node/end)
-					(error 0u32)))))
+					(failure drop/failure) (reason DiagnosticReason:None) (native native/native)
+					(drop drop/drop) (storage drop/storage) (tail drop/tail) (count drop/count)
+					(vector drop/vector) (vector_count drop/vector_count)
+					(vector_offset drop/vector_offset) (scoped scoped/present) (exact_typedef exact)
+					(start node/start) (end node/end) (error 0u32)))))
 
 	(fn is_c_storage_type (params (source &[]u8) (nodes &[]SourceNode) (declaration i32)) (returns bool)
 		(@doc "Identify an owned storage declaration by its original source row.")
