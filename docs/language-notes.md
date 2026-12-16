@@ -295,8 +295,9 @@ With visible `hash` and `equal` functions for `u32` keys, a local created by
 key or value type needs its own binding. All targets are checked even when
 unused. The compiler selects one ordinary function by module, concrete
 receiver and operation name. A trait binding with the same key conflicts.
-Struct operations may use array names such as `len`. The struct names
-`new`, `alloc` and `get` remain reserved.
+Struct operations may use array names such as `len`. The names `new`,
+`alloc`, `get` and `set` remain reserved. A call such as `(p.set value)`
+assigns to the place `p`.
 
 ## Compile-time traits
 
