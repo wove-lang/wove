@@ -87,13 +87,13 @@ and the partial member contracts below still limit coverage.
 
 | Header | Removed surface and remaining requirement |
 | --- | --- |
-| `arpa/inet.h` | IPv4/IPv6-specific `inet_pton` and `inet_ntop` companions. Raw APIs need caller-selected address families, native address storage and destination extents without a hidden selector. |
+| `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional prefix and NSAP parsers take bounded caller storage. Formatting network prefixes requires a bit-count input bound, and NSAP output needs a size relation and conditional static or destination backing. |
 | `dirent.h` | Renamed `readdir_entry` and `readdir64_entry` record views. Existing actual-name declarations remain; further raw record results need correct stream-associated lifetimes and nullable results. |
 | `fcntl.h` | Fixed-command `fcntl`/`fcntl64`, typed property companions and fixed-null extended opens. Raw command-dependent record/pointer/union operands need generic variadic contracts. `name_to_handle_at` needs caller-supplied flags with the corresponding mount-ID representation. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | Fresh fixed-flag `glob`/`glob64` companions. Raw flags, callbacks, offset state, append/reuse transitions and result ownership must remain consistent. |
 | `langinfo.h`, `xlocale.h` | Fixed-item `nl_langinfo`/`nl_langinfo_l` companions. Arbitrary native items can return binary or non-string data; a general item must not be reinterpreted as a C string. Result representation and locale-associated validity need generic support. |
-| `libproc.h` | Version-specific `proc_pid_rusage` companions. The raw flavor and matching native result layout must be supplied and checked together. |
+| `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record. Computed selectors and unrelated process APIs remain outside this provider. |
 | `locale.h` | The hidden-null-base `newlocale` specialization stays removed. Full Darwin acquisition is supported through `xlocale.h`; Linux existing-base replacement requires success-dependent ownership transfer. Ambient `uselocale` and Darwin integer/error-preserving explicit release remain blocked. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. The native classification and comparison macros infer independent scalar input widths, including native long double. Optional macros still require a providing target. Type-dependent results require explicit specialization. |
 | `sys/sem.h` | Fixed-command `semctl` companions. The complete raw API needs command-dependent variadic union contracts and native resource lifecycle rules. Linux `semtimedop` can use a counted operation array and nullable timeout, but its private-set test needs guaranteed removal through `semctl` on all paths. |

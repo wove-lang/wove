@@ -1,0 +1,101 @@
+(module scalar_native_selectors
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Resolve an authored native selector against the canonical record of the specialized formal.")
+
+	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) (type NativeChoices) (type NativeChoice) read_native_choices))
+	(use wove-file "../source/module.wove" (only (type FormParts)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../source/types.wove" (only is_builtin_integer))
+	(use wove-file "./function_rows.wove" (only (type ScalarParameter) find_parameter))
+	(use wove-file "./records.wove" (only (type ScalarRecord) is_place_reference place_reference_target is_record_type record_index find_native_node is_native_integer))
+
+	(fn attach_native_selectors (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (start i32) (limit i32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns i32)
+		(@doc "Resolve selector clauses after ordinary native argument modes have been attached.")
+		(body
+			(let-mut choices (NativeChoices:new (rows ([]NativeChoice:alloc 0u32))))
+			(let checked
+				(call read_native_choices
+					&source &nodes parts bridge context &flags CRecordScope:Prepared
+					&no_c_record_cache 0i32 (&mut choices)))
+
+			(if checked/error.nez?
+				(@doc "Resolution errors belong to the defining native signature.")
+				(then (return parts/head)))
+
+			(let rows &choices/rows)
+			(let-mut i 0u32)
+
+			(while (:lt? i rows.len)
+				(@doc "Each clause contributes a contiguous group of canonical alternatives.")
+				(body
+					(let first rows[i]/selector)
+					(let second rows[i]/object)
+					(let selector
+						(call find_parameter
+							&source &nodes nodes[first.to-u32] &parameters start limit))
+					(let object
+						(call find_parameter
+							&source &nodes nodes[second.to-u32] &parameters start limit))
+
+					(if (:or? selector.ltz? object.ltz?)
+						(@doc "Only formals in this signature can participate.")
+						(then (return first)))
+
+					(let control parameters[selector.to-u32])
+					(let storage parameters[object.to-u32])
+
+					(if
+						(:or?
+							(match control/c_mode
+								(@doc "Require an independently declared selector without replacing an inference constraint.")
+								(case Value false)
+								(case _ true))
+
+							(match storage/c_mode
+								(@doc "An explicit native storage pointer still lends the same complete record.")
+								(case Value false)
+								(case RecordStorage false)
+								(case _ true))
+
+							(:or?.not?
+								(call is_builtin_integer control/type)
+								(call is_native_integer control/type))
+							(:not? (call is_place_reference storage/type)))
+						(@doc "Require an unadapted integer and a shared or exclusive object loan.")
+						(then (return first)))
+
+					(let target (call place_reference_target &records storage/type))
+
+					(if (:not? (call is_record_type target))
+						(@doc "Scalar and array storage do not carry the required nominal record identity.")
+						(then (return second)))
+
+					(let-mut selected -1i32)
+
+					(while (:and? (:lt? i rows.len) (:eq? rows[i]/selector first))
+						(@doc "Use only the alternative for the specialized record.")
+						(body
+							(let member rows[i]/member)
+							(let name rows[i]/constant)
+
+							(if
+								(:eq?
+									(call find_native_node &records member)
+									(call record_index target))
+								(@doc "Match by nominal identity after generic specialization, independent of layout or C spelling.")
+								(then (set selected name)))
+
+							(set i i.inc)))
+
+					(if selected.ltz?
+						(@doc "An unmatched specialization never grants an unchecked native call.")
+						(then (return second)))
+
+					(let-mut param control)
+					(set param/c_mode (CArgumentMode:SelectedConstant selected))
+					(:set parameters selector.to-u32 param)))
+
+			(return -1i32))))
