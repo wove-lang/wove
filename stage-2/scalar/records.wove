@@ -1451,7 +1451,12 @@
 					(:not? (call is_owning_record &records type))
 					(call is_owning_array_element &records type)))))
 
-	(fn find_fixed_array_type (params (records &[]ScalarRecord) (shape FixedArrayShape)) (returns u32)
+	(fn fixed_shape_hash (params (element u32) (extent u32)) (returns u32)
+		(@doc "Mix both complete words. Adjacent element and extent values must not cancel in the first XOR.")
+		(body
+			(return (call fnv1a_u32_le (call fnv1a_u32_le fnv1a_seed element) extent))))
+
+	(fn find_fixed_array_type (params (bindings (mut BindingView)) (records &[]ScalarRecord) (shape FixedArrayShape)) (returns u32)
 		(@doc "Find the one structural type for the exact element and extent.")
 		(body
 			(let element shape/element)
@@ -1460,26 +1465,28 @@
 				(@doc "Structural fixed-array lookup requires both an exact element and a known extent.")
 				(then (return 0u32)))
 
-			(let-mut index 0i32)
+			(call index_layouts &records (&mut bindings))
+			(let hash (call fixed_shape_hash element shape/extent/value))
+			(let-mut cursor (call hash_index_candidates &bindings/layouts/arrays hash))
 
-			(while (:lt? index records.len.to-i32)
-				(@doc "Only populated fixed layouts can match a structural type.")
+			(while true
+				(@doc "Only previously registered fixed layouts with the same shape hash can match.")
 				(body
-					(let layout records[index.to-u32])
+					(let candidate (call hash_index_next &bindings/layouts/arrays (&mut cursor)))
 
-					(if layout/name.eqz?
-						(@doc "An unused registry row ends the search for the structural array type.")
-						(then (return 0u32)))
+					(if candidate.none?
+						(@doc "An unseen shape has no registered type yet.")
+						(then (break)))
+
+					(let index candidate.unwrap)
+					(let layout records[index])
 
 					(if
 						(:and?
-							(call is_fixed_array layout)
-							(:eq? (call fixed_array_element &records layout) element)
-							(:eq? layout/fixed_extent shape/extent/value))
-						(@doc "Both shape components must agree, including a zero extent.")
-						(then (return (call record_type index))))
-
-					(:set index index.inc)))
+							(:eq? layout/fixed_extent shape/extent/value)
+							(:eq? (call fixed_array_element &records layout) element))
+						(@doc "The decoded element and exact extent must agree, including zero extents.")
+						(then (return (call record_type index.to-i32))))))
 
 			(return 0u32)))
 
@@ -1679,12 +1686,11 @@
 			(if (call is_member_array &source &nodes leaf)
 				(@doc "An inner array contributes the registered identity of its complete shape.")
 				(then
-					(:set element
-						(call find_fixed_array_type
-							&records
-							(call read_fixed_array_shape
-								&source &nodes leaf &records (&mut bindings) file source_base
-								resolve_records))))
+					(let inner
+						(call read_fixed_array_shape
+							&source &nodes leaf &records (&mut bindings) file source_base
+							resolve_records))
+					(:set element (call find_fixed_array_type (&mut bindings) &records inner)))
 				(else
 					(if (:and? resolve_records element.eqz?)
 						(@doc "Named elements resolve after the defining record namespace is populated.")
@@ -2174,11 +2180,10 @@
 	(fn fixed_array_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (node SourceNode) (bindings (mut BindingView)) (file i32) (source_base u32)) (returns u32)
 		(@doc "Resolve a fixed array spelling against the structural layout table.")
 		(body
-			(return
-				(call find_fixed_array_type
-					&records
-					(call read_fixed_array_shape
-						&source &nodes node &records (&mut bindings) file source_base true)))))
+			(let shape
+				(call read_fixed_array_shape
+					&source &nodes node &records (&mut bindings) file source_base true))
+			(return (call find_fixed_array_type (&mut bindings) &records shape))))
 
 	(fn next_layout_node (params (nodes &[]SourceNode) (index i32) (declaration i32) (descend bool)) (returns i32)
 		(@doc "Advance through one declaration without following its outer siblings.")
@@ -2274,7 +2279,7 @@
 
 			(return (call fnv1a_u32_le (call fnv1a_byte hash 0u8) element))))
 
-	(fn intern_fixed_array (params (shape FixedArrayShape) (records (mut []ScalarRecord)) (next i32)) (returns i32)
+	(fn intern_fixed_array (params (bindings (mut BindingView)) (shape FixedArrayShape) (records (mut []ScalarRecord)) (next i32)) (returns i32)
 		(@doc "Append a new shape and return the next row, or -1 if the layout table is full.")
 		(body
 			(let element shape/element)
@@ -2283,7 +2288,7 @@
 				(:or?
 					element.eqz?
 					shape/extent/known.not?
-					(:gtz? (call find_fixed_array_type &records shape)))
+					(:gtz? (call find_fixed_array_type (&mut bindings) &records shape)))
 				(@doc "An invalid shape or an existing type needs no layout row.")
 				(then (return next)))
 
@@ -2427,7 +2432,7 @@
 								(@doc "A more precise nested source failure takes precedence over the containing type form.")
 								(then (return problem)))))
 
-					(:set next (call intern_fixed_array shape (&mut records) next))))
+					(:set next (call intern_fixed_array (&mut bindings) shape (&mut records) next))))
 
 			(if next.ltz?
 				(@doc "An unavailable new array row remains a capacity failure on the original type syntax.")
@@ -2435,7 +2440,7 @@
 
 			(return (call entry_at node next 0u32))))
 
-	(fn intern_receiver_byte_widths (params (records (mut []ScalarRecord)) (start i32)) (returns i32)
+	(fn intern_receiver_byte_widths (params (bindings (mut BindingView)) (records (mut []ScalarRecord)) (start i32)) (returns i32)
 		(@doc "Reserve the byte layouts an inferred receiver can produce before its body is checked.")
 		(body
 			(let-mut width 1i32)
@@ -2447,7 +2452,7 @@
 					(let shape
 						(FixedArrayShape:new
 							(element 10u32) (extent (call array_extent width.to-u32))))
-					(:set next (call intern_fixed_array shape (&mut records) next))
+					(:set next (call intern_fixed_array (&mut bindings) shape (&mut records) next))
 					(:set width (:mul width 2i32))))
 
 			(return next)))
@@ -2647,7 +2652,8 @@
 																			op/type))))))
 													(:set next
 														(call intern_fixed_array
-															shape (&mut records) next)))
+															(&mut bindings) shape (&mut records)
+															next)))
 												(else
 													(if
 														(call receiver_may_encode_bytes
@@ -2656,7 +2662,8 @@
 														(then
 															(:set next
 																(call intern_receiver_byte_widths
-																	(&mut records) next))))))))))))
+																	(&mut bindings) (&mut records)
+																	next))))))))))))
 
 					(if (:and? capture_enabled first_witness.ltz? ordinary)
 						(@doc "Record every possible nominal-only output or body-allocation gate using the same body and disabled-form interpretation.")
@@ -4648,6 +4655,13 @@
 						(@doc "Unused capacity carries no source or type identity.")
 						(then (break)))
 
+					(if (call is_fixed_array layout)
+						(@doc "Use the decoded element type for lookup. The separate emitted identity may depend on nominal fingerprints.")
+						(then
+							(let element (call fixed_array_element &records layout))
+							(let hash (call fixed_shape_hash element layout/fixed_extent))
+							(call hash_index_insert (&mut bindings/layouts/arrays) hash row)))
+
 					(if
 						(:and?
 							layout/specialization.not-ltz?
@@ -5925,14 +5939,12 @@
 						(@doc "A specialized fixed layer requires its authored extent operand.")
 						(then (return 0u32)))
 
+					(let size
+						(call substituted_extent &source &nodes (&mut bindings) layout extent))
 					(return
 						(call find_fixed_array_type
-							&records
-							(FixedArrayShape:new
-								(element element)
-								(extent
-									(call substituted_extent
-										&source &nodes (&mut bindings) layout extent)))))))
+							(&mut bindings) &records
+							(FixedArrayShape:new (element element) (extent size))))))
 
 			(return (call substituted_type &source &nodes &records (&mut bindings) layout operand))))
 
@@ -6003,7 +6015,7 @@
 						(@doc "An unproved specialized extent retains the authored size failure.")
 						(then (return (call entry_at node -1i32 23u32))))
 
-					(set next (call intern_fixed_array shape (&mut records) next)))
+					(set next (call intern_fixed_array (&mut bindings) shape (&mut records) next)))
 				(else
 					(let type
 						(call specialized_storage_type
