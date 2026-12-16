@@ -1,6 +1,11 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
 # Original counted wide-string copies
 
-Both bridge origins expose every native operand of `wcsncpy` and optional
+The bundled bridge exposes every native operand of `wcsncpy` and optional
 `wcpncpy`. The source is canonical `ConstWCharCursor` over original native
 `WChar` backing. The destination has the checked native `Size` count prefix;
 there is no source-length comparison, termination scan, staged copy or hidden
@@ -22,26 +27,24 @@ work after its lexical block ends.
 
 Eight static controls keep actual overlap, source-cursor write/retirement,
 destination-result write/retirement and exclusive-borrow-form refusals with exact
-authored primaries and meaningful keeper names. Four concrete short-output
+authored primaries and meaningful keeper names. Two concrete short-output
 fixtures keep native source backing in a returned-by-value record, so fatal
 exit needs no heap-source cleanup; they preserve the exact output extent failure.
 All native executions keep O3/ASan/UBSan, original native results, full output
 and original backing. The stock header target owns four shards, with one native
-compiler child per staged build. Profile-only base rows deliberately retain
-all selected outcomes, and optional rows preserve native header availability.
+compiler child per staged build. Clang selects optional declarations under
+C17 with extensions.
 
-The typed-zero capability controls use an authored fixture bridge in the existing
-project context, before activating any new libc API. They check exact and larger
+The typed-zero controls use their own fixture bridge. They check exact and larger
 original destination windows, first zero with trailing source storage, whole wide
 integer zero (including nonzero values with zero bytes), empty-string capacity,
 short/zero destinations, absent or out-of-view termination, source-before-destination
 and repeated relations, original addresses, errno, once-only argument effects,
 source call lifetime and destination result lifetime. Fatal runs check exact
 source/destination spans and prove the native entry marker was not reached.
-The existing counted copies and both original provider origins remain unchanged.
 
 Original unbounded `wcscpy` and independently optional `wcpcpy` use one shared
-selector replay fixture across both provider origins. The oracle calls the
+selector replay fixture. The oracle calls the
 selected native API on independent output with original source, then compares
 actual result pointer offset, complete output/guards, source and errno. It
 retains the destination result while the independent source mutates and retires.
