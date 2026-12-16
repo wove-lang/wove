@@ -8,15 +8,19 @@ make=$1
 work=$(mktemp -d "$2/self-host-check.XXXXXX")
 version=$(cat "$3")
 source_root=$(pwd -P)
-python=${4:-python3}
+python=$4
+shift 4
 trap 'rm -rf -- "$work"' 0
 trap 'exit 1' HUP INT TERM
 
 project="$work/project"
 mkdir "$project"
 cp -R Makefile stage-1 stage-2 runtime tools wovec.jsonc "$project/"
-mkdir -p "$project/vendor/wove-lib"
-cp -R vendor/wove-lib/base vendor/wove-lib/hashing "$project/vendor/wove-lib/"
+# Stage the same library sources that Make tracks for the compiler.
+for input in "$@"; do
+	mkdir -p "$project/$(dirname "$input")"
+	cp "$input" "$project/$input"
+done
 # Make reads the seed manifest while loading targets, including for an all build.
 mkdir -p "$project/tests/stage-1"
 cp tests/stage-1/cases.tsv "$project/tests/stage-1/"

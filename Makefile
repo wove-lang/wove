@@ -402,7 +402,7 @@ self-host: $(FINAL_COMPILER)
 	$(PYTHON) tests/support/native/compare.py "$(BUILD_DIR)/.wovec-cache/release/wovec/bin/modules/modules.json" "$(STAGE2)/.wovec-cache/release/wovec-self-hosted/bin/modules/modules.json"
 	"$(FINAL_COMPILER)" build "$(NATIVE_CLI_FIXTURES)/input.wove" -o "$(SELF_HOST_SMOKE)"
 	@status=0; "$(SELF_HOST_SMOKE)" || status=$$?; test "$$status" -eq 42
-	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(SELF_HOST_FIXTURES)/check_only.py" "$(FINAL_COMPILER)" "$(BUILD_VERSION)"
+	CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(SELF_HOST_FIXTURES)/check_only.py" "$(FINAL_COMPILER)" "$(BUILD_VERSION)" $(LIB_COMPILER_INPUTS)
 
 # Keep the complete local suite and expose independent groups for CI.
 test: test-stage-1 test-stage-2
@@ -712,7 +712,7 @@ test-stage-2-self-host: self-host test-stage-2-version
 
 # Exercise real incremental builds in a disposable source archive.
 test-stage-2-self-host-incremental: $(BUILD_VERSION) | submodule
-	sh "$(SELF_HOST_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(BUILD_VERSION)" "$(PYTHON)"
+	sh "$(SELF_HOST_FIXTURES)/check.sh" "$(MAKE)" "$(abspath $(BUILD_DIR))" "$(BUILD_VERSION)" "$(PYTHON)" $(LIB_COMPILER_INPUTS)
 
 # Structural source kinds reject both numeric tags and unrelated lexical enum values.
 .PHONY: test-native-source-node-kinds
