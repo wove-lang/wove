@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Intern immutable sets of stable checked identities; equality denotes equal members rather than a newly allocated union node.")
 
+	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index hash_index_candidates hash_index_next hash_index_insert))
 	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed) fnv1a_u32_le))
 
 	(let unknown_origin_set u32:MAX)
@@ -11,12 +12,12 @@
 		(@doc "A canonical sorted member interval remains immutable after its row is published.")
 		(fields
 			(first u32)
-			(count u32)
-			(hash u32)))
+			(count u32)))
 
 	(struct OriginSets
 		(@doc "Own function-local immutable set rows and members. Row zero proves emptiness; the separate unknown sentinel proves nothing.")
 		(fields
+			(index HashIndex)
 			(rows []OriginSet)
 			(members []u32)))
 
@@ -24,8 +25,10 @@
 		(@doc "Publish the unique empty set before any stable loan or storage identity is interned.")
 		(body
 			(let-mut rows ([]OriginSet:alloc 0u32))
-			(:push rows (OriginSet:new (first 0u32) (count 0u32) (hash fnv1a_seed)))
-			(return (OriginSets:new (rows (move rows)) (members ([]u32:alloc 0u32))))))
+			(:push rows (OriginSet:new (first 0u32) (count 0u32)))
+			(return
+				(OriginSets:new
+					(index (call hash_index)) (rows (move rows)) (members ([]u32:alloc 0u32))))))
 
 	(fn origin_set_rows (params (sets &OriginSets)) (returns u32)
 		(@doc "Finish the row owner's shared loan before interning may grow its backing.")
@@ -88,17 +91,25 @@
 					(set previous member)
 					(set hash (call fnv1a_u32_le hash member))))
 
-			(let count (call origin_set_rows &sets))
+			(let-mut cursor (call hash_index_candidates &sets/index hash))
 
-			(for (let identity) (range 1u32 count)
-				(@doc "Only complete exact equality reuses an existing immutable row; collisions retain distinct sets.")
+			(while true
+				(@doc "Only rows with the same full hash can match this nonempty interval.")
 				(body
+					(let candidate (call hash_index_next &sets/index (&mut cursor)))
+
+					(if candidate.none?
+						(@doc "No existing set matches, so publish a new immutable row.")
+						(then (break)))
+
+					(let identity candidate.unwrap)
 					(let row (call origin_set_row &sets identity))
 
-					(if (:and? (:eq? row/hash hash) (call equal_origin_members &sets row &members))
-						(@doc "Only identical complete members permit the existing row to be reused.")
+					(if (call equal_origin_members &sets row &members)
+						(@doc "Compare every member to distinguish colliding hashes.")
 						(then (return identity)))))
 
+			(let count (call origin_set_rows &sets))
 			(let first (call origin_member_count &sets))
 
 			(for (let index) (range 0u32 members.len)
@@ -106,7 +117,8 @@
 				(body
 					(:push sets/members members[index])))
 
-			(:push sets/rows (OriginSet:new (first first) (count members.len) (hash hash)))
+			(:push sets/rows (OriginSet:new (first first) (count members.len)))
+			(call hash_index_insert (&mut sets/index) hash count)
 			(return count)))
 
 	(fn origin_member_count (params (sets &OriginSets)) (returns u32)
