@@ -7,6 +7,7 @@
 	Resolve fields by original spelling and use declaration order for
 	their native ordinals. The record table is a zero-initialized prefix.`)
 
+	(use wove-lib "lib:collections/hash_index" (only hash_index_insert hash_index_candidates hash_index_next))
 	(use wove-lib "lib:collections/hash_set" (only hash_set hash_set_insert hash_set_contains))
 	(use wove-lib "lib:collections/integer_keys" (only u32_hash u32_equal))
 	(use wove-lib "lib:hashing/fnv1a" (only fnv1a_byte fnv1a_u32_le (value fnv1a_seed)))
@@ -4633,38 +4634,68 @@
 
 			(return true)))
 
+	(fn index_layouts (params (records &[]ScalarRecord) (bindings (mut BindingView))) (returns void)
+		(@doc "Visit only newly published rows. A zero name terminates the current prefix and remains eligible for the next lookup.")
+		(body
+			(let-mut row bindings/layouts/indexed)
+
+			(while (:lt? row records.len)
+				(@doc "Record storage may grow between requests, so retain only stable row numbers.")
+				(body
+					(let layout records[row])
+
+					(if layout/name.eqz?
+						(@doc "Unused capacity carries no source or type identity.")
+						(then (break)))
+
+					(if
+						(:and?
+							layout/specialization.not-ltz?
+							(:not? (call is_context_application layout)))
+						(@doc "Contextual applications require their enclosing layout and cannot supply an ordinary source mapping.")
+						(then
+							(call hash_index_insert
+								(&mut bindings/layouts/sites) layout/specialization.to-u32 row)
+
+							(if layout/name.gtz?
+								(@doc "Only canonical definitions compete for normalized argument identity.")
+								(then
+									(call hash_index_insert
+										(&mut bindings/layouts/instances) layout/identity row)))))
+
+					(:set row row.inc)))
+
+			(:set bindings/layouts/indexed row)))
+
 	(fn find_specialization (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (use i32) (key SpecializationKey)) (returns i32)
 		(@doc "Find a checked concrete record with the same defining template and normalized arguments.")
 		(body
 			(let template records[key/template.to-u32])
-			(let-mut row 0i32)
+			(call index_layouts &records (&mut bindings))
+			(let-mut cursor (call hash_index_candidates &bindings/layouts/instances key/identity))
 
-			(while (:lt? row records.len.to-i32)
-				(@doc "Only the populated prefix can contain a competing nominal identity.")
+			(while true
+				(@doc "A fingerprint only selects candidates. The original declaration and normalized arguments must agree.")
 				(body
-					(let layout records[row.to-u32])
-					(let name layout/name)
+					(let candidate (call hash_index_next &bindings/layouts/instances (&mut cursor)))
 
-					(if name.eqz?
-						(@doc "The first unused row ends the search for an existing concrete specialization.")
-						(then (return -1i32)))
+					(if candidate.none?
+						(@doc "No existing concrete layout satisfies this request.")
+						(then (break)))
 
-					(if (:and? name.gtz? (:eq? key/identity layout/identity))
-						(@doc "Anonymous arrays have a separate C namespace.")
-						(then
-							(if
-								(:and?
-									layout/specialization.not-ltz?
-									(:eq? layout/file template/file)
-									(:eq? layout/declaration template/declaration)
-									(call same_specialization_arguments
-										&source &nodes &records (&mut bindings) scope use
-										(call use_scope layout) layout/specialization layout/generic
-										(call scope_at template/file template/source_base) true))
-								(@doc "A concrete instance shares the template's defining file and file-local row.")
-								(then (return row)))))
+					(let row candidate.unwrap)
+					(let layout records[row])
 
-					(:set row row.inc)))
+					(if
+						(:and?
+							(:eq? layout/file template/file)
+							(:eq? layout/declaration template/declaration)
+							(call same_specialization_arguments
+								&source &nodes &records (&mut bindings) scope use
+								(call use_scope layout) layout/specialization layout/generic
+								(call scope_at template/file template/source_base) true))
+						(@doc "Each defining template has one canonical row per argument list.")
+						(then (return row.to-i32)))))
 
 			(return -1i32)))
 
@@ -4731,35 +4762,29 @@
 					(cursor CursorConstruction:Absent) (failure_reason DiagnosticReason:None)
 					(alias_of definition) (fixed_extent 0u32)))))
 
-	(fn specialization_type (params (records &[]ScalarRecord) (site i32)) (returns u32)
-		(@doc "Resolve a checked application by its original source row without rechecking nested arguments.")
+	(fn specialization_type (params (bindings (mut BindingView)) (records &[]ScalarRecord) (site i32)) (returns u32)
+		(@doc "Resolve each checked site directly to its canonical record, including repeated spellings.")
 		(body
-			(let-mut index 0i32)
+			(if site.ltz?
+				(@doc "A missing operand has no application row.")
+				(then (return 0u32)))
 
-			(while (:lt? index records.len.to-i32)
-				(@doc "Each validated spelling points to exactly one concrete nominal row.")
-				(body
-					(let layout records[index.to-u32])
+			(call index_layouts &records (&mut bindings))
+			(let-mut cursor (call hash_index_candidates &bindings/layouts/sites site.to-u32))
+			(let found (call hash_index_next &bindings/layouts/sites (&mut cursor)))
 
-					(if layout/name.eqz?
-						(@doc "An unused layout row ends lookup for the original specialization source site.")
-						(then (return 0u32)))
+			(if found.none?
+				(@doc "The application has not been registered yet.")
+				(then (return 0u32)))
 
-					(if
-						(:and?
-							(:eq? layout/specialization site)
-							(:not? (call is_context_application layout)))
-						(@doc "Follow the repeated application's link directly to its defining specialization.")
-						(then
-							(if (call is_specialization_alias layout)
-								(@doc "Only the canonical row is a value type.")
-								(then (return (call record_type layout/alias_of))))
+			(let row found.unwrap)
+			(let layout records[row])
 
-							(return (call record_type index))))
+			(if (call is_specialization_alias layout)
+				(@doc "Repeated applications point directly to the original definition.")
+				(then (return (call record_type layout/alias_of))))
 
-					(:set index index.inc)))
-
-			(return 0u32)))
+			(return (call record_type row.to-i32))))
 
 	(struct NamedLayoutRead
 		(@doc "A completed raw lookup is valid only for the exact unchanged source, nodes, records and namespace of the immediate field-reader call; unknown is distinct from a completed miss.")
@@ -4815,7 +4840,7 @@
 
 			(if (call has_specialization_head &source &nodes name)
 				(@doc "A generic record type carries explicit arguments at its point of use.")
-				(then (return (call specialization_type &records index))))
+				(then (return (call specialization_type (&mut bindings) &records index))))
 
 			(if (:eq? name/kind SourceNodeKind:Form)
 				(@doc "A supported compound value type resolves through the structural layout table.")
