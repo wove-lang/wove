@@ -36,6 +36,9 @@ static inline int32_t fixture_constants(const int32_t *values)
 }
 
 #ifdef __linux__
+// Capture the native errno policy independently. glibc can restore the incoming value.
+static inline int fixture_isfdtype(int type) { errno = EINVAL; int value = isfdtype(-1, type); observed_errno = errno; return value; }
+
 // Darwin does not expose these two socket creation flags.
 static inline int32_t fixture_flags(int32_t cloexec, int32_t nonblock)
 {
