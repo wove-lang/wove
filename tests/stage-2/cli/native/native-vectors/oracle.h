@@ -31,34 +31,6 @@ static inline int fixture_drops(void) {
 	return glob_drops;
 }
 
-// Exercise a valid result with zero matching paths and a reserved prefix.
-static inline int fixture_empty(glob_t *out) {
-	return glob("missing/*.txt", GLOB_DOOFFS, NULL, out) == GLOB_NOMATCH ? 17 : 18;
-}
-
-// The first matched alternative stays live on Darwin. glibc retains the
-// earlier vector on a failed append, so both branches produce a partial result.
-static inline int fixture_partial(glob_t *out) {
-#ifdef __APPLE__
-	int status = glob("{rows/*.txt,loop/*}", GLOB_BRACE | GLOB_ERR, NULL, out);
-#else
-	int status = glob("rows/*.txt", 0, NULL, out);
-	// A failed first walk has no prior result to preserve.
-	if (status != 0) {
-		return 19;
-	}
-	status = glob("loop/*", GLOB_APPEND | GLOB_ERR, NULL, out);
-#endif
-	return status == GLOB_ABORTED ? 41 : 40;
-}
-
-#if defined(__linux__) && defined(_LARGEFILE64_SOURCE)
-// Exercise the separately named large-file result with its own native libc call.
-static inline int fixture_start64(glob64_t *out) {
-	return glob64("rows/*.txt", GLOB_DOOFFS, NULL, out);
-}
-#endif
-
 #ifdef FIXTURE_OPTIONAL_OWNER
 typedef glob_t FixtureOptionalGlob;
 #endif

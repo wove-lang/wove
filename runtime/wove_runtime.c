@@ -961,8 +961,19 @@ typedef enum {
  WVRT_INIT_BIT_READY_SET
 } wvrt_init_bit_evidence;
 
+// A cleanup obligation alone never implies a readable or replaceable native vector.
+typedef enum {
+	WVRT_VECTOR_UNTRACKED, WVRT_VECTOR_COMPLETE, WVRT_VECTOR_PARTIAL, WVRT_VECTOR_CLEANUP_ONLY
+} wvrt_vector_result;
+typedef enum { WVRT_VECTOR_FRESH, WVRT_VECTOR_APPEND, WVRT_VECTOR_REUSE } wvrt_vector_operation;
+typedef enum { WVRT_VECTOR_PLAIN, WVRT_VECTOR_PREFIXED } wvrt_vector_layout;
+
 // Keep native object storage stable until the Wove owner is released.
 struct wvrt_c_storage {
+	wvrt_vector_result wvrt_result;
+	wvrt_vector_operation wvrt_operation;
+	wvrt_vector_layout wvrt_layout;
+	size_t wvrt_prefix;
 	void *wvrt_data;
 	_Bool wvrt_active;
 	_Bool wvrt_init_completed;
@@ -988,6 +999,10 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 		free(wvrt_storage);
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "could not allocate C storage");
 	}
+	wvrt_storage->wvrt_result = WVRT_VECTOR_UNTRACKED;
+	wvrt_storage->wvrt_layout = WVRT_VECTOR_PLAIN;
+	wvrt_storage->wvrt_operation = WVRT_VECTOR_FRESH;
+	wvrt_storage->wvrt_prefix = 0;
 	wvrt_storage->wvrt_active = 0;
 	wvrt_storage->wvrt_init_completed = 0;
  wvrt_storage->wvrt_init_bit = WVRT_INIT_BIT_UNAVAILABLE;
@@ -1107,19 +1122,28 @@ void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage) {
 	}
 }
 
+// A destructor accepts active storage even when the last operation left no readable result.
+void wvrt_c_storage_consume(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_require_state(owner, 0, file, start, end);
+	// A byte-tail owner still needs a report that fits its allocation.
+	if (owner->wvrt_count_offset != SIZE_MAX) {
+		(void)wvrt_c_storage_checked_tail_count(owner, file, start, end);
+	}
+}
+
 // Preserve the runtime access API for callers that request validation and preparation together.
-void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing,
-	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
-	wvrt_c_storage_require_state(wvrt_storage, wvrt_initializing, wvrt_file, wvrt_start, wvrt_end);
-	// Only byte-tail owners carry a mutable native count.
-	if (wvrt_storage->wvrt_count_offset != SIZE_MAX) {
-		// Start each initialization with the actual capacity. Failed calls may overwrite the count.
-		if (wvrt_initializing) {
-			wvrt_c_storage_init_prepare(wvrt_storage);
-		// A live loan may expose only a report that fits its original allocation.
-		} else {
-			(void)wvrt_c_storage_checked_tail_count(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
-		}
+void wvrt_c_storage_access(wvrt_c_storage *owner, _Bool initializing,
+	int32_t file, uint32_t start, uint32_t end) {
+	// A fresh initializer may retry an inactive result without reading its previous contents.
+	if (initializing) {
+		wvrt_c_storage_init_check(owner, file, start, end);
+		if (owner->wvrt_count_offset != SIZE_MAX) wvrt_c_storage_init_prepare(owner);
+		return;
+	}
+	wvrt_c_storage_consume(owner, file, start, end);
+	// Neither a field view nor a normal native borrow may observe a cleanup-only result.
+	if (owner->wvrt_result == WVRT_VECTOR_CLEANUP_ONLY) {
+		wvrt_trap_at_span(file, start, end, "unreadable C vector result");
 	}
 }
 
@@ -1194,6 +1218,7 @@ _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage) {
 void wvrt_c_storage_finish_init(wvrt_c_storage *wvrt_storage, int32_t wvrt_status) {
 	wvrt_storage->wvrt_init_completed = 1;
 	wvrt_storage->wvrt_active = wvrt_status == 0;
+	wvrt_storage->wvrt_result = WVRT_VECTOR_UNTRACKED;
  // Existing successful activation alone may publish the already staged authored predicate.
  if (wvrt_status == 0) {
   // Only an actual pending predicate can become ready under the original success rule.
@@ -1206,6 +1231,60 @@ void wvrt_c_storage_finish_init(wvrt_c_storage *wvrt_storage, int32_t wvrt_statu
   wvrt_c_storage_invalidate_init_bit(wvrt_storage);
  }
 
+}
+
+// A capture precedes later argument evaluation. Its flag word may not yet be available.
+void wvrt_vector_capture(const wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+	if (!owner) wvrt_trap_at_span(file, start, end, "missing C vector storage");
+}
+
+// Keep the original reservation independent of fields that a native operation may overwrite.
+void wvrt_vector_reserve(wvrt_c_storage *owner, size_t reserved) {
+	owner->wvrt_prefix = reserved;
+}
+
+// Validate the original flag word and stage the selected transition without touching native data.
+void wvrt_vector_check(wvrt_c_storage *owner, int32_t flags, int32_t append, int32_t offset,
+	int32_t reuse, int32_t unsupported, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_vector_capture(owner, file, start, end);
+	if (flags & unsupported) wvrt_trap_at_span(file, start, end, "unsupported C vector flags");
+	if ((flags & append) && (flags & reuse)) wvrt_trap_at_span(file, start, end, "conflicting C vector flags");
+	wvrt_vector_operation operation = (flags & append) ? WVRT_VECTOR_APPEND :
+		(flags & reuse) ? WVRT_VECTOR_REUSE : WVRT_VECTOR_FRESH;
+	wvrt_c_storage_require_state(owner, operation == WVRT_VECTOR_FRESH, file, start, end);
+	// Only a completed result proves that its native representation can be updated.
+	if (operation != WVRT_VECTOR_FRESH && owner->wvrt_result != WVRT_VECTOR_COMPLETE) {
+		wvrt_trap_at_span(file, start, end, "C vector update requires a complete result");
+	}
+	wvrt_vector_layout layout = (flags & offset) ? WVRT_VECTOR_PREFIXED : WVRT_VECTOR_PLAIN;
+	// Both updates may release the previous rows using the original offset convention.
+	if (operation != WVRT_VECTOR_FRESH && layout != owner->wvrt_layout) {
+		wvrt_trap_at_span(file, start, end, "inconsistent C vector offset mode");
+	}
+	owner->wvrt_operation = operation;
+	owner->wvrt_layout = layout;
+}
+
+// Restore the exact reserved count after every potentially failing precondition has passed.
+size_t wvrt_vector_prepare(wvrt_c_storage *owner) {
+	wvrt_c_storage_init_prepare(owner);
+	return owner->wvrt_layout == WVRT_VECTOR_PREFIXED ? owner->wvrt_prefix : 0;
+}
+
+// A failed append retains the old cleanup obligation. Replacement retires it even on failure.
+void wvrt_vector_finish(wvrt_c_storage *owner, int32_t status, bool partial, int32_t activation_status) {
+	bool retained = owner->wvrt_operation == WVRT_VECTOR_APPEND;
+	wvrt_c_storage_finish_init(owner, (retained || partial) ? 0 : activation_status);
+	owner->wvrt_result = !status ? WVRT_VECTOR_COMPLETE :
+		partial ? WVRT_VECTOR_PARTIAL : WVRT_VECTOR_CLEANUP_ONLY;
+}
+
+// Ordinary vector owners retain their declared field. Checked updates also prove the reserved prefix.
+size_t wvrt_vector_offset(const wvrt_c_storage *owner, size_t offset, int32_t file, uint32_t start, uint32_t end) {
+	if (owner->wvrt_result == WVRT_VECTOR_UNTRACKED) return offset;
+	size_t expected = owner->wvrt_layout == WVRT_VECTOR_PREFIXED ? owner->wvrt_prefix : 0;
+	if (offset != expected) wvrt_trap_at_span(file, start, end, "invalid C vector offset");
+	return expected;
 }
 
 // Release the wrapper and its backing allocation after any required C destructor.
