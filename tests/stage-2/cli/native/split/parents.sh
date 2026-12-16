@@ -53,8 +53,10 @@ test -z "$(find .wovec-cache/debug.parked -mindepth 1 -print)"
 test -z "$(find . -maxdepth 1 -name '.wovec-bin.*' -print)"
 
 # Repeated retirement under a small descriptor budget proves close-on-exec capture and idempotent close.
-"$compiler" build "$fixtures/parents-owner.wove" --clear-cflags --cflag=-O1 \
-	--cflag=-fno-inline-functions -o parents-owner
+mkdir owner-project
+ln -s "$fixtures/../../../../support/native/library.jsonc" owner-project/wovec.jsonc
+(cd owner-project && "$compiler" build "$fixtures/parents-owner.wove" --clear-cflags --cflag=-O1 \
+	--cflag=-fno-inline-functions -o ../parents-owner)
 (ulimit -n 64; run42 ./parents-owner "$PWD/owned/a/b/owner")
 test ! -e owned
 
