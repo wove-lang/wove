@@ -16,7 +16,6 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/stage-2/cli/native/headers"))
 from partitions import select_work as select_headers
-from work_partitions import select_work
 
 
 # Atomic event writes expose Make's actual worker overlap without shared counters.
@@ -194,14 +193,31 @@ def test_closure(graph, roots):
 # Compare live aggregate dependency closures, so future additions and lost parents are covered.
 def check_coverage(full, partitions, families):
 	complete = set().union(*(test_closure(full, full[goal]["dependencies"]) for goal, _, _ in families))
+	# CI schedules these children directly. A new parent recipe must never disappear.
+	for parent in ("test-native-parallel", "test-native-emission-metadata"):
+		assert not full[parent]["recipe"], parent
+		complete.remove(parent)
 	owners = Counter()
+	builds = Counter()
 	for graph, goal in partitions:
 		owned = test_closure(graph, graph[goal]["dependencies"])
 		owners.update(owned)
+		# Each numbered scenario has its own independent build.
+		assert len([target for target in owned if target.startswith("test-native-parallel-")]) <= 1
+		# Count actual prerequisite builds once per Make process, including indirect consumers.
+		builds.update({dependency for target in owned for dependency in graph[target]["dependencies"]})
 		for target in owned:
 			assert graph[target] == full[target], (target, "changed recipe or dependencies")
 	assert set(owners) == complete, ("missing", complete - set(owners), "extra", set(owners) - complete)
 	assert all(count == 1 for count in owners.values()), ("duplicate behavior", owners - Counter(complete))
+	# Both consumers must share the sanitizer build, including the pair split across local families.
+	for left, right, suffix in (
+		("test-stage-2-callable-storage-keys", "test-native/native-scalar-callables/cases.tsv", "/generics/callable-keys"),
+		("test-native-module-ownership", "test-native-module-interface-headers", "/emit/shared/sanitized/driver"),
+	):
+		shared = set(full[left]["dependencies"]).intersection(full[right]["dependencies"])
+		probe, = [name for name in shared if name.endswith(suffix)]
+		assert builds[probe] == 1, (probe, builds[probe])
 	return owners
 
 
@@ -209,8 +225,8 @@ def check_coverage(full, partitions, families):
 def check_native():
 	make = os.environ.get("WOVE_TEST_MAKE", "make")
 	families = (("test-stage-2-utilities", "UTILITY", 2),
-		("test-stage-2-native-cli", "NATIVE_CLI", 3),
-		("test-stage-2-interop-native", "NATIVE_INTEROP", 2))
+		("test-stage-2-native-cli", "NATIVE_CLI", 5),
+		("test-stage-2-interop-native", "NATIVE_INTEROP", 3))
 	with TemporaryDirectory(prefix="wove-native-partitions-") as temporary:
 		stage = Path(temporary)
 		common = [make, "--no-print-directory", "-s", "-rR", "-f", str(ROOT / "Makefile"),
@@ -225,17 +241,16 @@ def check_native():
 			assert result.returncode in (0, 1), result.stderr[-4000:]
 			return make_graph(result.stdout)
 
-		# The exact selected roots and their complete behavior must agree with the unpartitioned graph.
+		# Check the actual partition closures against local behavior independently of the placement algorithm.
 		def partitions(full, overlay=None):
 			selected = []
 			for goal, variable, count in families:
 				inventory = full[goal]["dependencies"]
 				assert inventory and len(inventory) == len(set(inventory))
-				ci_inventory = [target for target in inventory if not
-					(variable == "NATIVE_INTEROP" and target == "test-native-array-syntax-ledgers")]
 				for index in range(1, count + 1):
 					graph = database([f"{variable}_CI=1", f"{variable}_PARTITION={index}"], overlay)
-					assert graph[goal]["dependencies"] == select_work(index, count, ci_inventory), (goal, index)
+					roots = graph[goal]["dependencies"]
+					assert roots and len(roots) == len(set(roots)), (goal, index)
 					selected.append((graph, goal))
 			check_coverage(full, selected, families)
 			return selected
@@ -300,10 +315,10 @@ def check_native():
 
 		# Keep-going runs the remaining selected work and returns a failing child's status through both wrappers.
 		for goal, variable, _ in families:
-			failed = full[goal]["dependencies"][0]
+			expected_graph = next(graph for graph, name in selected if name == goal)
+			failed = expected_graph[goal]["dependencies"][0]
 			result, log = observe(["-k", goal + "-ci", f"{variable}_PARTITION=1"], variable + "-failure", failed)
 			assert result.returncode != 0 and "Error 7" in result.stderr, result.stderr[-4000:]
-			expected_graph = next(graph for graph, name in selected if name == goal)
 			completed(log, test_closure(expected_graph, expected_graph[goal]["dependencies"]))
 			for coordinate in ("", "0", "x", "999"):
 				result, _ = observe([goal + "-ci", f"{variable}_PARTITION={coordinate}"], variable + "-invalid")
