@@ -244,7 +244,7 @@ class OptionalEnum:
 
 @dataclass(frozen=True)
 class OptionalScalar:
-	"""Retain the compiler-used u32 payload independently of optional presence."""
+	"""Retain the compiler-used 32-bit payload independently of optional presence."""
 	payload: str
 
 
@@ -412,7 +412,7 @@ def c_type(kind: Type) -> str:
 	# A copyable optional enum uses one wrapper derived from its canonical declaration.
 	if isinstance(kind, OptionalEnum):
 		return f"{kind.payload.c_name}_optional"
-	# Only the compiler-used u32 scalar optional gets a private presence/value wrapper.
+	# Each compiler-used 32-bit scalar optional gets a private presence/value wrapper.
 	if isinstance(kind, OptionalScalar):
 		return f"wv_seed_optional_{kind.payload}"
 	# A nullable owner uses the same pointer ABI as its payload.
@@ -846,15 +846,15 @@ def read_optional_enum(payload: Node, records: dict[str, NamedType]) -> Optional
 	return OptionalEnum(kind)
 
 
-# Admit only the compiler-used unsigned scalar optional beside existing canonical enum options.
+# Admit the signed and unsigned 32-bit scalar options beside existing canonical enum options.
 def read_optional_value(payload: Node, records: dict[str, NamedType]) -> OptionalEnum | OptionalScalar | None:
 	kind = read_optional_enum(payload, records)
 	# Nominal enum lookup retains its existing defining identity and ownership checks.
 	if kind is not None:
 		return kind
 	# Other scalar, native and aggregate option payloads retain the seed's existing refusal.
-	if isinstance(payload, Atom) and not payload.quoted and payload.text == U32 and payload.text not in records:
-		return OptionalScalar(U32)
+	if isinstance(payload, Atom) and not payload.quoted and payload.text in (U32, I32) and payload.text not in records:
+		return OptionalScalar(payload.text)
 	return None
 
 
@@ -2216,9 +2216,9 @@ class FunctionEmitter:
 			if isinstance(value.kind, Record) and (value.kind.tag_variants is not None or value.kind.worker_variants is not None) and copyable(value.kind):
 				kind = OptionalEnum(value.kind)
 				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
-			# A present unsigned word remains distinct from absence, including zero and the full u32 maximum.
-			if value.kind == U32:
-				kind = OptionalScalar(U32)
+			# Keep the payload signedness and preserve zero as a present value.
+			if value.kind in (U32, I32):
+				kind = OptionalScalar(value.kind)
 				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
 			# Other slices or already optional values cannot supply an owned payload.
 			if not isinstance(value.kind, BufferType) or value.kind.access != OWNED:

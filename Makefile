@@ -47,6 +47,11 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/bytes/packed/packed.wove \
 	vendor/wove-lib/cli/argv/argv.wove \
 	vendor/wove-lib/io/write/write.wove \
+	vendor/wove-lib/io/process/process.wove \
+	vendor/wove-lib/io/process/files.wove \
+	vendor/wove-lib/io/process/child.wove \
+	vendor/wove-lib/io/process/descriptors.wove \
+	vendor/wove-lib/io/temp/temp.wove \
 	vendor/wove-lib/json/json.wove \
 	vendor/wove-lib/bytes/writer/writer.wove \
 	vendor/wove-lib/text/escape/escape.wove \
@@ -2388,7 +2393,7 @@ test-stage-1: stage-1 $(STAGE1)/runtime.cstr_cleanup $(addprefix $(STAGE1)/,$(TE
 
 # Verify compiler-used unsigned scalar optional presence and full-range transport.
 .PHONY: test-seed-optional-u32
-test-seed-optional-u32: $(addprefix $(STAGE1)/optional_u32/,main body_only absent)
+test-seed-optional-u32: $(addprefix $(STAGE1)/optional_u32/,main body_only absent signed_payload)
 	sh tests/stage-1/check.sh "$(PYTHON)" "$(STAGE1)/optional_u32" "$(OWNERSHIP_TESTS)/optional_u32/cases.tsv"
 
 # Exercise original mutable backing, borrowed native pointer/null results and termination in the seed.

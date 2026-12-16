@@ -116,7 +116,6 @@ at least two operands. Their family resolves once, then they normalize to typed 
 intermediate arithmetic, and Boolean short-circuit order. Metadata belongs to
 the authored outer operation. Existing type and operation coverage is unchanged.
 
-The compiler-used copyable unsigned scalar option, (optional u32), retains a
-separate presence bit in fields, parameters, results and temporaries. Known zero
-and 4294967295 remain values; other scalar option payloads stay outside this
-seed slice. Existing enum, borrowed-view and owner option contracts are unchanged.
+The compiler uses (optional u32) for counts and (optional i32) for child
+statuses. Both keep presence separate from the full payload range in fields,
+parameters, results and temporaries. Other scalar options remain unsupported.
