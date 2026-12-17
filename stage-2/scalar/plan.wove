@@ -17,7 +17,7 @@
 	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed)))
 	(use wove-file "../c/arguments.wove" (only is_string_tail is_c_value_mode is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
 	(use wove-file "../c/choice.wove" (only (type NativeChoice)))
-	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../c/mode.wove" (only (type RuntimeDivisor) (type CArgumentMode)))
 	(use wove-file "../diagnostics/argument_lengths.wove" (only argument_length_context))
 	(use wove-file "../diagnostics/argv_facts.wove" (only no_argv_option_facts))
 	(use wove-file "../diagnostics/array_binding_access.wove" (only array_binding_access_context))
@@ -91,6 +91,7 @@
 	(use wove-file "../source/c_gather.wove" (only is_authored_native_vector_formal))
 	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_scoped_type lends_as read_c_native_parameter))
 	(use wove-file "../source/c_markers.wove" (only (value ambient_marker) (value preserving_marker) (value scalar_outputs_marker) (value discard_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
+	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "../source/c_owners.wove" (only owns_elements owns_bytes owns_region has_prefix has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_c_record))
 	(use wove-file "../source/c_tokens.wove" (only c_macro_token_mode c_macro_token_operand))
@@ -109,7 +110,7 @@
 	(use wove-file "../source/integer_ops.wove" (only is_checked_integer_operator is_integer_division))
 	(use wove-file "../source/integer_words.wove" (only integer_atom integer_magnitude_start))
 	(use wove-file "../source/literals.wove" (only integer_bound_type))
-	(use wove-file "../source/module.wove" (only select_sequence_statement next_statement_form sequence_parent form_parts next_form_operand validate_form_metadata (type ModuleRead) (type SelectedDeclaration)))
+	(use wove-file "../source/module.wove" (only select_sequence_statement first_sequence_statement next_sequence_statement next_statement_form sequence_parent form_parts next_form_operand validate_form_metadata (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../source/namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/numeric_ops.wove" (only read_named_conversion checked_numeric_conversion_kind (type NamedConversion) integer_byte_width is_integer_byte_conversion is_integer_byte_encoder (value exact_byte_view)))
@@ -13391,6 +13392,82 @@
 
 			(return true)))
 
+	(fn divisor_binding (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (statements &[]ScalarStatement) (body i32) (site i32) (producer i32)) (returns i32)
+		(@doc "Only an earlier immutable direct result on the enclosing lexical path can supply a stable native divisor. Use resolved native linkage even for renamed imports.")
+		(body
+			(let name nodes[producer.to-u32])
+			(let-mut child site)
+
+			(while (:and? child.not-ltz? (:ne? child body))
+				(@doc "A nested branch may use a dominating outer binding but never a sibling branch's result.")
+				(body
+					(let parent (call sequence_parent &source &nodes nodes[child.to-u32]))
+
+					(if parent.ltz?
+						(@doc "Do not search outside the calling function.")
+						(then (return -1i32)))
+
+					(let-mut sibling
+						(call first_sequence_statement
+							&source &nodes nodes[parent.to-u32]/first_child))
+					(let-mut found -1i32)
+
+					(while (:and? sibling.not-ltz? (:ne? sibling child))
+						(@doc "Traverse transparent groups in statement order. Excluded children have no checked binding row.")
+						(body
+							(let row statements[sibling.to-u32])
+							(set sibling
+								(call next_sequence_statement &source &nodes nodes[sibling.to-u32]))
+
+							(if (:or? (:ne? row/kind 15u32) row/value.ltz? row/target.ltz?)
+								(@doc "Mutable slots cannot prove that the original result survived.")
+								(then (continue)))
+
+							(let value expressions[row/value.to-u32])
+
+							(if (:ne? value/kind direct_call_kind)
+								(@doc "Reject derived counts, copies and indirect calls.")
+								(then (continue)))
+
+							(let native functions[value/target.to-u32])
+
+							(if
+								(:or?
+									native/body.not-ltz?
+									native/declaration.ltz?
+									native/arity.nez?
+									native/c_macro
+									native/c_variadic.nez?
+									(:ne? native/result 5u32))
+								(@doc "The producer must be a fixed zero-argument native function returning i32.")
+								(then (continue)))
+
+							(let parts
+								(call form_parts &source &nodes nodes[native/declaration.to-u32]))
+							(let opening (call c_function_opening &source &nodes parts))
+
+							(if opening/symbol.ltz?
+								(@doc "An unresolved spelling supplies no source of authority.")
+								(then (continue)))
+
+							(let symbol nodes[opening/symbol.to-u32])
+
+							(if
+								(call same_bytes
+									&source name/start name/end &source
+									(call native_symbol_start symbol)
+									(call native_symbol_end symbol))
+								(@doc "Retain the defining name row for emission, independently of any later shadowing.")
+								(then (set found row/target)))))
+
+					(if (:and? (:eq? sibling child) found.not-ltz?)
+						(@doc "The inner scope takes priority.")
+						(then (return found)))
+
+					(set child parent)))
+
+			(return -1i32)))
+
 	(fn check_call_arguments (params (results (mut NativeCursorResults)) (source &[]u8) (nodes &[]SourceNode) (first i32) (limit i32) (caller ScalarFunction) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression)) (statements &[]ScalarStatement)) (returns BodyPlan)
 		(@doc "Validate native literal tokens and tails and record checks for exact Wove arguments.")
 		(body
@@ -13784,6 +13861,31 @@
 
 									(match parameter/c_mode
 										(@doc "Retain the complete canonical conditional source contract on its final actual row before ordered provenance replay.")
+										(case CeilingArray
+											(let divisor)
+											(let local
+												(match divisor
+													(@doc "Only declarations designate a producer. Concrete bindings belong to the caller.")
+													(case Producer
+														(let symbol)
+														(call divisor_binding
+															&source &nodes &functions &expressions
+															&statements caller/body call_index
+															symbol))
+													(case Local (let _) -1i32)))
+
+											(if local.ltz?
+												(@doc "Reject an unproved bound before emission.")
+												(then
+													(return
+														(call body_error
+															caller site/start site/end 24u32))))
+
+											(let-mut actual expressions[argument.to-u32])
+											(set actual/argument_mode
+												(CArgumentMode:CeilingArray
+													(RuntimeDivisor:Local local)))
+											(:set expressions argument.to-u32 actual))
 										(case ZeroValue
 											(if
 												(:not?

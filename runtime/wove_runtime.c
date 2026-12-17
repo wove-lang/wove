@@ -482,6 +482,24 @@ void wvrt_check_c_null_array(bool wvrtzero, int32_t wvrtfile, uint32_t wvrtstart
 	}
 }
 
+// Require one element for each complete or partial group of the original count.
+void wvrt_check_c_array_ceiling(wvrt_slice view, size_t element_size, uint64_t count,
+	bool invalid, int32_t divisor, int32_t file, uint32_t start, uint32_t end) {
+	// Reject failed conversions before using their truncated result.
+	if (invalid) {
+		wvrt_trap_at_span(file, start, end, "C array count outside unsigned 64-bit range");
+	}
+	// A producer may report a failed query even for an empty range.
+	if (divisor <= 0) {
+		wvrt_trap_at_span(file, start, end, "nonpositive C array divisor");
+	}
+	// A nonzero remainder implies the quotient is strictly below UINT64_MAX.
+	const uint64_t unit = (uint32_t)divisor;
+	const uint64_t groups = count / unit + (count % unit != 0);
+	wvrt_check_c_array(view, element_size, groups > UINT32_MAX ? (int64_t)UINT32_MAX + 1 : (int64_t)groups,
+		file, start, end);
+}
+
 // A present array with a positive-count contract must expose at least one requested element.
 void wvrt_check_c_array_positive(wvrt_slice view, size_t element_size, int64_t count,
 	int32_t file, uint32_t start, uint32_t end) {

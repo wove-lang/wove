@@ -2451,6 +2451,21 @@ interval; unconditional `c-ext-nullable` retains its existing promise.
 This first slice does not compose domains with capped, initializer-conditioned,
 spare-margin or referenced-count relations, macros or variadic signatures.
 
+A fixed native signature can use
+`(c-ext-array vector (ceil-div length getpagesize))` to require one element
+per complete or partial group of bytes. The last name designates a native
+zero-argument function returning `i32`. The bridge promises its result is
+stable for the operation. Bind it explicitly, for example
+`(let page (call getpagesize))`, before `(call mincore &area length (&mut vector))`.
+The nearest preceding immutable direct result in the current or an enclosing
+block supplies the divisor. A renamed import retains the native symbol.
+A mutable binding, a derived value or a result confined to another branch
+cannot establish the bound. The compiler neither invokes the producer nor
+adds an argument. Before the native call the check rejects nonpositive
+divisors and counts outside the unsigned 64-bit range. It computes the
+quotient plus one for a nonzero remainder before checking the captured
+view capacity. The original count is passed unchanged.
+
 A fixed native signature can declare
 `(c-ext-array buffer (scaled count factor bias divisor))`. The required
 element count is `floor((count * factor + bias) / divisor)`. The three

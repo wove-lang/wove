@@ -29,21 +29,23 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-61 spellings in 17 headers have no same-name Wove
+60 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 61, the Darwin SDK and x86-64 glibc extension profiles declare
-27 on at least one target and 34 on neither. Availability alone establishes
+Of these 60, the Darwin SDK and x86-64 glibc extension profiles declare
+26 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
 integer obligation. Rights apply to the calling thread. `pkey_mprotect`
-still needs to retain the key for every attached mapping. `mincore` needs
-a result byte per page, with the running system's page size as divisor
-and a target-specific element type. A fixed compiler divisor cannot prove
-that bound.
+still needs to retain the key for every attached mapping. For `mincore`, bind the result
+of `getpagesize` in an immutable local before the call. The original mapping
+bounds the byte range. The output requires one native `Residency` element
+per complete or partial page (Darwin `char`, Linux `unsigned char`).
+`mremap` and `remap_file_pages` remain deferred until a mapping can track
+backing changes, aliases and invalidated views across remapping.
 
 Five rows share callable declarations. `sys/time.h` re-exports `select`
 from `sys/select.h`. `netinet/in.h` re-exports `htonl`, `htons`, `ntohl`
