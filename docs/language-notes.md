@@ -227,9 +227,10 @@ create a general function value or extend a borrowed callback's lifetime.
 
 A direct retained or threaded callback can also name an explicit specialization,
 such as `(fn-ref (specialize adapt Job Result Run))`. The concrete function
-must match the callback signature and its complete call graph is subject to
-the same thread checks as a named entry. A specialized reference cannot be
-stored as an ordinary function value.
+must match the callback signature in both modes. Only `c-ext-callback-thread`
+also checks the reachable call graph for thread safety, just as it does for
+a named thread entry. A specialized reference cannot be stored as an ordinary
+function value.
 
 Every typed operation is checked against its supplied concrete Wove function
 when the enclosing function is specialized, including operations its body does
