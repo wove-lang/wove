@@ -558,6 +558,10 @@ void *wvrt_c_storage_prepare_data(wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 const void *wvrt_c_storage_active_data(wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+void wvrt_c_storage_idle(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end);
+void wvrt_c_storage_held(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end);
+void wvrt_c_storage_acquired(wvrt_c_storage *owner, _Bool unmatched);
+void wvrt_c_storage_released(wvrt_c_storage *owner, _Bool unmatched);
 _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage);
 void wvrt_c_storage_finish_init(wvrt_c_storage *wvrt_storage, int32_t wvrt_status);
 void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage);

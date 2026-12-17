@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the fixed CPU
-affinity bindings, 222 spellings in 25 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the local
+synchronization bindings, 174 spellings in 25 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -43,7 +43,7 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
 | `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
-| `pthread.h`, `threads.h`, `semaphore.h` | Thread callbacks, retained arguments, identity, synchronization and destruction of initialized storage. |
+| `pthread.h`, `threads.h`, `semaphore.h` | Thread callbacks, retained arguments, identity and concurrent or repeated lock ownership. |
 | `sys/mman.h`, `sys/shm.h`, `sys/msg.h`, `sys/uio.h`, `sys/socket.h` | Mapping lifetimes, command-specific records, remote address spaces and nested message graphs. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. The explicit `_l` calls leave ambient descriptor functions outstanding. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
@@ -90,6 +90,18 @@ and destruction. The scalar guard and stack sizes do not transfer storage.
 `pthread_attr_getstack` and `pthread_attr_setstack` still need a retained
 stack address, a proven extent and the created thread's lifetime. Attribute
 ownership alone grants no thread, synchronization or callback lifetime.
+
+Local POSIX and C11 mutexes, condition variables and POSIX read-write
+locks use stable initialized storage. Linux also exposes private spin
+locks and barriers. A single outstanding acquisition is supported per
+owner. Recursive or multiple read holds, sharing between threads or
+processes, cancellation during a wait and static initializers remain
+unsupported. A caller selecting attributes must ensure private storage
+and meet native initialization and deadline requirements. Linux robust
+mutex acquisition includes `EOWNERDEAD`. Repair is the caller's duty.
+A POSIX condition wait preserves the hold on timeout and drops it on
+Linux `ENOTRECOVERABLE`. Barrier waits preserve the serial result
+without establishing a lock hold.
 
 ### Recycled calendar, locale and login records
 

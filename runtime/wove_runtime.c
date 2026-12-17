@@ -983,7 +983,13 @@ typedef enum { WVRT_VECTOR_FRESH, WVRT_VECTOR_APPEND, WVRT_VECTOR_REUSE } wvrt_v
 typedef enum { WVRT_VECTOR_PLAIN, WVRT_VECTOR_PREFIXED } wvrt_vector_layout;
 
 // Keep native object storage stable until the Wove owner is released.
+// This local protocol permits one outstanding acquisition, independently of initialization.
+typedef enum { WVRT_IDLE, WVRT_HELD } wvrt_hold_state;
+
 struct wvrt_c_storage {
+	wvrt_hold_state hold;
+	int32_t hold_file;
+	uint32_t hold_start, hold_end;
 	wvrt_vector_result wvrt_result;
 	wvrt_vector_operation wvrt_operation;
 	wvrt_vector_layout wvrt_layout;
@@ -1016,6 +1022,7 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	wvrt_storage->wvrt_result = WVRT_VECTOR_UNTRACKED;
 	wvrt_storage->wvrt_layout = WVRT_VECTOR_PLAIN;
 	wvrt_storage->wvrt_operation = WVRT_VECTOR_FRESH;
+	wvrt_storage->hold = WVRT_IDLE;
 	wvrt_storage->wvrt_prefix = 0;
 	wvrt_storage->wvrt_active = 0;
 	wvrt_storage->wvrt_init_completed = 0;
@@ -1136,12 +1143,51 @@ void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage) {
 	}
 }
 
-// A destructor accepts active storage even when the last operation left no readable result.
-void wvrt_c_storage_consume(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+// Validate the native lifetime and any byte tail independently of the current hold.
+static void wvrt_c_storage_validate(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
 	wvrt_c_storage_require_state(owner, 0, file, start, end);
 	// A byte-tail owner still needs a report that fits its allocation.
 	if (owner->wvrt_count_offset != SIZE_MAX) {
 		(void)wvrt_c_storage_checked_tail_count(owner, file, start, end);
+	}
+}
+
+// Release is legal only after the caller has ended any outstanding acquisition.
+void wvrt_c_storage_consume(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_validate(owner, file, start, end);
+	if (owner->hold == WVRT_HELD) wvrt_trap_at_span(file, start, end, "cannot destroy held C storage");
+}
+
+// Block a second acquisition before a potentially blocking native operation.
+void wvrt_c_storage_idle(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(owner, 0, file, start, end);
+	if (owner->hold != WVRT_IDLE) wvrt_trap_at_span(file, start, end, "C storage already held");
+	owner->hold_file = file;
+	owner->hold_start = start;
+	owner->hold_end = end;
+}
+
+// Operations requiring a hold borrow the same initialized allocation.
+void wvrt_c_storage_held(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(owner, 0, file, start, end);
+	if (owner->hold != WVRT_HELD) wvrt_trap_at_span(file, start, end, "C storage not held");
+}
+
+// Only a matching native status establishes a hold, including a declared recovery result.
+void wvrt_c_storage_acquired(wvrt_c_storage *owner, _Bool unmatched) {
+	if (!unmatched) owner->hold = WVRT_HELD;
+}
+
+// A failed release keeps its obligation unless the bridge explicitly declares loss of the hold.
+void wvrt_c_storage_released(wvrt_c_storage *owner, _Bool unmatched) {
+	if (!unmatched) owner->hold = WVRT_IDLE;
+}
+
+// Report the original acquisition when implicit cleanup reaches a still held object.
+static void wvrt_c_storage_require_idle(const wvrt_c_storage *owner) {
+	// No native destruction or deallocation may happen after a missing release.
+	if (owner != NULL && owner->hold == WVRT_HELD) {
+		wvrt_trap_at_span(owner->hold_file, owner->hold_start, owner->hold_end, "cannot drop held C storage");
 	}
 }
 
@@ -1154,7 +1200,7 @@ void wvrt_c_storage_access(wvrt_c_storage *owner, _Bool initializing,
 		if (owner->wvrt_count_offset != SIZE_MAX) wvrt_c_storage_init_prepare(owner);
 		return;
 	}
-	wvrt_c_storage_consume(owner, file, start, end);
+	wvrt_c_storage_validate(owner, file, start, end);
 	// Neither a field view nor a normal native borrow may observe a cleanup-only result.
 	if (owner->wvrt_result == WVRT_VECTOR_CLEANUP_ONLY) {
 		wvrt_trap_at_span(file, start, end, "unreadable C vector result");
@@ -1223,8 +1269,9 @@ const void *wvrt_c_storage_active_data(wvrt_c_storage *wvrt_storage,
 	return wvrt_storage->wvrt_data;
 }
 
-// Parent scope cleanup ignores inactive and already consumed owners.
+// Parent scope cleanup ignores inactive owners and rejects abandoning a hold.
 _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage) {
+	wvrt_c_storage_require_idle(wvrt_storage);
 	return wvrt_storage != NULL && wvrt_storage->wvrt_active;
 }
 
@@ -1303,6 +1350,7 @@ size_t wvrt_vector_offset(const wvrt_c_storage *owner, size_t offset, int32_t fi
 
 // Release the wrapper and its backing allocation after any required C destructor.
 void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage) {
+	wvrt_c_storage_require_idle(wvrt_storage);
 	if (wvrt_storage == NULL) { return; }
 	int wvrt_error = errno;
 	free(wvrt_storage->wvrt_data);

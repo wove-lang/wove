@@ -8,7 +8,7 @@
 
 	(use wove-lib "lib:base/base10" (only read_decimal_digits))
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
-	(use wove-file "../c/arguments.wove" (only is_string_tail c_array_count_formal is_c_scanned_array_mode same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
+	(use wove-file "../c/arguments.wove" (only is_hold_mode has_storage_status is_string_tail c_array_count_formal is_c_scanned_array_mode same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
 	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
 	(use wove-file "../c/count_domain.wove" (only (type CountDomainArray)))
 	(use wove-file "../c/gather.wove" (only (type NativeVectorArray) (type NativeVectorAccess) (type NativeCountDomain)))
@@ -135,6 +135,9 @@
 	(let nullable_directive "c-ext-nullable")
 	(let nonnull_directive "c-ext-nonnull")
 	(let nullable_zero_directive "c-ext-nullable-when-zero")
+	(let acquire_directive "c-ext-acquire")
+	(let release_directive "c-ext-release")
+	(let held_directive "c-ext-held")
 	(let init_directive "c-ext-init")
 	(let init_always_directive "c-ext-init-always")
 	(let owner_out_directive "c-ext-owner-out")
@@ -243,6 +246,18 @@
 			(if (call matches_pragma &source head &nullable_directive)
 				(@doc "Allow explicit null where the nullable contract is implemented.")
 				(then (return CArgumentMode:Nullable)))
+
+			(if (call matches_pragma &source head &acquire_directive)
+				(@doc "Require idle storage and establish a single hold on a declared native status.")
+				(then (return CArgumentMode:StorageAcquire)))
+
+			(if (call matches_pragma &source head &release_directive)
+				(@doc "Require a hold and clear it only on a declared native status.")
+				(then (return CArgumentMode:StorageRelease)))
+
+			(if (call matches_pragma &source head &held_directive)
+				(@doc "Require the existing hold and preserve it on return.")
+				(then (return CArgumentMode:StorageHeld)))
 
 			(if (call matches_pragma &source head &init_directive)
 				(@doc "Resolve initialization against the named owner formal.")
@@ -431,6 +446,13 @@
 				(then (return (match formal/owner_mode
 					(@doc "Only the actual StorageShared contract selects this native argument policy.")
 					(case StorageShared true)
+					(case _ false)))))
+
+			(if (call is_hold_mode mode)
+				(@doc "Check the mutable storage role here. Nullability depends on all directives for this formal.")
+				(then (return (match formal/owner_mode
+					(@doc "Only mutable storage can carry a hold.")
+					(case StorageInit true)
 					(case _ false)))))
 
 			(if (call is_c_storage_init_mode mode)
@@ -727,6 +749,7 @@
 						(case _ false))
 
 					(call is_c_storage_init_read_mode mode)
+					(call is_hold_mode mode)
 					(call is_c_init_mode mode)
 					(call is_c_vector_mode mode)
 
@@ -1655,8 +1678,8 @@
 					(nullable true) (nonnull slot/nonnull) (nullable_count bound/position)))
 			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
 
-	(fn read_c_initializers (params (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
-		(@doc "Extend the existing initializer with one trailing finite status list while preserving legacy pointer initialization.")
+	(fn read_c_status_contract (params (role CArgumentMode) (source &[]u8) (nodes &[]SourceNode) (first i32) (directive SourceNode) (begin i32) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "Read native state transitions with one trailing status list. Only initializers permit an implicit zero status.")
 		(body
 			(if begin.ltz?
 				(@doc "An initializer directive requires an output operand before its remaining contracts are read.")
@@ -1682,6 +1705,10 @@
 
 					(:set row node/next_sibling)))
 
+			(if (:and? group.ltz? (call is_hold_mode role))
+				(@doc "An acquisition or release must state its exact native outcomes.")
+				(then (return (call c_argument_error_at directive))))
+
 			(if group.ltz?
 				(@doc "Unextended c-ext-init retains its existing storage and opaque-pointer behavior.")
 				(then
@@ -1702,9 +1729,7 @@
 				(@doc "Each output denotes a fresh storage object or empty pointer slot sharing the saved native status.")
 				(body
 					(let name nodes[row.to-u32])
-					(let formal
-						(call find_c_formal
-							&source &nodes first name CArgumentMode:StorageInit &contracts))
+					(let formal (call find_c_formal &source &nodes first name role &contracts))
 
 					(if formal/position.ltz?
 						(@doc "An initializer output must resolve to an ordinary declared formal.")
@@ -1714,7 +1739,7 @@
 						(@doc "One fresh owner has one initialization rule; a second directive cannot merge distinct lifetime promises.")
 						(then (return (call c_argument_error_at name))))
 
-					(let-mut mode CArgumentMode:StorageInit)
+					(let-mut mode role)
 
 					(if (call is_c_handle_init_mode contracts[formal/position.to-u32]/owner_mode)
 						(@doc "An empty pointer slot keeps its original pointer-out ABI under the status predicate.")
@@ -2205,13 +2230,17 @@
 						(call read_c_record_storage
 							&source &nodes first node begin (&mut contracts)))))
 
-			(if (call matches_pragma &source name &init_directive)
-				(@doc "Finite result statuses extend the original fresh-initializer path without introducing another owner lifecycle.")
+			(let mode (call c_argument_directive &source name))
+
+			(if
+				(:or?
+					(call matches_pragma &source name &init_directive)
+					(:and? (call is_hold_mode mode) (call has_storage_status mode)))
+				(@doc "Share finite status selection between initialization and the separate storage hold protocol.")
 				(then
 					(return
-						(call read_c_initializers &source &nodes first node begin (&mut contracts)))))
-
-			(let mode (call c_argument_directive &source name))
+						(call read_c_status_contract
+							mode &source &nodes first node begin (&mut contracts)))))
 
 			(if (call is_c_value_mode mode)
 				(@doc "Other directives leave these argument contracts untouched.")
@@ -3430,6 +3459,10 @@
 								(@doc "Absence policies, scratch, owners, other elements and unsupported call shapes remain separate contracts.")
 								(then (return (call c_argument_error_at type))))))
 
+					(if (:and? (call is_hold_mode mode) slot/nullable)
+						(@doc "Every hold transition needs the original storage even when the nullable marker follows the role.")
+						(then (return (call c_argument_error_at type))))
+
 					(if (:and? (call is_string_tail mode) slot/nullable)
 						(@doc "A nullable fixed string would end the sequence before its required variadic terminator.")
 						(then (return (call c_argument_error_at type))))
@@ -3655,6 +3688,7 @@
 								retained
 								vector
 								(call accepts_c_null mode)
+								(call is_hold_mode mode)
 								(call is_c_init_mode mode))
 							(:or?
 								(:and?
@@ -3689,8 +3723,8 @@
 						(@doc "An unannotated view is unavailable in a native signature.")
 						(then (return (call c_argument_error_at type))))
 
-					(if (call is_c_init_mode mode)
-						(@doc "Count each distinct owner initialization formal.")
+					(if (call has_storage_status mode)
+						(@doc "Require an i32 result on each status-dependent owner transition.")
 						(then (:set initializers initializers.inc)))
 
 					(:set handle_out (:or? handle_out (call is_c_handle_init_mode mode)))
