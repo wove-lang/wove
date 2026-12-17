@@ -4,7 +4,7 @@
 	(use c-header "./probe.h" (only begin_probe on_worker created finish_probe))
 	(bridge c-header "./probe.h"
 		(fn begin_probe (params) (returns void))
-		(fn on_worker (params) (returns bool))
+		(fn on_worker (@pragma (c-ext-thread-safe)) (params) (returns bool))
 		(fn created (params) (returns u32))
 		(fn finish_probe (params (wide bool)) (returns bool)))
 
@@ -29,37 +29,43 @@
 			(jobs.push (Job:new (ordinal 3u32) (path ([]:alloc u8 6u32))))
 			(return (move jobs))))
 
-	(fn reserve_only (params (submission (& worker-pool))) (returns void)
-		(body (let permit (worker:reserve-wait submission))))
+	(use wove-file "../../../worker/pool" (only open_lazy_pool reserve_wait try_spawn_on join try_close (type Pool) (type Receipt)))
 
-	(fn collect (params (submission (& worker-pool)) (jobs []Job) (early bool)) (returns u32)
+	(fn load (params (number i32)) (returns i32)
+		(body
+			(let result (call handle (Job:new (ordinal number.to-u32) (path ([]u8:alloc 3u32)))))
+			(if result/detached.not? (then (return -1i32)))
+			(let parsed (move result/parsed))
+			(let path (move result/path))
+			(let source (move result/source))
+			(if (:ne? parsed/nodes.len 1u32) (then (return -2i32)))
+			(if (:ne? source.len 5u32) (then (return -3i32)))
+			(if path.len.eqz? (then (return -4i32)))
+			(return result/ordinal.to-i32)))
+
+	(fn reserve_only (params (submission &Pool)) (returns void)
+		(body (let permit (call reserve_wait &submission))))
+
+	(fn collect (params (submission &Pool) (jobs []Job) (early bool)) (returns u32)
 		(body
 			(let-mut queued (move jobs))
-			(let-mut pending (worker:receipt-queue handle))
+			(let-mut pending ([]Receipt:alloc 0u32))
 			(while queued.len.gtz?
 				(body
 					(let job (queued.remove 0u32))
-					(let permit (worker:reserve-wait submission))
-					(let receipt (worker:spawn-on handle (move permit) (move job)))
-					(worker:push pending (move receipt))))
+					(let permit (call reserve_wait &submission))
+					(let result (call (specialize try_spawn_on load) (move permit.unwrap) job/ordinal.to-i32))
+					(pending.push (move result.unwrap))))
 			(if early (then (return 0u32)))
 			(let-mut total 0u32)
-			(while (i32:gtz? (worker:len pending))
+			(while pending.len.gtz?
 				(body
-					(let receipt (worker:pop-front pending))
-					(let result (worker:join receipt))
-					(if result/detached.not? (then (return 99u32)))
-					(let parsed (move result/parsed))
-					(let path (move result/path))
-					(let source (move result/source))
-					(let nodes (& parsed/nodes))
-					(set total (total.add result/ordinal))
-					(if (nodes.len.not-eq? 1u32) (then (return 98u32)))
-					(if (source.len.not-eq? 5u32) (then (return 97u32)))
-					(if path.len.eqz? (then (return 96u32)))))
+					(let receipt (pending.remove 0u32))
+					(let result (call join (move receipt)))
+					(set total (total.add result.to-u32))))
 			(return total)))
 
-	(fn relay (params (submission (& worker-pool)) (early bool)) (returns u32)
+	(fn relay (params (submission &Pool) (early bool)) (returns u32)
 		(body
 			(let forwarded &submission)
 			(return (call collect &forwarded (call make_jobs) early))))
@@ -67,14 +73,15 @@
 	(fn run (params (wide bool)) (returns i32)
 		(body
 			(let limit (if wide (then u32:MAX) (else 1u32)))
-			(let pool (worker:open-lazy-pool limit 1u32))
+			(let owner (call open_lazy_pool limit 1u32))
+			(let-mut pool (move owner.unwrap))
 			(if (u32:gtz? (call created)) (then (return 1i32)))
 			(call reserve_only &pool)
 			(let sum (call relay &pool (bool false)))
 			(if (sum.not-eq? 6u32) (then (return 2i32)))
 			(let ignored (call relay &pool (bool true)))
 			(if (ignored.not-eq? 0u32) (then (return 3i32)))
-			(if (bool:not? (worker:try-close pool)) (then (return 4i32)))
+			(if (bool:not? (call try_close (&mut pool))) (then (return 4i32)))
 			(return 42i32)))
 
 	(fn main (params (args &[]&[]u8)) (returns i32)
