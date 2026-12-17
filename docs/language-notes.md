@@ -1695,11 +1695,25 @@ pointer. If it returns that pointer type, each return must supply the
 typed null directly. The input cannot escape through a return.
 
 The compiler checks every reachable concrete Wove helper. Scalar locals,
-integer arithmetic, direct calls and recursion are supported. Calls through
-stored function values, native calls, shared globals, worker launches and
-implicit owner cleanup lack a concurrent execution proof. A
-`thread.entry_effect` error points to the unproved operation. Ordinary
+independent Wove records satisfying `Send`, integer arithmetic, direct calls
+and recursion are supported. Calls through stored function values, shared
+mutable state, worker launches and native owner cleanup remain excluded.
+A `thread.entry_effect` error points to the unproved operation. Ordinary
 `c-ext-callback` declarations retain their existing contract.
+
+A fixed native function can declare `(@pragma (c-ext-thread-safe))` when
+the bridge author guarantees concurrent invocation under its existing
+contract. Blocking is allowed. The entry check admits scalar values,
+native integer aliases and exclusive call-scoped outputs to whole mutable
+scalar locals. Pointer retention, aliases and projected outputs remain
+excluded. The declaration does not transfer ownership of external resources.
+For example, the caller must still assign each child PID to one waiter.
+
+Native scalar constants are readable. Use
+`(let-mut errno (@pragma (c-ext-thread-local)) i32)` for a native scalar
+lvalue whose storage is private to the calling thread. This permits reading
+the value in concurrent code. Capture the error before another native call.
+Writes to native globals remain excluded.
 
 ### Explicit native obligations
 
