@@ -2408,7 +2408,8 @@ same nominal type as the explicit-locale pair.
 A reader requires the original ambient lookup to remain valid on every
 path, including while evaluating its other arguments. Pure operations and
 native calls promising `(c-ext-preserves-ambient)` keep the proof. Other
-calls invalidate it. Ambient and explicit owner sources are distinct.
+calls and implicit native owner cleanup invalidate it. Ambient and
+explicit owner sources are distinct.
 Callers must prevent concurrent changes to the ambient environment from
 lookup through the last use. For wide descriptors this includes changes to
 the current locale and its character classification rules.
