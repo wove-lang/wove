@@ -1725,6 +1725,17 @@ call, it must finish every reader before returning. The callback may use a
 typed pointer or the explicit erased ABI above. Each argument is a builtin scalar or a
 readonly reference to one. The result is a builtin scalar or `void`.
 
+A generic bridge can also lend a Wove record as an opaque, readonly
+`const void *` for one call. Write `(& T (@pragma (c-ext-void-ptr)))` on
+the formal and on the corresponding thread callback input. The Wove
+receiver takes `&T`. Each substituted record must satisfy `Sync`, including
+all fields reachable through its owned arrays. The native implementation
+may pass the address back to the exact typed receiver and must drain
+readers before returning. It must preserve the identity, extent and
+alignment of the original record. The marker grants no right to reinterpret
+or retain the address. Generic Wove wrappers can require `(type T Sync)`
+to check this at specialization.
+
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
 and recursion are supported. Calls through stored function values, shared
