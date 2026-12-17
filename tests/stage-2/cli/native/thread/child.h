@@ -16,5 +16,5 @@ static inline int32_t launch_child(void) {
 
 /* Model a project bridge that synchronously fills a call-local scalar. */
 static inline void deliver(int32_t value, int32_t *slot) {
-	*slot = value;
+	if (slot) { *slot = value; }
 }
