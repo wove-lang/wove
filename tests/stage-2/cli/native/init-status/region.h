@@ -20,3 +20,8 @@ static inline int retire(void *address, size_t length) {
 
 // Count both explicit attempts and the final automatic release.
 static inline int releases(void) { return attempts; }
+
+// Return the requested result for the original zero address and ticket.
+static inline int associate(void *address, size_t length, int status, int ticket) {
+ return !address && length == 7 && !ticket ? status : -1;
+}

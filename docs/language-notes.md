@@ -1830,6 +1830,16 @@ release. Check the original status directly. Failure keeps the handle live
 for retry. Success retires it. An unchecked release permits neither retry
 nor return. The compiler inserts no release call.
 
+A fixed native `i32` operation with `(c-ext-region-bytes base length)` may
+take a live integer with `(key (@pragma (c-ext-request retain-region)) Key)`.
+The exclusive sized region must be an original mutable local. The call
+pairs it with the key even on failure, since a prefix may have changed.
+The key remains observable. Neither endpoint can be moved, replaced,
+paired again or left to implicit cleanup. Release the entire region with
+`c-ext-end-region` and test that call directly against zero. Failure keeps
+the pair for retry. Success permits separate key discharge. An unchecked
+release or a join with incompatible associations proves no detachment.
+
 Declare an opaque native record with `(@pragma (c-ext-obligation))`.
 Its mutable local starts empty with `struct:alloc`. The first formal of
 a fixed native function returning `i32` carries a request marker.
