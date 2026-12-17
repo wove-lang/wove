@@ -19,7 +19,11 @@ int observe_join(pthread_t, void **);
 /* Instrument only the library's native boundary, leaving callback bodies pure. */
 #define pthread_create observe_create
 #define pthread_join observe_join
+#ifdef OBSERVE_TRANSFER
+#include "wove_transfer.h"
+#else
 #include "wove_thread.h"
+#endif
 #undef pthread_join
 #undef pthread_create
 

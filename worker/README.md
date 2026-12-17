@@ -101,3 +101,17 @@ before starting the next. The result is an optional owned array in input
 order. A positive width with empty input yields an empty array. Zero width,
 allocation failure or launch failure yields `none`. Already started jobs
 finish before the call returns and their partial results are discarded.
+
+## Asynchronous owned frames
+
+Import `worker/transfer` and add its directory to the native include path.
+Define a `Send` record with only owned dynamic array fields and a handler
+taking that record by mutable reference and returning void.
+
+`(call (specialize start Frame work) (&mut frame))` returns an optional
+`Pending<Frame>`. On refusal every field stays with the caller. On success
+the worker owns the old arrays and the caller can immediately reuse the
+empty replacements. Pass the same specialization to
+`(call (specialize join Frame work) (move pending) (&mut frame))` to replace
+the destination and release any arrays it held. Only the original handler
+runs. Dropping the right waits for completion and releases the result.
