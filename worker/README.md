@@ -133,3 +133,15 @@ An owned array of accepted submissions can be consumed with
 Joins and results follow submission order even when threads finish out
 of order. Each submission retains its original handler. The supplied
 specialization checks the frame type during collection.
+
+For repeated fallible admission, create a queue with
+`(call (specialize queue []u8 []u8))`. The queue owns reusable frame storage.
+Use `(call (specialize try_enqueue []u8 []u8 echo) (&mut pending) (move bytes))`.
+An absent result means the launch succeeded. On refusal, unwrap the returned
+record and move its `job` field out to retry or process the input locally.
+Earlier submissions stay in the queue.
+
+Check `(call (specialize queued []u8 []u8) &pending)` before calling
+`(call (specialize take_first []u8 []u8 echo) (&mut pending))`.
+Collection waits for the oldest remaining submission. Dropping the queue
+joins any uncollected jobs and releases their results.
