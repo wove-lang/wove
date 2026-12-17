@@ -6,14 +6,64 @@
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../source/c_markers.wove" (only matches_pragma))
+	(use wove-file "../source/c_owners.wove" (only read_c_owner))
 	(use wove-file "../source/module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only is_builtin_integer))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter) find_parameter))
-	(use wove-file "./native_owner_types.wove" (only is_native_owner))
+	(use wove-file "./native_owner_types.wove" (only is_native_owner native_owner_declaration))
+	(use wove-file "./records.wove" (only is_native_integer))
 
 	(let replace_marker "c-ext-replace-on-success")
 	(let release_marker "c-ext-release-errors")
+	(let nullable_release_marker "c-ext-release-null")
+	(let nonzero_marker "nonzero")
+
+	(fn require_nonzero (params (source &[]u8) (nodes &[]SourceNode) (at i32) (parameters (mut []ScalarParameter)) (start i32) (limit i32)) (returns bool)
+		(@doc "Bind every nonzero requirement to a distinct original integer formal without changing its native type.")
+		(body
+			(let node nodes[at.to-u32])
+
+			(if (:or? node/next_sibling.not-ltz? node/first_child.ltz?)
+				(@doc "Only one nonempty group can qualify the replacement.")
+				(then (return false)))
+
+			(let head nodes[node/first_child.to-u32])
+			(let-mut arg head/next_sibling)
+
+			(if (:or? arg.ltz? (:not? (call matches_pragma &source head &nonzero_marker)))
+				(@doc "Require at least one named size or count.")
+				(then (return false)))
+
+			(while arg.not-ltz?
+				(@doc "Each factor must have independent proof, without multiplying the native sizes.")
+				(body
+					(let name nodes[arg.to-u32])
+					(let index (call find_parameter &source &nodes name &parameters start limit))
+
+					(if (:or? index.ltz? (:ne? name/kind SourceNodeKind:Atom))
+						(@doc "Unknown names cannot constrain this call.")
+						(then (return false)))
+
+					(let-mut param parameters[index.to-u32])
+
+					(match param/c_mode
+						(@doc "Reject aliases to adapted arguments and repeated requirements.")
+						(case Value
+							(if
+								(:or?.not?
+									(call is_builtin_integer param/type)
+									(call is_native_integer param/type))
+								(@doc "A native pointer, reference or floating value supplies no integer proof.")
+								(then (return false))))
+						(case _ (return false)))
+
+					(set param/c_mode CArgumentMode:NonzeroValue)
+					(:set parameters index.to-u32 param)
+					(set arg name/next_sibling)))
+
+			(return true)))
 
 	(fn bind_transition (params (source &[]u8) (nodes &[]SourceNode) (form FormParts) (parameters (mut []ScalarParameter)) (start i32) (limit i32) (result u32)) (returns bool)
 		(@doc "Require the original exclusive base or consuming argument and its exact native result.")
@@ -47,7 +97,11 @@
 				(case HandleMut
 					(if
 						(:or?
-							next.not-ltz?
+							(:and?
+								next.not-ltz?
+								(:not?
+									(call require_nonzero
+										&source &nodes next (&mut parameters) start limit)))
 							(:ne? result owner/type)
 							(:not?
 								(call matches_pragma
@@ -57,6 +111,28 @@
 
 					(set owner/c_mode CArgumentMode:ReplaceHandle))
 				(case Consume
+					(if
+						(call matches_pragma
+							&source nodes[form/head.to-u32] &nullable_release_marker)
+						(@doc "A null-tolerant consumer still consumes the original owner when present.")
+						(then
+							(let contract
+								(call read_c_owner
+									&source &nodes
+									nodes[(:to-u32 (call native_owner_declaration owner/type))]))
+
+							(if (:or? next.not-ltz? contract/storage)
+								(@doc "Caller-owned storage cannot be forwarded as a nullable handle.")
+								(then (return false)))
+
+							(match contract/failure
+								(@doc "Only a null failure value may be passed through without a presence check.")
+								(case Null (set owner/c_mode CArgumentMode:NullableConsume))
+								(case _ (return false)))
+
+							(:set parameters index.to-u32 owner)
+							(return true)))
+
 					(if
 						(:or?
 							(:ne? result 5u32)
@@ -105,6 +181,9 @@
 										(:and?
 											form/head.not-ltz?
 											(:or?
+												(call matches_pragma
+													&source nodes[form/head.to-u32]
+													&nullable_release_marker)
 												(call matches_pragma
 													&source nodes[form/head.to-u32] &replace_marker)
 												(call matches_pragma
