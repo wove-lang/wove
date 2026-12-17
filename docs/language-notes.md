@@ -1605,6 +1605,22 @@ establish the safety of a dynamic format. Check the original signed result
 for EOF, zero or a partial assignment count before interpreting the values.
 A later mismatch leaves earlier assignments visible.
 
+A C caller can pass an active `va_list` to a Wove function marked
+`(c-ext-export)`. Use a fieldless bridge type such as
+`(struct Arguments (@pragma (c-ext-va-list)) (c-type "va_list") (fields))`.
+Declare the exported parameter by value and pass it directly to the
+matching parameter of a fixed native function, for example
+`(call vprintf "%d" arguments)`. The original formal reaches C directly,
+including on targets where the typedef is an array.
+
+Each path can forward the parameter at most once. A branch that may have
+used it rules out a later use at the join. Wove cannot construct, copy,
+store, return or lend the list. The C caller owns `va_start` or `va_copy`
+and the matching `va_end`. It must provide an independent active list for
+each consumption, with the exact promoted argument types, number of
+arguments and valid pointees required by the format. Dynamic formats
+remain the caller's responsibility.
+
 A named variadic tail can be optional as a unit. For example,
 `(c-ext-variadic mode (required-if flags O_CREAT))` allows omission
 starting at `mode` when the captured integer `flags` does not contain

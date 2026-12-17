@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-83 spellings in 17 headers have no same-name Wove
+82 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -68,8 +68,10 @@ variadic tail. Callers match formats to supported operands and check signed
 results before using output. `openlog` accepts null or a static identifier.
 `syslog` takes the raw narrow format. The six narrow and wide
 scanning functions support initialized scalar outputs only. Buffer,
-allocation and pointer conversions, other variadic arguments and
-`va_list` calls including `vsyslog` remain open.
+allocation and pointer conversions and other variadic arguments remain
+open. `vprintf` accepts a caller-owned `va_list` directly from an exported
+parameter once per path. Other list consumers including `vsyslog` and
+Wove-side list creation and copying remain open.
 
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
@@ -87,7 +89,7 @@ existing raw variadic argument forms. The native format must match the
 supplied types. The bindings preserve signed counts, embedded zero bytes and
 cleanup after failed line reads. Direct allocation views, retained stream
 buffers, wider-than-`u32` byte access, unsupported format operands and
-`va_list` remain separate gaps.
+`vasprintf` remain separate gaps.
 
 The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
 until a proven null result or scope exit. Direct tests permit continuation.
@@ -944,7 +946,7 @@ The following boundaries remain relevant to future native API work:
 
 - Native nullable values, failure sentinels, returned interior aliases and
   invalidation rules need explicit representation and lifetime contracts.
-- Retained callbacks, callback record graphs, C Blocks, `va_list` and indirect
+- Retained callbacks, callback record graphs, C Blocks, local `va_list` construction and indirect
   borrows require their corresponding generic language support.
 - Native unions admit direct by-value inputs with one explicit integer arm.
   Nested and returned unions, references, reads and pointer arms remain open
