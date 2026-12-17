@@ -17,6 +17,45 @@
 		(type CompletionsHandle
 			(@pragma (c-ext-owned (drop wove_completions_drop)))
 			(c-type "WoveCompletions *"))
+		(type TaskHandle
+			(@pragma (c-ext-owned (drop wove_owned_drop)))
+			(c-type "WoveOwnedTask *"))
+		(type GroupHandle
+			(@pragma (c-ext-owned (drop wove_owned_group_drop)))
+			(c-type "WoveCompletions *"))
+
+		(fn wove_owned_group (params (pool &PoolHandle)) (returns GroupHandle))
+
+		(fn wove_owned_group_drop (params (group GroupHandle)) (returns void))
+
+		(fn wove_owned_take (params (group &GroupHandle)) (returns TaskHandle))
+
+		(fn wove_owned_ready (params (group &GroupHandle)) (returns bool))
+
+		(fn wove_owned_count (params (group &GroupHandle)) (returns u32))
+
+		(fn wove_owned_submit (generic (type T)) (params (group &GroupHandle) (permit PermitHandle) (run (fn-type (params (mut
+								(@pragma (c-ext-void-ptr))
+								T)) (returns void))) (frame (mut
+						(@pragma (c-ext-void-ptr))
+						T))) (returns bool)
+			(@pragma (c-ext-callback-exchange run) (c-ext-callback-source run (object frame))))
+
+		(fn wove_owned_spawn (generic (type T)) (params (permit PermitHandle) (run (fn-type (params (mut
+								(@pragma (c-ext-void-ptr))
+								T)) (returns void))) (frame (mut
+						(@pragma (c-ext-void-ptr))
+						T))) (returns TaskHandle)
+			(@pragma (c-ext-callback-exchange run) (c-ext-callback-source run (object frame))))
+
+		(fn wove_owned_join (generic (type T)) (params (thread TaskHandle) (run (fn-type (params (mut
+								(@pragma (c-ext-void-ptr))
+								T)) (returns void))) (frame (mut
+						(@pragma (c-ext-void-ptr))
+						T))) (returns bool)
+			(@pragma (c-ext-callback-exchange run) (c-ext-callback-source run (object frame))))
+
+		(fn wove_owned_drop (params (thread TaskHandle)) (returns void))
 
 		(fn wove_pool_open (params (limit u32) (capacity u32) (eager bool)) (returns PoolHandle))
 
@@ -84,7 +123,7 @@
 
 		(fn wove_receipt_key (params (receipt &ReceiptHandle)) (returns u32)))
 
-	(use c-header "./wove_pool.h" (only (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_record_width wove_pool_elements_shared wove_pool_elements wove_pool_invoke wove_pool_map wove_pool_map_shared wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
+	(use c-header "./wove_pool.h" (only (type GroupHandle) wove_owned_group wove_owned_take wove_owned_ready wove_owned_count wove_owned_submit (type TaskHandle) wove_owned_spawn wove_owned_join (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_record_width wove_pool_elements_shared wove_pool_elements wove_pool_invoke wove_pool_map wove_pool_map_shared wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
 
 	(struct Pool
 		(@doc "Keep the native pool handle under one Wove owner.")
@@ -296,4 +335,92 @@
 			(let width (call (specialize wove_record_width T) &items[0u32]))
 			(return
 				(call (specialize wove_pool_elements_shared C T)
-					&pool/handle &context (&mut items) count width (fn-ref Run) window)))))
+					&pool/handle &context (&mut items) count width (fn-ref Run) window))))
+
+	(struct TaskRight
+		(fields
+			(handle TaskHandle)))
+
+	(struct Task
+		(generic (type T Send))
+		(fields
+			(right TaskRight)))
+
+	(fn start_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (permit Permit) (frame (mut T))) (returns (optional (specialize Task T)))
+		(@doc "Transfer one independent frame to a reserved pool slot, keeping the caller's original value on refusal.")
+		(body
+			(let handle
+				(call (specialize wove_owned_spawn T)
+					(move permit/handle) (fn-ref Run) (&mut frame)))
+
+			(if (owner:is-null handle)
+				(@doc "No join right exists after refusal.")
+				(then (return (optional:none (specialize Task T)))))
+
+			(return
+				(optional:some
+					(struct:new (specialize Task T)
+						(right (struct:new TaskRight (handle (move handle)))))))))
+
+	(fn collect (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pending (specialize Task T)) (frame (mut T))) (returns bool)
+		(@doc "Move a matching result into the destination and release the storage it replaces.")
+		(body
+			(return
+				(call (specialize wove_owned_join T)
+					(move pending/right/handle) (fn-ref Run) (&mut frame)))))
+
+	(struct GroupRight
+		(@doc "Own one native collection with no scalar receipt conversions.")
+		(fields
+			(handle GroupHandle)))
+
+	(struct TaskGroup
+		(@doc "Keep one concrete frame type across every submission and collection.")
+		(generic (type T Send))
+		(fields
+			(right GroupRight)))
+
+	(fn task_group (generic (type T Send)) (params (pool &Pool)) (returns (optional (specialize TaskGroup T)))
+		(@doc "Bind an independent collection to the pool that supplies its permits.")
+		(body
+			(let handle (call wove_owned_group &pool/handle))
+
+			(if (owner:is-null handle)
+				(@doc "A closed pool cannot start a collection.")
+				(then (return (optional:none (specialize TaskGroup T)))))
+
+			(return
+				(optional:some
+					(struct:new (specialize TaskGroup T)
+						(right (struct:new GroupRight (handle (move handle)))))))))
+
+	(fn submit_frame (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pending (mut (specialize TaskGroup T))) (permit Permit) (frame (mut T))) (returns bool)
+		(@doc "Consume the permit while retaining the original arrays on failed submission.")
+		(body
+			(return
+				(call (specialize wove_owned_submit T)
+					&pending/right/handle (move permit/handle) (fn-ref Run) (&mut frame)))))
+
+	(fn task_count (generic (type T Send)) (params (pending &(specialize TaskGroup T))) (returns u32)
+		(@doc "Count all uncollected tasks.")
+		(body
+			(return (call wove_owned_count &pending/right/handle))))
+
+	(fn task_ready (generic (type T Send)) (params (pending &(specialize TaskGroup T))) (returns bool)
+		(@doc "Inspect readiness without consuming the result.")
+		(body
+			(return (call wove_owned_ready &pending/right/handle))))
+
+	(fn take_task (generic (type T Send)) (params (pending (mut (specialize TaskGroup T)))) (returns (optional (specialize Task T)))
+		(@doc "Wait for the next completion unless the collection is empty.")
+		(body
+			(let handle (call wove_owned_take &pending/right/handle))
+
+			(if (owner:is-null handle)
+				(@doc "An empty group has no possible producer.")
+				(then (return (optional:none (specialize Task T)))))
+
+			(return
+				(optional:some
+					(struct:new (specialize Task T)
+						(right (struct:new TaskRight (handle (move handle))))))))))
