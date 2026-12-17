@@ -29,10 +29,21 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-69 spellings in 17 headers have no same-name Wove
+65 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
+
+Of these 65, the Darwin SDK and x86-64 glibc extension profiles declare
+31 on at least one target and 34 on neither. Availability alone establishes
+neither linkability nor a safe lifetime.
+
+Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
+integer obligation. Rights apply to the calling thread. `pkey_mprotect`
+still needs to retain the key for every attached mapping. `mincore` needs
+a result byte per page, with the running system's page size as divisor
+and a target-specific element type. A fixed compiler divisor cannot prove
+that bound.
 
 Five rows share callable declarations. `sys/time.h` re-exports `select`
 from `sys/select.h`. `netinet/in.h` re-exports `htonl`, `htons`, `ntohl`

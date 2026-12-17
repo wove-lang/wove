@@ -298,6 +298,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Intrusive list | Declare opaque `(c-ext-link-slot)` storage. Pair `(c-ext-request link)` with `(c-ext-request predecessor)` and remove each member with `(c-ext-request unlink)`. |
 | Native allocation root | Declare an opaque `(c-ext-root-slot)` record. Mark the slot formal with `(c-ext-request root-insert)`, `root-observe`, `root-remove` or `root-destroy`. |
 | Unusable native result | A fixed native scoped pointer function with `(c-ext-discard-result)` can only be called as a direct statement. |
+| Signed handle | `(c-ext-integer-obligation)` on a fieldless native record. Bind with `let`, test `key.ltz?`, then use `(c-ext-request observe)` or `(c-ext-request discharge 0)` on the live value. |
 | Explicit handle | `(c-ext-obligation)` on an opaque record. Use `(c-ext-request acquire 0)`, `(c-ext-request discharge 0)` or `(c-ext-request discharge-output OK)` on the first formal and test the call directly. |
 | Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
