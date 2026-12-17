@@ -2979,3 +2979,30 @@ UTF-8 provider paths, unchanged inputs, open descriptors and failed publication.
 A concrete-function repair executes with result 42. Check treats the host entry
 as unavailable for this role; formatting's ordinary-function interpretation
 continues reporting its existing checked signature mismatch.
+
+## Generic Boolean argument failures (#3729)
+
+`generic.boolean_argument_required` retains the existing Source23 rejection
+for a selected ordinary function's Boolean constant formal at the wrong-form
+or kind guards. It states the bool constant requirement and suggests true,
+false or forwarding a Boolean generic constant. It does not infer a supplied
+type, resolve an argument name or reinterpret an error number.
+
+The Boolean reader also retains `literal.boolean_value_invalid` at its existing
+Source25 non-Atom and unrecognized-word payload guards. Function specialization
+uses the existing literal-cause transport and owned literal renderer; record
+applications keep their prior contract. Original code/operand spans, missing
+and extra literal values, metadata, earlier arguments and application-count
+precedence stay unchanged. Optional formal/template evidence belongs only to
+the established argument requirement; the literal cause keeps its existing
+truthful evidence policy.
+
+The evaluated-reader inventory reuses verified unchanged Make ownership and
+selects 16 native rows plus two formatter recipes from 1,897 conservative
+Source23/25 candidates. All original assertions pass unchanged on parent and
+candidate. Thirty-six paired public observations retain status, code, primary
+and input bytes, including record, literal-count, metadata and type-priority
+controls. Existing Boolean source cases retain their error frames and accepted
+forwarding behavior. Exact JSON/human check/format recipes reuse the original
+wrong-kind and malformed-word fixtures, preserve open inputs and publication,
+and exercise a strict native true-argument repair taking its expected branch.
