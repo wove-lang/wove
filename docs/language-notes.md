@@ -1736,6 +1736,15 @@ alignment of the original record. The marker grants no right to reinterpret
 or retain the address. Generic Wove wrappers can require `(type T Sync)`
 to check this at specialization.
 
+For an exclusive invocation, declare both the outer record parameter and
+the receiver input as `(mut T (@pragma (c-ext-void-ptr)))`. Add
+`(c-ext-callback-source run (object frame))` alongside
+`(c-ext-callback-thread run)`. The substituted record must satisfy `Send`.
+Only one callback input may receive the exclusive frame. Native code must
+leave it untouched during the invocation, wait for the handler to finish
+before returning, and never retain its address. Only the code address may
+outlive the call. A generic Wove wrapper can require `(type T Send)`.
+
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
 and recursion are supported. Calls through stored function values, shared
