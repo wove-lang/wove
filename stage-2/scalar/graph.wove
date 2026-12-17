@@ -26,7 +26,7 @@
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
-	(use wove-file "../source/c_owners.wove" (only owns_region has_storage is_c_storage_type read_c_owner))
+	(use wove-file "../source/c_owners.wove" (only owns_bytes owns_region has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
 	(use wove-file "../source/c_record_out.wove" (only read_c_record_out (type CRecordOut)))
 	(use wove-file "../source/c_records.wove" (only))
@@ -1355,6 +1355,8 @@
 					(FixedArrayShape:new
 						(element (call native_value_type &records row)) (extent count/extent))))))
 
+	(let resize_bytes_marker "c-ext-resize-bytes")
+	(let allocate_bytes_marker "c-ext-allocate-bytes")
 	(let prefix_bytes_marker "c-ext-prefix-bytes")
 	(let region_length_marker "c-ext-region-length")
 	(let region_end_marker "c-ext-end-region")
@@ -1732,6 +1734,59 @@
 				(@doc "Resolve the entire selector relation before publishing the native signature.")
 				(then (return (call entry_at nodes[invalid_selector.to-u32] -1i32 23u32))))
 
+			(let-mut buffer_output -1i32)
+
+			(match (call native_name_pair &arena &nodes parts &resize_bytes_marker)
+				(@doc "An allocation which can be replaced needs the caller's original mutable capacity slot.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+					(let name nodes[site.to-u32])
+					(let position
+						(call find_parameter &arena &nodes name &parameters next_param limit))
+					(let length
+						(call find_parameter
+							&arena &nodes nodes[name/next_sibling.to-u32] &parameters next_param
+							limit))
+
+					(if (:or? position.ltz? length.ltz? contracts/macro contracts/variadic.nez?)
+						(@doc "Only fixed calls can alter a reusable allocation and its capacity together.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(let-mut buffer parameters[position.to-u32])
+					(let size parameters[length.to-u32])
+
+					(if
+						(:or?
+							(:not? (call is_native_owner buffer/type))
+							(:not?
+								(call owns_bytes
+									(call read_c_owner
+										&arena &nodes
+										nodes[(:to-u32 (call native_owner_declaration buffer/type))])))
+							(:not? (call is_mutable_place_reference size/type))
+							(:not?
+								(call is_native_integer
+									(call place_reference_target &records size/type))))
+						(@doc "Require one owned pointer slot and a native integer reference.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(match size/c_mode
+						(@doc "The capacity must be present at every call.")
+						(case Value)
+						(case _ (return (call entry_at name -1i32 23u32))))
+
+					(match buffer/c_mode
+						(@doc "The native writer can replace both the allocation and every readable byte.")
+						(case StorageMut
+							(set buffer/c_mode (CArgumentMode:ResizeBytes (:sub length next_param))))
+						(case _ (return (call entry_at name -1i32 23u32))))
+
+					(:set parameters position.to-u32 buffer)
+					(set buffer_output position)
+					(set extents extents.inc)))
+
 			(let-mut prefix -1i32)
 
 			(match (call native_name_pair &arena &nodes parts &prefix_bytes_marker)
@@ -1857,6 +1912,40 @@
 					(let-mut formal parameters[index.to-u32])
 					(let item nodes[formal/name.to-u32])
 					(let part (call form_parts &arena &nodes nodes[item/parent.to-u32]))
+					(let fresh (call read_c_marker &arena &nodes part &allocate_bytes_marker))
+
+					(if fresh/error.nez?
+						(@doc "One empty-slot marker takes no operands.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(if fresh/present
+						(@doc "A fresh allocation can accompany a raw variadic tail, but its output must be fixed.")
+						(then
+							(if
+								(:or?
+									buffer_output.not-ltz?
+									contracts/macro
+									(:and?
+										contracts/variadic.nez?
+										(:ne? contracts/variadic c_open_variadic_tail))
+									(:not? (call is_native_owner formal/type))
+									(:not?
+										(call owns_bytes
+											(call read_c_owner
+												&arena &nodes
+												nodes[(:to-u32 (call native_owner_declaration formal/type))]))))
+								(@doc "Require the unique original pointer slot for this result.")
+								(then (return (call entry_at item -1i32 23u32))))
+
+							(match formal/c_mode
+								(@doc "A fresh output is exclusive and always present.")
+								(case StorageMut (set formal/c_mode CArgumentMode:AllocateBytes))
+								(case _ (return (call entry_at item -1i32 23u32))))
+
+							(:set parameters index.to-u32 formal)
+							(set buffer_output index)
+							(set extents extents.inc)))
+
 					(let length_marker
 						(call read_c_marker &arena &nodes part &region_length_marker))
 					(let end_marker (call read_c_marker &arena &nodes part &region_end_marker))
@@ -1969,6 +2058,10 @@
 
 							(match owner/storage
 								(@doc "Only an explicitly bounded argument can expose a prefix and its tail.")
+								(case AllocatedBytes
+									(if (:ne? buffer_output index)
+										(@doc "A bare loan cannot expose a replaceable native allocation.")
+										(then (return (call entry_at item -1i32 23u32)))))
 								(case Prefix
 									(if (:ne? prefix index)
 										(@doc "A separate ordinary handle cannot stand in for the checked payload.")
@@ -2656,6 +2749,14 @@
 
 							(:set result_type (call native_value_type &records row)))
 						(else (:set result_type (call native_owner_type resource))))))
+
+			(if
+				(:and?
+					buffer_output.not-ltz?
+					(:ne? result_type 5u32)
+					(:not? (call is_native_integer result_type)))
+				(@doc "The native result is a signed byte count or a negative failure.")
+				(then (return (call entry_at result_node -1i32 23u32))))
 
 			(if prefix.not-ltz?
 				(@doc "Validate a writer only after resolving its nominal return type.")

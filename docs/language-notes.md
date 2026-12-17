@@ -1608,6 +1608,25 @@ pointer without creating backing storage or a loan. The formal remains
 `&[]u8`, and every present argument keeps the same static-storage restrictions.
 The contract does not apply to macros, variadic calls or mutable formals.
 
+### Allocating byte outputs
+
+A native `char *` alias with `(c-ext-owned allocated-bytes)` owns a replaceable
+allocation released with `free`. Use `(let-mut line (native:alloc ByteOutput))`
+for an initially empty slot. The native call receives its address as `char **`.
+
+* `(c-ext-resize-bytes line capacity)` also takes the caller's mutable
+  `size_t` through a `size_t *`. For reuse, keep the capacity returned with
+  this allocation. A failed line read can leave an allocation to free.
+* `(@pragma (c-ext-allocate-bytes))` on a mutable output requires an empty
+  slot. Negative status discards the unspecified output without reading it.
+* A nonnegative result gives the readable byte count, excluding the trailing
+  NUL. Embedded zeros count as data. Use `(native:tail-report &line)` and
+  `(native:tail-load &line index)` for a checked `u32` length and single-byte
+  reads. Counts outside that domain stay unreadable.
+* Each writer requires exclusive access and invalidates the previous count.
+  A presence check reports allocation ownership alone. It never authorizes
+  reads after failure. The slot cannot lend an escaping pointer or byte view.
+
 ### Returned native regions
 
 A bridge can give an opaque `void *` result the owner contract

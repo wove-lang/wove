@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the region
-bindings, 152 spellings in 22 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the allocating stdio
+bindings, 149 spellings in 22 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -49,6 +49,14 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
 | `time.h`, `locale.h`, `mqueue.h` | Retained timer notification payloads, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
 | `fenv.h`, `math.h`, `termios.h` | Decimal rounding, width-specific classification and window-size calls depend on target declarations. Generic `isnan` does not export the individual names. |
+
+`getline` and `getdelim` accept a reusable native allocation slot and the
+caller's actual mutable capacity. `asprintf` accepts an empty slot and the
+existing raw variadic argument forms. The native format must match the
+supplied types. The bindings preserve signed counts, embedded zero bytes and
+cleanup after failed line reads. Direct allocation views, retained stream
+buffers, wider-than-`u32` byte access, unsupported format operands and
+`va_list` remain separate gaps.
 
 The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
 until a proven null result or scope exit. Direct tests permit continuation.
