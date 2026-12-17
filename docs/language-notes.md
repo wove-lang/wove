@@ -2654,6 +2654,19 @@ failed replacement preserves the input and its cleanup obligation. A
 borrowed parameter, indexed element or projected field cannot serve as the
 base.
 
+When zero changes the failure contract, declare
+`(c-ext-replace-on-success base (nonzero count size))`. Name each required
+integer once. A direct nonzero `u32` or `i32` literal, optionally passed
+through one checked integer conversion, supplies proof. A local or computed
+value does not. Each factor is passed independently. For example,
+`(call realloc (&mut block) (int:convert Size 32u32))` leaves `block`
+unchanged on failure.
+
+A fixed consuming call with `(c-ext-release-null pointer)` accepts literal
+null or an explicit move of a null-failure pointer owner. A missing owner
+passes null. The move consumes the slot in either case. For example,
+`(call free (move block))` transfers cleanup to the native call.
+
 A fixed native release returning `i32` can declare
 `(c-ext-release-errors handle GLOBAL_HANDLE)`. Callers can move a live
 owner, supply null, or name the declared nonowning native symbol of that
