@@ -26,7 +26,7 @@
 	(use wove-file "./c_header_candidates.wove" (only c_header_key_filter))
 	(use wove-file "./c_markers.wove" (only matches_pragma read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
-	(use wove-file "./c_owners.wove" (only is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
+	(use wove-file "./c_owners.wove" (only (type HandleFailure) read_c_owner is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
 	(use wove-file "./c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "./c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "./c_scope.wove" (only read_bridge_policy project_bridge declaring_c_bridge))
@@ -3062,6 +3062,27 @@
 			(set pending/resolution (CMemberResolution:Record declaration))
 			(return pending)))
 
+	(fn lends_as (params (source &[]u8) (nodes &[]SourceNode) (actual i32) (target i32)) (returns bool)
+		(@doc "Compare the checked owner name within its own declaring bridge. Imports and caller aliases never change this identity.")
+		(body
+			(let origin nodes[actual.to-u32])
+			(let rule (call read_c_owner &source &nodes origin))
+
+			(if (:or? rule/error.nez? rule/borrow_as.ltz?)
+				(@doc "Ordinary owners preserve nominal borrowing.")
+				(then (return false)))
+
+			(let other nodes[target.to-u32])
+			(let name nodes[rule/borrow_as.to-u32])
+			(let expected nodes[(:get.to-u32 (call form_parts &source &nodes other) name)])
+			(return
+				(:and?
+					(:eq?
+						(call declaring_c_bridge &source &nodes origin)
+						(call declaring_c_bridge &source &nodes other))
+					(call same_bytes
+						&source name/start name/end &source expected/start expected/end)))))
+
 	(fn read_c_type_declaration (params (source &[]u8) (nodes &[]SourceNode) (requested i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve explicit forwarding before checking the canonical native representation and lifecycle selected by the graph.")
 		(body
@@ -3147,6 +3168,41 @@
 					(return
 						(call c_member_selection_error
 							checked/start checked/end checked/error checked/reason))))
+
+			(if checked/borrow_as.not-ltz?
+				(@doc "An alternate loan needs a different, directly declared pointer owner with the same null policy.")
+				(then
+					(let name nodes[checked/borrow_as.to-u32])
+					(let bridge (call declaring_c_bridge &source &nodes node))
+					(let found
+						(call find_c_member
+							&source &nodes bridge ImportKeyword:Type &source name/start name/end
+							context &flags))
+
+					(if
+						(:or?
+							found/error.nez?
+							found/declaration.ltz?
+							(:eq? declaration found/declaration))
+						(@doc "A missing, ambiguous or self-referential borrowing role cannot grant access.")
+						(then (return (call c_member_error name/start name/end 23u32))))
+
+					(let target nodes[found/declaration.to-u32])
+					(let other (call read_c_owner &source &nodes target))
+
+					(if
+						(:or?
+							other/error.nez?
+							other/storage
+							other/borrow_as.not-ltz?
+							(:ne? bridge (call declaring_c_bridge &source &nodes target))
+
+							(match other/failure
+								(@doc "The second role must preserve the original presence test.")
+								(case Null false)
+								(case MinusOne true)))
+						(@doc "Exclude storage, transitive borrowing and incompatible failure policies.")
+						(then (return (call c_member_error name/start name/end 23u32))))))
 
 			(match (call bounded_field &source &nodes node)
 				(@doc "A bounded pointer field must belong to a checked walk.")
