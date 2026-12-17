@@ -188,6 +188,28 @@ cleanup requirements. It adds no constructor, borrowed transport or recursive
 layout permission. Invalid argument kinds, distinct nominal types and infinite
 inline layouts remain errors.
 
+## Thread capabilities
+
+A generic Wove function or struct can require `Send` for ownership transfer, `Sync`
+for immutable sharing, or both in either order. For example,
+`(generic (type Job Send) (type Context Sync) (type Output Send Sync))`
+checks all three concrete arguments during specialization, even when a
+parameter is unused. Each requirement can appear once per type parameter.
+The compiler reserves both names in the type namespace and derives the
+capabilities from storage. User declarations and implementations cannot
+grant them. Native bridge type parameters accept no capability bounds.
+
+Both checks currently admit ordinary Wove scalars, fieldless enums and
+compositions of eligible fields, variant payloads, fixed arrays and owned
+arrays. Embedded loans, native resources, callable storage and worker
+handles are excluded. Check the referent type for `Sync`, as in
+`(type Context Sync)` with a parameter `(context &Context)`.
+
+A `Send` bound still requires an explicit move where ownership changes.
+A `Sync` bound leaves the caller responsible for a valid immutable loan
+through the entire operation. Neither bound widens the supported
+[worker endpoints](#worker-pools).
+
 ## Generic operations
 
 A compile-time operation parameter may be untyped, `(fn Before)`, or require
