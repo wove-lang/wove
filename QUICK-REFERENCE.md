@@ -291,6 +291,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
 | Non-null byte backing | `(c-ext-nonnull buffer)` or `(c-ext-nonnull left right)` requires original bounded `u8` backing even at zero count; extent and permissions stay unchanged. |
+| Native query | Mark an integer-field struct with `(c-ext-query-record)` and the writer's formal with `(prior (@pragma (c-ext-zero-output)) (mut Action))`. Test the direct call for zero before reading fields. |
 | Native scalar outputs | Pair `(c-ext-variadic ...)` and `(c-ext-scalar-outputs)`. Pass distinct initialized scalar locals, as in `(call sscanf "42" "%d" (&mut number))`. Match every conversion to its exact native destination. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | Concurrent native access | [`(c-ext-thread-safe)` on a fixed function and `(c-ext-thread-local)` on a scalar lvalue](docs/language-notes.md#concurrent-native-callbacks). |

@@ -3176,6 +3176,16 @@ of the same mutable local. Assignment or exclusive borrowing invalidates that
 proof before the next write. All paths reaching a read must prove success.
 A stored status, another binding or a field projection cannot establish it.
 
+A native struct marked `(c-ext-query-record)` exposes only built-in integer
+fields. Allocate it with `(let-mut prior (struct:alloc Action))`. The formal
+`(prior (@pragma (c-ext-zero-output)) (mut Action))` promises that a zero
+`i32` return initializes every declared field. Check the call directly
+against zero before reading a field. Each new write invalidates prior
+success even on failure. Copies, field writes and escaping references are
+excluded. A nullable output passed as `null` establishes no proof.
+A separate `(c-ext-null request)` on a record reference requires an
+explicit null input, as in `(call sigaction SIGUSR1 null (&mut prior))`.
+
 For a fixed immediate pointer producer, a final output parameter may declare
 `(state (@pragma (c-ext-resume)) (mut State) (from input) (writes always))`.
 The earlier input is a nullable mutable string view or original array. Start
