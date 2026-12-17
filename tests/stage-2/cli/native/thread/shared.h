@@ -10,7 +10,7 @@
 
 typedef struct {
 	int32_t (*read)(const void *, int32_t);
-	const int32_t *bias;
+	const void *bias;
 	int32_t output;
 } SharedCall;
 
@@ -22,7 +22,7 @@ static void *read_shared(void *frame) {
 }
 
 /* Return only after the callback releases the caller's context. */
-static inline int32_t apply_shared(int32_t (*read)(const void *, int32_t), const int32_t *bias) {
+static inline int32_t apply_shared(int32_t (*read)(const void *, int32_t), const void *bias) {
 	SharedCall call = {read, bias, 0};
 	pthread_t thread;
 	if (pthread_create(&thread, NULL, read_shared, &call)) abort();
