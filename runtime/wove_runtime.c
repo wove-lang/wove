@@ -541,6 +541,15 @@ static uint32_t wvrt_find_c_byte(wvrt_slice view, int character, uint32_t limit)
  return limit;
 }
 
+// Reject omitted variadic arguments before native code can read a missing operand.
+void wvrt_check_c_omitted_tail(uintmax_t flags, uintmax_t mask, int32_t file,
+ uint32_t start, uint32_t end) {
+ // Partial overlap does not activate a composite requirement.
+ if ((flags & mask) == mask) {
+  wvrt_trap_at_span(file, start, end, "missing required C variadic arguments");
+ }
+}
+
 // An unbounded native read is valid only when a matching byte exists in this view.
 void wvrt_require_c_byte(wvrt_slice view, int character, int32_t file, uint32_t start, uint32_t end) {
  wvrt_check_c_bounded_zero_source(view, 1, file, start, end);

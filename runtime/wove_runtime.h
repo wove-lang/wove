@@ -371,6 +371,10 @@ int64_t wvrt_c_zero_count(int64_t wvrt_count, int32_t wvrt_file,
 void wvrt_check_c_bounded_zero_source(wvrt_slice wvrt_view, size_t wvrt_element_size,
  int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
+// Reject omitted variadic arguments before native code can read a missing operand.
+void wvrt_check_c_omitted_tail(uintmax_t flags, uintmax_t mask, int32_t file,
+ uint32_t start, uint32_t end);
+
 // Require an in-view match before an unbounded native search.
 void wvrt_require_c_byte(wvrt_slice view, int character, int32_t file, uint32_t start, uint32_t end);
 // Count through the first matching byte, or require the original count.

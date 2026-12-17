@@ -3761,7 +3761,12 @@ class NativeDeclarations:
 				continue
 			# An open tail follows all declared fixed parameters; named tails retain their fixed Wove arity.
 			if pragma.tag == "c-ext-variadic":
-				first, = form(pragma, arity=1).operands
+				if not pragma.operands:
+					raise SourceError(pragma.line)
+				first, *guards = pragma.operands
+				# The seed always requires the complete typed tail, irrespective of optionality.
+				if guards and (len(guards) != 1 or not isinstance(guards[0], Form) or guards[0].tag != "required-if"):
+					raise SourceError(pragma.line)
 				open_tail = isinstance(first, Atom) and not first.quoted and first.text == "..."
 				position = len(parameters) if open_tail else positions.get(identifier(first))
 				# C requires a fixed prefix, and this slice admits scalar tail operands.
