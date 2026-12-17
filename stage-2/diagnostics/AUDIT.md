@@ -1476,7 +1476,9 @@ type printer, enum lookup, variant provenance or acceptance rule is added.
 ## Selected enum variant membership
 
 Reason87 `enum.unknown_variant` belongs only to the existing rejected
-`find_member` results in `plan_enum_make` and `plan_match_cases`. Source34, the
+`find_member` results in `plan_enum_make`, `plan_match_cases` and the selected
+function generic enum-constant argument reader. Source34 constructor/match and
+Source23 generic-argument errors, the
 requested scalar token and every earlier/later guard retain their original
 order. The separate underscore fallback probe remains successful wildcard
 selection when no underscore variant exists.
@@ -1488,7 +1490,8 @@ is file-local. No nonexistent variant row, ordinary-struct gate, resolver or
 completed-plan provenance is used. Missing optional provenance keeps the cause.
 
 Fresh explicit Source34 projections serve constructor, statement and value
-paths. Closed normalization retains only the reason and a bounded optional
+paths; the function specialization key projects only its retained Source23
+membership miss. Closed normalization retains only the reason and a bounded optional
 definition in its own snapshot; unrelated names/counts/types/config/argv facts
 are cleared. Both renderers use the owned primary excerpt and constant
 explanation/help. No selector-name role, parsing or suggestions are added.
@@ -3062,3 +3065,32 @@ Four exact public recipes reuse those existing fixtures, retain open inputs
 and publication, and exercise a strict native checked-forwarding repair returning
 42. The shared requirement packet and seed ABI cover namespace fallback and stale
 fact filtering without adding a test runner or new syntax.
+
+## Generic enum argument membership (#3770)
+
+The existing `enum.unknown_variant` reason now survives a selected function's
+completed enum argument lookup miss. Exact enum identity and value-count checks
+still precede membership, and only a valid scalar variant spelling supplies the
+cause. Original Source23 primaries remain unchanged; malformed variants, record
+applications, metadata, wrong qualifiers and earlier argument failures retain
+their separate contracts. Existing constructor/match Source34 and wildcard
+behavior is unchanged. No new reason, lookup, type inference or suggestion pass
+is added.
+
+Both paths share the original enum definition interval validator in
+`scalar/enums/definition.wove`. The selected canonical enum row supplies its
+existing arena name index and original file/base. The helper validates the
+same head, bounds and spelling before normalizing once, independently of the
+record registry. Function generics never substitute a template or nonexistent
+variant declaration for that note. Normalization admits explicit membership
+causes under Source23 or Source34 and clears unrelated facts.
+
+All four selected original CLI/formatter consumers pass unchanged on parent and
+candidate. Twelve paired exact check/format JSON/human observations cover
+canonical, type-new and short alias spellings with a local decoy enum; 37 guard
+and precedence observations preserve codes, spans and input bytes. Eight existing
+generic-enum and seven existing selected-variant source protocol cases remain
+covered. Three new exact recipes reuse existing fixtures and preserve open inputs
+and publication; the existing strict native forwarding repair returns 42.
+The original owned packet gains a Source23 projection and an uncaptured Source23
+control while retaining all Source34 namespace, snapshot and capacity assertions.

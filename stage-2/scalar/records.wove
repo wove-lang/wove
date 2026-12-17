@@ -13,7 +13,7 @@
 	(use wove-lib "lib:hashing/fnv1a" (only fnv1a_byte fnv1a_u32_le (value fnv1a_seed)))
 	(use wove-file "../c/cursor.wove" (only (type CursorConstruction) (type CursorElement)))
 	(use wove-file "../diagnostics/context.wove" (only (type ArgumentCounts) no_argument_counts (type DiagnosticContext) no_diagnostic_context (type SourceLocation) no_source_location))
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_generic_constant_argument_required reason_is_generic_boolean_argument_required reason_is_generic_u32_argument_required reason_is_generic_enum_argument_required reason_is_literal_boolean_value_invalid reason_is_integer_literal_out_of_range reason_is_invalid_integer_spelling reason_is_none))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_generic_constant_argument_required reason_is_generic_boolean_argument_required reason_is_generic_u32_argument_required reason_is_generic_enum_argument_required reason_is_enum_unknown_variant reason_is_literal_boolean_value_invalid reason_is_integer_literal_out_of_range reason_is_invalid_integer_spelling reason_is_none))
 	(use wove-file "../diagnostics/returns_forms.wove" (only retained_returns_operand_reason))
 	(use wove-file "../diagnostics/scalars.wove" (only (type BuiltinName)))
 	(use wove-file "../emit/names.wove" (only record_identity (value fixed_array_role)))
@@ -46,6 +46,7 @@
 	(use wove-file "./callables/leaves.wove" (only (type CallableLeaf)))
 	(use wove-file "./constants.wove" (only fold_u32))
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
+	(use wove-file "./enums/definition.wove" (only enum_definition_location))
 	(use wove-file "./fields/shared.wove" (only shared_field_element shared_nominal_field_target shared_field_element_at_operand shared_nominal_field_target_at_operand))
 	(use wove-file "./native_borrows/kinds.wove" (only (value shared_native_owner_borrow_name)))
 	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value optional_buffered_record_base) (value optional_reference_base) (value optional_array_base) native_owner_type native_owner_declaration is_native_owner))
@@ -4160,10 +4161,18 @@
 
 			(let member (call find_member &source &nodes layout/first layout/count spelling))
 			(let row member/row)
+			(let named (call is_scalar_name &source spelling))
 
-			(if (:or? (:not? (call is_scalar_name &source spelling)) row.ltz?)
-				(@doc "Only a bare name of a declared variant can select the constant.")
-				(then (return (call constant_at spelling 0u32 23u32))))
+			(if (:or? named.not? row.ltz?)
+				(@doc "Only a bare name of a declared variant can select the constant; retain membership authority only for the completed named lookup miss.")
+				(then
+					(let-mut rejected (call constant_at spelling 0u32 23u32))
+
+					(if (:and? named row.ltz?)
+						(@doc "The existing lookup selected this exact enum and found no named member; malformed variant forms remain separate.")
+						(then (:set rejected/argument_reason DiagnosticReason:EnumUnknownVariant)))
+
+					(return rejected)))
 
 			(return (call constant_at node row.to-u32 0u32))))
 
@@ -4727,6 +4736,22 @@
 													parameter/start
 													definition_scope/source_base))
 											(end (:sub parameter/end definition_scope/source_base))))))
+
+							(if
+								(:and?
+									record_arguments.not?
+									(call is_record_type kind)
+									(:eq? checked/error 23u32)
+									(call reason_is_enum_unknown_variant checked/argument_reason))
+								(@doc "Only the completed function enum-member lookup miss supplies this cause; the already selected enum row supplies its own optional original definition.")
+								(then
+									(:set rejected/context/reason
+										DiagnosticReason:EnumUnknownVariant)
+									(let definition records[(:to-u32 (call record_index kind))])
+									(:set rejected/context/related
+										(call enum_definition_location
+											&source &nodes definition/file definition/source_base
+											definition/name))))
 
 							(if
 								(:and?
