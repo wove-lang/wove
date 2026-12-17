@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After ambient wide-character
-descriptors, 127 spellings in 19 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. Across all providers,
+126 spellings in 19 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -832,9 +832,13 @@ See the [C searching/sorting contract](https://www.open-std.org/jtc1/sc22/wg14/w
 These generic declarations use the currently admitted primitive/native scalar
 receiver categories. `bsearch` returns an opaque `SearchResult` retaining the
 base lender, with null-state inspection only. Readable result projection remains
-[issue #2714](https://github.com/wove-lang/wove/issues/2714). Related context-aware
-and composite-receiver sorting/search APIs retain their separate missing
-capabilities; no callback context, wrapper or hidden native operand is added.
+[issue #2714](https://github.com/wove-lang/wove/issues/2714).
+
+`qsort_r<T,C>` exposes the Darwin context-first and GNU context-last
+comparator signatures in their native argument order. The context is a
+distinct exclusive scalar reference scoped to the synchronous sort.
+Null contexts, retained contexts and mutable composite contexts remain
+unsupported. Native header and feature profiles determine availability.
 
 ## Native linear search
 
