@@ -4,8 +4,8 @@
 	(@doc "Require stable original request storage through terminal result collection.")
 
 	(use wove-file "../../c/gather.wove" (only (type NativeVectorAccess)))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value scoped_native_is_null_kind) (value scoped_native_null_kind) (value native_byte_cursor_kind) (value integer_literal_kind) (value record_constructor_kind) (value c_null_argument_kind) (value c_value_expression)))
-	(use wove-file "../../source/integer_compare.wove" (only is_integer_comparison comparison_is_zero comparison_is_negated comparison_symbol))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value scoped_native_is_null_kind) (value scoped_native_null_kind) (value native_byte_cursor_kind) (value integer_literal_kind) (value record_constructor_kind) (value c_null_argument_kind) (value c_value_expression)))
+	(use wove-file "../../source/integer_compare.wove" (only negative_test is_integer_comparison comparison_is_zero comparison_is_negated comparison_symbol))
 	(use wove-file "../../source/literals.wove" (only read_integer_magnitude))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer))
@@ -352,6 +352,7 @@
 						(case RootObserve (return false))
 						(case RootRemove (return false))
 						(case RootDestroy (return false))
+						(case Observe (return false))
 						(case Acquire (let _) (return false))
 						(case Discharge (let _) (return false))
 						(case DischargeOutput (let _) (return false))
@@ -415,11 +416,38 @@
 	(fn refine_request (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (condition i32) (truth bool)) (returns void)
 		(@doc "Refine only the direct checked submission status or the declared pending-status comparison at the selected control edge.")
 		(body
-			(if (:eqz? (call request_call_count &context/requests))
-				(@doc "Synchronous functions have no pending statuses.")
+			(if condition.ltz?
+				(@doc "An omitted condition supplies no acquisition or status proof.")
 				(then (return)))
 
 			(let test expressions[condition.to-u32])
+			(let equal (if (call comparison_is_negated test/kind)
+				(@doc "Negation exchanges the two status edges.")
+				(then truth.not?)
+				(else truth)))
+
+			(if
+				(:and?
+					(call negative_test test/kind)
+					test/first.not-ltz?
+					(:eq? expressions[test/first.to-u32]/kind local_reference_kind))
+				(@doc "Only a direct sign test of the original immutable acquisition can prove success.")
+				(then
+					(let target expressions[test/first.to-u32]/target)
+
+					(match (call request_phase &context/flow/requests/rows target)
+						(@doc "A release cannot be undone by retesting the original integer.")
+						(case Unclassified
+							(let phase (if equal
+								(@doc "A negative result owns nothing. Zero is a live handle.")
+								(then RequestPhase:Idle)
+								(else RequestPhase:Live)))
+							(call set_request_phase
+								(&mut context/flow/requests) target
+								nodes[nodes[target.to-u32]/parent.to-u32]/parent phase))
+						(case _))
+
+					(return)))
 
 			(if (:and? truth (:eq? test/kind scoped_native_is_null_kind))
 				(@doc "Only an immediate failed insertion into a proven empty root removes the allocation obligation.")
@@ -457,11 +485,6 @@
 					(:ne? (call comparison_symbol test/kind) 61u8))
 				(@doc "Arithmetic and ordering comparisons do not prove a specific terminal state.")
 				(then (return)))
-
-			(let equal (if (call comparison_is_negated test/kind)
-				(@doc "Negation exchanges the two status edges.")
-				(then truth.not?)
-				(else truth)))
 
 			(if test/first.ltz?
 				(@doc "No missing comparison operand may identify an earlier call.")

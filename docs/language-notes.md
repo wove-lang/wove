@@ -1780,6 +1780,19 @@ record or array loans whose contents satisfy `Sync`.
 
 ### Explicit native obligations
 
+For a fixed native function returning a signed integer handle, declare a
+fieldless record with `(@pragma (c-ext-integer-obligation))` and its actual
+C type. Bind the direct result once with `let`. Test `key.ltz?` or
+`key.not-ltz?` directly. A negative result owns nothing. Zero and positive
+values require explicit release. The handle cannot be copied or borrowed.
+
+A fixed native function returning `i32` can observe a live handle by value
+at any position with `(key (@pragma (c-ext-request observe)) Key)`. Use
+`(key (@pragma (c-ext-request discharge 0)) Key)` on the first formal for
+release. Check the original status directly. Failure keeps the handle live
+for retry. Success retires it. An unchecked release permits neither retry
+nor return. The compiler inserts no release call.
+
 Declare an opaque native record with `(@pragma (c-ext-obligation))`.
 Its mutable local starts empty with `struct:alloc`. The first formal of
 a fixed native function returning `i32` carries a request marker.
