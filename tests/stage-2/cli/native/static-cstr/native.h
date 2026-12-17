@@ -46,4 +46,11 @@ static inline int fixture_wrong(int severity, char *text)
 	return severity + (text != NULL);
 }
 
+/* Mutate the supplied static array and retain the result for a later read. */
+static inline void fixture_edit(char *text)
+{
+	text[0] = '*';
+	fixture_retained = text;
+}
+
 #endif

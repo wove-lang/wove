@@ -81,10 +81,10 @@
 	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
 	(use wove-file "../source/array_growth.wove" (only is_array_growth is_array_growth_statement))
 	(use wove-file "../source/bindings.wove" (only (type TraitDispatch) (type BindingView) binding_view_row find_view_binding_use))
-	(use wove-file "../source/c_arguments.wove" (only read_c_view_type c_row_slice_type))
+	(use wove-file "../source/c_arguments.wove" (only is_c_callback_type read_c_view_type c_row_slice_type))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
 	(use wove-file "../source/c_gather.wove" (only is_authored_native_vector_formal))
-	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) lends_as read_c_native_parameter))
+	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_scoped_type lends_as read_c_native_parameter))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
 	(use wove-file "../source/c_owners.wove" (only owns_bytes owns_region has_prefix has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_c_record))
@@ -402,6 +402,33 @@
 	(let zero_marker "c-ext-zero")
 	(let sentinel_reference "c-ext-sentinel")
 
+	(fn scoped_cleanup_callback (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns bool)
+		(@doc "An absent callback may describe one scoped native input without granting that input a Wove callable representation.")
+		(body
+			(if (:not? (call is_c_callback_type &source &nodes node))
+				(@doc "Only inline callback declarations have this contract.")
+				(then (return false)))
+
+			(let parts (call form_parts &source &nodes node))
+			(let signature
+				(call read_signature_head &source &nodes node parts/operands false false))
+
+			(if
+				(:or?
+					signature/error.nez?
+					signature/body.not-ltz?
+					signature/params.ltz?
+					nodes[signature/params.to-u32]/next_sibling.not-ltz?
+					(:ne? (call entry_keyword &source &nodes signature/type_node) (call void_type)))
+				(@doc "This form describes a single-argument callback with no result.")
+				(then (return false)))
+
+			(let scoped
+				(call read_c_scoped_type
+					&source &nodes nodes[signature/params.to-u32] bridge context &flags
+					CRecordScope:Prepared &no_c_record_cache 0i32))
+			(return (:and? scoped/error.eqz? scoped/declaration.not-ltz?))))
+
 	(fn read_parameters (params (source &[]u8) (nodes &[]SourceNode) (first i32) (parameters (mut []ScalarParameter)) (start i32) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope FunctionScope) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns EntryRead)
 		(@doc "Check each parameter's unique spelling, metadata, and exact type.")
 		(body
@@ -532,6 +559,15 @@
 							(if variable.not-ltz?
 								(@doc "The declaration index groups repeated occurrences across the signature.")
 								(then (set token_mode (CArgumentMode:InferredScalar variable))))))
+
+					(if
+						(:and?
+							native
+							checked/error.gtz?
+							(call scoped_cleanup_callback
+								&source &nodes type_node bridge context &flags))
+						(@doc "An opaque callback input can only occur on a null-only slot. Contract attachment verifies the explicit marker.")
+						(then (set token_mode CArgumentMode:Null)))
 
 					(let-mut declared_type 0u32)
 
@@ -4007,7 +4043,7 @@
 				(call expression_row indirect_call_kind result -1i32 operand 0u32 0u32 false))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_static_c_string (params (source &[]u8) (argument SourceNode) (index i32) (caller ScalarFunction) (expressions (mut []ScalarExpression))) (returns EntryRead)
+	(fn plan_static_c_string (params (source &[]u8) (argument SourceNode) (index i32) (caller ScalarFunction) (mode CArgumentMode) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Check a retained C literal and record its original file and span.")
 		(body
 			(if (:ne? argument/kind SourceNodeKind:String)
@@ -4041,11 +4077,12 @@
 					(:set byte_index byte_index.inc)))
 
 			(let base caller/source_base)
-			(:set expressions
-				index.to-u32
+			(let-mut literal
 				(call expression_row
 					c_static_string_argument 34u32 caller/file -1i32 (:sub start base)
 					(:sub end base) false))
+			(set literal/argument_mode mode)
+			(:set expressions index.to-u32 literal)
 			(return (call entry_at argument index 0u32))))
 
 	(fn direct_native_binding (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32) (statement i32) (name SourceNode) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns i32)
@@ -4884,7 +4921,7 @@
 										(then
 											(let checked
 												(call plan_static_c_string
-													&source operand argument caller
+													&source operand argument caller mode
 													(&mut expressions)))
 
 											(if checked/error.gtz?
@@ -15041,7 +15078,7 @@
 									(let checked
 										(call plan_static_c_string
 											&source nodes[value.to-u32] value caller
-											(&mut expressions)))
+											CArgumentMode:StaticWritableString (&mut expressions)))
 
 									(if checked/error.gtz?
 										(@doc "Keep an invalid replacement at the literal or ephemeral operand.")
