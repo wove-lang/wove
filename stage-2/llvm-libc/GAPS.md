@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-95 spellings in 18 headers have no same-name Wove
+89 spellings in 18 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -894,8 +894,14 @@ literal backing and nullable data. Synchronize process-global access from
 creation through destruction. The result supports immediate presence only.
 The GNU reentrant operations own zeroed `struct hsearch_data` storage.
 A successful `hsearch_r` result borrows that table until the slot scope ends.
-General retained payloads, dereferencing returned entries and tree/list
-callbacks and aliases remain open. On the tested Darwin SDK, `hdestroy`
+Linux tree calls use an explicit opaque root with caller-controlled
+destruction. Keys are immutable static strings ordered by their first byte.
+The search result permits immediate presence only. Discard the result of
+`tdelete` directly. Both walks expose opaque nodes and `twalk_r` accepts
+only an explicit null context. General key storage, node access, non-null
+contexts, intrusive lists and Darwin tree discharge remain open. Darwin
+lacks the consuming `tdestroy` operation on the tested SDK.
+General hash payloads and dereferencing entries also remain open. On the tested Darwin SDK, `hdestroy`
 attempts to free an inserted static key even with null data. Darwin
 `hsearch` needs a separate transfer contract that distinguishes insertion
 from finding an existing entry, and remains gated.
