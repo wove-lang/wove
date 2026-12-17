@@ -13,7 +13,7 @@
 	(use wove-file "../c/count_domain.wove" (only (type CountDomainArray)))
 	(use wove-file "../c/gather.wove" (only (type NativeVectorArray) (type NativeVectorAccess) (type NativeCountDomain)))
 	(use wove-file "../c/init_bit.wove" (only (type InitBitCapture) (type InitBitUse) (type InitBitIdentity) (type InitBitArray) (type InitBitArrayNullPolicy)))
-	(use wove-file "../c/mode.wove" (only (type CArgumentMode) (type ByteStop)))
+	(use wove-file "../c/mode.wove" (only (type CArgumentMode) (type TailRequirement) (type ByteStop)))
 	(use wove-file "../c/prepared_read.wove" (only (type PreparedReadRequirement) (type AuthoredPreparedRead)))
 	(use wove-file "../c/record_range.wove" (only (type RecordRangeGuard) (type RecordRangeRequirement) (type AuthoredRecordRange) record_range_array))
 	(use wove-file "../c/scaled_array.wove" (only (type ScaledArrayRequirement)))
@@ -1743,7 +1743,9 @@
 
 			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
 
-	(fn read_c_variadic (params (source &[]u8) (nodes &[]SourceNode) (first i32) (operand i32)) (returns CArguments)
+	(let required_if "required-if")
+
+	(fn read_c_variadic (params (source &[]u8) (nodes &[]SourceNode) (first i32) (operand i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Use a named formal as the boundary, or mark the complete native list as fixed.")
 		(body
 			(if operand.ltz?
@@ -1753,8 +1755,8 @@
 			(let name nodes[operand.to-u32])
 			(let extra name/next_sibling)
 
-			(if (:lt? -1i32 extra)
-				(@doc "The marker has space for one boundary operand.")
+			(if (:and? extra.not-ltz? (call matches_pragma &source name &open_tail))
+				(@doc "An open variadic list has no declared tail to omit.")
 				(then (return (call c_argument_error_at nodes[extra.to-u32]))))
 
 			(if (call matches_pragma &source name &open_tail)
@@ -1772,6 +1774,70 @@
 			(if (:or? row.ltz? (:eq? row first))
 				(@doc "C requires a known boundary after at least one native formal.")
 				(then (return (call c_argument_error_at name))))
+
+			(if extra.not-ltz?
+				(@doc "Only a named boundary can make the complete declared tail conditional.")
+				(then
+					(let clause nodes[extra.to-u32])
+					(let parts (call form_parts &source &nodes clause))
+
+					(if
+						(:or?
+							clause/next_sibling.not-ltz?
+							parts/head.ltz?
+							parts/operands.ltz?
+							(:not?
+								(call matches_pragma &source nodes[parts/head.to-u32] &required_if)))
+						(@doc "Require one explicit flag relationship.")
+						(then (return (call c_argument_error_at clause))))
+
+					(let selector nodes[parts/operands.to-u32])
+					(let flags (call find_named_c_formal &source &nodes first selector))
+					(let-mut mask selector/next_sibling)
+
+					(if
+						(:or?
+							mask.ltz?
+							flags/row.ltz?
+							(:not-lt? flags/position formal/position)
+							(:not?
+								(call accepts_c_integer_count
+									contracts[flags/position.to-u32] false))
+							(:not?
+								(call accepts_c_integer_count
+									contracts[formal/position.to-u32] false)))
+						(@doc "A captured fixed integer controls the first typed integer in the optional tail.")
+						(then (return (call c_argument_error_at selector))))
+
+					(if
+						(:or?
+							(:ne? nodes[flags/type_node.to-u32]/kind SourceNodeKind:Atom)
+							(:ne? nodes[formal/type_node.to-u32]/kind SourceNodeKind:Atom))
+						(@doc "A selector and boundary must have direct integer value types.")
+						(then (return (call c_argument_error_at selector))))
+
+					(while mask.not-ltz?
+						(@doc "Every independent requirement names a native mask from the selected header.")
+						(body
+							(let item nodes[mask.to-u32])
+
+							(if (:not? (call is_native_name &source item))
+								(@doc "Expressions cannot inject extra native operands.")
+								(then (return (call c_argument_error_at item))))
+
+							(set mask item/next_sibling)))
+
+					(let-mut arg contracts[formal/position.to-u32])
+
+					(if (:not? (call is_c_value_mode arg/mode))
+						(@doc "The boundary cannot carry another conversion or guard.")
+						(then (return (call c_argument_error_at name))))
+
+					(set arg/mode
+						(CArgumentMode:OptionalTail
+							(TailRequirement:new
+								(flags flags/position) (masks selector/next_sibling))))
+					(:set contracts formal/position.to-u32 arg)))
 
 			(return (call checked_c_arguments 0i32 0i32 0i32 false row))))
 
@@ -2042,7 +2108,7 @@
 
 			(if (call matches_pragma &source name &variadic_directive)
 				(@doc "A variadic boundary changes the C prototype and leaves tail values to C promotions.")
-				(then (return (call read_c_variadic &source &nodes first begin))))
+				(then (return (call read_c_variadic &source &nodes first begin (&mut contracts)))))
 
 			(if (call matches_pragma &source name &owner_out_directive)
 				(@doc "An opaque sentinel output binds two Wove formals and one native name.")
@@ -3039,6 +3105,7 @@
 
 			(let-mut parameter (call next_c_value_formal &source &nodes first))
 			(let-mut index 0i32)
+			(let-mut in_optional_tail false)
 			(let-mut nullable_adaptations 0i32)
 			(let-mut initializers 0i32)
 			(let-mut handle_out false)
@@ -3054,6 +3121,24 @@
 					(let slot contracts[index.to-u32])
 					(let-mut mode slot/mode)
 					(let count (call c_array_count_formal mode slot/count))
+
+					(match mode
+						(@doc "Only the declared integer boundary introduces an omittable suffix.")
+						(case OptionalTail
+							(let guard)
+							(let selector contracts[guard/flags.to-u32])
+
+							(if
+								(:or?
+									(:ne? arguments/variadic parameter)
+									selector/scalar_ref.nez?
+									(:not? (call is_c_value_mode selector/mode))
+									slot/scalar_ref.nez?)
+								(@doc "A fixed value supplies the flag word. Neither integer may be a reference.")
+								(then (return (call c_argument_error_at type))))
+
+							(set in_optional_tail true))
+						(case _))
 
 					(if (call is_c_scanned_array_mode mode)
 						(@doc "Original scanned arrays require a fixed synchronous prototype and present unadapted views.")
@@ -3400,6 +3485,36 @@
 								(@doc "Only the actual NullableHandleShared contract selects this native argument policy.")
 								(case NullableHandleShared true)
 								(case _ false))))
+					(let tail_reference
+						(:and?
+							in_optional_tail
+							(match mode
+								(@doc "Only a nullable native record input has an exact pointer representation in the variadic suffix.")
+								(case NullableNativeReference
+									(:and?
+										slot/nullable_reference
+										(:eq?
+											(call reference_mode
+												&source &nodes
+												(:get (call form_parts &source &nodes type) head))
+											1u32)))
+								(case _ false))))
+
+					(if
+						(:and?
+							in_optional_tail
+							tail_reference.not?
+							(:or?
+								slot/integer.not?
+								slot/scalar_ref.nez?
+								(match mode
+									(@doc "The suffix cannot introduce a hidden cleanup, count or output effect.")
+									(case OptionalTail (let _) false)
+									(case Value false)
+									(case _ true))))
+						(@doc "Every omitted argument must be independently optional as part of this entire suffix.")
+						(then (return (call c_argument_error_at type))))
+
 					(let marked (match mode
 						(@doc "Only the actual MarkedHandleOut contract selects this native argument policy.")
 						(case MarkedHandleOut true)
@@ -3452,7 +3567,7 @@
 										(@doc "Only the actual NullableNativeReference contract selects this native argument policy.")
 										(case NullableNativeReference false)
 										(case _ true)))
-								arguments/variadic.gtz?
+								(:and? arguments/variadic.gtz? tail_reference.not?)
 								(:and?
 									(:or? typed_nullable checked_pointer retained)
 									arguments/variadic.ltz?)))

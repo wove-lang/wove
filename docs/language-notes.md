@@ -1523,6 +1523,22 @@ specialized record loan also supports `c-ext-record-storage` for an
 explicit native storage pointer type. The concrete pointee must be a
 complete native record.
 
+A named variadic tail can be optional as a unit. For example,
+`(c-ext-variadic mode (required-if flags O_CREAT))` allows omission
+starting at `mode` when the captured integer `flags` does not contain
+the complete native mask. Each additional mask independently requires
+the entire tail. A partial list or omission with a directly named required
+mask fails during checking. The omitted form
+checks the original flag value once before entering C and traps at that
+operand if a mask matches. No arguments are synthesized.
+
+The first tail operand is an integer. Subsequent operands may be integers
+or nullable shared native record references. Full calls retain their
+declared types and C default promotions. For example, `sem_open` takes
+both mode and initial value with `O_CREAT`. For `mq_open`, pass the mode
+and either a borrowed attribute record or explicit null. Close an open
+handle independently of unlinking its name.
+
 For an open variadic call, use `...` as the destination to select the
 entire tail by command.
 
