@@ -26,6 +26,52 @@ establish member coverage.
 Every header in the LLVM checklist has a provider. Target availability
 and the partial member contracts below still limit coverage.
 
+### Function inventory
+
+The 82-header checklist contains 1,124 function rows. After the process
+and calendar bindings, 293 spellings in 26 headers have no same-name Wove
+function in any provider. This is a work list. It includes conditional APIs,
+and excludes missing types, constants, signatures and lifetime guarantees.
+A match in one target branch does not establish support in another.
+
+Five other rows have bindings in a different provider. Both SDKs compile
+`select` through `sys/time.h` and `htonl`, `htons`, `ntohl`, `ntohs` through
+`netinet/in.h`. Wove imports currently require `sys/select.h` and
+`arpa/inet.h` respectively. Those imports leave the checklist's original
+header paths incomplete. In contrast, `getentropy` is available through
+`sys/random.h` on both targets and through `unistd.h` on Linux.
+
+| Remaining families | Examples and shared prerequisites |
+| --- | --- |
+| `pthread.h`, `threads.h`, `sched.h`, `semaphore.h` | Thread callbacks, retained arguments, identity, synchronization and destruction of initialized storage. |
+| `sys/mman.h`, `sys/shm.h`, `sys/msg.h`, `sys/uio.h`, `sys/socket.h` | Mapping lifetimes, command-specific records, remote address spaces, address outputs and nested message graphs. |
+| `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. The explicit `_l` calls leave ambient descriptor functions outstanding. |
+| `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
+| `time.h`, `locale.h`, `mqueue.h` | Linux timer owners and notification lifetimes, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
+| `fenv.h`, `math.h`, `termios.h` | Decimal rounding, width-specific classification and window-size calls depend on target declarations. Generic `isnan` does not export the individual names. |
+
+With C17 extensions, the staged Darwin and glibc SDKs both lack addressable
+declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
+`isnanf16`, `isnanf80`, `isnanf128`, `mq_clockreceive`, `mq_clocksend`,
+`posix_close`, `posix_getdents`, `tcgetwinsize` and `tcsetwinsize`. The
+glibc target does expose `isnanf`, `isnanl` and `sem_clockwait`, while
+Darwin exposes `wcslcat` and `wcslcpy`. These observations do not cover
+other SDK versions, standards or macro-only interfaces.
+
+### Recycled calendar, locale and login records
+
+`asctime`, `ctime`, `gmtime`, `localtime`, `getdate`, `setlocale`,
+`localeconv`, `getutxent`, `getutxid`, `getutxline` and `pututxline`
+return native pointers usable only for immediate presence tests. Neither
+retention nor copying is supported without exclusion of competing changes.
+Callers must synchronize access to shared state, including `tzset`,
+`getdate_err`, locale changes and the login database cursor. Use caller
+storage with the reentrant time calls where available. Linux `getdate_r`
+reports status directly. Only success supplies a readable calendar.
+Neither staged SDK exposes the reentrant `utmpx` lookup variants. The record
+currently exposes `ut_type` and `ut_pid`. Fixed-width user, line and ID fields
+need bounded access without assuming NUL termination.
+
 ### Target-specific providers
 
 * [stdfix.h](https://libc.llvm.org/headers/stdfix.html) requires a compiler
