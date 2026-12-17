@@ -28,6 +28,19 @@ gets a copy of one input. Results retain input order. Zero width or failed
 admission returns `none` after draining accepted work. Empty input with
 positive width starts no service.
 
+## Lending records
+
+Use `(call (specialize try_map_shared_on Config add_bias) &pool &config &inputs 4u32)`
+for a batch whose handler takes `&Config` and an `i32` and returns an `i32`.
+The configuration must satisfy `Sync`. All readers finish before the caller
+can change the configuration, including when admission fails partway through.
+
+For one writable `Send` record, use
+`(call (specialize try_run_on Frame step) &pool (&mut frame))`.
+The operation takes `(mut Frame)` and returns `void`. A successful call waits
+for the service to finish. A refused call returns false and leaves the
+frame untouched. This uses a single stack slot in the same dispatcher.
+
 ## Admission and shutdown
 
 - `open_pool` starts every service up front. `open_lazy_pool` starts services
