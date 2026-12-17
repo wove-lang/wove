@@ -1530,7 +1530,8 @@ the complete native mask. Each additional mask independently requires
 the entire tail. A partial list or omission with a directly named required
 mask fails during checking. The omitted form
 checks the original flag value once before entering C and traps at that
-operand if a mask matches. No arguments are synthesized.
+operand if a mask matches. A buffer in the fixed prefix cannot depend
+on a count or width in the optional tail. No arguments are synthesized.
 
 The first tail operand is an integer. Subsequent operands may be integers
 or nullable shared native record references. Full calls retain their
