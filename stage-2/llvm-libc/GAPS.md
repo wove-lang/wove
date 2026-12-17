@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the local
-synchronization bindings, 174 spellings in 25 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the command stream
+and temporary name bindings, 170 spellings in 25 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -79,6 +79,15 @@ declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
 glibc target does expose `isnanf`, `isnanl` and `sem_clockwait`, while
 Darwin exposes `wcslcat` and `wcslcpy`. These observations do not cover
 other SDK versions, standards or macro-only interfaces.
+
+### Streams and temporary names
+
+`popen` returns a distinct pipe owner. Shared file operations borrow
+it, and `pclose` alone consumes it. `tempnam` returns native allocated
+text. `tmpnam` requires either an explicit null or caller storage of at
+least `L_tmpnam` bytes. Its potentially recycled result is presence-only.
+Neither API reserves a path. Retained buffers, memory streams and
+allocation through replaceable output slots still require lifetime support.
 
 ### Thread attributes
 

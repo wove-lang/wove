@@ -2714,6 +2714,15 @@ that length again. No readable fields or initialized output are inferred.
 `(c-ext-nullable-bounded-output address length)` additionally accepts
 two explicit null operands together. Payload buffers have their own bounds.
 
+A pointer owner can lend its handle to another owner type in the same
+bridge with `(c-ext-owned (drop pclose) (borrow-as File))`. The bridge
+author guarantees compatible shared pointer use. Only an explicit shared
+loan may use this role. The original owner and its destructor remain
+unchanged. The target must be a distinct null-failing pointer owner with
+no further borrowing role. For example, `(call fgetc &pipe)` can read a
+pipe, and `(call pclose (move pipe))` consumes it. Neither `fclose` nor
+`freopen` accepts a moved pipe.
+
 A pointer owner can declare `(c-ext-owned (drop release) (failure -1))`
 when acquisition returns the native pointer cast of −1 on failure. The slot
 retains that exact value. Like null, it satisfies `.is-null`, incurs no drop,
