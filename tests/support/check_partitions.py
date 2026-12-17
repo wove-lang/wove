@@ -94,7 +94,7 @@ def check_headers():
 		assert result.returncode == 0, result.stderr[-4000:]
 		inventory = result.stdout.splitlines()
 		assert inventory and len(inventory) == len(set(inventory))
-		auxiliary = {"test-stage-2-header-shards", "test-native-utime-oracle", "test-native-regex-startend-oracle",
+		auxiliary = {"test-stage-2-header-shards", "test-native-utime-oracle", "test-native-regex-startend-oracle", "test-native-catalog",
 			"test-native-spawn-deployment", "test-native-stdlib-termination", "test-native-loader-paths"}
 		assert auxiliary <= set(inventory)
 		full = run(["-n", "test-stage-2-interop-headers"])

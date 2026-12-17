@@ -83,6 +83,15 @@ and the partial member contracts below still limit coverage.
   lacks `ndbm.h`. Third-party compatibility libraries need their own ABI and
   linkage profile. The caller must supply valid binary pointer/count pairs.
 
+* `nl_types.h` preserves the `(nl_catd)-1` failure value. A live catalog
+  and the caller's terminated fallback are both required through consumption
+  of `catgets`. Use `native:copy-cstr` for text needed after close.
+* `pwd.h` supports caller-backed `getpwent_r` on glibc. Direct `getpwnam`,
+  `getpwuid` and `getpwent` return nullable pointers. Darwin callers may
+  explicitly copy the portable ID and text fields. Linux still needs
+  exclusion for shared reads. Darwin-specific password record extensions
+  remain outside the portable copy layout.
+
 ## Native values still replaced by snapshots
 
 No bundled function result uses `c-ext-snapshot`. Three globals still do.
