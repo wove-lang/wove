@@ -1573,6 +1573,13 @@ owned byte rows must follow the terminator. For example,
 environment. The call releases its temporary copies if it returns.
 A command selector cannot also control the same tail.
 
+A fixed `c-ext-terminated-array` input may precede an open variadic
+tail. Its temporary terminator lasts through the call. For example,
+`swprintf` takes a wide format and a destination capacity measured in
+`WChar` elements including space for the final zero. Check for a negative
+result before treating the destination as a terminated string. Callers
+must match the format to the promoted arguments.
+
 For an open variadic call, use `...` as the destination to select the
 entire tail by command.
 
