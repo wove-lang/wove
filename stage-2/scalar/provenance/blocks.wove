@@ -13,7 +13,7 @@
 	(use wove-file "../flow.wove" (only (type ScalarStatement) (value break_statement) (value continue_statement) (value for_statement) is_iteration_binding))
 	(use wove-file "../native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../output/refinement.wove" (only refine_output_condition))
-	(use wove-file "../records.wove" (only (type ScalarRecord) slice_element_type is_writable_slice array_owner_element))
+	(use wove-file "../records.wove" (only is_scoped_native_record_type place_reference_target (type ScalarRecord) slice_element_type is_writable_slice array_owner_element))
 	(use wove-file "../requests/transition.wove" (only scope_retains_request refine_request))
 	(use wove-file "../syntax.wove" (only (type EntryRead) entry_at))
 	(use wove-file "./array.wove" (only checked_array_element_provenance))
@@ -26,7 +26,9 @@
 	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer))
 	(use wove-file "./lifetime.wove" (only loans_outlive_local))
 	(use wove-file "./native_borrows.wove" (only checked_native_borrow_value))
+	(use wove-file "./native_result.wove" (only borrowed_record_payload))
 	(use wove-file "./owned/matches.wove" (only owned_match_case owned_wildcard_possible))
+	(use wove-file "./reference.wove" (only checked_shared_reference_value))
 	(use wove-file "./scope.wove" (only leave_provenance_scope_with_loans))
 	(use wove-file "./statement.wove" (only check_statement_provenance_with_contracts))
 	(use wove-file "./types.wove" (only origin_free_value_type))
@@ -635,12 +637,31 @@
 			(set exits/continues (move continues))
 			(return (move exits))))
 
-	(fn walk_item (params (context (mut ProvenanceContext)) (element u32) (owner u32)) (returns ProvenanceTransfer)
+	(fn walk_item (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (context (mut ProvenanceContext)) (element u32) (owner u32)) (returns ProvenanceTransfer)
 		(@doc "An interior address may retain only the original owner loan.")
 		(body
 			(let retained
 				(call capture_value_loans
 					(&mut context/values) &context/flow owner (LoanOrigins:new (identity 0u32))))
+			(let target (call place_reference_target &records element))
+
+			(if (call is_scoped_native_record_type &records target)
+				(@doc "Each pointer field keeps the original walk lease even if projected out of the item.")
+				(then
+					(let payload
+						(call borrowed_record_payload
+							&source (&mut context) &nodes &records target retained))
+
+					(if payload/known.not?
+						(@doc "A missing component proof cannot authorize an item read.")
+						(then (return payload)))
+
+					(let pointer
+						(call checked_shared_reference_value
+							(&mut context) &records element retained
+							(StorageOrigins:new (identity 0u32)) payload/value))
+					(return (call known_origin_transfer &context pointer))))
+
 			(return (call checked_native_borrow_value (&mut context) element retained))))
 
 	(fn walk_checked_for (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (remaining u32)) (returns EntryRead)
@@ -725,7 +746,10 @@
 							(let selected
 								(if walking
 									(@doc "Keep the original head loan through every interior reference, including control-flow joins.")
-									(then (call walk_item (&mut context) element evaluated/value))
+									(then
+										(call walk_item
+											&source_bytes &nodes &records (&mut context) element
+											evaluated/value))
 									(else
 										(call checked_array_element_provenance
 											(&mut context) evaluated/value row/type element

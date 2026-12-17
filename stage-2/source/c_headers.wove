@@ -30,7 +30,7 @@
 	(use wove-file "./c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "./c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "./c_scope.wove" (only read_bridge_policy project_bridge declaring_c_bridge))
-	(use wove-file "./c_snapshots.wove" (only native_walk record_copy_contract allocation_when_null read_c_snapshot read_c_value_snapshot array_snapshot_element))
+	(use wove-file "./c_snapshots.wove" (only bounded_field walk_text_field native_walk record_copy_contract allocation_when_null read_c_snapshot read_c_value_snapshot array_snapshot_element))
 	(use wove-file "./c_tokens.wove" (only c_macro_token_mode))
 	(use wove-file "./functions.wove" (only read_return_origin collect_function_fields))
 	(use wove-file "./generics.wove" (only function_generic_list))
@@ -2881,6 +2881,30 @@
 					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
 					(declaration declaration) (start 0u32) (end 0u32) (error 0u32)))))
 
+	(fn record_demand_pending (params (scope CRecordScope) (records &[]i32) (count i32) (declaration i32)) (returns bool)
+		(@doc "Resolve each demanded record's private imports once, including implicit walk item layouts.")
+		(body
+			(match scope
+				(@doc "Prepared scalar graphs have completed their native dependencies.")
+				(case Prepared (return false))
+				(case Demand))
+
+			(for (let index) (range 0i32 count)
+				(@doc "The canonical declaration distinguishes same-spelled records in different providers.")
+				(body
+					(if (:eq? records[index.to-u32] declaration)
+						(@doc "A validated dependency graph remains available for another member.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn request_record (params (node SourceNode) (declaration i32)) (returns CMemberRead)
+		(@doc "Ask the existing graph reader for the original record and its private field types.")
+		(body
+			(let-mut pending (call c_member_error node/start node/end 23u32))
+			(set pending/resolution (CMemberResolution:Record declaration))
+			(return pending)))
+
 	(fn read_c_type_declaration (params (source &[]u8) (nodes &[]SourceNode) (requested i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve explicit forwarding before checking the canonical native representation and lifecycle selected by the graph.")
 		(body
@@ -2911,27 +2935,9 @@
 									checked_record/start checked_record/end checked_record/error
 									checked_record/reason))))
 
-					(match record_scope
-						(@doc "The declaring graph scope validates each canonical record once; scalar consumers retain their existing field admission path.")
-						(case Prepared)
-						(case Demand
-							(let-mut index 0u32)
-
-							(while
-								(:and?
-									(:lt? index record_count.to-u32)
-									(:ne? records[index] declaration))
-								(@doc "Canonical declaration identity, rather than a local alias spelling, keys successful record demand checks.")
-								(body
-									(set index index.inc)))
-
-							(if (:eq? index record_count.to-u32)
-								(@doc "An uncached record requests one bounded graph dependency walk before the selected member resumes.")
-								(then
-									(let-mut pending
-										(call c_member_error node/start node/end 23u32))
-									(set pending/resolution (CMemberResolution:Record declaration))
-									(return pending)))))
+					(if (call record_demand_pending record_scope &records record_count declaration)
+						(@doc "An uncached record needs one bounded dependency walk before this member resumes.")
+						(then (return (call request_record node declaration))))
 
 					(let ownership (call check_c_type &source &nodes node))
 
@@ -2985,6 +2991,34 @@
 						(call c_member_selection_error
 							checked/start checked/end checked/error checked/reason))))
 
+			(match (call bounded_field &source &nodes node)
+				(@doc "A bounded pointer field must belong to a checked walk.")
+				(case Absent)
+				(case Invalid
+					(let site)
+					(return
+						(call c_member_error nodes[site.to-u32]/start nodes[site.to-u32]/end 23u32)))
+				(case Pair
+					(let site)
+
+					(match (call native_walk &source &nodes node)
+						(@doc "Only a live iterator can prove both field origins.")
+						(case Absent
+							(return
+								(call c_member_error
+									nodes[site.to-u32]/start nodes[site.to-u32]/end 23u32)))
+						(case _))))
+
+			(match (call walk_text_field &source &nodes node)
+				(@doc "Reject an invalid text relationship at its original declaration.")
+				(case Invalid
+					(let site)
+					(let bad nodes[site.to-u32])
+					(return (call c_member_error bad/start bad/end 23u32)))
+				(case _))
+
+			(let-mut item -1i32)
+
 			(match (call native_walk &source &nodes node)
 				(@doc "Only an owned pointer may lend a native chain or terminated table.")
 				(case Absent)
@@ -2992,10 +3026,35 @@
 					(let site)
 					(let bad nodes[site.to-u32])
 					(return (call c_member_error bad/start bad/end 23u32)))
-				(case _
-					(if (:or? checked/storage checked/drop.ltz?)
-						(@doc "Plain aliases and storage owners cannot own the declared head.")
-						(then (return (call c_member_error node/start node/end 23u32))))))
+				(case Linked (let name) (set item name))
+				(case Terminated (let name) (set item name)))
+
+			(if item.not-ltz?
+				(@doc "A loop needs its defining record's private types even without an explicit item import.")
+				(then
+					(let name nodes[item.to-u32])
+					(let bridge (call declaring_c_bridge &source &nodes node))
+					(let found
+						(call find_c_member
+							&source &nodes bridge ImportKeyword:Type &source name/start name/end
+							context &flags))
+
+					(if
+						(:or?
+							checked/storage
+							checked/drop.ltz?
+							found/error.nez?
+							found/declaration.ltz?
+							(:not?
+								(call is_c_record &source &nodes nodes[found/declaration.to-u32])))
+						(@doc "A valid walk starts at a pointer owner and lends records from the same bridge.")
+						(then (return (call c_member_error name/start name/end 23u32))))
+
+					(if
+						(call record_demand_pending
+							record_scope &records record_count found/declaration)
+						(@doc "Resolve the record's private field imports before registering the owner.")
+						(then (return (call request_record name found/declaration))))))
 
 			(let native nodes[checked/native.to-u32])
 			(let storage checked/storage)
