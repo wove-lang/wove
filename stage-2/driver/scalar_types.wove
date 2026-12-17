@@ -3,14 +3,15 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Observe native scalar categories before assigning nominal types to signatures and bodies.")
 
-	(use c-header "<unistd.h>" (only rmdir))
+	(use c-header "<unistd.h>" (only rmdir unlink))
 	(use wove-lib "lib:bytes" (only (as bytes_equal equal_bytes) bytes_copy))
 	(use wove-lib "lib:hashing/blake2b" (only blake2b))
 	(use wove-lib "lib:io/temp" (only create_temporary_directory))
+	(use wove-lib "lib:io/write" (only write_new_file))
 	(use wove-lib "lib:path/posix" (only directory_width))
 	(use wove-file "../c/scalars.wove" (only write_scalar_probe_name))
 	(use wove-file "../clang/scalars.wove" (only read_scalar_kinds_at))
-	(use wove-file "../clang/source_observation.wove" (only observe_source_prefix_retained observe_source_prefix_retained_in))
+	(use wove-file "../clang/source_observation.wove" (only observe_source_prefix_retained_in))
 	(use wove-file "../clang/source_result.wove" (only (type SourceObservation) failed_source_observation source_observation_error))
 	(use wove-file "../clang/trace.wove" (only relay_trace_diagnostics))
 	(use wove-file "../emit/c_scalar_types.wove" (only write_native_scalar_probe))
@@ -25,7 +26,7 @@
 	(use wove-file "./clang.wove" (only clang_program))
 	(use wove-file "./native_facts.wove" (only (type NativeFactResult) native_fact_error))
 	(use wove-file "./output.wove" (only (value native_runtime_header)))
-	(use wove-file "./probe_context.wove" (only fallback_search_options))
+	(use wove-file "./probe_context.wove" (only fallback_search_options quote_search_options))
 	(use wove-file "./scalars/result.wove" (only (type ScalarTypeObservation) scalar_type_result observed_scalar_types))
 	(use wove-file "./timing.wove" (only time_phase (value probe_phase) (value check_phase) (type CommandTiming)))
 
@@ -215,6 +216,34 @@
 	(let inherited_directory "")
 	(let temporary_suffix "/wove-scalars.XXXXXX")
 	(let unit_suffix "/main.c")
+	(let runtime_name "wove_runtime.h")
+
+	(fn observe_with_runtime (params (program &[]u8) (options &[]u8) (flags &[]u8) (path &[]u8) (source &[]u8)) (returns SourceObservation)
+		(@doc "Offer bridge headers the same runtime declarations as native compilation, without replacing an existing file.")
+		(body
+			(let width (call directory_width &path))
+
+			(if (:or? width.eqz? (:gt? width (:sub u32:MAX runtime_name.len)))
+				(@doc "A private source directory must hold the full runtime basename.")
+				(then (return (call failed_source_observation &program 3u32))))
+
+			(let-mut header ([]u8:alloc (:add width runtime_name.len)))
+			(let next (call bytes_copy &path[0u32..width] (&mut header) 0u32))
+			(let end (call bytes_copy &runtime_name (&mut header) next))
+
+			(if (:not? (call write_new_file &header &native_runtime_header))
+				(@doc "Only this observation may remove the file it created.")
+				(then (return (call failed_source_observation &program 3u32))))
+
+			(let-mut observed
+				(call observe_source_prefix_retained_in
+					&program &options &flags &path &source &inherited_directory))
+
+			(if (:nez? (call unlink &header))
+				(@doc "Preserve the original frontend error ahead of a later cleanup failure.")
+				(then (:set observed/cleanup_error true)))
+
+			(return (move observed))))
 
 	(fn observe_scalar_source (params (program &[]u8) (options &[]u8) (path &[]u8) (source &[]u8) (nonce &[]u8)) (returns SourceObservation)
 		(@doc "Use the planned native C path, or a private check-only main.c with the same basename.")
@@ -224,15 +253,8 @@
 			(if path.len.gtz?
 				(@doc "Keep the exact staged filename for filename-sensitive typedefs while relative native options retain the caller cwd.")
 				(then
-					(let width (call directory_width &path))
-
-					(if width.eqz?
-						(@doc "An unavailable prepared C path cannot identify a scalar observation source.")
-						(then (return (call failed_source_observation &program 3u32))))
-
 					(return
-						(call observe_source_prefix_retained_in
-							&program &options &scalar_flags &path &source &inherited_directory))))
+						(call observe_with_runtime &program &options &scalar_flags &path &source))))
 
 			(let directory (call create_temporary_directory &temporary_suffix))
 
@@ -243,9 +265,14 @@
 			(let-mut filename ([]u8:alloc (:add directory.len unit_suffix.len)))
 			(let next (call bytes_copy &directory (&mut filename) 0u32))
 			(let end (call bytes_copy &unit_suffix (&mut filename) next))
+			(let contextual (call quote_search_options &options &filename))
 			(let-mut observed
-				(call observe_source_prefix_retained
-					&program &options &scalar_flags &filename &source))
+				(if contextual.len.eqz?
+					(@doc "Check-only observations must also resolve quoted includes from the private directory.")
+					(then (call failed_source_observation &program 2u32))
+					(else
+						(call observe_with_runtime
+							&program &contextual &scalar_flags &filename &source))))
 			(let removed (call rmdir &directory))
 
 			(if removed.nez?
