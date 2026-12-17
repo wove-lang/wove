@@ -12,6 +12,11 @@ missing path retains native failure and a copied `dlerror` diagnostic. Explicit
 `LM_ID_BASE` for null and `LM_ID_NEWLM` for the supplied missing path. Native
 headers select availability; no replacement operation is provided.
 
+Both origins clear and inspect the loader error around missing and known
+symbol lookups. The optional address query consumes the lookup immediately.
+The GNU namespace query checks the caller's initialized output after success.
+An unrelated constant in the same call must fail at the request operand.
+
 The extra stock target `test-native-loader-paths` uses `host_recipe.py` to compile
 a real fixture-owned shared image. Its native constructor/destructor append
 load/unload events; the image is never linked into the consumer. Wove checks
