@@ -4,6 +4,8 @@
 #define WOVE_SOCKET_TRANSFER_ORACLE_H
 #include <stddef.h>
 #include <sys/types.h>
+#include <sys/socket.h>
+#define TRANSFER_CAPACITY sizeof(struct sockaddr_storage)
 int transfer_partial(void);
 int transfer_setup(void);
 int transfer_descriptor(int side);

@@ -2674,6 +2674,17 @@ These declarations grant no arbitrary dereference, retention, or transfer
 of ownership. Copies of the fields and independent numeric expressions do
 not establish the bounded input relationship.
 
+For a fixed synchronous writer, combine
+`(c-ext-record-storage address (c-type "struct sockaddr *"))` with
+`(c-ext-bounded-output address length)`. The first operand borrows an
+opaque native record exclusively. The second borrows a native integer
+exclusively. Each call checks the incoming byte count against the size of
+the original record before the cast. The native operation writes the actual
+length directly, including a larger length on truncation. Reuse checks
+that length again. No readable fields or initialized output are inferred.
+`(c-ext-nullable-bounded-output address length)` additionally accepts
+two explicit null operands together. Payload buffers have their own bounds.
+
 A pointer owner can declare `(c-ext-owned (drop release) (failure -1))`
 when acquisition returns the native pointer cast of −1 on failure. The slot
 retains that exact value. Like null, it satisfies `.is-null`, incurs no drop,
