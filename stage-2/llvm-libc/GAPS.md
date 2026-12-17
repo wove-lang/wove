@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-113 spellings in 19 headers have no same-name Wove
+111 spellings in 19 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -62,7 +62,7 @@ and `va_list` calls including `vsyslog` remain open.
 | `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, residency vectors, remote address spaces and nested message graphs. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
-| `time.h`, `locale.h`, `mqueue.h` | Retained timer notification payloads, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
+| `time.h`, `locale.h`, `mqueue.h` | Retained timer and message queue notification payloads, retained `uselocale` handles and previous-handle provenance. |
 | `fenv.h`, `math.h`, `termios.h` | Decimal rounding, width-specific classification and window-size calls depend on target declarations. Generic `isnan` does not export the individual names. |
 
 `getline` and `getdelim` accept a reusable native allocation slot and the
@@ -99,8 +99,9 @@ Linux `sigwaitinfo` and `sigtimedwait` write optional opaque `WaitInfo`
 storage. Only a proven positive result permits `psiginfo` on that local.
 Union fields remain inaccessible. Both targets offer legacy signal mask,
 disposition and restart calls under extension profiles. Neither tested SDK
-exposes `sig2str` or `str2sig`. Callback dispositions, queued union values
-and retained alternate stacks still need distinct lifetime contracts.
+exposes `sig2str` or `str2sig`. Linux `sigqueue` accepts a direct
+integer `sival_int` initializer by value. Pointer payloads, callback
+dispositions and retained alternate stacks still need lifetime contracts.
 
 With C17 extensions, the staged Darwin and glibc SDKs both lack addressable
 declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
@@ -305,7 +306,7 @@ Callers must copy before reuse if they need independent bytes.
 | `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` still needs retained storage. `getopt` needs argv reordering, retention and optarg loans. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
 | `stdlib.h` | `malloc`, `calloc`, `aligned_alloc` and `posix_memalign` produce opaque native allocations released by `free`. `realloc` and Linux `reallocarray` require proven nonzero dimensions. Zero and unknown resize sizes need an unambiguous ownership transition. Interior access and sized release need allocation extent and alignment evidence. |
 | `semaphore.h` | Named semaphores use the target failure sentinel, explicit or automatic close and independent unlink. Private storage uses sem_init and sem_destroy with a distinct exclusive loan for operations, including Linux sem_clockwait. Process-shared initialization still requires proven shared storage. Darwin exposes deprecated initialization without a portable success guarantee. |
-| `mqueue.h` | Linux `mq_open` accepts the entire mode and nullable attribute pair or neither. Queue descriptors remain caller-managed. Notification needs a retained event and callback contract. |
+| `mqueue.h` | Linux `mq_open` accepts the entire mode and nullable attribute pair or neither. Queue descriptors remain caller-managed. `mq_notify` accepts an explicit `SIGEV_NONE` event or null for removal. Signal payloads and callback notifications need retained-value contracts. |
 | `fcntl.h` | `open` and `openat` accept an omitted mode outside creation, including their Linux large-file variants. The Linux guard uses glibc’s complete `__O_TMPFILE` mask even in profiles hiding `O_TMPFILE`. `fcntl` and Linux `fcntl64` require a declared command and its empty, integer or exact lock, timed-lock or signal-owner operand. Darwin `openx_np` accepts explicit null security. Computed commands, other command-specific pointer and union shapes, typed file-security properties and `name_to_handle_at` flag-dependent mount-ID types remain open. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |
@@ -894,7 +895,10 @@ The following boundaries remain relevant to future native API work:
   invalidation rules need explicit representation and lifetime contracts.
 - Retained callbacks, callback record graphs, C Blocks, `va_list` and indirect
   borrows require their corresponding generic language support.
-- Runtime-sized records, flexible storage, native unions and nested mutable
+- Native unions admit direct by-value inputs with one explicit integer arm.
+  Nested and returned unions, references, reads and pointer arms remain open
+  under #1204.
+- Runtime-sized records, flexible storage and nested mutable
   buffer loans must preserve the target layout and real storage extent.
 - Original `mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` retain opaque caller-supplied
   `mbstate_t`, native zero initialization and exact nullable operands.
