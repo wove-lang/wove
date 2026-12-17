@@ -83,12 +83,29 @@ and the partial member contracts below still limit coverage.
   lacks `ndbm.h`. Third-party compatibility libraries need their own ABI and
   linkage profile. The caller must supply valid binary pointer/count pairs.
 
+## Native values still replaced by snapshots
+
+Across the supported profiles, 25 function results and three globals still
+use `c-ext-snapshot`. Each symbol is counted once. A copied value does not
+provide the native pointer, its identity or its lifetime.
+
+| Family | Remaining | Symbols | Required support |
+| --- | ---: | --- | --- |
+| Caller destinations | 2 | `getcwd`, `if_indextoname` | Preserve the destination loan and bounds. Null-buffer allocation for `getcwd` needs separate ownership. |
+| Mixed origins | 4 | `basename`, `dirname`, `ctermid`, `realpath` | Preserve interior, ambient or allocated results as allowed by the arguments and target. |
+| Ambient text | 12 | `dlerror`, `gai_strerror`, `hstrerror`, `strerror`, `strsignal`, `getlogin`, `ttyname`, `group_from_gid`, `inet_ntoa`, `getenv`, `getprogname`, `l64a` | Model native invalidation and allow explicit caller copies before another call. |
+| Allocated text | 2 | `strdup`, `strndup` | Transfer the nullable native allocation and release it exactly once. |
+| Database records | 4 | `getgrgid`, `getgrnam`, `getgruuid`, `getgrent` | Protect recycled records and nested member vectors through use. |
+| State array | 1 | `seed48` | Bound the returned array and respect replacement on later calls. |
+| Environment global | 1 | `environ` | Preserve the vector and its entries across environment mutation only with proven loans. |
+| GNU program-name globals in `errno.h` | 2 | `program_invocation_name`, `program_invocation_short_name` | Track global pointer replacement and the lifetime of assigned storage. |
+
 ## Removed specializations
 
 | Header | Removed surface and remaining requirement |
 | --- | --- |
 | `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_neta` and `inet_net_ntop` lend the destination. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. |
-| `dirent.h` | Renamed `readdir_entry` and `readdir64_entry` record views. Existing actual-name declarations remain; further raw record results need correct stream-associated lifetimes and nullable results. |
+| `dirent.h` | `readdir` and Linux `readdir64` now return nullable stream-backed records. Callers explicitly copy `d_name` within `d_reclen`. Remaining gaps include `readdir_r` caller storage and output provenance, `alphasort` and `scandir` indirect record pointers, callbacks and allocated lists. `posix_getdents` needs a target exposing the native interface. |
 | `fcntl.h` | `fcntl` and Linux `fcntl64` require a declared command and its empty, integer or exact lock, timed-lock or signal-owner operand. Darwin `openx_np` accepts explicit null security. Computed commands, other command-specific pointer and union shapes, typed file-security properties and `name_to_handle_at` flag-dependent mount-ID types remain open. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |

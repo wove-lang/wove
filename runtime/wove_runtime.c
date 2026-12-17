@@ -1638,7 +1638,7 @@ wvrt_array *wvrt_snapshot_extended_cstr_at_span(const void *record, uintmax_t ex
 	size_t field_offset, size_t extent_end, int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
 	const size_t size = (size_t)extent;
 	// The extent must fit its addressable type and contain both the extent field and the start of the text.
-	if ((uintmax_t)size != extent || size < extent_end || size <= field_offset) {
+	if (extent > UINT32_MAX || (uintmax_t)size != extent || size < extent_end || size <= field_offset) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid C snapshot record extent");
 	}
 	const char *text = (const char *)record + field_offset;
