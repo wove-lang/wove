@@ -135,7 +135,7 @@ form. Metadata is retained by formatting.
 
 This adaptation is limited to direct `(fn-ref receiver)` callback actuals.
 It does not create stored or runtime-selected reference-bearing callable
-values, retained or worker endpoints, mutable references, arrays or dereference
+values, retained or worker endpoints, arrays or dereference
 permission for opaque pointers. The authored `&Scalar` contract still promises
 present, aligned, initialized storage live for the invocation; ABI erasure adds
 none of those guarantees. Existing null guards, invocation-local loans and
@@ -1414,11 +1414,21 @@ input with an original outer source formal:
 
 Each `(object key)` names one native named-reference formal; each
 `(element data)` names an existing typed-array formal with a declared element-size
-relationship. The number and order of roles must match the complete readonly
+relationship. The number and order of roles must match the complete
 callback signature. After specialization, each pointee has exactly the source's
 canonical type. A key type may differ from the array element type. Equal C
 spellings or byte widths do not replace nominal identity. Duplicate, unknown,
 missing and incompatible relationships are rejected at their authored operands.
+
+An exclusive scalar reference can supply a mutable callback context.
+Declare the outer parameter as `(context (mut C))`, name it as
+`(object context)` and use `(mut C (@pragma (c-ext-void-ptr)))` for the
+corresponding callback input when its native type is `void *`. The receiver
+takes `(mut C)`. The source must be present and exclusive, and cannot
+supply any other input of that invocation. Array elements stay readonly.
+For `qsort_r` on macOS, the context precedes the comparator and is
+its first input. On GNU/Linux it follows the comparator and is its last
+input. Both forms use the caller's original context storage.
 
 The trusted source promise supplies a nonnull, aligned, live, initialized object
 from that source for each receiver invocation. The original source loans remain
