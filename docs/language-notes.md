@@ -2947,6 +2947,19 @@ accepts the returned pointer only on zero status. A failed call clears
 the slot without inspecting the output. Use the bare `c-ext-init` when
 the pointer itself determines whether cleanup is required even on error.
 
+For a single outstanding acquisition on local initialized storage, declare
+`(c-ext-acquire lock (statuses 0 EOWNERDEAD))` on a fixed i32 operation
+taking an exclusive storage loan. It requires idle storage and establishes
+a hold only for a listed status. A failed try leaves it idle.
+`(c-ext-release lock (statuses 0))` requires a hold and clears it only for a
+listed result. `(c-ext-held lock)` requires a hold and preserves it.
+A wait that reacquires except on one result can use a release contract
+listing just that result. The bridge author must account for every outcome.
+These contracts preserve native results and do not provide cross-thread
+coordination. Reentry, release without acquisition, consuming held storage
+and abandoning it at scope exit trap before any invalid native operation.
+The caller must release the hold on every exit path.
+
 Indexed shared and exclusive owner loans evaluate the index once and retain
 the containing array's lifetime. Dependent descriptors keep that same origin;
 overlapping mutation or ownership transfer remains excluded conservatively.
