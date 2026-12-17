@@ -289,4 +289,27 @@ static inline bool wove_pool_map(WovePool *pool, int32_t (*run)(int32_t), const 
 	return wove_pool_map_shared(pool, &run, wove_scalar_apply, inputs, results, count, width);
 }
 
+/* Measure the pointee of the captured record without evaluating its value. */
+#define wove_record_width(record) ((uint64_t)sizeof(*(record)))
+
+/* Dispatch holds the entire exclusive loan until every admitted element is retired. */
+typedef struct {
+	unsigned char *items;
+	uint64_t width;
+	void (*run)(void *);
+} WoveElements;
+
+/* Each index is published exactly once and width was checked against the concrete record type. */
+static inline void wove_element_apply(void *context, uint32_t index) {
+	WoveElements *elements = context;
+	elements->run(elements->items + elements->width * index);
+}
+
+/* The caller can resume at the first unprocessed element after admission stops. */
+static inline uint32_t wove_pool_elements(WovePool *pool, void *items, uint32_t count,
+		uint64_t width, void (*run)(void *), uint32_t window) {
+	WoveElements elements = {items, width, run};
+	return wove_pool_dispatch(pool, window, count, wove_element_apply, &elements);
+}
+
 #endif

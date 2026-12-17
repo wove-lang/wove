@@ -41,6 +41,15 @@ The operation takes `(mut Frame)` and returns `void`. A successful call waits
 for the service to finish. A refused call returns false and leaves the
 frame untouched. This uses a single stack slot in the same dispatcher.
 
+Use `(call (specialize for_each_on Item step) &pool (&mut items) 4u32)`
+to update disjoint inline records. The library measures the first record
+with a shared loan and lends each writable element to one invocation.
+The record must satisfy `Send` and `Sync` and contain no owning fields.
+An empty slice or a zero window returns zero. The return value counts
+the completed prefix, so a caller can resume at the first unprocessed
+index after an admission failure. Each accepted operation finishes
+before control returns.
+
 ## Admission and shutdown
 
 - `open_pool` starts every service up front. `open_lazy_pool` starts services
