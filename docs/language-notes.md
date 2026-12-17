@@ -2579,6 +2579,16 @@ conditional initialization, ordinary descriptor may-write contracts, macros and 
 output/result contracts remain excluded. Native Owner borrowing continues to
 use its existing separate contracts.
 
+A pointer owner may declare one forward traversal relationship alongside
+`c-ext-owned`. Use `(c-ext-linked-record Entry next)` for a chain ending in a
+null link or `(c-ext-terminated-record Entry index)` for contiguous records
+ending in a zero key. The bridge promises the native extent and termination.
+Import the ordinary native record from the same bridge. After checking that
+the owner is present, `(for (let item) &head (body ...))` lends each entry as
+`&Entry` at its original address. The loop retains the head loan until exit.
+The sentinel is never an item. A shared walk has no index or consuming form.
+A `continue` advances once and a `break` stops before the next access.
+
 A pointer owner can declare `(c-ext-owned (drop release) (failure -1))`
 when acquisition returns the native pointer cast of −1 on failure. The slot
 retains that exact value. Like null, it satisfies `.is-null`, incurs no drop,

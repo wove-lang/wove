@@ -97,10 +97,11 @@ and the partial member contracts below still limit coverage.
 `getaddrinfo` accepts nullable node, service and hints and publishes an
 `Addresses` owner only on zero status. `if_nameindex` returns the nullable
 `Interfaces` owner. The respective release operations consume the original
-heads. Both providers remain partial. Reading individual entries requires
-a loan of the whole owner through a forward walk, following `ai_next` to
-null for addresses or stopping before the first zero `if_index` for interfaces.
-Interior entries must never become owners.
+heads. Borrowed loops follow `ai_next` to null for addresses or stop before
+the first zero `if_index` for interfaces. They expose scalar record fields
+only. Interface names, canonical host names and address payloads still need
+bounded, owner-backed projections. `struct ifreq` requires support for its
+request-dependent union members.
 
 `getnameinfo` still needs a bounded native socket-address view and independent
 nullable output buffers with native lengths. The host, network, protocol and
