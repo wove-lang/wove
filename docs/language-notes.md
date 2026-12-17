@@ -2697,6 +2697,12 @@ These declarations grant no arbitrary dereference, retention, or transfer
 of ownership. Copies of the fields and independent numeric expressions do
 not establish the bounded input relationship.
 
+For a fixed synchronous call, `(c-ext-record-bytes mask bytes)` ties
+a shared or exclusive opaque native record loan to a native integer
+passed by value. Before the call, the byte count must fit in `size_t`
+and must not exceed the size of the original record. The check uses the
+captured arguments once and makes no claim about initialized output.
+
 For a fixed synchronous writer, combine
 `(c-ext-record-storage address (c-type "struct sockaddr *"))` with
 `(c-ext-bounded-output address length)`. The first operand borrows an
