@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-105 spellings in 19 headers have no same-name Wove
+101 spellings in 18 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -51,6 +51,13 @@ C11 joins can write an integer result on success. Non-null arguments, raw
 pointer results, cancellation and interchange with thread identity values
 still need separate lifetime and ownership proofs.
 
+Connected payloads use `sendmsg` and `recvmsg` on both targets and
+`sendmmsg` and `recvmmsg` under Linux extensions. Supply initialized fixed
+vectors, explicit null address and control pointers and zero capacities.
+Only the completed prefix has new batch results. Address storage, ancillary
+data, descriptor passing and retained or asynchronous payloads still need
+their own contracts.
+
 POSIX and C11 thread-specific keys support explicit null destructors and
 static literal payloads. The getters allow immediate presence tests only.
 Thread-exit destructors, dynamic payload lifetimes and typed access through
@@ -66,7 +73,7 @@ and `va_list` calls including `vsyslog` remain open.
 | --- | --- |
 | `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
 | `pthread.h`, `threads.h`, `semaphore.h` | Non-null payloads, custom creation attributes, identity and concurrent or repeated lock ownership. |
-| `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, residency vectors, remote address spaces and nested message graphs. |
+| `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, residency vectors, remote address spaces, message addresses and ancillary data. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
 | `time.h`, `locale.h`, `mqueue.h` | Retained timer and message queue notification payloads, retained `uselocale` handles and previous-handle provenance. |

@@ -24,9 +24,10 @@
 	(use wove-file "../source/c_preparation.wove" (only next_c_preparation_field c_preparation_names_field))
 	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only bounded_field native_walk))
+	(use wove-file "../source/c_snapshots.wove" (only bounded_field field_span (type NativeNamePair) native_walk))
 	(use wove-file "../source/module.wove" (only next_form_operand form_parts))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../source/numeric_ops.wove" (only integer_byte_width))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
@@ -161,6 +162,7 @@
 			(let element
 				(match row/cursor
 					(@doc "Resolve both authored target kinds before accepting any address operation.")
+					(case AuthoredVector (let item) item)
 					(case AuthoredArray (let item) item)
 					(case AuthoredObject (let item) item)
 					(case _ -1i32)))
@@ -185,6 +187,12 @@
 
 			(match row/cursor
 				(@doc "A primitive cannot provide a native control block.")
+				(case AuthoredVector
+					(let _)
+
+					(if builtin.nez?
+						(@doc "Require native descriptor identity for each vector element.")
+						(then (return (call entry_at node -1i32 23u32)))))
 				(case AuthoredObject
 					(let _)
 
@@ -220,6 +228,14 @@
 
 			(match row/cursor
 				(@doc "Keep the exact object layout separate from the element of an indexed array.")
+				(case AuthoredVector
+					(let _)
+
+					(if (:not? (call is_native_record records[target.to-u32]))
+						(@doc "A descriptor vector requires an actual native record.")
+						(then (return (call entry_at node -1i32 23u32))))
+
+					(set complete/cursor (CursorConstruction:Vector target)))
 				(case AuthoredObject
 					(let _)
 
@@ -450,6 +466,72 @@
 							type/declaration (&mut records) start context &flags))
 					(return (call entry_at node next 0u32))))))
 
+	(fn check_field_extent (params (arena &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8) (pair NativeNamePair)) (returns EntryRead)
+		(@doc "Validate a native pointer and count in the declaring scope even if no consumer is called.")
+		(body
+			(match pair
+				(@doc "The native contract must pair an existing scoped pointer field with a different extent field.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+					(let pointer nodes[site.to-u32])
+					(let count nodes[pointer/next_sibling.to-u32])
+					(let fields (call read_c_record &arena &nodes nodes[declaration.to-u32]))
+					(let address (call find_member &arena &nodes fields/first fields/count pointer))
+					(let extent (call find_member &arena &nodes fields/first fields/count count))
+
+					(if
+						(:or?
+							address/ordinal.ltz?
+							extent/ordinal.ltz?
+							(:eq? address/ordinal extent/ordinal))
+						(@doc "A missing or repeated field cannot establish the readable byte range.")
+						(then (return (call entry_at pointer -1i32 23u32))))
+
+					(let length (call form_parts &arena &nodes nodes[extent/row.to-u32]))
+					(let builtin (call scalar_type &arena &nodes length/operands))
+
+					(if
+						(:and?
+							(call is_builtin_integer builtin)
+							(:gt? (call integer_byte_width builtin) 8i32))
+						(@doc "Guard conversion to uintmax_t cannot truncate a wider count.")
+						(then (return (call entry_at nodes[length/operands.to-u32] -1i32 23u32))))
+
+					(if (:not? (call is_builtin_integer builtin))
+						(@doc "Resolve a nominal integer in the record's own bridge even when no consumer is selected.")
+						(then
+							(let operand nodes[length/operands.to-u32])
+
+							(if (:or? builtin.gtz? (:ne? operand/kind SourceNodeKind:Atom))
+								(@doc "Only bare aliases need native name resolution.")
+								(then (return (call entry_at operand -1i32 23u32))))
+
+							(let scope
+								(call declaring_c_bridge &arena &nodes nodes[declaration.to-u32]))
+							(let alias
+								(call read_c_bare_value
+									&arena &nodes operand scope context false false &flags
+									CRecordScope:Prepared &no_c_record_cache 0i32))
+
+							(if
+								(:or?
+									alias/error.nez?
+									alias/declaration.ltz?
+									(call c_member_has_exact_scalar_type &arena &nodes alias))
+								(@doc "Reject floating, pointer and compound extents at their declaration.")
+								(then (return (call entry_at operand -1i32 23u32))))))
+
+					(match
+						(call read_c_field_scope
+							&arena &nodes (call form_parts &arena &nodes nodes[address/row.to-u32]))
+						(@doc "The selected pointer field must retain the original loan.")
+						(case ScopedPointer)
+						(case _ (return (call entry_at pointer -1i32 23u32))))))
+
+			(return (call entry_at nodes[declaration.to-u32] -1i32 0u32))))
+
 	(fn register_record_dependencies (params (arena &[]u8) (nodes (mut []SourceNode)) (row ScalarRecord) (base i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns EntryRead)
 		(@doc "Resolve a native record's field types in its defining bridge and register each required representation.")
 		(body
@@ -549,67 +631,14 @@
 						(@doc "The selected marker must identify a native record in its defining bridge.")
 						(then (return (call entry_at item -1i32 23u32))))
 
-					(match (call bounded_field &arena &nodes nodes[declaration.to-u32])
-						(@doc "The native contract must pair an existing scoped pointer field with a different extent field.")
-						(case Absent)
-						(case Invalid
-							(let site)
-							(return (call entry_at nodes[site.to-u32] -1i32 23u32)))
-						(case Pair
-							(let site)
-							(let pointer nodes[site.to-u32])
-							(let count nodes[pointer/next_sibling.to-u32])
-							(let fields
-								(call read_c_record &arena &nodes nodes[type/declaration.to-u32]))
-							(let address
-								(call find_member &arena &nodes fields/first fields/count pointer))
-							(let extent
-								(call find_member &arena &nodes fields/first fields/count count))
+					(let checked
+						(call check_field_extent
+							&arena &nodes type/declaration context &flags
+							(call bounded_field &arena &nodes nodes[declaration.to-u32])))
 
-							(if
-								(:or?
-									address/ordinal.ltz?
-									extent/ordinal.ltz?
-									(:eq? address/ordinal extent/ordinal))
-								(@doc "A missing or repeated field cannot establish the readable byte range.")
-								(then (return (call entry_at pointer -1i32 23u32))))
-
-							(let length (call form_parts &arena &nodes nodes[extent/row.to-u32]))
-							(let builtin (call scalar_type &arena &nodes length/operands))
-
-							(if (:not? (call is_builtin_integer builtin))
-								(@doc "Resolve a nominal integer in the record's own bridge even when no consumer is selected.")
-								(then
-									(let operand nodes[length/operands.to-u32])
-
-									(if (:or? builtin.gtz? (:ne? operand/kind SourceNodeKind:Atom))
-										(@doc "Only bare aliases need native name resolution.")
-										(then (return (call entry_at operand -1i32 23u32))))
-
-									(let scope
-										(call declaring_c_bridge
-											&arena &nodes nodes[type/declaration.to-u32]))
-									(let alias
-										(call read_c_bare_value
-											&arena &nodes operand scope context false false &flags
-											CRecordScope:Prepared &no_c_record_cache 0i32))
-
-									(if
-										(:or?
-											alias/error.nez?
-											alias/declaration.ltz?
-											(call c_member_has_exact_scalar_type
-												&arena &nodes alias))
-										(@doc "Reject floating, pointer and compound extents at their declaration.")
-										(then (return (call entry_at operand -1i32 23u32))))))
-
-							(match
-								(call read_c_field_scope
-									&arena &nodes
-									(call form_parts &arena &nodes nodes[address/row.to-u32]))
-								(@doc "Only an explicitly retaining pointer field keeps the original walk loan.")
-								(case ScopedPointer)
-								(case _ (return (call entry_at pointer -1i32 23u32))))))
+					(if checked/error.nez?
+						(@doc "Propagate the original field relationship error before registering a walk.")
+						(then (return checked)))
 
 					(let file (call tree_owner &trees type/declaration))
 					(let next
@@ -638,6 +667,15 @@
 				(then
 					(:set field
 						(:get (call read_c_record &arena &nodes nodes[declaration.to-u32]) first))))
+
+			(let span
+				(call check_field_extent
+					&arena &nodes declaration context &flags
+					(call field_span &arena &nodes nodes[declaration.to-u32])))
+
+			(if span/error.nez?
+				(@doc "Reject an invalid constructor extent independently of selected operations.")
+				(then (return span)))
 
 			(let declaration_parts (call form_parts &arena &nodes nodes[declaration.to-u32]))
 
