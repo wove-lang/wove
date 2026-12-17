@@ -80,3 +80,21 @@ Dropping the collection waits for its remaining jobs.
 The POSIX scheduler and callback adapter live beside the module. Neither
 uses the built-in worker runtime. Only scalar entry functions accepted by
 `c-ext-callback-thread` can be submitted.
+
+## Owned frames
+
+Pass a reserved permit and a mutable `Send` record containing only owned
+dynamic arrays to `(call (specialize start_on Frame work) (move permit) (&mut frame))`.
+The operation takes a mutable frame and returns void. Success returns a
+single `Task` and replaces the caller's arrays with independent empty ones.
+Use `(call (specialize collect Frame work) (move task) (&mut frame))`
+to collect into a matching frame, even after pool closure. Dropping a task
+waits and releases its result.
+
+For completion order, create a collection with
+`(call (specialize task_group Frame) &pool)`. Use `submit_frame` with that
+group, a permit and a mutable frame. Refusal consumes the permit and keeps
+the original arrays, including when a permit belongs to a different pool.
+`task_count` includes every uncollected submission. `task_ready` observes
+without removing. `take_task` returns none for an empty group and otherwise
+waits for the next completion. Dropping the group drains all remaining tasks.

@@ -6,6 +6,7 @@
 #define WOVE_POOL_H
 
 #include "scheduler.h"
+#include "wove_runtime.h"
 
 typedef struct {
 	WoveTask task;
@@ -323,6 +324,103 @@ static inline void wove_plain_element(const void *shared, void *item) {
 static inline uint32_t wove_pool_elements(WovePool *pool, void *items, uint32_t count,
 		uint64_t width, void (*run)(void *), uint32_t window) {
 	return wove_pool_elements_shared(pool, &run, items, count, width, wove_plain_element, window);
+}
+
+/* Each service owns only the retained exchange until publishing its completion. */
+typedef struct {
+	WoveTask task;
+	wvrt_exchange value;
+} WoveOwnedTask;
+
+typedef struct {
+	wvrt_exchange_adapter adapter;
+	void *destination;
+	bool collected;
+} WoveCollection;
+
+/* The caller's replacement is never reachable from a service thread. */
+static inline void wove_owned_invoke(WoveTask *task) {
+	wvrt_exchange *value = &((WoveOwnedTask *)task)->value;
+	if (!value->adapter(value, NULL, WVRT_EXCHANGE_INVOKE)) abort();
+}
+
+/* Release replaced arrays or abandoned results after leaving the scheduler lock. */
+static inline void wove_owned_finish(WoveTask *task, void *output) {
+	wvrt_exchange *value = &((WoveOwnedTask *)task)->value;
+	/* An explicit join supplies the destination adapter, abandonment supplies none. */
+	if (output) {
+		WoveCollection *collection = output;
+		collection->collected = collection->adapter(value, collection->destination, WVRT_EXCHANGE_SWAP);
+	}
+	if (!value->adapter(value, NULL, WVRT_EXCHANGE_DROP)) abort();
+	free(task);
+}
+
+/* Prepare the frame before publishing, reversing the transfer if admission fails. */
+static inline WoveOwnedTask *wove_owned_publish(WovePool *permit, WoveCompletions *group,
+		wvrt_exchange_adapter run, void *peer) {
+	static const WoveTaskOps ops = {wove_owned_invoke, wove_owned_finish};
+	WoveOwnedTask *job = calloc(1, sizeof *job);
+	/* Preparation failure leaves the source intact and must retire the permit. */
+	if (!job || !run(&job->value, peer, WVRT_EXCHANGE_PREPARE)) {
+		free(job);
+		wove_permit_drop(permit);
+		return NULL;
+	}
+	job->task.ops = &ops;
+	if (!run(&job->value, peer, WVRT_EXCHANGE_SWAP)) abort();
+	if (wove_task_submit(permit, group, &job->task)) return job;
+	if (!run(&job->value, peer, WVRT_EXCHANGE_SWAP)) abort();
+	wove_owned_finish(&job->task, NULL);
+	return NULL;
+}
+
+/* Return the sole right to collect a standalone operation. */
+static inline WoveOwnedTask *wove_owned_spawn(WovePool *permit, wvrt_exchange_adapter run, void *peer) {
+	return wove_owned_publish(permit, NULL, run, peer);
+}
+
+/* Transfer the completed value into a matching destination before retiring the task. */
+static inline bool wove_owned_join(WoveOwnedTask *job, wvrt_exchange_adapter receive, void *peer) {
+	WoveCollection collection = {receive, peer, false};
+	wove_task_join(&job->task, &collection);
+	return collection.collected;
+}
+
+/* Dropping a join right drains its single operation and releases all results. */
+static inline void wove_owned_drop(WoveOwnedTask *job) {
+	wove_task_join(&job->task, NULL);
+}
+
+/* The Wove bridge gives these groups a distinct owned type from scalar collections. */
+static inline WoveCompletions *wove_owned_group(WovePool *pool) {
+	return wove_completions_new(pool);
+}
+
+/* Abandonment retires every task through its bound operation. */
+static inline void wove_owned_group_drop(WoveCompletions *group) {
+	wove_completions_drop(group);
+}
+
+/* A refused membership consumes the permit and restores the original record. */
+static inline bool wove_owned_submit(WoveCompletions *group, WovePool *permit,
+		wvrt_exchange_adapter run, void *peer) {
+	return wove_owned_publish(permit, group, run, peer) != NULL;
+}
+
+/* Return a join right from this collection only. */
+static inline WoveOwnedTask *wove_owned_take(WoveCompletions *group) {
+	return (WoveOwnedTask *)wove_task_take(group);
+}
+
+/* Observe readiness without removing the oldest completion. */
+static inline bool wove_owned_ready(WoveCompletions *group) {
+	return wove_completions_ready(group);
+}
+
+/* Include waiting, running and completed tasks. */
+static inline uint32_t wove_owned_count(WoveCompletions *group) {
+	return wove_completions_count(group);
 }
 
 #endif
