@@ -291,6 +291,22 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
 void wvrt_check_c_field(int valid, int32_t file, uint32_t start, uint32_t end);
 _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end);
 
+// Read each submitted count before the call can replace it with a reported length.
+#define wvrt_check_c_buffers(items, count, row_type, pointer, length, storage_type, file, start, end) \
+	do { \
+		const row_type *wvrt_rows = (items); \
+		const size_t wvrt_submitted = (count); \
+		/* The outer descriptor already proved this prefix accessible. */ \
+		for (size_t wvrt_i = 0; wvrt_i < wvrt_submitted; ++wvrt_i) { \
+			const size_t wvrt_capacity = wvrt_rows[wvrt_i].pointer ? sizeof(storage_type) : 0; \
+			size_t wvrt_bytes; \
+			/* Null storage has zero capacity even when the previous call reported a length. */ \
+			if (__builtin_add_overflow(wvrt_rows[wvrt_i].length, 0, &wvrt_bytes) || wvrt_bytes > wvrt_capacity) { \
+				wvrt_record_capacity_trap((file), (start), (end)); \
+			} \
+		} \
+	} while (0)
+
 // Compare a native in/out byte count before the call changes the original length.
 #define wvrt_check_c_record_capacity(record, length, file, start, end) \
 	__extension__ ({ \
@@ -1227,6 +1243,10 @@ uint32_t wvrt_native_span(uintmax_t count, uint32_t length, uint32_t offset,
 	int32_t file, uint32_t start, uint32_t end);
 // Preserve writable byte storage only for a separately checked mutable source acquisition.
 void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end);
+
+// Require one complete aligned native-sized window in initialized byte storage.
+void *wvrt_native_aligned_buffer(wvrt_mut_slice source, uint32_t index, size_t width, size_t alignment,
 	int32_t file, uint32_t start, uint32_t end);
 
 wvrt_slice wvrt_slice_range_u8(const void *wvrt_items, uint32_t wvrt_length,
