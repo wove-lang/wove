@@ -25,37 +25,69 @@ static inline void wove_receipt_invoke(WoveTask *task) {
 	receipt->value = receipt->run(receipt->value);
 }
 
-/* Convert a permit into a receipt without changing the pool's reference count. */
-static inline WoveReceipt *wove_pool_publish(WovePool *permit, WoveCompletions *group,
-		int32_t (*run)(int32_t), int32_t input, uint32_t key) {
-	WoveReceipt *receipt = malloc(sizeof *receipt);
-	/* Reject before publishing any pointer or changing the completion set. */
-	if (!receipt) {
-		wove_permit_drop(permit);
-		return NULL;
-	}
-	*receipt = (WoveReceipt){
-		.task = {.pool = permit, .invoke = wove_receipt_invoke, .group = group},
-		.run = run, .value = input, .key = key
-	};
+/* A refused frame remains intact. Success transfers the permit reference to the frame. */
+static inline bool wove_task_submit(WovePool *permit, WoveCompletions *group, WoveTask *task) {
 	int previous = wove_pool_protect();
 	wove_pool_check(pthread_mutex_lock(&permit->lock));
 	/* Membership cannot cross pool locks or wrap the public count. */
 	if (group && (group->pool != permit || group->count == UINT32_MAX)) {
 		wove_pool_check(pthread_mutex_unlock(&permit->lock));
-		free(receipt);
 		wove_permit_drop(permit);
 		wove_pool_check(pthread_setcancelstate(previous, NULL));
-		return NULL;
+		return false;
 	}
+	task->pool = permit;
+	task->group = group;
+	task->done = false;
 	if (group) ++group->count;
 	--permit->reserved;
 	++permit->waiting;
-	wove_pool_append(&permit->first, &permit->last, &receipt->task);
+	wove_pool_append(&permit->first, &permit->last, task);
 	wove_pool_check(pthread_cond_signal(&permit->available));
 	wove_pool_unlock(permit);
 	wove_pool_check(pthread_setcancelstate(previous, NULL));
-	return receipt;
+	return true;
+}
+
+/* Retire the frame outside the pool lock. Only its adapter knows how to move or drop the result. */
+static inline void wove_task_join(WoveTask *task, void *output) {
+	WovePool *pool = task->pool;
+	int previous = wove_pool_protect();
+	wove_pool_check(pthread_mutex_lock(&pool->lock));
+	/* The service publishes the result under the same lock. */
+	while (!task->done) {
+		wove_pool_check(pthread_cond_wait(&pool->changed, &pool->lock));
+	}
+	wove_pool_check(pthread_mutex_unlock(&pool->lock));
+	task->ops->finish(task, output);
+	wove_pool_release(pool);
+	wove_pool_check(pthread_setcancelstate(previous, NULL));
+}
+
+/* The scalar adapter has no nested storage to release when a result is abandoned. */
+static inline void wove_receipt_finish(WoveTask *task, void *output) {
+	WoveReceipt *receipt = (WoveReceipt *)task;
+	if (output) *(int32_t *)output = receipt->value;
+	free(receipt);
+}
+
+/* Allocate a scalar frame before exposing any pointer to another thread. */
+static inline WoveReceipt *wove_pool_publish(WovePool *permit, WoveCompletions *group,
+		int32_t (*run)(int32_t), int32_t input, uint32_t key) {
+	WoveReceipt *receipt = malloc(sizeof *receipt);
+	/* Allocation failure leaves the input with the caller. */
+	if (!receipt) {
+		wove_permit_drop(permit);
+		return NULL;
+	}
+	static const WoveTaskOps ops = {wove_receipt_invoke, wove_receipt_finish};
+	*receipt = (WoveReceipt){
+		.task = {.ops = &ops},
+		.run = run, .value = input, .key = key
+	};
+	if (wove_task_submit(permit, group, &receipt->task)) return receipt;
+	free(receipt);
+	return NULL;
 }
 
 /* Return a standalone join right for ordered or deferred collection. */
@@ -63,20 +95,10 @@ static inline WoveReceipt *wove_pool_spawn(WovePool *permit, int32_t (*run)(int3
 	return wove_pool_publish(permit, NULL, run, input, 0);
 }
 
-/* Retire the job independently of the reusable service thread. */
+/* Deliver a scalar only after the service has relinquished the frame. */
 static inline int32_t wove_receipt_join(WoveReceipt *receipt) {
-	WovePool *pool = receipt->task.pool;
-	int previous = wove_pool_protect();
-	wove_pool_check(pthread_mutex_lock(&pool->lock));
-	/* The service publishes the result under the same lock. */
-	while (!receipt->task.done) {
-		wove_pool_check(pthread_cond_wait(&pool->changed, &pool->lock));
-	}
-	wove_pool_check(pthread_mutex_unlock(&pool->lock));
-	int32_t value = receipt->value;
-	free(receipt);
-	wove_pool_release(pool);
-	wove_pool_check(pthread_setcancelstate(previous, NULL));
+	int32_t value;
+	wove_task_join(&receipt->task, &value);
 	return value;
 }
 
@@ -117,7 +139,7 @@ static inline bool wove_completions_ready(WoveCompletions *group) {
 }
 
 /* An empty collection has no possible producer. Otherwise wait for this collection only. */
-static inline WoveReceipt *wove_completions_take(WoveCompletions *group) {
+static inline WoveTask *wove_task_take(WoveCompletions *group) {
 	if (!group->count) return NULL;
 	WovePool *pool = group->pool;
 	int previous = wove_pool_protect();
@@ -131,7 +153,12 @@ static inline WoveReceipt *wove_completions_take(WoveCompletions *group) {
 	task->group = NULL;
 	wove_pool_check(pthread_mutex_unlock(&pool->lock));
 	wove_pool_check(pthread_setcancelstate(previous, NULL));
-	return (WoveReceipt *)task;
+	return task;
+}
+
+/* Only a scalar collection exposes the scalar receipt interface. */
+static inline WoveReceipt *wove_completions_take(WoveCompletions *group) {
+	return (WoveReceipt *)wove_task_take(group);
 }
 
 /* Preserve caller identity even when identical inputs complete out of order. */
@@ -142,7 +169,7 @@ static inline uint32_t wove_receipt_key(WoveReceipt *receipt) {
 /* Drain every borrowed group pointer before releasing the group storage. */
 static inline void wove_completions_drop(WoveCompletions *group) {
 	int previous = wove_pool_protect();
-	while (group->count) (void)wove_receipt_join(wove_completions_take(group));
+	while (group->count) wove_task_join(wove_task_take(group), NULL);
 	wove_pool_release(group->pool);
 	free(group);
 	wove_pool_check(pthread_setcancelstate(previous, NULL));
