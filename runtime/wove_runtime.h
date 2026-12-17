@@ -519,6 +519,31 @@ void wvrt_record_free(void *);
 	wvrt_c_storage_free(wvrt_owner); \
 } while (0)
 
+// Keep the caller's initialized count independent of native updates until the closing operation publishes it.
+typedef struct {
+	wvrt_c_storage *slot;
+	size_t *count;
+	size_t previous;
+} wvrt_deferred_output;
+wvrt_deferred_output wvrt_output_begin(wvrt_c_storage *, size_t *, int32_t, uint32_t, uint32_t);
+void wvrt_output_setup(wvrt_deferred_output, const void *);
+int wvrt_output_end(wvrt_deferred_output, int);
+uint32_t wvrt_output_count(wvrt_c_storage *, int32_t, uint32_t, uint32_t);
+
+// Use the checked original pointer type and a captured index. A byte reads the unsigned representation of char.
+void *wvrt_output_at(wvrt_c_storage *, uint32_t, int32_t, uint32_t, uint32_t);
+#define WVRT_OUTPUT_LOAD(type, slot, index, file, start, end) \
+	((*(type *)wvrt_output_at((slot), (index), (file), (start), (end)))[(index)])
+#define WVRT_OUTPUT_BYTE(type, slot, index, file, start, end) \
+	((uint8_t)WVRT_OUTPUT_LOAD(type, slot, index, file, start, end))
+
+// Only a successful close transfers the typed allocation, including an empty result.
+#define WVRT_ELEMENTS_DROP(type, slot) do { \
+	wvrt_c_storage *wvrt_owner = (slot); \
+	if (wvrt_c_storage_active(wvrt_owner)) wvrt_record_free(*(type *)wvrt_c_storage_data(wvrt_owner)); \
+	wvrt_c_storage_free(wvrt_owner); \
+} while (0)
+
 // A reusable native byte allocation tracks its original capacity separately from readable bytes.
 _Bool wvrt_slot_present(const wvrt_c_storage *);
 void wvrt_allocated_prepare(wvrt_c_storage *, const size_t *, int32_t, uint32_t, uint32_t);

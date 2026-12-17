@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-118 spellings in 19 headers have no same-name Wove
+113 spellings in 19 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -129,8 +129,15 @@ timer family in the tested SDK.
 it, and `pclose` alone consumes it. `tempnam` returns native allocated
 text. `tmpnam` requires either an explicit null or caller storage of at
 least `L_tmpnam` bytes. Its potentially recycled result is presence-only.
-Neither API reserves a path. Retained buffers, memory streams and
-allocation through replaceable output slots still require lifetime support.
+Neither API reserves a path.
+
+`fmemopen`, `setbuf` and `setvbuf` keep supplied arrays exclusive until
+close. Configuration requires a directly acquired fresh handle. Both
+`open_memstream` and `open_wmemstream` keep the two original output slots
+through close. Only successful close publishes a bounded allocation for
+byte or native wide reads. Reopening and transferring retained handles,
+using intermediate flush results, reconfiguration after a failed attempt
+and borrowing derived or incoming storage remain unsupported.
 
 ### Thread attributes
 

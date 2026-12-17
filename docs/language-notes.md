@@ -1689,6 +1689,56 @@ for an initially empty slot. The native call receives its address as `char **`.
   A presence check reports allocation ownership alone. It never authorizes
   reads after failure. The slot cannot lend an escaping pointer or byte view.
 
+### Retained native stream buffers
+
+A bridge can give a fixed pointer factory a `(c-ext-fresh)` promise. It allows
+one configuration of the original immutable local before other operations.
+`(c-ext-before-use stream buffer)` marks the configuration. Check for null
+first. Keep the configuration in the same block as the factory. Intervening
+calls, including calls inside configuration operands, cannot prove freshness.
+A failure status from configuration does not authorize early reuse.
+
+On a factory's mutable array formal, `(@pragma (c-ext-retain-result))`
+lends that array to the returned owner. Both retention forms require an
+explicit nullable array contract with a native count or constant bound.
+Null keeps the supplied scalar operands unchanged. Declare each non-null
+backing array before the handle so automatic cleanup closes it first.
+Use separate storage for the stream contents and buffering.
+
+```wove
+(let-mut bytes ([]:alloc Char 64u32))
+(let-mut scratch ([]:alloc Char BUFSIZ.to-u32))
+(let file (call fmemopen (&mut bytes) (int:convert Size bytes.len) "w"))
+(if file.is-null (then (return 1i32)))
+(call setbuf &file (&mut scratch))
+(let written (call fputc 65i32 &file))
+(let status (call fclose (move file)))
+```
+
+For output streams, `(c-ext-defer-elements result count)` pairs an empty
+`(c-ext-owned allocated-elements Element)` pointer slot with a mutable native
+`size_t`. Both slots must be whole locals. The native call receives both
+original addresses. A failed setup retains no handle. On success the two
+loans last until the declared destructor runs, even across a flush.
+Declare the destructor in the handle’s bridge with one consuming handle
+parameter and an `i32` return, including for automatic cleanup.
+
+* Bind an explicit closing status in the same block, or let the owner close
+  at block exit. A zero status transfers the final allocation to the slot,
+  including an empty allocation. Its cleanup uses `free` exactly once.
+  A failed setup or close restores the previous size without reading either
+  failed output. A failed close still consumes the stream.
+* After close, check the slot for presence. The count excludes the terminator
+  and measures `char` elements for `open_memstream` and `wchar_t` elements for
+  `open_wmemstream`. `native:tail-report` checks the native count fits `u32`.
+  Use `(native:tail-load &output index)` for a checked zero-based read.
+  Declare `u8` for unsigned byte access or a native integer alias such as
+  `WChar` for typed reads. Embedded NULs count as data. The trailing
+  terminator is outside the readable range.
+* Keep the original handle in its local binding. Reopening, escaping, moving
+  to a different owner or using retained storage before close is unsupported.
+  A failed setup still requires leaving the binding scope before slot reuse.
+
 ### Returned native regions
 
 A bridge can give an opaque `void *` result the owner contract

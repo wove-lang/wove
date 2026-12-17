@@ -1047,6 +1047,43 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	return wvrt_storage;
 }
 
+// Reserve an empty output without reading its uninitialized pointer.
+wvrt_deferred_output wvrt_output_begin(wvrt_c_storage *slot, size_t *count,
+	int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(slot, 1, file, start, end);
+	return (wvrt_deferred_output){slot, count, *count};
+}
+
+// An unsuccessful producer retains no loans or readable result.
+void wvrt_output_setup(wvrt_deferred_output output, const void *handle) {
+	if (!handle) *output.count = output.previous;
+}
+
+// Failure of setup or close leaves both outputs unspecified. Restore the original count without reading either.
+int wvrt_output_end(wvrt_deferred_output output, int status) {
+	// No intermediate flush transfers ownership.
+	if (status != 0) {
+		*output.count = output.previous;
+		return status;
+	}
+	output.slot->wvrt_tail_capacity = *output.count;
+	output.slot->wvrt_active = 1;
+	return status;
+}
+
+// Do not narrow the final native element count until the caller asks for a Wove length.
+uint32_t wvrt_output_count(wvrt_c_storage *slot, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(slot, 0, file, start, end);
+	if (slot->wvrt_tail_capacity > UINT32_MAX) wvrt_record_capacity_trap(file, start, end);
+	return (uint32_t)slot->wvrt_tail_capacity;
+}
+
+// Check the index against the final element count before accessing any native pointer.
+void *wvrt_output_at(wvrt_c_storage *slot, uint32_t index, int32_t file, uint32_t start, uint32_t end) {
+	if (index >= wvrt_output_count(slot, file, start, end)) wvrt_record_capacity_trap(file, start, end);
+	return slot->wvrt_data;
+}
+
 // A retained allocation after failure is present but does not publish any readable bytes.
 _Bool wvrt_slot_present(const wvrt_c_storage *slot) {
 	if (slot && slot->tail_layout == WVRT_ALLOCATED_TAIL) return *(char **)slot->wvrt_data != NULL;

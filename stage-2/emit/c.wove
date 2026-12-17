@@ -37,7 +37,7 @@
 	(use wove-file "../source/array_growth.wove" (only is_array_growth is_array_growth_statement))
 	(use wove-file "../source/assets.wove" (only (type EmbedAsset)))
 	(use wove-file "../source/bindings.wove" (only prepare_binding_view))
-	(use wove-file "../source/c_owners.wove" (only owns_records owns_bytes owns_region has_storage))
+	(use wove-file "../source/c_owners.wove" (only owns_elements owns_records owns_bytes owns_region has_storage))
 	(use wove-file "../source/enum_forms.wove" (only (value match_statement)))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "../source/float_ops.wove" (only is_float_conversion))
@@ -1261,6 +1261,9 @@
 			(return (call c_byte (&mut output) slot 41u8 writing))))
 
 	(let prefix_read "WVRT_PREFIX_READ(")
+	(let output_byte_call "WVRT_OUTPUT_BYTE(")
+	(let output_load_call "WVRT_OUTPUT_LOAD(")
+	(let output_report_call "wvrt_output_count(")
 	(let tail_report_call "WVRT_C_TAIL_REPORT(")
 	(let tail_load_call "WVRT_C_TAIL_AT(")
 	(let buffered_record_address ".wvrt_record)")
@@ -1275,6 +1278,17 @@
 	(use wove-file "./c_record_snapshots.wove" (only open_record_snapshot close_record_snapshot))
 
 	(let pointer_access "->")
+	(let begin_publish "wvrt_output_end(")
+	(let begin_setup "wvrt_output_setup(")
+	(let output_argument "_output,")
+
+	(fn write_output_ticket (params (nodes &[]SourceNode) (argument i32) (operation &[]u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Use the same retained pair captured once during acquisition on either closing edge.")
+		(body
+			(let open (call c_literal_text &operation (&mut output) offset writing))
+			(let name
+				(call write_temporary_name &nodes argument (&mut output) open &name_plan writing))
+			(return (call c_literal_text &output_argument (&mut output) name writing))))
 
 	(fn write_value (params (source &[]u8) (nodes &[]SourceNode) (value_index i32) (tree_base i32) (caller ScalarFunction) (members &PreparedMemberTypes) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Write a checked value using the temporaries already evaluated for its operands.")
@@ -1646,21 +1660,52 @@
 									(&mut output) cursor expression/target expression/start
 									expression/end writing))))
 
-					(if load
-						(@doc "The load and count operations call their corresponding checked runtime helpers.")
+					(let owner
+						(call native_owner_contract &source &nodes expressions[first.to-u32]/type))
+
+					(if (call owns_elements owner)
+						(@doc "Finalized arrays retain the real native stride and exclude their terminator.")
 						(then
-							(:set cursor
-								(call c_literal_text &tail_load_call (&mut output) cursor writing)))
+							(if load
+								(@doc "Use the declared native pointer for indexing after the checked element bound.")
+								(then
+									(set cursor
+										(if (:eq? expression/type 10u32)
+											(@doc "Expose the unsigned byte representation for a char array.")
+											(then
+												(call c_literal_text
+													&output_byte_call (&mut output) cursor writing))
+											(else
+												(call c_literal_text
+													&output_load_call (&mut output) cursor
+													writing))))
+									(set cursor
+										(call write_native_type
+											&source nodes[owner/native.to-u32] (&mut output) cursor
+											writing))
+									(set cursor (call c_byte (&mut output) cursor 44u8 writing)))
+								(else
+									(set cursor
+										(call c_literal_text
+											&output_report_call (&mut output) cursor writing)))))
 						(else
-							(:set cursor
-								(call c_literal_text &tail_report_call (&mut output) cursor writing))))
+							(if load
+								(@doc "Original byte tails keep their existing load and count operations.")
+								(then
+									(set cursor
+										(call c_literal_text
+											&tail_load_call (&mut output) cursor writing)))
+								(else
+									(set cursor
+										(call c_literal_text
+											&tail_report_call (&mut output) cursor writing))))))
 
 					(:set cursor
 						(call write_temporary_name
 							&nodes first (&mut output) cursor &name_plan writing))
 
 					(if load
-						(@doc "Only a byte load passes a captured index.")
+						(@doc "Only an element load passes a captured index.")
 						(then
 							(let index nodes[first.to-u32]/next_sibling)
 							(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
@@ -1972,6 +2017,7 @@
 								(:or?
 									(call owns_region contract)
 									(call owns_records contract)
+									(call owns_elements contract)
 									(call owns_bytes contract)))))
 
 					(let-mut cursor (call open_handle_presence failure (&mut output) test writing))
@@ -2314,6 +2360,16 @@
 								(call write_temporary_name
 									&nodes value_index (&mut output) offset &name_plan writing))))
 
+					(match expression/deferred
+						(@doc "Preserve the destructor's actual status when finalizing the retained outputs.")
+						(case End
+							(let arg)
+							(set cursor
+								(call write_output_ticket
+									&nodes arg &begin_publish (&mut output) cursor &name_plan
+									writing)))
+						(case _))
+
 					(if adapted
 						(@doc "A record worker runs through a private adapter with the exact Wove signature.")
 						(then
@@ -2433,6 +2489,11 @@
 						(then (:set cursor (call c_byte (&mut output) cursor 41u8 writing))))
 
 					(return cursor)))
+
+			(match expression/deferred
+				(@doc "The outer finalizer receives the original native result once.")
+				(case End (let _) (set cursor (call c_byte (&mut output) cursor 41u8 writing)))
+				(case _))
 
 			(return (call c_byte (&mut output) cursor 41u8 writing))))
 
@@ -2665,6 +2726,21 @@
 											&source &nodes &parameters &records &members
 											&expressions expression caller callee index
 											(&mut output) cursor &name_plan writing))))
+
+							(match expression/deferred
+								(@doc "Roll back an unsuccessful setup without examining either native output.")
+								(case Begin
+									(let arg)
+									(set cursor
+										(call write_output_ticket
+											&nodes arg &begin_setup (&mut output) cursor &name_plan
+											writing))
+									(set cursor
+										(call write_temporary_name
+											&nodes index (&mut output) cursor &name_plan writing))
+									(set cursor (call c_byte (&mut output) cursor 41u8 writing))
+									(set cursor (call c_byte (&mut output) cursor 59u8 writing)))
+								(case _))
 
 							(if (:eq? expression/kind native_position_kind)
 								(@doc "Complete even a root projection once, after both original operands and before the enclosing destination reads it.")
@@ -2915,7 +2991,7 @@
 
 			(return cursor)))
 
-	(fn open_owner_drop (params (source &[]u8) (nodes &[]SourceNode) (row ScalarStatement) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn open_owner_drop (params (source &[]u8) (nodes &[]SourceNode) (row ScalarStatement) (ticket i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Open the drop call for a live local owner, skipping missing C handles.")
 		(body
 			(let type row/type)
@@ -2955,12 +3031,19 @@
 			(let name (call close_handle_presence failure (&mut output) pointer writing))
 			(let close (call c_byte (&mut output) name 41u8 writing))
 			(let discard (call c_text_fragment (&mut output) close 4u32 writing))
+			(let start
+				(if ticket.not-ltz?
+					(@doc "Publish deferred output after the automatic drop only if the owner exists.")
+					(then
+						(call write_output_ticket
+							&nodes ticket &begin_publish (&mut output) discard &name_plan writing))
+					(else discard)))
 			(let destructor
 				(call write_native_destructor
-					&source &nodes type (&mut output) discard &name_plan writing))
+					&source &nodes type (&mut output) start &name_plan writing))
 			(return (call c_byte (&mut output) destructor 40u8 writing))))
 
-	(fn write_cleanup (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (head i32) (stop i32) (exit_row i32) (transferred i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_cleanup (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (head i32) (stop i32) (exit_row i32) (transferred i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc `Release live owners in reverse declaration order at a return or block exit.
 
 		A moved return keeps the owner named by transferred. Other exits
@@ -3005,10 +3088,23 @@
 													&source &nodes type target tree_base
 													(&mut output) cursor &name_plan writing)))
 										(else
+											(let-mut ticket -1i32)
+
+											(if
+												(:and?
+													row/value.not-ltz?
+													(call is_native_owner type))
+												(@doc "Only the original producer binding has an output ticket.")
+												(then
+													(match expressions[row/value.to-u32]/deferred
+														(@doc "Ordinary owners retain their existing drop.")
+														(case Begin (let arg) (set ticket arg))
+														(case _))))
+
 											(:set cursor
 												(call open_owner_drop
-													&source &nodes row tree_base (&mut output)
-													cursor &name_plan writing))
+													&source &nodes row ticket tree_base
+													(&mut output) cursor &name_plan writing))
 
 											(if (:eq? row/kind for_source_owner)
 												(@doc "A consuming iterator's hidden array lives in its capture temporary.")
@@ -3026,6 +3122,14 @@
 
 											(:set cursor
 												(call c_byte (&mut output) cursor 41u8 writing))
+
+											(if ticket.not-ltz?
+												(@doc "Close the finalizer around the automatic destructor result.")
+												(then
+													(set cursor
+														(call c_byte
+															(&mut output) cursor 41u8 writing))))
+
 											(:set cursor
 												(call c_byte (&mut output) cursor 59u8 writing))))))))
 
@@ -3194,8 +3298,8 @@
 
 					(let cleaned
 						(call write_cleanup
-							&source &nodes &statements &records previous_owner stop index -1i32
-							tree_base (&mut output) offset &name_plan writing))
+							&source &nodes &statements &records &expressions previous_owner stop
+							index -1i32 tree_base (&mut output) offset &name_plan writing))
 
 					(if breaking.not?
 						(@doc "C continue restarts the nearest loop even inside a switch.")
@@ -3220,8 +3324,8 @@
 				(then
 					(let cleaned
 						(call write_cleanup
-							&source &nodes &statements &records previous_owner -1i32 index -1i32
-							tree_base (&mut output) offset &name_plan writing))
+							&source &nodes &statements &records &expressions previous_owner -1i32
+							index -1i32 tree_base (&mut output) offset &name_plan writing))
 					(let keyword (call c_text_fragment (&mut output) cleaned 11u32 writing))
 					(return (call c_byte (&mut output) keyword 59u8 writing))))
 
@@ -3489,8 +3593,8 @@
 
 					(:set cursor
 						(call write_cleanup
-							&source &nodes &statements &records previous_owner -1i32 index
-							transferred tree_base (&mut output) cursor &name_plan writing))
+							&source &nodes &statements &records &expressions previous_owner -1i32
+							index transferred tree_base (&mut output) cursor &name_plan writing))
 					(:set cursor (call c_text_fragment (&mut output) cursor 3u32 writing))
 					(:set cursor
 						(call write_temporary_name
@@ -3721,9 +3825,10 @@
 								(then
 									(:set cursor
 										(call write_cleanup
-											&source &nodes &statements &records arm/previous_owner
-											boundary -1i32 -1i32 function/name_base (&mut output)
-											cursor &name_plan writing))))
+											&source &nodes &statements &records &expressions
+											arm/previous_owner boundary -1i32 -1i32
+											function/name_base (&mut output) cursor &name_plan
+											writing))))
 
 							(if (:and? matched arm/falls_through)
 								(@doc "A continuing case exits the switch after releasing its locals.")
@@ -3750,8 +3855,8 @@
 										(then
 											(:set cursor
 												(call write_cleanup
-													&source &nodes &statements &records boundary
-													entry/previous_owner -1i32 -1i32
+													&source &nodes &statements &records &expressions
+													boundary entry/previous_owner -1i32 -1i32
 													function/name_base (&mut output) cursor
 													&name_plan writing))
 											(:set cursor
@@ -3814,8 +3919,9 @@
 				(then
 					(:set cursor
 						(call write_cleanup
-							&source &nodes &statements &records end/previous_owner -1i32 -1i32 -1i32
-							function/name_base (&mut output) cursor &name_plan writing))))
+							&source &nodes &statements &records &expressions end/previous_owner
+							-1i32 -1i32 -1i32 function/name_base (&mut output) cursor &name_plan
+							writing))))
 
 			(return cursor)))
 

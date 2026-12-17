@@ -22,11 +22,11 @@
 	(use wove-file "../source/c_arguments.wove" (only read_c_arguments mark_c_argument_type (type CArgument)))
 	(use wove-file "../source/c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal))
-	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_named_type read_c_result_type read_c_array_constants read_c_function))
+	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_named_type read_c_result_type read_c_array_constants read_c_function find_c_declaration_exact))
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
-	(use wove-file "../source/c_markers.wove" (only (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
+	(use wove-file "../source/c_markers.wove" (only read_fresh_owner (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
-	(use wove-file "../source/c_owners.wove" (only owns_records owns_bytes owns_region has_storage is_c_storage_type read_c_owner))
+	(use wove-file "../source/c_owners.wove" (only owns_elements owns_records owns_bytes owns_region has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
 	(use wove-file "../source/c_record_out.wove" (only read_c_record_out (type CRecordOut)))
 	(use wove-file "../source/c_records.wove" (only))
@@ -1374,6 +1374,9 @@
 					(FixedArrayShape:new
 						(element (call native_value_type &records row)) (extent count/extent))))))
 
+	(let retained_array_marker "c-ext-retain-result")
+	(let configure_marker "c-ext-before-use")
+	(let defer_elements_marker "c-ext-defer-elements")
 	(let resize_bytes_marker "c-ext-resize-bytes")
 	(let allocate_records_marker "c-ext-allocate-records")
 	(let allocate_bytes_marker "c-ext-allocate-bytes")
@@ -1385,6 +1388,64 @@
 	(let required_field_marker "c-ext-require-field")
 	(let positive_output_marker "c-ext-positive-output")
 	(let positive_reader_marker "c-ext-positive-reader")
+
+	(fn deferred_close_status (params (arena &[]u8) (nodes &[]SourceNode) (owner i32) (drop SourceNode) (context SelectionContext) (flags &[]u8)) (returns bool)
+		(@doc "Automatic publication requires a declared status even when the caller never imports the close operation.")
+		(body
+			(let bridge (call declaring_c_bridge &arena &nodes nodes[owner.to-u32]))
+			(let found
+				(call find_c_declaration_exact
+					&arena &nodes bridge &arena drop/start drop/end DeclarationNamespace:Function
+					context &flags CRecordScope:Prepared &no_c_record_cache 0i32))
+
+			(if
+				(:or?
+					found/error.nez?
+					found/declaration.ltz?
+					(:not?
+						(call bytes_equal_span
+							&arena found/native_start found/native_end &arena drop/start drop/end)))
+				(@doc "Resolve the actual native drop name in the owner's defining bridge.")
+				(then (return false)))
+
+			(let definition nodes[found/declaration.to-u32])
+			(let parts (call form_parts &arena &nodes definition))
+			(let signature (call c_function_opening &arena &nodes parts))
+			(let first
+				(:get (call form_parts &arena &nodes nodes[signature/params.to-u32]) operands))
+			(let result
+				(:get (call form_parts &arena &nodes nodes[signature/result.to-u32]) operands))
+
+			(if
+				(:or?
+					first.ltz?
+					nodes[first.to-u32]/next_sibling.not-ltz?
+					(:ne? (call scalar_type &arena &nodes result) 5u32)
+					(:not-ltz? (call function_generic_list &arena &nodes definition)))
+				(@doc "A close consumes exactly one handle and returns a concrete i32 status.")
+				(then (return false)))
+
+			(let formal (call form_parts &arena &nodes nodes[first.to-u32]))
+			(let input nodes[formal/operands.to-u32])
+
+			(if (:ne? input/kind SourceNodeKind:Atom)
+				(@doc "A borrowed handle cannot retire the original owner.")
+				(then (return false)))
+
+			(let target
+				(call read_c_named_type
+					&arena &nodes input bridge context &flags CRecordScope:Prepared
+					&no_c_record_cache 0i32))
+			(let-mut args ([]CArgument:alloc 1u32))
+			(call mark_c_argument_type (&mut args) 0i32 false 0u32 false false CArgumentMode:Value)
+			(let contracts (call read_c_arguments &arena &nodes parts first 5u32 (&mut args)))
+			(return
+				(:and?
+					target/error.eqz?
+					(:eq? target/declaration owner)
+					contracts/error.eqz?
+					contracts/macro.not?
+					contracts/variadic.eqz?))))
 
 	(fn register_bridge_signature (params (arena &[]u8) (nodes &[]SourceNode) (declaration i32) (resource i32) (copy_result bool) (scope FunctionScope) (context SelectionContext) (functions (mut []ScalarFunction)) (index i32) (parameters (mut []ScalarParameter)) (next_param i32) (records &[]ScalarRecord) (bindings (mut BindingView)) (flags &[]u8)) (returns EntryRead)
 		(@doc "Register a checked C bridge signature using the same parameter rows as Wove functions.")
@@ -1769,9 +1830,24 @@
 				(then (return (call entry_at nodes[invalid_selector.to-u32] -1i32 23u32))))
 
 			(let-mut buffer_output -1i32)
+			(let-mut deferred_output -1i32)
+			(let deferred (call native_name_pair &arena &nodes parts &defer_elements_marker))
+			(let-mut pair (call native_name_pair &arena &nodes parts &resize_bytes_marker))
 
-			(match (call native_name_pair &arena &nodes parts &resize_bytes_marker)
-				(@doc "An allocation which can be replaced needs the caller's original mutable capacity slot.")
+			(match deferred
+				(@doc "Both contracts pair an allocation with a mutable native count, but only one can control the result.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+
+					(match pair
+						(@doc "Reject an overlapping or malformed allocation contract.")
+						(case Absent (set pair deferred))
+						(case _ (return (call entry_at nodes[site.to-u32] -1i32 23u32))))))
+
+			(match pair
+				(@doc "Resolve the original mutable pointer and size slots together.")
 				(case Absent)
 				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
 				(case Pair
@@ -1794,11 +1870,6 @@
 					(if
 						(:or?
 							(:not? (call is_native_owner buffer/type))
-							(:not?
-								(call owns_bytes
-									(call read_c_owner
-										&arena &nodes
-										nodes[(:to-u32 (call native_owner_declaration buffer/type))])))
 							(:not? (call is_mutable_place_reference size/type))
 							(:not?
 								(call is_native_integer
@@ -1812,13 +1883,39 @@
 						(case _ (return (call entry_at name -1i32 23u32))))
 
 					(match buffer/c_mode
-						(@doc "The native writer can replace both the allocation and every readable byte.")
-						(case StorageMut
-							(set buffer/c_mode (CArgumentMode:ResizeBytes (:sub length next_param))))
+						(@doc "The pointer slot must be exclusively available.")
+						(case StorageMut)
 						(case _ (return (call entry_at name -1i32 23u32))))
 
+					(let owner
+						(call read_c_owner
+							&arena &nodes
+							nodes[(:to-u32 (call native_owner_declaration buffer/type))]))
+
+					(match deferred
+						(@doc "An immediate resize and a deferred output have independent cleanup semantics.")
+						(case Pair
+							(let _)
+
+							(if
+								(:or?
+									arguments[(:sub.to-u32 position next_param)]/nullable
+									(:not? (call owns_elements owner)))
+								(@doc "A deferred allocation is published only on successful close.")
+								(then (return (call entry_at name -1i32 23u32))))
+
+							(set buffer/c_mode
+								(CArgumentMode:DeferElements (:sub length next_param)))
+							(set deferred_output position))
+						(case _
+							(if (:not? (call owns_bytes owner))
+								(@doc "A reusable byte slot may still need cleanup after a failed resize.")
+								(then (return (call entry_at name -1i32 23u32))))
+
+							(set buffer/c_mode (CArgumentMode:ResizeBytes (:sub length next_param)))
+							(set buffer_output position)))
+
 					(:set parameters position.to-u32 buffer)
-					(set buffer_output position)
 					(set extents extents.inc)))
 
 			(let-mut prefix -1i32)
@@ -1940,12 +2037,98 @@
 
 					(set extents extents.inc)))
 
+			(let fresh_owner (call read_fresh_owner &arena &nodes parts))
+
+			(if fresh_owner/error.nez?
+				(@doc "Only a single unqualified factory promise is permitted.")
+				(then (return (call entry_span fresh_owner/start fresh_owner/end -1i32 23u32))))
+
+			(let-mut retained_array -1i32)
+
+			(match (call native_name_pair &arena &nodes parts &configure_marker)
+				(@doc "A configuration borrows one previously unused owner and an independent writable array.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+					(let name nodes[site.to-u32])
+					(let handle
+						(call find_parameter &arena &nodes name &parameters next_param limit))
+					(let position
+						(call find_parameter
+							&arena &nodes nodes[name/next_sibling.to-u32] &parameters next_param
+							limit))
+
+					(if
+						(:or?
+							handle.ltz?
+							position.ltz?
+							fresh_owner/present
+							contracts/macro
+							contracts/variadic.nez?
+							deferred_output.not-ltz?)
+						(@doc "Both operands belong to the same fixed configuration call.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(let carrier parameters[handle.to-u32])
+					(let-mut buffer parameters[position.to-u32])
+
+					(if
+						(:or?
+							(:not? (call is_native_owner carrier/type))
+							(call is_c_storage_type
+								&arena &nodes (call native_owner_declaration carrier/type))
+							(:not? (call is_writable_slice buffer/type)))
+						(@doc "A configuration requires a pointer owner and mutable backing.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(match carrier/c_mode
+						(@doc "A configuration cannot accept null, replace or consume its owner.")
+						(case Value)
+						(case _ (return (call entry_at name -1i32 23u32))))
+
+					(match buffer/c_mode
+						(@doc "An absent buffer has no retained address. A supplied buffer keeps its ordinary element bound.")
+						(case NullableArray
+							(set buffer/c_mode
+								(CArgumentMode:ConfigureArray (:sub handle next_param))))
+						(case _ (return (call entry_at name -1i32 23u32))))
+
+					(:set parameters position.to-u32 buffer)))
+
 			(for (let index) (range next_param limit)
 				(@doc "A status-gated record must remain opaque and use a direct fixed native call.")
 				(body
 					(let-mut formal parameters[index.to-u32])
 					(let item nodes[formal/name.to-u32])
 					(let part (call form_parts &arena &nodes nodes[item/parent.to-u32]))
+					(let retained (call read_c_marker &arena &nodes part &retained_array_marker))
+
+					(if retained/error.nez?
+						(@doc "A retained parameter marker has no operands.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(if retained/present
+						(@doc "One bounded mutable array may back an acquired pointer for its complete lifetime.")
+						(then
+							(if
+								(:or?
+									retained_array.not-ltz?
+									contracts/macro
+									contracts/variadic.nez?
+									deferred_output.not-ltz?
+									(:not? (call is_writable_slice formal/type)))
+								(@doc "Do not grant retention to an unrelated parameter or an optional tail.")
+								(then (return (call entry_at item -1i32 23u32))))
+
+							(match formal/c_mode
+								(@doc "Only nullable arrays carry both a checked live bound and explicit absence.")
+								(case NullableArray (set formal/c_mode CArgumentMode:RetainedArray))
+								(case _ (return (call entry_at item -1i32 23u32))))
+
+							(set retained_array index)
+							(:set parameters index.to-u32 formal)))
+
 					(let fresh (call read_c_marker &arena &nodes part &allocate_bytes_marker))
 					(let table (call read_c_marker &arena &nodes part &allocate_records_marker))
 
@@ -1959,6 +2142,7 @@
 							(if
 								(:or?
 									buffer_output.not-ltz?
+									deferred_output.not-ltz?
 									contracts/macro
 									(:and?
 										contracts/variadic.nez?
@@ -2113,6 +2297,12 @@
 										(@doc "Only the allocation operation may write the actual pointer slot.")
 										(case AllocateRecords)
 										(case _ (return (call entry_at item -1i32 23u32)))))
+								(case AllocatedElements
+									(let _)
+
+									(if (:ne? deferred_output index)
+										(@doc "An ordinary borrow cannot expose an unpublished allocation.")
+										(then (return (call entry_at item -1i32 23u32)))))
 								(case AllocatedBytes
 									(if (:ne? buffer_output index)
 										(@doc "A bare loan cannot expose a replaceable native allocation.")
@@ -2817,6 +3007,38 @@
 								(then (set result_type (call record_type row)))
 								(else (:set result_type (call native_value_type &records row)))))
 						(else (:set result_type (call native_owner_type resource))))))
+
+			(if (:or? deferred_output.not-ltz? retained_array.not-ltz? fresh_owner/present)
+				(@doc "Only an ordinary pointer owner can delimit these output loans.")
+				(then
+					(if (:or? buffer_output.not-ltz? (:not? (call is_native_owner result_type)))
+						(@doc "A deferred allocation needs a unique producer and a consuming close.")
+						(then (return (call entry_at result_node -1i32 23u32))))
+
+					(let result_owner
+						(call read_c_owner
+							&arena &nodes
+							nodes[(:to-u32 (call native_owner_declaration result_type))]))
+
+					(match result_owner/failure
+						(@doc "This protocol uses an actual null handle to signal failed setup.")
+						(case Null)
+						(case _ (return (call entry_at result_node -1i32 23u32))))
+
+					(if
+						(:or?
+							contracts/macro
+							contracts/variadic.nez?
+							(call has_storage result_owner)
+							result_owner/drop.ltz?
+							(:and?
+								deferred_output.not-ltz?
+								(:not?
+									(call deferred_close_status
+										&arena &nodes (call native_owner_declaration result_type)
+										nodes[result_owner/drop.to-u32] context &flags))))
+						(@doc "The result must carry a real pointer with a declared destructor.")
+						(then (return (call entry_at result_node -1i32 23u32))))))
 
 			(if
 				(:and?

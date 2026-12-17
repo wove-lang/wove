@@ -1,0 +1,413 @@
+(module scalar_retained_check
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Check the lexical lifetime of exclusive native outputs before emitting any pointer to caller storage.")
+
+	(use wove-lib "lib:bytes" (only bytes_equal_span))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value indirect_call_kind) (value c_null_argument_kind) (value local_reference_kind) (value direct_call_kind)))
+	(use wove-file "../../source/c_markers.wove" (only read_fresh_owner))
+	(use wove-file "../../source/c_names.wove" (only native_symbol_start native_symbol_end))
+	(use wove-file "../../source/c_owners.wove" (only read_c_owner))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../array/types.wove" (only is_array_owner))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) (type DeferredEffect)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement) (value owner_assignment)))
+	(use wove-file "../function_rows.wove" (only (type ScalarParameter) (type ScalarFunction)))
+	(use wove-file "../native_owner_types.wove" (only native_owner_declaration))
+	(use wove-file "../owners.wove" (only native_handle_consume_kind native_handle_borrow_kind owner_is_null_kind))
+	(use wove-file "../provenance/access.wove" (only (type ProvenanceAccesses) provenance_access_count provenance_access))
+	(use wove-file "../provenance/order.wove" (only source_contains_site))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_fixed_slice_storage))
+
+	(fn closing_call (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (move_site i32) (type u32)) (returns bool)
+		(@doc "Only the original one-argument native destructor may consume the handle, even through an import alias.")
+		(body
+			(let row expressions[nodes[move_site.to-u32]/parent.to-u32])
+
+			(if (:or? (:ne? row/kind direct_call_kind) (:ne? row/first move_site))
+				(@doc "Reject returns, aggregate storage and indirect transfers.")
+				(then (return false)))
+
+			(let callee functions[row/target.to-u32])
+
+			(if
+				(:or?
+					callee/body.not-ltz?
+					(:ne? callee/arity 1i32)
+					(:ne? callee/result 5u32)
+					callee/c_macro
+					callee/c_variadic.nez?)
+				(@doc "A terminal operation consumes exactly one owner and reports a native int status.")
+				(then (return false)))
+
+			(let owner
+				(call read_c_owner
+					&source &nodes nodes[(:to-u32 (call native_owner_declaration type))]))
+			(let drop nodes[owner/drop.to-u32])
+			(let symbol nodes[callee/name.to-u32])
+			(return
+				(call bytes_equal_span
+					&source (call native_symbol_start symbol) (call native_symbol_end symbol)
+					&source drop/start drop/end))))
+
+	(fn check_lease (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (accesses &ProvenanceAccesses) (expressions (mut []ScalarExpression)) (decl i32) (site i32) (backing i32) (other i32) (ticket i32) (limit i32)) (returns i32)
+		(@doc "Protect both exclusive places from access, replacement or early destruction until the original owner closes.")
+		(body
+			(let binding statements[decl.to-u32])
+			(let scope nodes[decl.to-u32]/parent)
+			(let-mut stop limit)
+
+			(for (let index) (range site.inc limit)
+				(@doc "Retain the lexical loan through nested branches. An explicit release must dominate any subsequent reuse.")
+				(body
+					(if (:not? (call source_contains_site &nodes scope index))
+						(@doc "Automatic cleanup occurs before the first following sibling of this block.")
+						(then
+							(set stop index)
+							(break)))
+
+					(if (call source_contains_site &nodes site index)
+						(@doc "The ordinary call checker already excluded aliasing among the producer operands.")
+						(then (continue)))
+
+					(let row expressions[index.to-u32])
+					(let stmt statements[index.to-u32])
+
+					(if
+						(:and?
+							(:or? (:eq? stmt/kind 17u32) (:eq? stmt/kind owner_assignment))
+							(:or?
+								(:eq? stmt/target backing)
+								(:and? other.not-ltz? (:eq? stmt/target other))))
+						(@doc "Assignments do not always evaluate a local read of the displaced place.")
+						(then (return index)))
+
+					(if
+						(:and?
+							row/borrowed_owner
+							(:or?
+								(:eq? row/target backing)
+								(:and? other.not-ltz? (:eq? row/target other))))
+						(@doc "Array borrows and moves retain the resolved local on the expression itself.")
+						(then (return index)))
+
+					(if (:ne? row/kind local_reference_kind)
+						(@doc "A separate access pass covers borrows without a local read.")
+						(then (continue)))
+
+					(if
+						(:or?
+							(:eq? row/target backing)
+							(:and? other.not-ltz? (:eq? row/target other)))
+						(@doc "Native storage remains exclusively borrowed through close.")
+						(then (return index)))
+
+					(if (:ne? row/target binding/target)
+						(@doc "Other owners have independent lifetimes.")
+						(then (continue)))
+
+					(let parent nodes[index.to-u32]/parent)
+					(let op expressions[parent.to-u32])
+
+					(if
+						(:or?
+							(:eq? op/kind (call owner_is_null_kind))
+							(:eq? op/kind (call native_handle_borrow_kind)))
+						(@doc "A presence query or ordinary shared native loan cannot transfer ownership.")
+						(then (continue)))
+
+					(if
+						(:or?
+							(:ne? op/kind (call native_handle_consume_kind))
+							(:not?
+								(call closing_call
+									&source &nodes &functions &expressions parent binding/type)))
+						(@doc "The output association cannot be moved, reopened or lost.")
+						(then (return parent)))
+
+					(let close nodes[parent.to-u32]/parent)
+					(let statement nodes[close.to-u32]/parent)
+
+					(if
+						(:or?
+							(:ne? nodes[statement.to-u32]/parent scope)
+							(:ne? statements[statement.to-u32]/value close))
+						(@doc "Require a standalone status binding in the same scope before making the slots available again.")
+						(then (return close)))
+
+					(if ticket.not-ltz?
+						(@doc "Only deferred allocations publish a new output at close.")
+						(then
+							(let-mut release expressions[close.to-u32])
+							(set release/deferred (DeferredEffect:End ticket))
+							(:set expressions close.to-u32 release)))
+
+					(set stop close)
+					(break)))
+
+			(for (let index) (range 0u32 (call provenance_access_count &accesses))
+				(@doc "Address-taking and whole-place writes also conflict when no local value is loaded.")
+				(body
+					(let access (call provenance_access &accesses index))
+
+					(if
+						(:and?
+							access/origin/local
+							(:gt? access/site site)
+							(:lt? access/site stop)
+							(:or?
+								(:eq? access/origin/target backing)
+								(:and? other.not-ltz? (:eq? access/origin/target other)))
+							(:not? (call source_contains_site &nodes site access/site)))
+						(@doc "Report the original overlapping operand.")
+						(then (return access/site)))))
+
+			(return -1i32)))
+
+	(fn check_output (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (accesses &ProvenanceAccesses) (expressions (mut []ScalarExpression)) (arg i32) (ordinal i32) (limit i32)) (returns i32)
+		(@doc "The creating call must initialize one stable owner. Its output and count remain inaccessible until the owning block exits or its unconditional destructor returns.")
+		(body
+			(let site nodes[arg.to-u32]/parent)
+			(let decl nodes[site.to-u32]/parent)
+			(let binding statements[decl.to-u32])
+			(let-mut call_row expressions[site.to-u32])
+
+			(if
+				(:or?
+					(:ne? call_row/kind direct_call_kind)
+					(:ne? binding/value site)
+					(:ne? binding/kind 15u32))
+				(@doc "A nested, forwarded or replaceable handle has no unique cleanup edge.")
+				(then (return site)))
+
+			(let-mut count call_row/first)
+
+			(for (let index) (range 0i32 ordinal)
+				(@doc "Use the original declared count argument without evaluating it again.")
+				(body
+					(set count nodes[count.to-u32]/next_sibling)))
+
+			(let length expressions[count.to-u32])
+			(let root expressions[arg.to-u32]/first)
+
+			(if root.ltz?
+				(@doc "A missing operand cannot identify a retained output slot.")
+				(then (return arg)))
+
+			(let slot expressions[root.to-u32])
+
+			(if
+				(:or?
+					(:ne? slot/kind local_reference_kind)
+					length/borrowed_owner.not?
+					(:ne? length/projection -1i32)
+					length/target.ltz?)
+				(@doc "Both retained places must be whole local bindings.")
+				(then (return arg)))
+
+			(set call_row/deferred (DeferredEffect:Begin arg))
+			(:set expressions site.to-u32 call_row)
+			(return
+				(call check_lease
+					&source &nodes &functions &statements &accesses (&mut expressions) decl site
+					slot/target length/target arg limit))))
+
+	(fn check_buffer (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (accesses &ProvenanceAccesses) (expressions (mut []ScalarExpression)) (site i32) (arg i32) (stream i32) (limit i32)) (returns i32)
+		(@doc "Accept a direct producer or an initial configuration of an untouched local returned by a declared fresh factory.")
+		(body
+			(let parent nodes[site.to-u32]/parent)
+			(let-mut decl parent)
+
+			(if stream.not-ltz?
+				(@doc "The configured handle must be the same original owner on every path.")
+				(then
+					(let loan expressions[stream.to-u32])
+
+					(if (:or? (:ne? loan/kind (call native_handle_borrow_kind)) loan/first.ltz?)
+						(@doc "Only a direct shared loan keeps the configured handle at its original address.")
+						(then (return stream)))
+
+					(let local expressions[loan/first.to-u32])
+
+					(if (:or? (:ne? local/kind local_reference_kind) (:ne? local/type loan/type))
+						(@doc "An alias cannot establish that the handle is still fresh.")
+						(then (return stream)))
+
+					(set decl nodes[local/target.to-u32]/parent)
+					(let binding statements[decl.to-u32])
+
+					(if
+						(:or?
+							(:ne? binding/kind 15u32)
+							(:ne? binding/target local/target)
+							binding/value.ltz?
+							(:and?
+								(:ne? parent nodes[decl.to-u32]/parent)
+								(:or?
+									(:ne? statements[parent.to-u32]/value site)
+									(:ne? nodes[parent.to-u32]/parent nodes[decl.to-u32]/parent))))
+						(@doc "Require unconditional configuration in the owner's own scope so loop reentry cannot configure it twice.")
+						(then (return stream)))
+
+					(let producer expressions[binding/value.to-u32])
+
+					(if (:ne? producer/kind direct_call_kind)
+						(@doc "A move or aggregate field has no proven operation history.")
+						(then (return stream)))
+
+					(let factory functions[producer/target.to-u32])
+
+					(if
+						(:or?
+							factory/body.not-ltz?
+							(:get.not?
+								(call read_fresh_owner
+									&source &nodes
+									(call form_parts
+										&source &nodes nodes[factory/declaration.to-u32]))
+								present))
+						(@doc "Only an explicit factory contract establishes a fresh resource.")
+						(then (return stream)))
+
+					(for (let index) (range binding/value.inc limit)
+						(@doc "Before configuration a null test is permitted, but no earlier borrow, transfer or operation on the owner.")
+						(body
+							(if
+								(:and?
+									(:gt? index site)
+									(:not? (call source_contains_site &nodes site index)))
+								(@doc "All arguments of the configuration have now been checked.")
+								(then (break)))
+
+							(if
+								(:or?
+									(:eq? index site)
+									(call source_contains_site &nodes stream index)
+									(call source_contains_site &nodes binding/value index))
+								(@doc "The acquisition arguments precede the new handle. The configured owner loan is the intended first operation.")
+								(then (continue)))
+
+							(let row expressions[index.to-u32])
+
+							(if
+								(:or?
+									(:eq? row/kind direct_call_kind)
+									(:eq? row/kind indirect_call_kind))
+								(@doc "Even a call without the original handle could act on all resources, including inside the configuration arguments.")
+								(then (return stream)))
+
+							(if
+								(:and?
+									(:eq? row/kind local_reference_kind)
+									(:eq? row/target binding/target)
+									(:ne?
+										expressions[nodes[index.to-u32]/parent.to-u32]/kind
+										(call owner_is_null_kind)))
+								(@doc "A prior operation can change the resource's buffering state.")
+								(then (return stream)))))))
+
+			(let buffer expressions[arg.to-u32])
+
+			(if (:eq? buffer/kind c_null_argument_kind)
+				(@doc "Explicit null selects a native policy without retaining caller storage.")
+				(then (return -1i32)))
+
+			(let binding statements[decl.to-u32])
+
+			(if
+				(:or?
+					(:ne? binding/kind 15u32)
+					(:and? stream.ltz? (:ne? binding/value site))
+					buffer/borrowed_owner.not?
+					buffer/target.ltz?
+					buffer/projection.not-ltz?)
+				(@doc "Keep only direct, whole local backing and an immutable resource identity.")
+				(then (return arg)))
+
+			(let origin nodes[buffer/target.to-u32]/parent)
+			(let storage statements[origin.to-u32])
+
+			(if
+				(:or?
+					(:not-lt? origin decl)
+					(:ne? storage/target buffer/target)
+					(:and?
+						(:not? (call is_array_owner storage/type))
+						(:not? (call is_fixed_slice_storage &records storage/type true))))
+				(@doc "Earlier owning storage must outlive automatic cleanup. A derived slice or incoming parameter is insufficient.")
+				(then (return arg)))
+
+			(return
+				(call check_lease
+					&source &nodes &functions &statements &accesses (&mut expressions) decl site
+					buffer/target -1i32 -1i32 limit))))
+
+	(fn check_retained (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (accesses &ProvenanceAccesses) (expressions (mut []ScalarExpression))) (returns i32)
+		(@doc "Bind each retained output pair to the exact direct creator and its terminal operation.")
+		(body
+			(for (let index) (range caller/body caller/tree_limit)
+				(@doc "Only canonical actuals inside the selected body have an owner lifetime here.")
+				(body
+					(if (:not? (call source_contains_site &nodes caller/body index))
+						(@doc "A separate definition has a separate owner chain.")
+						(then (break)))
+
+					(let call_row expressions[index.to-u32])
+
+					(if (:ne? call_row/kind direct_call_kind)
+						(@doc "The original direct call selects the exact native contract.")
+						(then (continue)))
+
+					(let callee functions[call_row/target.to-u32])
+
+					(if (:or? callee/body.not-ltz? callee/c_extents.eqz?)
+						(@doc "Only native signatures with original checked extents can retain these operands.")
+						(then (continue)))
+
+					(let-mut arg call_row/first)
+
+					(for (let ordinal) (range 0i32 callee/arity)
+						(@doc "Inspect only the supplied fixed operands and honor explicit null.")
+						(body
+							(if arg.ltz?
+								(@doc "Omitted variadic operands carry no leases.")
+								(then (break)))
+
+							(let-mut invalid -1i32)
+
+							(match parameters[(:add.to-u32 callee/params ordinal)]/c_mode
+								(@doc "The exclusive lender is either the acquisition or a fresh existing owner.")
+								(case DeferElements
+									(let paired)
+									(set invalid
+										(call check_output
+											&source &nodes &functions &statements &accesses
+											(&mut expressions) arg paired caller/tree_limit)))
+								(case RetainedArray
+									(set invalid
+										(call check_buffer
+											&source &nodes &functions &records &statements &accesses
+											(&mut expressions) index arg -1i32 caller/tree_limit)))
+								(case ConfigureArray
+									(let owner)
+									(let-mut stream call_row/first)
+
+									(for (let skip) (range 0i32 owner)
+										(@doc "A fixed formal always has its exact source operand.")
+										(body
+											(set stream nodes[stream.to-u32]/next_sibling)))
+
+									(set invalid
+										(call check_buffer
+											&source &nodes &functions &records &statements &accesses
+											(&mut expressions) index arg stream caller/tree_limit)))
+								(case _))
+
+							(if invalid.not-ltz?
+								(@doc "Stop at the first unproven use.")
+								(then (return invalid)))
+
+							(set arg nodes[arg.to-u32]/next_sibling)))))
+
+			(return -1i32))))
