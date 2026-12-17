@@ -9,6 +9,7 @@
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar void_type is_builtin_integer))
 	(use wove-file "./callback_borrows.wove" (only callback_borrow_formal callback_borrow_leaf))
+	(use wove-file "./entry/check.wove" (only concurrent))
 	(use wove-file "./entry/context.wove" (only is_wove_record))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
 	(use wove-file "./records.wove" (only (type ScalarRecord) is_native_integer is_place_reference is_mutable_place_reference place_reference_target slice_element_type))
@@ -21,7 +22,7 @@
 			(Exclusive)))
 
 	(fn thread_borrow_signature (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (name i32)) (returns bool)
-		(@doc "An invocation on another thread can read immutable scalars or checked Wove records for the duration promised by the native caller.")
+		(@doc "An invocation on another thread can borrow immutable scalars or checked Wove records for the duration promised by the native caller.")
 		(body
 			(let index (call callback_borrow_formal &source &nodes &records name))
 
@@ -39,7 +40,7 @@
 			(let-mut leaf signature/first)
 
 			(while leaf.not-ltz?
-				(@doc "Every shared argument must independently exclude mutable and foreign storage.")
+				(@doc "Only an explicitly erased record may request exclusive access, subject to a source relationship.")
 				(body
 					(let input (call callback_borrow_leaf &records leaf))
 
@@ -48,10 +49,11 @@
 							(call is_builtin_scalar input/type)
 							(:and?
 								(call is_place_reference input/type)
-								(:not? (call is_mutable_place_reference input/type))
 								(:or?
-									(call is_builtin_scalar
-										(call place_reference_target &records input/type))
+									(:and?
+										(:not? (call is_mutable_place_reference input/type))
+										(call is_builtin_scalar
+											(call place_reference_target &records input/type)))
 									(:and?
 										input/erased
 										(call is_wove_record
@@ -67,13 +69,31 @@
 	(fn invalid_callback_sources (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (start i32) (limit i32) (fixed bool)) (returns i32)
 		(@doc "Check each authored relationship against this exact fixed operation's canonical formals; ordinary whole-call loans and invocation leases retain their existing lifetimes.")
 		(body
+			(let-mut frames ([]bool:alloc 0u32))
+
 			(for (let slot) (range start limit)
 				(@doc "Even a declaration without operation directives must identify an exclusive source for each mutable invocation parameter.")
 				(body
 					(let parameter parameters[slot.to-u32])
 
-					(if (:not? (call is_c_sync_callback_mode parameter/c_mode))
-						(@doc "Only synchronous callbacks may use invocation-scoped references.")
+					(if
+						(:and?
+							(call is_mutable_place_reference parameter/type)
+							(call is_wove_record
+								&records (call place_reference_target &records parameter/type)))
+						(@doc "Only operations with writable Wove frames need the per-source ownership check.")
+						(then
+							(if frames.len.eqz?
+								(@doc "Reserve one pending bit per formal when the first exclusive frame appears.")
+								(then (:set frames ([]bool:alloc (:sub.to-u32 limit start)))))
+
+							(:set frames (:sub.to-u32 slot start) true)))
+
+					(if
+						(:or?.not?
+							(call is_c_sync_callback_mode parameter/c_mode)
+							(call concurrent parameter/c_mode))
+						(@doc "Only call-scoped invocations and checked thread adapters may receive a mapped loan.")
 						(then (continue)))
 
 					(let signature
@@ -107,8 +127,8 @@
 
 			(let-mut index (call next_c_operation &source &nodes function -1i32))
 
-			(if index.ltz?
-				(@doc "Unannotated native functions retain their existing path without allocating operation state.")
+			(if (:and? index.ltz? frames.len.eqz?)
+				(@doc "An ordinary signature needs no operation tables.")
 				(then (return -1i32)))
 
 			(let arity (:sub.to-u32 limit start))
@@ -141,10 +161,11 @@
 						(@doc "Every ordered callback operand must be an invocation input supplied by the explicitly named original parent.")
 						(then
 							(if (match target/c_mode
-								(@doc "Only the actual SyncCallback contract selects this native argument policy.")
+								(@doc "The relationship covers an invocation, independently of whether the code address is retained.")
 								(case SyncCallback false)
+								(case ThreadCallback false)
 								(case _ true))
-								(@doc "Nullable, retained and ordinary stored callbacks do not acquire a source relationship.")
+								(@doc "Nullable and unchecked retained callbacks cannot acquire an invocation source.")
 								(then (return index)))
 
 							(let signature
@@ -251,6 +272,22 @@
 										(@doc "Canonical K and T remain independent; equal C spellings or widths cannot substitute for the declared source type.")
 										(then (return role)))
 
+									(if
+										(:and?
+											(call is_mutable_place_reference origin/type)
+											(call is_wove_record &records type))
+										(@doc "The outer frame must be unique across concurrent callback slots as well as within a single invocation.")
+										(then
+											(if
+												(:or?
+													exclusive.not?
+													(:not? (call concurrent target/c_mode))
+													frames[parent/parent.to-u32].not?)
+												(@doc "Reserve the object for one exclusive thread input. A second receiver could run at the same time.")
+												(then (return role)))
+
+											(:set frames parent/parent.to-u32 false)))
+
 									(set leaf checked/next)
 									(set role nodes[role.to-u32]/next_sibling)))
 
@@ -303,5 +340,12 @@
 								(then (return index)))))
 
 					(set index (call next_c_operation &source &nodes function index))))
+
+			(for (let offset) (range 0u32 frames.len)
+				(@doc "Never expose an unrestricted mutable record pointer without a corresponding checked receiver.")
+				(body
+					(if frames[offset]
+						(@doc "Identify the unpaired original formal.")
+						(then (return parameters[(:add.to-u32 start offset.to-i32)]/name)))))
 
 			(return -1i32))))

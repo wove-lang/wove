@@ -6,6 +6,7 @@
 #define WOVE_THREAD_H
 
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -46,6 +47,36 @@ static inline int32_t wove_thread_join(WoveThread *thread) {
 	free(thread);
 	if (pthread_setcancelstate(previous, NULL)) abort();
 	return result;
+}
+
+/* Both addresses are borrowed until the coordinator joins this invocation. */
+typedef struct {
+	void (*run)(void *);
+	void *frame;
+} WoveInvocation;
+
+/* Disable cancellation while the service has exclusive access to the caller's record. */
+static inline void *wove_invocation_entry(void *arg) {
+	WoveInvocation *invocation = arg;
+	if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL)) abort();
+	invocation->run(invocation->frame);
+	return invocation;
+}
+
+/* Return false only before the handler starts. A live frame cannot outlast the protected join. */
+static inline bool wove_thread_invoke(void (*run)(void *), void *frame) {
+	WoveInvocation invocation = {run, frame};
+	pthread_t id;
+	int previous;
+	if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous)) abort();
+	bool started = pthread_create(&id, NULL, wove_invocation_entry, &invocation) == 0;
+	/* Only the original invocation can publish a complete update. */
+	if (started) {
+		void *completed;
+		if (pthread_join(id, &completed) || completed != &invocation) abort();
+	}
+	if (pthread_setcancelstate(previous, NULL)) abort();
+	return started;
 }
 
 #endif
