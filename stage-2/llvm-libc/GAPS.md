@@ -117,13 +117,17 @@ for nested aliases and addresses.
 
 ## Native values still replaced by snapshots
 
-No bundled function result uses `c-ext-snapshot`. Three globals still do.
+No bundled function result uses `c-ext-snapshot`. Only one global still does.
 Each symbol is counted once across supported profiles.
 
 | Family | Remaining | Symbols | Required support |
 | --- | ---: | --- | --- |
 | Environment global | 1 | `environ` | Preserve the vector and its entries across environment mutation only with proven loans. |
-| GNU program-name globals in `errno.h` | 2 | `program_invocation_name`, `program_invocation_short_name` | Track global pointer replacement and the lifetime of assigned storage. |
+
+The GNU `errno.h` globals `program_invocation_name` and
+`program_invocation_short_name` expose replaceable pointers for immediate
+null tests or explicit copies. Callers must synchronize access to the
+globals and their backing bytes. The integer lvalue `errno` is separate.
 
 Darwin `getgrgid`, `getgrnam`, `getgruuid` and `getgrent` return the native
 pointer. Callers can copy the thread-local record and its nested strings

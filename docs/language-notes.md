@@ -2172,6 +2172,18 @@ whose contents may change concurrently. Only a direct null test is permitted,
 even when the consumer declares `c-ext-immediate-reader`. This prevents
 copying or reading shared storage without proven exclusion.
 
+A native `let-mut` with `(c-ext-static-mut-cstr)` and a scoped pointer type
+exposes a replaceable nullable pointer to NUL-terminated text. Use
+`program_invocation_name.is-null` to test the current GNU name or
+`(native:copy-cstr program_invocation_name)` for an independent optional byte
+owner. Each operation reads the global once. A presence test grants no
+authority over a later read. The pointer cannot escape or pass to another
+call. Assignments require a string literal without embedded NUL and install
+writable storage with static lifetime. Callers must exclude concurrent
+replacement and mutation of the backing bytes during access, including
+through native aliases. Existing project declarations with
+`(c-ext-snapshot cstr)` and an optional byte owner retain implicit copies.
+
 On a fixed function returning a scoped native pointer or nullable pointer owner,
 `(@pragma (c-ext-cstr-result))` promises that a present pointer addresses
 readable NUL-terminated text. `(native:copy-cstr (call getenv &key))` copies
