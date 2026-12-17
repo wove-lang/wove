@@ -1799,6 +1799,13 @@ it at most once, and wait for every admitted callback before returning even
 on partial failure. The exclusive view and any shared context expire at
 return. Bounds checks alone cannot establish disjointness.
 
+A shared generic object source can also specialize to an array. Declare
+both ends as `(& C (@pragma (c-ext-void-ptr)))` and name the original
+formal in `(c-ext-callback-source run (object context) ...)`. The fixed
+thread bridge passes the opaque pointer unchanged. The callback receives
+the original shared slice, including any subrange bounds. Its elements
+must satisfy `Sync`. The bridge must drain every reader before returning.
+
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
 and recursion are supported. Calls through stored function values, shared
