@@ -1637,6 +1637,30 @@ for `fcntl` and `fcntl64`. A bridge without a selector keeps its open
 scalar tail.
 
 
+### Native union inputs
+
+Declare a native union view with `(c-ext-union-input)` inside a C bridge.
+Choose exactly one integer member in a direct constructor at the call site.
+
+```wove
+(struct Choice
+    (@pragma (c-ext-union-input))
+    (c-type "union choice")
+    (fields (small i32) (large i64)))
+
+(fn consume (params (item Choice)) (returns i32))
+```
+
+For example, `(call consume (Choice:new (large 42i64)))` initializes
+`large`. Clang supplies the native layout and passes the union by value.
+The caller must choose the arm expected by the native function. Wove adds
+no tag. Use a payload enum for tagged alternatives in Wove.
+
+Only fixed native function inputs accept these constructors. The integer
+expression is evaluated once. There is no separate ownership or cleanup
+for the overlapping members. Storing, reading, borrowing, nesting or
+returning the union, and declaring pointer arms, are unsupported.
+
 ### Retained static character inputs
 
 `(@pragma (c-ext-static-cstr text))` passes a direct, NUL-free string literal

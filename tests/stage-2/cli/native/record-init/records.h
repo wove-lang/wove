@@ -39,4 +39,15 @@ static inline int32_t verify_words(const struct wove_words *words) {
 		words->visible_zero == 0 && words->nested.marker == 0 && words->hidden == NULL ? 42 : 1;
 }
 
+union wove_choice {
+	int32_t small;
+	int64_t large;
+	void *hidden;
+};
+
+// Read only the active member of each by-value operand.
+static inline int32_t check_choices(union wove_choice left, union wove_choice right) {
+	return left.small == -7 && right.large == INT64_C(4294967297) ? 42 : 1;
+}
+
 #endif

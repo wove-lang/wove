@@ -894,7 +894,10 @@ The following boundaries remain relevant to future native API work:
   invalidation rules need explicit representation and lifetime contracts.
 - Retained callbacks, callback record graphs, C Blocks, `va_list` and indirect
   borrows require their corresponding generic language support.
-- Runtime-sized records, flexible storage, native unions and nested mutable
+- Native unions admit direct by-value inputs with one explicit integer arm.
+  Nested and returned unions, references, reads and pointer arms remain open
+  under #1204.
+- Runtime-sized records, flexible storage and nested mutable
   buffer loans must preserve the target layout and real storage extent.
 - Original `mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` retain opaque caller-supplied
   `mbstate_t`, native zero initialization and exact nullable operands.
