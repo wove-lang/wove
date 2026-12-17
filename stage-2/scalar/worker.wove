@@ -6,88 +6,10 @@
 	(use wove-file "../ir/expression/kinds.wove" (only (value worker_join_all_kind) (value worker_map_kind) (value worker_try_spawn_on_kind) (value worker_try_spawn_kind)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../source/types.wove" (only is_builtin_scalar))
 	(use wove-file "./array/types.wove" (only is_array_owner))
+	(use wove-file "./capabilities.wove" (only can_send))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "./records.wove" (only fixed_array_element array_owner_element is_enum_layout is_fixed_array is_generic_template is_native_record is_payload_enum is_record_type is_specialization_alias member_value_type record_index record_type (type ScalarRecord)))
-
-	(fn worker_payload (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (type u32) (visited (mut []u8))) (returns bool)
-		(@doc "Visit the checked layout graph and reject borrowed or native values reachable from a worker endpoint.")
-		(body
-			(if (call is_builtin_scalar type)
-				(@doc "Builtin scalar payloads satisfy the existing worker value-transfer category.")
-				(then (return true)))
-
-			(if (call is_array_owner type)
-				(@doc "Owning descriptor edges also carry their exact element type.")
-				(then
-					(return
-						(call worker_payload
-							&source &nodes &records (&mut bindings)
-							(call array_owner_element &records type) (&mut visited)))))
-
-			(if (:not? (call is_record_type type))
-				(@doc "Other worker payloads require a registered record-backed representation.")
-				(then (return false)))
-
-			(let index (call record_index type))
-			(let layout records[index.to-u32])
-
-			(if
-				(:or?
-					(call is_native_record layout)
-					layout/borrows_bytes
-					(call is_generic_template layout))
-				(@doc "Opaque native records and scoped records with a byte loan cannot cross the boundary.")
-				(then (return false)))
-
-			(if (:eq?.not? visited[index.to-u32] 0u8)
-				(@doc "Visit each layout once, even when an owned member leads back to an active layout.")
-				(then (return true)))
-
-			(:set visited index.to-u32 1u8)
-
-			(if (call is_specialization_alias layout)
-				(@doc "A repeated specialization can share the defining layout.")
-				(then
-					(return
-						(call worker_payload
-							&source &nodes &records (&mut bindings)
-							(call record_type layout/alias_of) (&mut visited)))))
-
-			(if (call is_fixed_array layout)
-				(@doc "Fixed arrays carry their element in the checked layout rather than a named field.")
-				(then
-					(return
-						(call worker_payload
-							&source &nodes &records (&mut bindings)
-							(call fixed_array_element &records layout) (&mut visited)))))
-
-			(if (:and? (call is_enum_layout layout) (:not? (call is_payload_enum layout)))
-				(@doc "A unit enum has an ordinary Wove tag and no payload storage.")
-				(then (return true)))
-
-			(let-mut field layout/first)
-
-			(while field.not-ltz?
-				(@doc "Inspect every checked record field and every populated enum variant.")
-				(body
-					(let member nodes[field.to-u32])
-					(let child
-						(call member_value_type
-							&source &nodes &records (&mut bindings) layout member))
-
-					(if
-						(:or?.not?
-							(:and? child.eqz? (call is_payload_enum layout))
-							(call worker_payload
-								&source &nodes &records (&mut bindings) child (&mut visited)))
-						(@doc "Only empty enum variants lack a checked member type.")
-						(then (return false)))
-
-					(:set field member/next_sibling)))
-
-			(return true)))
+	(use wove-file "./records.wove" (only is_record_type record_index (type ScalarRecord)))
 
 	(fn is_worker_record (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "An ordinary record endpoint uses a named Wove struct with its real by-value ABI.")
@@ -117,9 +39,8 @@
 			(let-mut visited ([]u8:alloc records.len))
 			(return
 				(:and?
-					(call worker_payload &source &nodes &records (&mut bindings) job (&mut visited))
-					(call worker_payload
-						&source &nodes &records (&mut bindings) result (&mut visited))))))
+					(call can_send &source &nodes &records (&mut bindings) job (&mut visited))
+					(call can_send &source &nodes &records (&mut bindings) result (&mut visited))))))
 
 	(fn worker_receipt_result (params (job u32) (result u32)) (returns i32)
 		(@doc "Mark the launch transport in the sign of the exact result code.")
