@@ -33,7 +33,9 @@ rule that prerequisites precede their public selection:
 The Darwin bundled order is `stddef.h`, `stdint.h`, `limits.h`, `math.h`,
 `stdlib.h`, `sys/types.h`, `stdio.h`, `unistd.h`, `time.h`, `sys/time.h`,
 `sys/resource.h`, `sys/wait.h`. Linux omits `stdint.h` and inserts
-`locale.h` before `stdlib.h`. The later explicit locale selection reuses it.
+`locale.h` before `stdlib.h`. The later explicit locale selection reuses it. Linux also
+includes `signal.h` immediately before `time.h` to complete the notification
+record for POSIX timer creation.
 The project wait bridge includes `limits.h` first, before ResourceUsage.
 That header therefore moves to the front and occurs only once. This makes
 project-provider identity observable even when bundled prerequisites evolve;

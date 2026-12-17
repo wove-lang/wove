@@ -1644,6 +1644,20 @@ view still fails. Without that declaration, null is rejected. All operands retai
 existing single-evaluation, element-identity, lender and loan rules. An original
 mutable view grants only its already declared call-scoped exclusive permission.
 
+An opaque `(type Timer (@pragma (c-ext-owned (drop timer_delete) value-storage)) (c-type "timer_t"))`
+keeps initialization separate from the native bits. A `c-ext-init` operand
+receives the original slot address. After zero status, a shared reference
+passes the stored identifier by value, even if it is zero. A consuming
+parameter or scope cleanup passes that same value once to the destructor.
+An inactive slot has no destructor obligation. Mutable access after
+initialization and nullable handle arguments are unavailable in this mode.
+
+A native record reference formal may declare
+`(@pragma (c-ext-require-field sigev_notify SIGEV_NONE))`. The named direct
+`i32` member must equal the native constant before the call. The check uses
+the captured address and leaves the record unchanged. With explicit
+`c-ext-nullable`, a literal null passes through without reading any field.
+
 A managed native storage type may declare one initializer predicate:
 
 ```wove

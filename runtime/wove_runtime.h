@@ -285,6 +285,7 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
    WVRT_INTEGER_LESS_EQUAL(wvrt_domain_count, wvrt_domain_maximum); \
  })
 
+void wvrt_check_c_field(int valid, int32_t file, uint32_t start, uint32_t end);
 _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end);
 
 // Compare a native in/out byte count before the call changes the original length.

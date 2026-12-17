@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the command stream
-and temporary name bindings, 170 spellings in 25 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the POSIX timer
+bindings, 165 spellings in 24 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -47,7 +47,7 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 | `sys/mman.h`, `sys/shm.h`, `sys/msg.h`, `sys/uio.h`, `sys/socket.h` | Mapping lifetimes, command-specific records, remote address spaces and nested message graphs. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. The explicit `_l` calls leave ambient descriptor functions outstanding. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
-| `time.h`, `locale.h`, `mqueue.h` | Linux timer owners and notification lifetimes, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
+| `time.h`, `locale.h`, `mqueue.h` | Retained timer notification payloads, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
 | `fenv.h`, `math.h`, `termios.h` | Decimal rounding, width-specific classification and window-size calls depend on target declarations. Generic `isnan` does not export the individual names. |
 
 The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
@@ -79,6 +79,15 @@ declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
 glibc target does expose `isnanf`, `isnanl` and `sem_clockwait`, while
 Darwin exposes `wcslcat` and `wcslcpy`. These observations do not cover
 other SDK versions, standards or macro-only interfaces.
+
+### POSIX timers
+
+Linux `time.h` provides `timer_create`, `timer_gettime`, `timer_settime`,
+`timer_getoverrun` and `timer_delete`. The initialized identifier can be
+zero. A null notification selects the native signal default. A supplied
+record requires explicit `SIGEV_NONE`. Signal payloads and thread callbacks
+need retained storage and delivery lifetime support. Darwin lacks the POSIX
+timer family in the tested SDK.
 
 ### Streams and temporary names
 
@@ -716,8 +725,8 @@ a null result retains its conservative output loan. See the
 [POSIX UTC](https://man7.org/linux/man-pages/man3/gmtime.3p.html) and
 [local-time contracts](https://man7.org/linux/man-pages/man3/localtime.3p.html).
 
-Static calendar record invalidation and POSIX timer lifecycles retain their
-separate validation requirements.
+Reading a recycled calendar record still needs proof of exclusion. The
+[POSIX timer bindings](#posix-timers) separately track timer ownership.
 
 ## Unlocked byte and line I/O
 
