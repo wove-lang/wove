@@ -1615,6 +1615,26 @@ pointer without creating backing storage or a loan. The formal remains
 `&[]u8`, and every present argument keeps the same static-storage restrictions.
 The contract does not apply to macros, variadic calls or mutable formals.
 
+Use `(c-ext-static-mut-cstr text)` on a fixed function for a retained
+writable pointer. The same literal restrictions apply. Each call site has
+its own writable static byte array initialized once. Native writes persist
+on later visits to that site. Callers must coordinate concurrent access.
+The original Wove literal remains immutable.
+
+### Thread-specific storage
+
+Create an empty key with `(native:alloc SpecificKey)`. Pass its mutable
+address and explicit `null` to `pthread_key_create` or `tss_create`. The
+success status activates the key even when its native value is zero.
+An inline callback with one opaque scoped input and a void result may
+declare `(c-ext-null destroy)` to admit only an absent function pointer.
+
+The setters take a direct literal or null to clear the calling thread's
+association. POSIX uses immutable static bytes. C11 uses writable static
+bytes for its mutable pointer parameter. The getters support only immediate
+presence tests. Deleting a key consumes the key without invoking a destructor.
+Coordinate all key uses before deletion or automatic cleanup.
+
 ### Allocating byte outputs
 
 A native `char *` alias with `(c-ext-owned allocated-bytes)` owns a replaceable
