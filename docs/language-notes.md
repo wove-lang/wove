@@ -2915,6 +2915,13 @@ existing null and destructor rules to occupied slots. Initialize with a fresh
 owner or an explicit move. Replacement, removal, growth and fixed-element
 moves preserve ownership and release each remaining resource once.
 
+A fixed native function with a shared pointer owner parameter can declare
+`(c-ext-storage-alternative handle PrivateSemaphore)`. Pass `&named` to
+lend the pointer or `(&mut local)` to lend the initialized native object's
+address exclusively. Initialization, consumption and cleanup still require
+the original nominal type. A native `(shared (@pragma (c-ext-zero)) i32)`
+parameter requires a checked zero literal. The caller supplies the value.
+
 For an empty native pointer owner, `(c-ext-init result (statuses 0))`
 accepts the returned pointer only on zero status. A failed call clears
 the slot without inspecting the output. Use the bare `c-ext-init` when

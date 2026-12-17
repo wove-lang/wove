@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the signal
-wait bindings, 229 spellings in 26 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the private
+semaphore bindings, 226 spellings in 25 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -225,7 +225,7 @@ Callers must copy before reuse if they need independent bytes.
 | `dirent.h` | `readdir` and Linux `readdir64` now return nullable stream-backed records. Callers explicitly copy `d_name` within `d_reclen`. Remaining gaps include `readdir_r` caller storage and output provenance, `alphasort` and `scandir` indirect record pointers, callbacks and allocated lists. `posix_getdents` needs a target exposing the native interface. |
 | `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` still needs retained storage. `getopt` needs argv reordering, retention and optarg loans. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
 | `stdlib.h` | `malloc`, `calloc`, `aligned_alloc` and `posix_memalign` produce opaque native allocations released by `free`. `realloc` and Linux `reallocarray` require proven nonzero dimensions. Zero and unknown resize sizes need an unambiguous ownership transition. Interior access and sized release need allocation extent and alignment evidence. |
-| `semaphore.h` | Named semaphores use the target failure sentinel, explicit or automatic close and independent unlink. Unnamed semaphores still require shared operation signatures over initialized caller storage. Linux clock-selected waits remain open. |
+| `semaphore.h` | Named semaphores use the target failure sentinel, explicit or automatic close and independent unlink. Private storage uses sem_init and sem_destroy with a distinct exclusive loan for operations, including Linux sem_clockwait. Process-shared initialization still requires proven shared storage. Darwin exposes deprecated initialization without a portable success guarantee. |
 | `mqueue.h` | Linux `mq_open` accepts the entire mode and nullable attribute pair or neither. Queue descriptors remain caller-managed. Notification needs a retained event and callback contract. |
 | `fcntl.h` | `open` and `openat` accept an omitted mode outside creation, including their Linux large-file variants. The Linux guard uses glibc’s complete `__O_TMPFILE` mask even in profiles hiding `O_TMPFILE`. `fcntl` and Linux `fcntl64` require a declared command and its empty, integer or exact lock, timed-lock or signal-owner operand. Darwin `openx_np` accepts explicit null security. Computed commands, other command-specific pointer and union shapes, typed file-security properties and `name_to_handle_at` flag-dependent mount-ID types remain open. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
