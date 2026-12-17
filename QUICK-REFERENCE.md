@@ -303,6 +303,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Copy a thread-local native record | `(native:copy-record (call getgrnam &name))` uses the declared `c-ext-thread-local-record` layout and outcome. |
 | Native static control | Module-level `(let ready (native:static PTHREAD_ONCE_INIT))` lends `&ready` to synchronized native calls. |
 | Copy terminated native text | `(@pragma (c-ext-cstr-result))` permits `(native:copy-cstr (call getenv &key))`. |
+| Copy a selected text result | Pair a `c-ext-text-selector` formal with a `c-ext-text-choice` constant for `(native:copy-cstr (call nl_langinfo RADIXCHAR))`. |
 | Copy inline text from a borrowed record | `(@pragma (c-ext-cstr-field d_name d_reclen))` grants `(native:copy-cstr (call readdir (&mut directory)) d_name)`. |
 | Terminated original view | `(@pragma (c-ext-cstr-view text))`; shared or exclusive `u8`/authored native `char` view contains NUL within its extent. A separate `c-ext-bytes` bound on `u8` is independent of termination. Unbounded views may declare explicit nullability. |
 | Macro-optional original interval | Use `(when-defined-bit flags NATIVE_CONST)` in `c-ext-cstr-end` to retain the ordinary NUL-view fallback when that native macro is absent. |

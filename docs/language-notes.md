@@ -2754,6 +2754,24 @@ no permission to scan for text. For example, `nl_langinfo` may return binary
 data. A destination-backed result keeps its lender through copying, and the
 owned copy remains usable after the destination changes.
 
+For an immediate pointer whose representation depends on a selector,
+mark one by-value native formal `(item (@pragma (c-ext-text-selector)) Item)`.
+The bridge defining that nominal type marks each suitable constant, for
+example `(const RADIXCHAR (@pragma (c-ext-text-choice)) Item)`. Together
+these promise that a present result for that choice is readable through
+its first NUL. The promise applies to every opted-in function using that
+selector type. A function with different guarantees must use a separate
+type or omit the marker. Unconditional text and presence-only contracts
+cannot be combined with this one.
+
+`(native:copy-cstr (call nl_langinfo RADIXCHAR))` copies the selected text
+before any other call. A renamed import retains the constant's identity.
+An unmarked constant, local value or computed item permits no such copy.
+Keep the explicit locale live through the call and copy. Callers must
+exclude concurrent changes to the locale or returned storage, including
+other native lookups that can replace it. The resulting owned bytes are
+independent of later lookups.
+
 When the original call acquires a native pointer owner, the explicit copy
 consumes the result and releases a present pointer once with its declared
 destructor. A bare call such as `(call strdup &text)` keeps the native owner.
