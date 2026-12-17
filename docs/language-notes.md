@@ -1741,6 +1741,23 @@ cannot leave its scope on a returning path. There is no implicit release.
 (if (call pthread_join slot null).nez? (then (call _Exit 2i32)))
 ```
 
+### Intrusive list nodes
+
+Declare a fieldless native record with `(@pragma (c-ext-link-slot))` and
+allocate each node in a mutable local using `struct:alloc`. A fixed void
+function takes two exclusive addresses of the same type marked
+`(c-ext-request link)` and `(c-ext-request predecessor)`, in that order.
+An explicitly nullable predecessor may receive null to start a singleton.
+Otherwise the predecessor must already belong to a list. A second fixed
+void function takes one exclusive address marked `(c-ext-request unlink)`.
+It must remove that node and repair adjacent links before returning.
+
+Membership is independent of pointer contents. A singleton still requires
+removal, and removal makes the node available for insertion again even if
+its old links remain in storage. Each linked node must stay in its original
+slot until removed. All incoming paths must agree on membership before
+either operation. No automatic unlink occurs.
+
 ### Native allocation roots
 
 A fieldless native record with `(@pragma (c-ext-root-slot))` represents a
