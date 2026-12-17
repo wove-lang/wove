@@ -20,9 +20,15 @@ struct WoveService {
 	WoveService *next;
 };
 
+/* One immutable pair per layout. Finishing consumes the frame, even without a destination. */
+typedef struct {
+	void (*invoke)(WoveTask *);
+	void (*finish)(WoveTask *, void *);
+} WoveTaskOps;
+
 struct WoveTask {
 	WovePool *pool;
-	void (*invoke)(WoveTask *);
+	const WoveTaskOps *ops;
 	WoveTask *next;
 	WoveCompletions *group;
 	bool done;
@@ -65,7 +71,7 @@ static inline void wove_pool_abandoned(void *unused) {
 /* Invoke without holding the scheduler lock, then restore the service cancellation policy. */
 static inline void wove_pool_execute(WoveTask *job) {
 	pthread_cleanup_push(wove_pool_abandoned, NULL);
-	job->invoke(job);
+	job->ops->invoke(job);
 	(void)wove_pool_protect();
 	pthread_cleanup_pop(0);
 }

@@ -88,3 +88,60 @@ int32_t check_completion_order(void) {
 	alarm(0);
 	return started == joined && !refuse && remaining == -1 ? 42 : 1;
 }
+
+/* A different frame layout owns a heap value and borrows one immutable batch input. */
+typedef struct {
+	WoveTask task;
+	const int32_t *bias;
+	int32_t *value;
+	unsigned *drops;
+} OwnedJob;
+
+/* Transform the exclusive input in place, using the original context on the service thread. */
+static void invoke_owned(WoveTask *task) {
+	OwnedJob *job = (OwnedJob *)task;
+	*job->value += *job->bias;
+}
+
+/* Return the exact allocation to the caller or destroy it with the abandoned result. */
+static void finish_owned(WoveTask *task, void *output) {
+	OwnedJob *job = (OwnedJob *)task;
+	/* Only an abandoned job destroys its own value. */
+	if (output) *(int32_t **)output = job->value;
+	else {
+		free(job->value);
+		++*job->drops;
+	}
+	job->value = NULL;
+}
+
+/* Drain all accepted frames before the stack context expires, including on refusal. */
+int32_t check_owned_frames(void) {
+	const int32_t bias = 2;
+	unsigned drops = 0;
+	WovePool *pool = wove_pool_open(2, 2, true);
+	WovePool *other = wove_pool_open(1, 1, true);
+	if (!pool || !other) abort();
+	WoveCompletions *group = wove_completions_new(pool);
+	if (!group) abort();
+	static const WoveTaskOps ops = {invoke_owned, finish_owned};
+	OwnedJob job = {.task = {.ops = &ops},
+		.bias = &bias, .value = malloc(sizeof(int32_t)), .drops = &drops};
+	if (!job.value) abort();
+	int32_t *original = job.value;
+	*original = 40;
+	if (wove_task_submit(wove_pool_reserve(other, false), group, &job.task)) abort();
+	if (job.value != original || *original != 40 || group->count || drops) abort();
+	if (!wove_pool_try_close(other)) abort();
+	wove_pool_drop(other);
+	if (!wove_task_submit(wove_pool_reserve(pool, false), group, &job.task)) abort();
+	int32_t *result = NULL;
+	wove_task_join(wove_task_take(group), &result);
+	if (result != original || *result != 42 || job.value || drops) abort();
+	job.value = result;
+	if (!wove_task_submit(wove_pool_reserve(pool, false), group, &job.task)) abort();
+	wove_completions_drop(group);
+	if (job.value || drops != 1) abort();
+	wove_pool_drop(pool);
+	return started == joined ? 42 : 1;
+}
