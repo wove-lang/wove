@@ -3120,3 +3120,31 @@ preserve open inputs/publication. Existing packets, 15 enum source protocol
 cases and the existing strict native forwarding repair remain covered; no new
 packet scaffold, reason, lookup, type syntax, acceptance or duplicate repair
 row is introduced.
+
+## Generic parameter declaration kinds (#3775)
+
+Three context-specific causes explain existing Source22 kind rejections without
+changing acceptance or the original primary: Wove functions allow type, const
+and fn; records allow type and const; selected bodyless native functions allow
+only type. A nominal declaration context replaces the reader's previous function
+boolean. Unsupported tags capture a cause only with an existing valid bare name
+candidate; missing, malformed and reserved names retain their earlier rejection.
+Record/native kind restrictions still follow full parameter syntax validation.
+Duplicate, metadata, bounds and malformed function/constant signatures remain
+separate. Unselected native declarations remain lazy.
+
+The typed cause survives graph admission, expansion and record type preparation.
+Public normalization requires Source22, a real nonempty source primary and the
+explicit cause; unrelated facts are cleared. Messages offer only the legal kinds
+for the actual declaration context, with no inferred target or declaration note.
+No renderer lookup, native compatibility proof or language extension is added.
+
+All 28 surviving selected original consumers pass unchanged on parent and
+candidate, using evaluated Make reader ownership and existing staging. Twenty-four
+paired check/format JSON/human observations preserve status, code, spans and input
+bytes across the three contexts. Fifty-one exclusion observations preserve name,
+duplicate, metadata, bounds and malformed-signature precedence, including an unused
+native declaration. Three permanent exact-output recipes retain open input and
+publication bytes; three check/format and strict native repairs exercise every
+advertised kind and return 42. The existing requirement packet shares Source22
+namespace, stale-fact and fallback controls without adding a test scaffold.
