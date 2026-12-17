@@ -7,8 +7,8 @@
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../text/write_result.wove" (only written_offset))
 	(use wove-file "./captured.wove" (only (type CapturedDiagnosticFacts) no_captured_diagnostic_facts capture_diagnostic_type_facts))
-	(use wove-file "./context.wove" (only (type DiagnosticContext) (type TypeDescription) (type SourceLocation) has_named_type_facts))
-	(use wove-file "./scalars.wove" (only scalar_name_width write_scalar_name))
+	(use wove-file "./context.wove" (only (type DiagnosticContext) (type TypeDescription) (type ArrayTypeDescription) (type ArrayTypeLeaf) valid_array_type_description (type SourceLocation) has_named_type_facts))
+	(use wove-file "./scalars.wove" (only (type BuiltinName) scalar_name_width write_scalar_name))
 	(use wove-file "./type_qualifier.wove" (only (type TypeQualifier)))
 
 	(let owning_array_prefix "[]")
@@ -75,34 +75,71 @@
 
 			(return (move bytes))))
 
+	(fn capture_builtin_type_description (params (name BuiltinName)) (returns []u8)
+		(@doc "Own the existing canonical builtin spelling with complete-write fallback, independently of array capture.")
+		(body
+			(let-mut bytes ([]u8:alloc (call scalar_name_width name)))
+			(let written (call write_scalar_name name (&mut bytes) (call written_offset 0u32)))
+
+			(match written
+				(@doc "Retain the original complete-write publication and failure fallback.")
+				(case Written (let _) (return (move bytes)))
+				(case Failed (let _) (return ([]u8:alloc 0u32))))))
+
+	(fn capture_array_leaf (params (leaf ArrayTypeLeaf) (arena &[]u8) (files &[]SuppliedFile)) (returns []u8)
+		(@doc "Return one fresh owned leaf through its typed authority without creating recursive array capture or branch-owned local state.")
+		(body
+			(match leaf
+				(@doc "Only the leaf's enum alternative selects its existing capture routine.")
+				(case Builtin (let name) (return (call capture_builtin_type_description name)))
+				(case Named
+					(let name)
+					(return
+						(call capture_named_type_description name TypeQualifier:Value &arena &files))))))
+
+	(fn capture_array_type_description (params (shape ArrayTypeDescription) (arena &[]u8) (files &[]SuppliedFile)) (returns []u8)
+		(@doc "Own the checked builtin or canonical Wove leaf once, then prepend exactly the retained number of owning layers without looking up semantic types.")
+		(body
+			(if (:not? (call valid_array_type_description shape))
+				(@doc "Incomplete array facts publish no partial name.")
+				(then (return ([]u8:alloc 0u32))))
+
+			(let leaf (call capture_array_leaf shape/leaf &arena &files))
+			(let length
+				(:add (:mul shape/layers.to-u64 owning_array_prefix.len.to-u64) leaf.len.to-u64))
+
+			(if (:or? leaf.len.eqz? (:gt? length u64:MAX-U32))
+				(@doc "Missing names and unrepresentable output sizes preserve the generic fallback without truncation.")
+				(then (return ([]u8:alloc 0u32))))
+
+			(let-mut bytes ([]u8:alloc length.to-u32))
+			(let-mut cursor 0u32)
+			(let-mut layer 0u32)
+
+			(while (:lt? layer shape/layers)
+				(@doc "Write each checked owning layer exactly once into the independently owned description.")
+				(body
+					(set cursor (call bytes_copy &owning_array_prefix (&mut bytes) cursor))
+					(set layer layer.inc)))
+
+			(set cursor (call bytes_copy &leaf (&mut bytes) cursor))
+
+			(if (:ne? cursor bytes.len)
+				(@doc "A partial type description never escapes capture.")
+				(then (return ([]u8:alloc 0u32))))
+
+			(return (move bytes))))
+
 	(fn capture_type_description (params (description TypeDescription) (arena &[]u8) (files &[]SuppliedFile)) (returns []u8)
 		(@doc "Own only the payload selected by the original display authority; absent descriptions have no default name.")
 		(body
 			(match description
 				(@doc "Builtin and owning-array payloads use fixed syntax and the existing builtin-name writer; named payloads use the original bounded copy.")
 				(case Unavailable (return ([]u8:alloc 0u32)))
-				(case Builtin
-					(let name)
-					(let-mut bytes ([]u8:alloc (call scalar_name_width name)))
-					(let written
-						(call write_scalar_name name (&mut bytes) (call written_offset 0u32)))
-
-					(match written
-						(@doc "Retain the original complete-write publication and failure fallback.")
-						(case Written (let _) (return (move bytes)))
-						(case Failed (let _) (return ([]u8:alloc 0u32)))))
-				(case OwningBuiltinArray
-					(let name)
-					(let-mut bytes
-						([]u8:alloc (:add owning_array_prefix.len (call scalar_name_width name))))
-					(let first (call bytes_copy &owning_array_prefix (&mut bytes) 0u32))
-					(let written
-						(call write_scalar_name name (&mut bytes) (call written_offset first)))
-
-					(match written
-						(@doc "Publish only the complete fixed array prefix and checked builtin element spelling.")
-						(case Written (let _) (return (move bytes)))
-						(case Failed (let _) (return ([]u8:alloc 0u32)))))
+				(case Builtin (let name) (return (call capture_builtin_type_description name)))
+				(case OwningArray
+					(let shape)
+					(return (call capture_array_type_description shape &arena &files)))
 				(case Named
 					(let name)
 					(return
