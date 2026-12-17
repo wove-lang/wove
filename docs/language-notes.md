@@ -1672,7 +1672,10 @@ returning the union, and declaring pointer arms, are unsupported.
 
 Use `(@pragma (c-ext-callback-thread run))` on a fixed C function when
 `run` may execute on another thread. Supply a direct `fn-ref` with the exact
-scalar signature. The native caller can retain the code address.
+declared signature. The native caller can retain the code address.
+In addition to scalar signatures, an entry may accept one opaque scoped
+pointer. If it returns that pointer type, each return must supply the
+typed null directly. The input cannot escape through a return.
 
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 integer arithmetic, direct calls and recursion are supported. Calls through
@@ -1680,6 +1683,32 @@ stored function values, native calls, shared globals, worker launches and
 implicit owner cleanup lack a concurrent execution proof. A
 `thread.entry_effect` error points to the unproved operation. Ordinary
 `c-ext-callback` declarations retain their existing contract.
+
+### Explicit native obligations
+
+Declare an opaque native record with `(@pragma (c-ext-obligation))`.
+Its mutable local starts empty with `struct:alloc`. The first formal of
+a fixed native function returning `i32` carries a request marker.
+
+| First formal | On success | On failure |
+| --- | --- | --- |
+| `(slot (@pragma (c-ext-request acquire 0)) (mut Handle))` | Live, even for a zero handle | Empty |
+| `(slot (@pragma (c-ext-request discharge 0)) Handle)` | Empty | Still live |
+| `(slot (@pragma (c-ext-request discharge-output OK)) Handle)` | Empty, result readable | Still live, result unreadable |
+
+For the output form, supply an additional mutable `i32` local by exclusive
+reference, or explicit null if the bridge permits it. Use a fresh result
+slot for a retry. Test the original call directly against zero or the
+declared success constant from the same bridge. An unchecked result
+permits neither reuse nor another discharge. A live or uncertain obligation
+cannot leave its scope on a returning path. There is no implicit release.
+
+```wove
+(let-mut slot (struct:alloc Joinable))
+(if (call pthread_create (&mut slot) null (fn-ref start) null).nez?
+    (then (return 1i32)))
+(if (call pthread_join slot null).nez? (then (call _Exit 2i32)))
+```
 
 ### Process termination
 
