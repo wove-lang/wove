@@ -3,13 +3,15 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Refine one original optional output formal without confusing absence with unknown state or initialized descriptor contents.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value boolean_not_kind) (value optional_view_absent) (value parameter_reference_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value scoped_native_is_null_kind) (value boolean_not_kind) (value optional_view_absent) (value parameter_reference_kind)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../provenance/flow.wove" (only (type ProvenanceBinding) provenance_binding put_binding_fact))
-	(use wove-file "../provenance/values.wove" (only (type LoanOrigins) provenance_value))
+	(use wove-file "../provenance/grants/temporaries.wove" (only retire_completed_grant_temporaries))
+	(use wove-file "../provenance/grants/transfer.wove" (only end_grant))
+	(use wove-file "../provenance/values.wove" (only (type NativeCursorWitness) retain_native_cursor_witness (type LoanOrigins) provenance_value))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_optional_output_slot_reference))
-	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal))
+	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_calls_count output_calls_at))
 	(use wove-file "./states.wove" (only (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
 
 	(fn refine_output_formal (params (context (mut ProvenanceContext)) (formal OutputFormal) (present bool)) (returns bool)
@@ -115,6 +117,81 @@
 							(set cursor row/first)
 							(set remaining remaining.dec)
 							(continue)))
+
+					(if (:eq? row/kind scoped_native_is_null_kind)
+						(@doc "Use only the immediate result of the exact native call, never a later observation of its state pointer.")
+						(then
+							(for (let index) (range 0u32 (call output_calls_count &context/outputs))
+								(@doc "A different result cannot release or advance this slot's backing.")
+								(body
+									(let effect (call output_calls_at &context/outputs index))
+
+									(if (:ne? effect/site row/first)
+										(@doc "Skip calls unrelated to the selected predicate.")
+										(then (continue)))
+
+									(match effect/lender
+										(@doc "Only cursor continuations depend on a non-null result.")
+										(case Start (let _))
+										(case Resume)
+										(case _ (continue)))
+
+									(let slot expressions[effect/argument.to-u32]/target)
+									(let-mut saved
+										(call provenance_binding &context/flow slot.to-u32.inc))
+									(let value (call provenance_value &context/values saved/value))
+
+									(match value/cursor
+										(@doc "The pending marker must still belong to this precise local and call.")
+										(case Pending
+											(let proof)
+
+											(if
+												(:or?
+													(:ne? proof/slot slot)
+													(:ne? proof/call row/first))
+												(@doc "Unknown provenance cannot justify either transition.")
+												(then (return false)))
+
+											(if selected
+												(@doc "The null edge ends retention. The native slot is no longer readable as a continuation.")
+												(then
+													(if
+														(:not?
+															(call end_grant
+																(&mut context/flow/grants)
+																proof/grant/identity
+																proof/grant/owner))
+														(@doc "Only the sequence's own grant may be retired.")
+														(then (return false)))
+
+													(:set saved/history proof/history)
+													(:set saved/value 0u32)
+													(:set saved/has_value false))
+												(else
+													(:set saved/value
+														(call retain_native_cursor_witness
+															(&mut context/values) saved/value
+															(NativeCursorWitness:Ready proof)))))
+
+											(if
+												(:not?
+													(call put_binding_fact
+														(&mut context/flow) saved))
+												(@doc "Both branches must retain the selected state independently.")
+												(then (return false)))
+
+											(if
+												(:and?
+													selected
+													(:not?
+														(call retire_completed_grant_temporaries
+															(&mut context) -1i32 0u32)))
+												(@doc "Release temporary parents only after removing the final active sequence.")
+												(then (return false))))
+										(case _ (return false)))))
+
+							(return true)))
 
 					(if (:ne? row/kind optional_view_absent)
 						(@doc "Unrelated Boolean expressions supply no new optional-output facts.")

@@ -2621,6 +2621,23 @@ without a precise position. The caller must supply valid remaining lengths
 and combinations of nullable arguments. For example, `iconv` can advance
 both cursors and reduce both counts before reporting `E2BIG`.
 
+For a fixed immediate pointer producer, a final output parameter may declare
+`(state (@pragma (c-ext-resume)) (mut State) (from input) (writes always))`.
+The earlier input is a nullable mutable string view or original array. Start
+with a named mutable `(State:null)` slot and exclusive whole backing storage
+that outlives the slot. The native operation may keep its position only in
+that opaque slot. Neither its bits nor a copy of the slot may be used.
+
+Test the direct result with `.is-null` or `.is-null.not?`. Only the non-null
+edge permits another call with an explicit null input, the same function and
+the same slot. Other arguments such as delimiters may change. The null edge
+retires the slot and releases the exclusive loan even if the native position
+still points into the input. Without a result proof the loan remains and
+resume is unavailable. Leaving the slot's scope abandons the sequence.
+Consuming a token with `native:copy-cstr` does not itself prove a non-null
+native result. As with other native arrays, callers must supply the required
+terminator within the original storage for `wcstok` and for `strsep` cursors.
+
 Defaults, uninitialized slots, independent native factories, aggregates, arrays,
 ordinary reference wrappers, field/indexed/computed output destinations,
 conditional initialization, ordinary descriptor may-write contracts, macros and variadic scoped
