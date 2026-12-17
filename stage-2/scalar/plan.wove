@@ -8938,7 +8938,7 @@
 
 			(return (call receiver_step_error &source &nodes node checked))))
 
-	(use wove-file "../source/c_snapshots.wove" (only native_walk borrowed_text_field))
+	(use wove-file "../source/c_snapshots.wove" (only bounded_field walk_text_field native_walk borrowed_text_field))
 
 	(fn plan_expression_value (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32) (expected u32) (statement i32) (local_assignment i32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (view_start u32) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Check the scalar expression at a source row and keep its actual type.")
@@ -9654,7 +9654,7 @@
 					(return (call entry_at node index 0u32))))
 
 			(if (:eq? tag native_copy_cstr_kind)
-				(@doc "Only the original call is evaluated. The following field name is checked after the callee resolves.")
+				(@doc "Evaluate the direct producer or walk binding once and validate the field against that original source.")
 				(then
 					(let result (call optional_byte_owner_type))
 					(let first parts/operands)
@@ -9674,10 +9674,24 @@
 						(@doc "The second operand must be exactly one bare field name.")
 						(then (return (call entry_at node -1i32 24u32))))
 
+					(let-mut request 42u32)
+
+					(if (:and? field.not-ltz? (call is_scalar_name &source nodes[first.to-u32]))
+						(@doc "A walk item is read through its shared reference and remains owned by the loop.")
+						(then
+							(let type
+								(call receiver_binding_type
+									&bindings/local_index &source &nodes caller statement first
+									&parameters &statements &expressions))
+
+							(if (call is_place_reference type)
+								(@doc "Direct native producers continue through ordinary result inference.")
+								(then (set request 53u32)))))
+
 					(:set expressions
 						first.to-u32
 						(call expression_row
-							unvisited_expression_kind 42u32 -1i32 -1i32 0u32 0u32 false))
+							unvisited_expression_kind request -1i32 -1i32 0u32 0u32 false))
 					(:set expressions
 						index.to-u32
 						(call runtime_expression
@@ -13053,6 +13067,94 @@
 	(use wove-file "../source/c_markers.wove" (only read_c_text_result read_c_immediate_result))
 	(use wove-file "./scoped_native/immediate.wove" (only immediate_reader))
 
+	(fn walk_owner (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (item ScalarExpression)) (returns i32)
+		(@doc "Recover the original native pointer declaration only for a live iteration item, never a forwarded reference.")
+		(body
+			(if (:or? (:ne? item/kind local_reference_kind) item/target.ltz?)
+				(@doc "A field projection requires the actual lexical item.")
+				(then (return -1i32)))
+
+			(let binding statements[item/target.to-u32])
+
+			(if (:or? (:not? (call is_iteration_binding binding/kind)) binding/first.ltz?)
+				(@doc "Other locals carry no native walk relationship.")
+				(then (return -1i32)))
+
+			(let loop nodes[binding/first.to-u32]/parent)
+
+			(if loop.ltz?
+				(@doc "A missing control region cannot provide a lender.")
+				(then (return -1i32)))
+
+			(let statement statements[loop.to-u32])
+
+			(if
+				(:or?
+					(:ne? statement/kind for_statement)
+					(:ne? statement/first binding/first)
+					(:not? (call is_native_owner statement/type)))
+				(@doc "Shared array and range items have no pointer-field contract.")
+				(then (return -1i32)))
+
+			(return (call native_owner_declaration statement/type))))
+
+	(fn bounded_walk_input (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (pointer i32) (first i32) (ordinal i32)) (returns bool)
+		(@doc "Accept only two original field projections on a single live native walk binding.")
+		(body
+			(let-mut length first)
+
+			(for (let index) (range 0i32 ordinal)
+				(@doc "Find the paired operand without imposing a parameter order.")
+				(body
+					(if length.ltz?
+						(@doc "No missing operand can prove the extent.")
+						(then (return false)))
+
+					(set length nodes[length.to-u32]/next_sibling)))
+
+			(if length.ltz?
+				(@doc "Require the complete original count argument.")
+				(then (return false)))
+
+			(let address expressions[pointer.to-u32])
+			(let count expressions[length.to-u32])
+
+			(if
+				(:or?
+					(:ne? address/kind field_projection_kind)
+					(:ne? count/kind field_projection_kind)
+					address/first.ltz?
+					count/first.ltz?)
+				(@doc "Copied values, literal counts and conversions cannot establish this relationship.")
+				(then (return false)))
+
+			(let lender expressions[address/first.to-u32])
+			(let owner (call walk_owner &nodes &statements lender))
+			(let other expressions[count/first.to-u32])
+
+			(if
+				(:or?
+					owner.ltz?
+					(:ne? other/kind local_reference_kind)
+					(:ne? other/target lender/target))
+				(@doc "The same type or owner alone cannot identify the current element of a nested walk.")
+				(then (return false)))
+
+			(match (call bounded_field &source &nodes nodes[owner.to-u32])
+				(@doc "The original declaration establishes which field carries this pointer's native extent.")
+				(case Pair
+					(let field)
+					(let name nodes[field.to-u32])
+					(let extent nodes[name/next_sibling.to-u32])
+					(return
+						(:and?
+							(call same_name
+								&source name nodes[nodes[address/first.to-u32]/next_sibling.to-u32])
+							(call same_name
+								&source extent
+								nodes[nodes[count/first.to-u32]/next_sibling.to-u32]))))
+				(case _ (return false)))))
+
 	(fn check_call_arguments (params (results (mut NativeCursorResults)) (source &[]u8) (nodes &[]SourceNode) (first i32) (limit i32) (caller ScalarFunction) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression)) (statements &[]ScalarStatement)) (returns BodyPlan)
 		(@doc "Validate native literal tokens and tails and record checks for exact Wove arguments.")
 		(body
@@ -13079,6 +13181,40 @@
 						(then
 							(let site nodes[call_index.to-u32])
 							(let child expressions[invocation/first.to-u32])
+							(let owner (call walk_owner &nodes &statements child))
+
+							(if owner.not-ltz?
+								(@doc "A walk can expose only a declared terminated field on its live item.")
+								(then
+									(let field
+										(match
+											(call walk_text_field
+												&source &nodes nodes[owner.to-u32])
+											(@doc "Only the bridge can promise readable text through this pointer.")
+											(case Pair
+												(let record)
+												nodes[record.to-u32]/next_sibling)
+											(case _ -1i32)))
+									(let member nodes[invocation/first.to-u32]/next_sibling)
+
+									(if
+										(:or?
+											field.ltz?
+											member.ltz?
+											(:not?
+												(call same_name
+													&source nodes[field.to-u32]
+													nodes[member.to-u32])))
+										(@doc "Reject an omitted name, a binary field or an unrelated text pointer.")
+										(then
+											(return
+												(call body_error caller site/start site/end 24u32))))
+
+									(let-mut copy invocation)
+									(set copy/auxiliary_first field)
+									(:set expressions call_index.to-u32 copy)
+									(set call_index call_index.inc)
+									(continue)))
 
 							(if (:ne? child/kind direct_call_kind)
 								(@doc "Require the actual call, never a stored pointer.")
@@ -13258,6 +13394,36 @@
 
 									(match parameter/c_mode
 										(@doc "Retain the complete canonical conditional source contract on its final actual row before ordered provenance replay.")
+										(case NullableBoundedInput
+											(let ordinal)
+
+											(if
+												(:and?
+													(:ne?
+														expressions[argument.to-u32]/kind
+														c_null_argument_kind)
+													(:not?
+														(call bounded_walk_input
+															&source &nodes &statements &expressions
+															argument invocation/first ordinal)))
+												(@doc "A present optional pointer requires the same live address proof.")
+												(then
+													(return
+														(call body_error
+															caller site/start site/end 24u32)))))
+										(case BoundedInput
+											(let ordinal)
+
+											(if
+												(:not?
+													(call bounded_walk_input
+														&source &nodes &statements &expressions
+														argument invocation/first ordinal))
+												(@doc "A bounded native read needs the exact pointer and length of one live entry.")
+												(then
+													(return
+														(call body_error
+															caller site/start site/end 24u32)))))
 										(case InferredScalar
 											(let variable)
 
@@ -13724,7 +13890,10 @@
 								(then
 									(let type (call record_type index.to-i32))
 
-									(if (call is_independent_native_value &records type)
+									(if
+										(:or?
+											(call is_independent_native_value &records type)
+											(call is_scoped_native_record_type &records type))
 										(@doc "Borrow only ordinary native value layouts without dependent fields.")
 										(then
 											(return

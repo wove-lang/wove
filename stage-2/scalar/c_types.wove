@@ -24,6 +24,7 @@
 	(use wove-file "../source/c_preparation.wove" (only next_c_preparation_field c_preparation_names_field))
 	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../source/c_snapshots.wove" (only bounded_field native_walk))
 	(use wove-file "../source/module.wove" (only next_form_operand form_parts))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
@@ -444,6 +445,75 @@
 		(body
 			(let declaration (:add base row/declaration))
 			(let bridge (call declaring_c_bridge &arena &nodes nodes[declaration.to-u32]))
+
+			(if (:eq? row/native native_pointer_owner_tag)
+				(@doc "A walk lends its declared native record even if the caller only imports the head.")
+				(then
+					(let name
+						(match (call native_walk &arena &nodes nodes[declaration.to-u32])
+							(@doc "Both native walk forms need the original record layout.")
+							(case Linked (let item) item)
+							(case Terminated (let item) item)
+							(case _ -1i32)))
+
+					(if name.ltz?
+						(@doc "Plain pointer owners do not introduce a record dependency.")
+						(then (return (call entry_at nodes[declaration.to-u32] start 0u32))))
+
+					(let item nodes[name.to-u32])
+					(let type
+						(call read_c_native_parameter
+							&arena &nodes item bridge context &flags CRecordScope:Prepared
+							&no_c_record_cache 0i32))
+
+					(if
+						(:or?
+							type/error.nez?
+							type/declaration.ltz?
+							(:not? (call is_c_record &arena &nodes nodes[type/declaration.to-u32])))
+						(@doc "The selected marker must identify a native record in its defining bridge.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(match (call bounded_field &arena &nodes nodes[declaration.to-u32])
+						(@doc "The native contract must pair an existing scoped pointer field with a different extent field.")
+						(case Absent)
+						(case Invalid
+							(let site)
+							(return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+						(case Pair
+							(let site)
+							(let pointer nodes[site.to-u32])
+							(let count nodes[pointer/next_sibling.to-u32])
+							(let fields
+								(call read_c_record &arena &nodes nodes[type/declaration.to-u32]))
+							(let address
+								(call find_member &arena &nodes fields/first fields/count pointer))
+							(let extent
+								(call find_member &arena &nodes fields/first fields/count count))
+
+							(if
+								(:or?
+									address/ordinal.ltz?
+									extent/ordinal.ltz?
+									(:eq? address/ordinal extent/ordinal))
+								(@doc "A missing or repeated field cannot establish the readable byte range.")
+								(then (return (call entry_at pointer -1i32 23u32))))
+
+							(match
+								(call read_c_field_scope
+									&arena &nodes
+									(call form_parts &arena &nodes nodes[address/row.to-u32]))
+								(@doc "Only an explicitly retaining pointer field keeps the original walk loan.")
+								(case ScopedPointer)
+								(case _ (return (call entry_at pointer -1i32 23u32))))))
+
+					(let file (call tree_owner &trees type/declaration))
+					(let next
+						(call remember_native_type
+							&arena &nodes file trees[file.to-u32]/base files[file.to-u32]
+							type/declaration (&mut records) start context &flags))
+					(return (call entry_at item next 0u32))))
+
 			(let predicate_type
 				(call register_init_bit_type
 					&arena &nodes row declaration bridge &files &trees context (&mut records) start

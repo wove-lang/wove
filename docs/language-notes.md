@@ -2583,11 +2583,31 @@ A pointer owner may declare one forward traversal relationship alongside
 `c-ext-owned`. Use `(c-ext-linked-record Entry next)` for a chain ending in a
 null link or `(c-ext-terminated-record Entry index)` for contiguous records
 ending in a zero key. The bridge promises the native extent and termination.
-Import the ordinary native record from the same bridge. After checking that
+The owner brings in the record and its private field types. After checking that
 the owner is present, `(for (let item) &head (body ...))` lends each entry as
 `&Entry` at its original address. The loop retains the head loan until exit.
 The sentinel is never an item. A shared walk has no index or consuming form.
 A `continue` advances once and a `break` stops before the next access.
+
+Two optional owner declarations describe readable fields of a live walk item.
+
+* `(c-ext-terminated-field Entry name)` promises a nullable pointer to a
+  NUL-terminated string valid for the duration of the loan.
+  `(native:copy-cstr item name)` copies it before advancing. Null stays absent,
+  an empty string produces a present empty array, and allocation failure
+  follows the checked copy operation's failure path.
+* `(c-ext-bounded-field data length)` pairs a scoped pointer field with
+  the native integer field giving its valid byte count. A synchronous
+  reader declares `(c-ext-bounded-input address count)` on its two original
+  formals. Pass the direct fields together, as in
+  `(call bind descriptor item/ai_addr item/ai_addrlen)`. Both projections
+  must identify the same live binding with their exact declared types.
+  `(c-ext-nullable-bounded-input address count)` additionally permits
+  explicit null with a zero native count. A nonzero count traps before C.
+
+These declarations grant no arbitrary dereference, retention, or transfer
+of ownership. Copies of the fields and independent numeric expressions do
+not establish the bounded input relationship.
 
 A pointer owner can declare `(c-ext-owned (drop release) (failure -1))`
 when acquisition returns the native pointer cast of −1 on failure. The slot

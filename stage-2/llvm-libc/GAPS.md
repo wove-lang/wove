@@ -98,13 +98,19 @@ and the partial member contracts below still limit coverage.
 `Addresses` owner only on zero status. `if_nameindex` returns the nullable
 `Interfaces` owner. The respective release operations consume the original
 heads. Borrowed loops follow `ai_next` to null for addresses or stop before
-the first zero `if_index` for interfaces. They expose scalar record fields
-only. Interface names, canonical host names and address payloads still need
-bounded, owner-backed projections. `struct ifreq` requires support for its
-request-dependent union members.
+the first zero `if_index` for interfaces. Callers may explicitly copy `if_name` or
+the nullable `ai_canonname` while the entry is live. `getnameinfo`, `bind`,
+`connect` and `sendto` accept `ai_addr` and `ai_addrlen` from the same
+entry. `getnameinfo` checks each optional output against its own native
+capacity. A connected `sendto` can take null with zero address length.
 
-`getnameinfo` still needs a bounded native socket-address view and independent
-nullable output buffers with native lengths. The host, network, protocol and
+Independent socket address construction and output (`accept`, `accept4`,
+`getsockname`, `getpeername`, `recvfrom`) still require writable native
+address storage, paired capacity updates and family-specific projections.
+Message graphs need nested vector and ancillary buffer loans.
+`struct ifreq` requires support for request-dependent union members.
+
+The host, network, protocol and
 service database pointers allow immediate presence tests only. Reading or
 copying recycled records requires exclusion of competing lookups and bounds
 for nested aliases and addresses.
