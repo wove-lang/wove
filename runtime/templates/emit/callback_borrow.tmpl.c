@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 @index@, uint32_t wvrt_index@index-end@
+@shared@*(const wvrt_slice *)@shared-end@
 @view@(*(const wvrt_mut_slice *)@view-end@
 @position@), wvrt_index@position-end@
 @definition@static __attribute__((unused)) @definition-end@
