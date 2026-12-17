@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-101 spellings in 18 headers have no same-name Wove
+95 spellings in 18 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -66,8 +66,10 @@ the returned pointer still require additional contracts.
 Wide output through `fwprintf`, `wprintf` and `swprintf` uses the ordinary
 variadic tail. Callers match formats to supported operands and check signed
 results before using output. `openlog` accepts null or a static identifier.
-`syslog` takes the raw narrow format. Scans, unsupported variadic arguments
-and `va_list` calls including `vsyslog` remain open.
+`syslog` takes the raw narrow format. The six narrow and wide
+scanning functions support initialized scalar outputs only. Buffer,
+allocation and pointer conversions, other variadic arguments and
+`va_list` calls including `vsyslog` remain open.
 
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
