@@ -24,17 +24,18 @@ rule that prerequisites precede their public selection:
    header prerequisite even though the fixture never uses the clock query.
    Char from `stdio.h` and Pid from `unistd.h` follow. On Linux the provider
    also requires Locale from `locale.h` for explicit-locale calendar formatting.
-5. `stdio.h.wove` requires Offset from `sys/types.h` before its own selection.
-6. `unistd.h.wove` requires the canonical CharCursor from `stddef.h`.
+5. `stdio.h.wove` imports AllocatedText from `stdlib.h` for `tempnam`
+   before importing Offset from `sys/types.h`.
+6. `stdlib.h.wove` requires PATH_MAX from `limits.h`, floating types from
+   `math.h`, the already selected `stddef.h` and, on Linux, `locale.h`.
+7. `unistd.h.wove` requires the canonical CharCursor from `stddef.h`.
 
-The Darwin bundled oracle is therefore `stddef.h`, `stdint.h`, `sys/types.h`,
-`stdio.h`, `unistd.h`, `time.h`, `sys/time.h`, `sys/resource.h`, `sys/wait.h`.
-The Linux oracle omits `stdint.h` and inserts `locale.h` immediately before
-`time.h`.
-Later direct and alias selections reuse these exact operands. The project
-fixture replaces the wait bridge and declares an include-only `limits.h`
-prerequisite before ResourceUsage, so its oracle starts with `limits.h`,
-then the complete bundled chain. That explicit prerequisite makes
+The Darwin bundled order is `stddef.h`, `stdint.h`, `limits.h`, `math.h`,
+`stdlib.h`, `sys/types.h`, `stdio.h`, `unistd.h`, `time.h`, `sys/time.h`,
+`sys/resource.h`, `sys/wait.h`. Linux omits `stdint.h` and inserts
+`locale.h` before `stdlib.h`. The later explicit locale selection reuses it.
+The project wait bridge includes `limits.h` first, before ResourceUsage.
+That header therefore moves to the front and occurs only once. This makes
 project-provider identity observable even when bundled prerequisites evolve;
 silently using the bundled bridge cannot satisfy the project oracle.
 
