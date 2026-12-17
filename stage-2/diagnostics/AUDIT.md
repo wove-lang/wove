@@ -2909,3 +2909,26 @@ JSON/human output, original input/open-view preservation, ordinary byte arrays,
 explicit scalar mismatch and moved-binding precedence. A blind move still fails
 at the later original read. The shared alias repair reads through both names,
 builds under strict C17 and runs42.
+
+## Program entry calls and references (#3695)
+
+`call.entry_target_unavailable` belongs only to the actual resolved function's
+entry flag in `plan_call` and `read_function_reference`. Direct calls preserve
+Source34, while fn-ref preserves Source24; both retain the authored target span.
+Worker handlers and unresolved annotated targets retain their original failures, and
+fn-ref form, lookup and output-source checks retain their original precedence.
+No name spelling, declaration, signature or argument evidence is inferred.
+
+The existing EntryRead cause is projected before surrounding value-role
+explanations. Closed normalization admits only these two source codes and a
+usable primary, clearing stale names, types, declarations and counts. Both owned
+renderers share the static restriction and a repair that moves shared work to an
+ordinary function. A function named main in an imported module and a lexical
+callable named main remain ordinary selected targets. Native callback formal
+requirements still precede checking their fn-ref argument.
+
+Formatter module checking does not select the executable ABI entry. The existing
+shared-argument-borrow rejection in the forbidden-entry fixture therefore keeps
+its own Source24 reason and exact location in format; it is not relabelled as an
+entry error. The dedicated host recipe retains this mode-specific precedence
+alongside both check/build entry explanations and open-file preservation.
