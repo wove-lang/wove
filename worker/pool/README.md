@@ -1,0 +1,56 @@
+<!--
+Copyright (c) 2026 wove contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+-->
+
+# Reusable worker pools
+
+Import `worker/pool` by directory and add `--cflag=-Iworker/pool --cflag=-pthread`
+when building from the repository root. Run `make test-native/pool/cases.tsv`.
+
+```lisp
+(use wove-file "./worker/pool" (only open_lazy_pool try_map_on))
+
+(fn double (params (value i32)) (returns i32)
+    (body (return (:mul value 2i32))))
+
+(fn example (params (inputs &[]i32)) (returns (optional []i32))
+    (body
+        (let owner (call open_lazy_pool 4u32 2u32))
+        (if owner.none? (then (return (optional:none []i32))))
+        (let pool (move owner.unwrap))
+        (return (call (specialize try_map_on double) &pool &inputs 6u32))))
+```
+
+The example allows four running jobs and two waiting slots. The map keeps
+up to six outstanding receipts, refilling as jobs finish. Each operation
+gets a copy of one input. Results retain input order. Zero width or failed
+admission returns `none` after draining accepted work. Empty input with
+positive width starts no service.
+
+## Admission and shutdown
+
+- `open_pool` starts every service up front. `open_lazy_pool` starts services
+  on demand and retains them across batches. Both require positive limits.
+- `try_reserve` returns immediately. `reserve_wait` can wait for a queued job
+  to start. Both return `none` when unused permits occupy every waiting slot.
+- `try_spawn_on` consumes a permit and returns an optional receipt. `join`
+  consumes the receipt. Dropping a receipt waits and discards its result.
+- `try_close` needs exclusive access. An unused permit prevents closing.
+  Dropping the owner stops admission while outstanding permits remain usable.
+
+## Completion order
+
+Create a collection with `completions &pool`. Specialize `try_submit_on` with
+a checked scalar operation and pass the mutable collection, a moved permit,
+a caller-selected u32 key and the i32 input. Failure consumes the permit and
+leaves earlier submissions intact. The permit must belong to this pool.
+
+`pending_count` includes completed jobs until collection. `has_ready` only
+observes. `pop_ready` waits for any member and returns an optional receipt,
+empty only when the collection is empty. Read `receipt_key` before joining.
+Dropping the collection waits for its remaining jobs.
+
+The POSIX scheduler and callback adapter live beside the module. Neither
+uses the built-in worker runtime. Only scalar entry functions accepted by
+`c-ext-callback-thread` can be submitted.
