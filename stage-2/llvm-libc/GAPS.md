@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the allocating stdio
-bindings, 149 spellings in 22 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After wide formatted output
+and logging, 144 spellings in 21 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -39,6 +39,12 @@ from `sys/select.h`. `netinet/in.h` re-exports `htonl`, `htons`, `ntohl`
 and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 `getentropy` is available through
 `sys/random.h` on both targets and through `unistd.h` on Linux.
+
+Wide output through `fwprintf`, `wprintf` and `swprintf` uses the ordinary
+variadic tail. Callers match formats to supported operands and check signed
+results before using output. `openlog` accepts null or a static identifier.
+`syslog` takes the raw narrow format. Scans, unsupported variadic arguments
+and `va_list` calls including `vsyslog` remain open.
 
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
