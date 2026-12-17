@@ -19,6 +19,12 @@ int *fixture_other_slot(void)
 	return &other_slot;
 }
 
+// Concurrent Wove handlers can read the thread-local slot and call this thread-safe setter.
+void fixture_store(int value)
+{
+	slot = value;
+}
+
 void fixture_barrier(void)
 {
 	atomic_fetch_add_explicit(&arrivals, 1, memory_order_release);
