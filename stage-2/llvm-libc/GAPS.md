@@ -29,18 +29,20 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-60 spellings in 17 headers have no same-name Wove
+59 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 60, the Darwin SDK and x86-64 glibc extension profiles declare
-26 on at least one target and 34 on neither. Availability alone establishes
+Of these 59, the Darwin SDK and x86-64 glibc extension profiles declare
+25 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
 integer obligation. Rights apply to the calling thread. `pkey_mprotect`
-still needs to retain the key for every attached mapping. For `mincore`, bind the result
+retains one key per mapping and one mapping per key until successful
+whole-region release, even if the protection change reports failure.
+Reassociation and multiple mappings per key remain unsupported. For `mincore`, bind the result
 of `getpagesize` in an immutable local before the call. The original mapping
 bounds the byte range. The output requires one native `Residency` element
 per complete or partial page (Darwin `char`, Linux `unsigned char`).

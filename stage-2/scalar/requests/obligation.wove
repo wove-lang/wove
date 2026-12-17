@@ -5,6 +5,7 @@
 
 	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value c_null_argument_kind) (value c_value_expression)))
 	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/module.wove" (only sequence_parent))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
@@ -12,7 +13,7 @@
 	(use wove-file "../records.wove" (only place_borrow_kind mutable_scalar_target))
 	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./calls.wove" (only (type RequestCall)))
-	(use wove-file "./state.wove" (only (type RequestPhase) request_phase set_request_phase retains_request))
+	(use wove-file "./state.wove" (only (type RequestPhase) request_phase set_request_phase change_phase retains_request))
 
 	(fn transition_link (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
 		(@doc "Keep every linked node independently pinned until explicit removal. Link fields cannot distinguish an isolated node from a singleton.")
@@ -122,7 +123,74 @@
 				(&mut context/flow/requests) actual/target nodes[declaration.to-u32]/parent next)
 			(return true)))
 
-	(fn begin_obligation (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
+	(fn begin_region_end (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
+		(@doc "Suspend access to a retained key until this whole-region release has a known result.")
+		(body
+			(let place expressions[request/argument.to-u32]/first)
+
+			(if (:or? place.ltz? (:ne? expressions[place.to-u32]/kind local_reference_kind))
+				(@doc "Projected and borrowed owners cannot acquire a local association.")
+				(then (return true)))
+
+			(let owner expressions[place.to-u32]/target)
+
+			(match (call request_phase &context/flow/requests/rows owner)
+				(@doc "Leave ordinary unassociated releases unchanged.")
+				(case Idle (return true))
+				(case PinnedRegion
+					(let key)
+
+					(match (call request_phase &context/flow/requests/rows key)
+						(@doc "An unchecked earlier release or mismatched join prevents retry.")
+						(case PinnedKey (let peer)
+
+							(if (:ne? peer owner)
+								(@doc "Require the same pair on every incoming edge.")
+								(then (return false))))
+						(case _ (return false)))
+
+					(call change_phase
+						(&mut context/flow/requests) key (RequestPhase:Transition request/site))
+					(return true))
+				(case _ (return false)))))
+
+	(fn refine_region_end (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (request RequestCall) (success bool)) (returns void)
+		(@doc "A failed release retains the association for retry. Success makes the key independently releasable.")
+		(body
+			(let place expressions[request/argument.to-u32]/first)
+
+			(if (:or? place.ltz? (:ne? expressions[place.to-u32]/kind local_reference_kind))
+				(@doc "Only an original local can have been pinned.")
+				(then (return)))
+
+			(let owner expressions[place.to-u32]/target)
+
+			(match (call request_phase &context/flow/requests/rows owner)
+				(@doc "Require the exact pending release of the identified pair.")
+				(case PinnedRegion
+					(let key)
+
+					(match (call request_phase &context/flow/requests/rows key)
+						(@doc "Another status cannot detach this key.")
+						(case Transition
+							(let origin)
+
+							(if (:ne? origin request/site)
+								(@doc "The tested result is stale.")
+								(then (return))))
+						(case _ (return)))
+
+					(if success
+						(@doc "Only successful whole-region release severs both ends.")
+						(then
+							(call change_phase (&mut context/flow/requests) owner RequestPhase:Idle)
+							(call change_phase (&mut context/flow/requests) key RequestPhase:Live))
+						(else
+							(call change_phase
+								(&mut context/flow/requests) key (RequestPhase:PinnedKey owner)))))
+				(case _))))
+
+	(fn begin_obligation (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
 		(@doc "Acquire only an empty original slot and discharge only a proven live handle. No result has been tested yet.")
 		(body
 			(let actual expressions[request/argument.to-u32])
@@ -154,6 +222,13 @@
 
 								(match prior
 									(@doc "Unchecked discharge cannot be retried.")
+									(case PinnedKey
+										(let _)
+
+										(match request/effect
+											(@doc "The retained integer can still be observed but cannot be rebound or released.")
+											(case Observe false)
+											(case _ true)))
 									(case Live false)
 									(case _ true))))))
 				(@doc "Copies and unchecked transitions cannot grant access.")
@@ -162,6 +237,38 @@
 			(match request/effect
 				(@doc "Only the explicitly paired output may become unreadable. An absent destination has no binding.")
 				(case Observe (return true))
+				(case RetainRegion
+					(let place expressions[request/region.to-u32]/first)
+
+					(if (:or? place.ltz? (:ne? expressions[place.to-u32]/kind local_reference_kind))
+						(@doc "Do not associate a projected or borrowed region.")
+						(then (return false)))
+
+					(let owner expressions[place.to-u32]/target)
+
+					(if
+						(:or?
+							owner.ltz?
+							(call retains_request
+								(call request_phase &context/flow/requests/rows owner)))
+						(@doc "Only a fresh original region may retain a key.")
+						(then (return false)))
+
+					(let local nodes[owner.to-u32]/parent)
+
+					(if (:or? local.ltz? (:ne? statements[local.to-u32]/kind 16u32))
+						(@doc "The region must remain an exclusive local owner through release.")
+						(then (return false)))
+
+					(call set_request_phase
+						(&mut context/flow/requests) owner
+						(call sequence_parent &source &nodes nodes[local.to-u32])
+						(RequestPhase:PinnedRegion actual/target))
+					(call set_request_phase
+						(&mut context/flow/requests) actual/target
+						(call sequence_parent &source &nodes nodes[declaration.to-u32])
+						(RequestPhase:PinnedKey owner))
+					(return true))
 				(case DischargeOutput
 					(let _)
 					(let next nodes[request/argument.to-u32]/next_sibling)
