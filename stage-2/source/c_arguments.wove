@@ -8,7 +8,7 @@
 
 	(use wove-lib "lib:base/base10" (only read_decimal_digits))
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
-	(use wove-file "../c/arguments.wove" (only c_array_count_formal is_c_scanned_array_mode same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
+	(use wove-file "../c/arguments.wove" (only is_string_tail c_array_count_formal is_c_scanned_array_mode same_c_argument_contract is_c_value_mode is_c_bytes_mode is_c_null_mode is_c_nullable_mode accepts_c_null is_c_string_mode is_c_vector_mode is_c_array_mode is_c_extent_mode is_c_storage_init_mode is_c_handle_init_mode is_c_init_mode (value c_open_variadic_tail) (value c_constant_array_count) is_c_nullable_array_mode is_c_void_pointer_mode is_c_nonpositive_bytes_mode is_c_static_string_mode is_c_sync_callback_mode is_c_string_view_mode is_c_bounded_string_view_mode is_c_storage_init_read_mode))
 	(use wove-file "../c/capped_array.wove" (only (type CappedArrayRequirement)))
 	(use wove-file "../c/count_domain.wove" (only (type CountDomainArray)))
 	(use wove-file "../c/gather.wove" (only (type NativeVectorArray) (type NativeVectorAccess) (type NativeCountDomain)))
@@ -1744,6 +1744,69 @@
 			(return (call checked_c_arguments 0i32 0i32 0i32 false 0i32))))
 
 	(let required_if "required-if")
+	(let string_tail_head "cstr")
+	(let string_tail_stop "null")
+	(let string_tail_vector "cstrs")
+
+	(fn read_string_tail (params (source &[]u8) (nodes &[]SourceNode) (first i32) (clause SourceNode) (contracts (mut []CArgument))) (returns CArguments)
+		(@doc "The last fixed shared byte view starts a checked string sequence with a caller-supplied pointer terminator.")
+		(body
+			(let parts (call form_parts &source &nodes clause))
+
+			(if
+				(:or?
+					first.ltz?
+					clause/next_sibling.not-ltz?
+					parts/head.ltz?
+					parts/metadata.not-ltz?
+					parts/operands.ltz?
+					(:not? (call matches_pragma &source nodes[parts/head.to-u32] &string_tail_head)))
+				(@doc "Only one explicit terminal string clause qualifies an open list.")
+				(then (return (call c_argument_error_at clause))))
+
+			(let name nodes[parts/operands.to-u32])
+			(let formal (call find_named_c_formal &source &nodes first name))
+
+			(if
+				(:or?
+					formal/row.ltz?
+					nodes[formal/row.to-u32]/next_sibling.not-ltz?
+					(:ne?
+						(call c_byte_slice_type &source &nodes nodes[formal/type_node.to-u32] false)
+						34u32)
+					name/next_sibling.ltz?)
+				(@doc "The repeated shape cannot absorb another fixed argument or mutate caller storage.")
+				(then (return (call c_argument_error_at name))))
+
+			(let stop nodes[name/next_sibling.to-u32])
+			(let-mut arg contracts[formal/position.to-u32])
+
+			(if
+				(:or?
+					arg/nullable
+					(:not? (call is_c_value_mode arg/mode))
+					(:not? (call matches_pragma &source stop &string_tail_stop)))
+				(@doc "The first string is present and the caller writes null after all present strings.")
+				(then (return (call c_argument_error_at stop))))
+
+			(set arg/mode CArgumentMode:StringTail)
+
+			(if stop/next_sibling.not-ltz?
+				(@doc "The only trailing shape after null is a single explicit vector.")
+				(then
+					(let last nodes[stop/next_sibling.to-u32])
+
+					(if
+						(:or?
+							last/next_sibling.not-ltz?
+							(:not? (call matches_pragma &source last &string_tail_vector)))
+						(@doc "Reject surplus arguments and unknown shapes at the declaration.")
+						(then (return (call c_argument_error_at last))))
+
+					(set arg/mode CArgumentMode:StringVectorTail)))
+
+			(:set contracts formal/position.to-u32 arg)
+			(return (call checked_c_arguments 1i32 0i32 0i32 false c_open_variadic_tail))))
 
 	(fn read_c_variadic (params (source &[]u8) (nodes &[]SourceNode) (first i32) (operand i32) (contracts (mut []CArgument))) (returns CArguments)
 		(@doc "Use a named formal as the boundary, or mark the complete native list as fixed.")
@@ -1756,8 +1819,11 @@
 			(let extra name/next_sibling)
 
 			(if (:and? extra.not-ltz? (call matches_pragma &source name &open_tail))
-				(@doc "An open variadic list has no declared tail to omit.")
-				(then (return (call c_argument_error_at nodes[extra.to-u32]))))
+				(@doc "A qualified open list must specify the exact terminated string sequence.")
+				(then
+					(return
+						(call read_string_tail
+							&source &nodes first nodes[extra.to-u32] (&mut contracts)))))
 
 			(if (call matches_pragma &source name &open_tail)
 				(@doc "An ellipsis keeps every declared native formal in the fixed prefix.")
@@ -3364,6 +3430,10 @@
 								(@doc "Absence policies, scratch, owners, other elements and unsupported call shapes remain separate contracts.")
 								(then (return (call c_argument_error_at type))))))
 
+					(if (:and? (call is_string_tail mode) slot/nullable)
+						(@doc "A nullable fixed string would end the sequence before its required variadic terminator.")
+						(then (return (call c_argument_error_at type))))
+
 					(if (:and? (call is_c_bounded_string_view_mode mode) slot/nullable)
 						(@doc "A composed original termination/bound contract requires present storage; existing readonly nullable string views keep their separate mode.")
 						(then (return (call c_argument_error_at type))))
@@ -3568,7 +3638,14 @@
 						(@doc "The sentinel flag accompanies the unmodified native i32 status.")
 						(then (return (call c_argument_error_at type))))
 
-					(:set vectors (:or? vectors vector))
+					(:set vectors
+						(:or?
+							vectors
+							vector
+							(match mode
+								(@doc "A vector after a variadic terminator needs the ordinary detached table runtime.")
+								(case StringVectorTail true)
+								(case _ false))))
 					(:set void_pointer (:or? void_pointer checked_pointer))
 
 					(if

@@ -15,7 +15,7 @@
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index_clear hash_index_insert))
 	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed)))
-	(use wove-file "../c/arguments.wove" (only is_c_value_mode is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
+	(use wove-file "../c/arguments.wove" (only is_string_tail is_c_value_mode is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
 	(use wove-file "../c/choice.wove" (only (type NativeChoice)))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../diagnostics/argv_facts.wove" (only no_argv_option_facts))
@@ -4885,6 +4885,66 @@
 			(if omitted
 				(@doc "Only actual operands publish call effects. The selected declaration retains the complete native prototype.")
 				(then (set callee/arity (:sub formal callee/params))))
+
+			(if
+				(:and?
+					open_tail
+					callee/arity.gtz?
+					(call is_string_tail parameters[limit.dec.to-u32]/c_mode))
+				(@doc "Plan each original string exactly once. A literal null ends the list and is never a scalar argument.")
+				(then
+					(while argument.not-ltz?
+						(@doc "Each present repeated argument uses the shared byte view of the last fixed formal.")
+						(body
+							(let part nodes[argument.to-u32])
+
+							(if
+								(:and?
+									(:eq? part/kind SourceNodeKind:Atom)
+									(call same_bytes
+										&source part/start part/end &null_literal 0u32
+										null_literal.len))
+								(@doc "The null operand remains a typed pointer in the native invocation.")
+								(then (break)))
+
+							(:set expressions
+								argument.to-u32
+								(call expression_row
+									unvisited_expression_kind parameters[limit.dec.to-u32]/type.inc
+									-1i32 -1i32 0u32 0u32 false))
+							(set argument part/next_sibling)))
+
+					(if argument.ltz?
+						(@doc "The caller must supply the terminator even when there are no repeated strings.")
+						(then (return (call entry_at node -1i32 35u32))))
+
+					(:set expressions
+						argument.to-u32
+						(call expression_row c_null_argument_kind 0u32 -1i32 -1i32 0u32 0u32 false))
+					(set argument nodes[argument.to-u32]/next_sibling)
+
+					(match parameters[limit.dec.to-u32]/c_mode
+						(@doc "An explicit final vector follows the terminator and cannot appear among the strings.")
+						(case StringVectorTail
+							(if argument.ltz?
+								(@doc "No environment vector is supplied implicitly.")
+								(then (return (call entry_at node -1i32 35u32))))
+
+							(:set expressions
+								argument.to-u32
+								(call expression_row
+									unvisited_expression_kind
+									(call typed_slice_type
+										(call array_owner_element
+											&records (call byte_rows_owner_type))
+										false)
+									-1i32 -1i32 0u32 0u32 false))
+							(set argument nodes[argument.to-u32]/next_sibling))
+						(case _))
+
+					(if argument.not-ltz?
+						(@doc "No additional native arguments may follow the complete tail.")
+						(then (return (call entry_at nodes[argument.to-u32] -1i32 35u32))))))
 
 			(while argument.not-ltz?
 				(@doc "Infer each tail value's own type before checking whether it can cross the C ABI.")
@@ -13447,11 +13507,13 @@
 										(range
 											callee/params.to-u32
 											(:add.to-u32 callee/params callee/arity))
-										(@doc "Only an explicit selector replaces open scalar validation.")
+										(@doc "Only declared selectors or terminated string lists replace open scalar validation.")
 										(body
 											(match parameters[k]/c_mode
 												(@doc "The selector mode owns the complete tail.")
 												(case SelectedTail (set selected true) (break))
+												(case StringTail (set selected true) (break))
+												(case StringVectorTail (set selected true) (break))
 												(case _))))
 
 									(if selected.not?
