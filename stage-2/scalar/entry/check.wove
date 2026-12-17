@@ -4,7 +4,7 @@
 	(@doc "Check native thread entry points against the completed concrete call graph.")
 
 	(use wove-file "../../c/mode.wove" (only (type CArgumentMode)))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value record_constructor_kind) (value record_initializer_kind) (value field_projection_kind) (value c_value_expression) (value place_borrow_kind) (value c_null_argument_kind) (value scoped_native_null_kind) (value c_retained_callback_argument) (value direct_call_kind) (value fn_ref_kind) (value integer_literal_kind) (value parameter_reference_kind) (value local_reference_kind) (value true_literal_kind) (value false_literal_kind) (value boolean_not_kind) (value boolean_and_kind) (value boolean_or_kind) (value boolean_equal_kind) (value boolean_not_equal_kind) (value checked_conversion_kind) (value typed_integer_conversion) (value comparison_base) (value comparison_limit) (value arithmetic_base) (value arithmetic_limit) (value word_base) (value word_limit) (value division_base) (value division_limit) (value bit_count_base) (value bit_count_limit) (value conditional_value) (value conditional_then) (value conditional_else)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value mutable_view_loan_kind) (value shared_view_loan_kind) (value array_alloc_kind) (value array_length_kind) (value array_index_kind) (value array_store_kind) (value owned_array_take_kind) (value record_constructor_kind) (value record_initializer_kind) (value field_projection_kind) (value c_value_expression) (value place_borrow_kind) (value c_null_argument_kind) (value scoped_native_null_kind) (value c_retained_callback_argument) (value direct_call_kind) (value fn_ref_kind) (value integer_literal_kind) (value parameter_reference_kind) (value local_reference_kind) (value true_literal_kind) (value false_literal_kind) (value boolean_not_kind) (value boolean_and_kind) (value boolean_or_kind) (value boolean_equal_kind) (value boolean_not_equal_kind) (value checked_conversion_kind) (value typed_integer_conversion) (value comparison_base) (value comparison_limit) (value arithmetic_base) (value arithmetic_limit) (value word_base) (value word_limit) (value division_base) (value division_limit) (value bit_count_base) (value bit_count_limit) (value conditional_value) (value conditional_then) (value conditional_else)))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../../source/c_markers.wove" (only read_c_marker (value thread_local_marker) (value thread_safe_marker)))
 	(use wove-file "../../source/module.wove" (only form_parts))
@@ -15,7 +15,7 @@
 	(use wove-file "../flow.wove" (only (value c_constant_binding) (value c_writable_binding) (type ScalarStatement) (value c_value_assignment) (value owner_assignment) (value owner_field_assignment)))
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../provenance/order.wove" (only source_contains_site))
-	(use wove-file "../records.wove" (only is_native_integer is_mutable_place_reference place_reference_target is_record_type (type ScalarRecord) is_scoped_native_pointer is_callable_type))
+	(use wove-file "../records.wove" (only is_native_integer is_mutable_place_reference place_reference_target (type ScalarRecord) is_scoped_native_pointer is_callable_type))
 
 	(struct EntryFailure
 		(@doc "Keep the exact failing expression in its own defining file.")
@@ -32,11 +32,15 @@
 				(case _ (return false)))))
 
 	(fn local_operation (params (kind u32)) (returns bool)
-		(@doc "Admit scalar operations with no external state. New expression families need an explicit proof.")
+		(@doc "Admit local operations with no external state. New expression families need an explicit proof.")
 		(body
 			(return
 				(:or?
 					kind.eqz?
+					(:eq? kind array_length_kind)
+					(:eq? kind array_index_kind)
+					(:eq? kind array_store_kind)
+					(:eq? kind owned_array_take_kind)
 					(:eq? kind record_constructor_kind)
 					(:eq? kind record_initializer_kind)
 					(:eq? kind field_projection_kind)
@@ -77,15 +81,12 @@
 			(return limit)))
 
 	(fn local_value (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (visited (mut []u8)) (type u32)) (returns bool)
-		(@doc "Local scalar aliases are independent. Require the structural transfer proof for Wove records.")
+		(@doc "Check each array element and record field recursively, including helper inputs and results.")
 		(body
 			(return
 				(:or?
-					(call is_builtin_scalar type)
 					(call is_native_integer type)
-					(:and?
-						(call is_record_type type)
-						(call can_send &source &nodes &records (&mut bindings) type (&mut visited)))))))
+					(call can_send &source &nodes &records (&mut bindings) type (&mut visited))))))
 
 	(fn native_read (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (op ScalarExpression)) (returns bool)
 		(@doc "Follow the defining declaration even when the import renames the native value.")
@@ -266,6 +267,27 @@
 											(call is_callable_type stmt/type))))
 								(@doc "A global write or a local with an implicit destructor can invoke an external effect without an explicit call.")
 								(then (return (EntryFailure:new (function target) (site site)))))
+
+							(if
+								(:and?
+									op/borrowed_owner
+									(:or?
+										(:eq? op/kind mutable_view_loan_kind)
+										(:eq? op/kind shared_view_loan_kind)))
+								(@doc "Array access borrows its already checked local owner for the duration of this expression.")
+								(then (continue)))
+
+							(if (:eq? op/kind array_alloc_kind)
+								(@doc "Even a temporary allocation needs an independent element layout with no native cleanup.")
+								(then
+									(if
+										(call can_send
+											&source &nodes &records (&mut bindings) op/type
+											(&mut visited))
+										(@doc "Length operands are checked separately in this traversal.")
+										(then (continue)))
+
+									(return (EntryFailure:new (function target) (site site)))))
 
 							(if (:eq? op/kind c_value_expression)
 								(@doc "Only immutable constants and explicitly thread-local scalar reads avoid shared state.")
