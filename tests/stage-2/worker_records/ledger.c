@@ -10,13 +10,42 @@
 
 #include "ledger.h"
 
-enum scenario {
-	collect, discard, joined, pack_frame, pack_storage, receipt_frame, start, joined_start,
-	queue_collect, queue_discard, queue_join, queue_discard_join, try_collect, try_grow, try_ready, try_first, try_box,
-	try_backing, try_frame, try_thread, tile_collect, tile_thread,
-	pool_collect, pool_discard, pool_retired, pool_box, pool_backing, pool_frame,
-	fifo_collect, fifo_discard
-};
+// Keep each fault identifier and its command-line spelling in one declaration.
+#define SCENARIOS(X) \
+	X(collect, "collect") \
+	X(discard, "discard") \
+	X(joined, "joined") \
+	X(pack_frame, "pack-frame") \
+	X(pack_storage, "pack-storage") \
+	X(receipt_frame, "receipt-frame") \
+	X(start, "start") \
+	X(joined_start, "joined-start") \
+	X(queue_collect, "queue-collect") \
+	X(queue_discard, "queue-discard") \
+	X(queue_join, "queue-join") \
+	X(queue_discard_join, "queue-discard-join") \
+	X(try_collect, "try-collect") \
+	X(try_grow, "try-grow") \
+	X(try_ready, "try-ready") \
+	X(try_first, "try-first") \
+	X(try_box, "try-box") \
+	X(try_backing, "try-backing") \
+	X(try_frame, "try-frame") \
+	X(try_thread, "try-thread") \
+	X(tile_collect, "tile-collect") \
+	X(tile_thread, "tile-thread") \
+	X(pool_collect, "pool-collect") \
+	X(pool_discard, "pool-discard") \
+	X(pool_retired, "pool-retired") \
+	X(pool_box, "pool-box") \
+	X(pool_backing, "pool-backing") \
+	X(pool_frame, "pool-frame") \
+	X(fifo_collect, "fifo-collect") \
+	X(fifo_discard, "fifo-discard")
+#define DECLARE_SCENARIO(id, label) id,
+enum scenario { SCENARIOS(DECLARE_SCENARIO) };
+#undef DECLARE_SCENARIO
+
 #if defined(RECORD_FIFO_TEST)
 static enum scenario mode = fifo_collect;
 #elif defined(RECORD_POOL_TEST)
@@ -30,13 +59,6 @@ static enum scenario mode = tile_collect;
 #else
 static enum scenario mode = collect;
 #endif
-static const char *const scenarios[] = {
-	"collect", "discard", "joined", "pack-frame", "pack-storage", "receipt-frame", "start", "joined-start",
-	"queue-collect", "queue-discard", "queue-join", "queue-discard-join", "try-collect", "try-grow", "try-ready", "try-first", "try-box",
-	"try-backing", "try-frame", "try-thread", "tile-collect", "tile-thread",
-	"pool-collect", "pool-discard", "pool-retired", "pool-box", "pool-backing", "pool-frame",
-	"fifo-collect", "fifo-discard"
-};
 static atomic_bool fault;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static void *allocations[64];
@@ -195,15 +217,20 @@ static void check_ownership(void) {
 #undef main
 int wove_test_main(int argc, char **argv);
 
+// Reject unknown names before the ledger starts tracking allocations.
+static enum scenario select_scenario(const char *name) {
+#define SELECT_SCENARIO(id, label) if (strcmp(name, label) == 0) return id;
+	SCENARIOS(SELECT_SCENARIO)
+#undef SELECT_SCENARIO
+	abort();
+}
+
 // Select the fault before handing an empty argument vector to Wove.
 int main(int argc, char **argv) {
 	require(argc == 1 || argc == 2);
 	// Extra arguments select one named test scenario.
 	if (argc == 2) {
-		size_t index = 0;
-		while (index < sizeof scenarios / sizeof scenarios[0] && strcmp(argv[1], scenarios[index]) != 0) { ++index; }
-		require(index < sizeof scenarios / sizeof scenarios[0]);
-		mode = (enum scenario)index;
+		mode = select_scenario(argv[1]);
 	}
 	require(atexit(check_ownership) == 0);
 	// The harness consumes the mode and the Wove fixture receives an empty user argv.
