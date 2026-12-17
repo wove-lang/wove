@@ -1,0 +1,235 @@
+(module pool
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Reuse native services for checked scalar operations with bounded admission.")
+
+	(bridge c-header "./wove_pool.h"
+
+		(type PoolHandle
+			(@pragma (c-ext-owned (drop wove_pool_drop)))
+			(c-type "WovePool *"))
+		(type PermitHandle
+			(@pragma (c-ext-owned (drop wove_permit_drop)))
+			(c-type "WovePool *"))
+		(type ReceiptHandle
+			(@pragma (c-ext-owned (drop wove_receipt_join)))
+			(c-type "WoveReceipt *"))
+		(type CompletionsHandle
+			(@pragma (c-ext-owned (drop wove_completions_drop)))
+			(c-type "WoveCompletions *"))
+
+		(fn wove_pool_open (params (limit u32) (capacity u32) (eager bool)) (returns PoolHandle))
+
+		(fn wove_pool_try_close (params (pool &PoolHandle)) (returns bool))
+
+		(fn wove_pool_drop (params (pool PoolHandle)) (returns void))
+
+		(fn wove_pool_reserve (params (pool &PoolHandle) (wait bool)) (returns PermitHandle))
+
+		(fn wove_permit_drop (params (permit PermitHandle)) (returns void))
+
+		(fn wove_pool_spawn (params (permit PermitHandle) (run (fn-type (params i32) (returns i32))) (input i32)) (returns ReceiptHandle)
+			(@pragma (c-ext-callback-thread run)))
+
+		(fn wove_receipt_join (params (receipt ReceiptHandle)) (returns i32))
+
+		(fn wove_completions_new (params (pool &PoolHandle)) (returns CompletionsHandle))
+
+		(fn wove_completions_drop (params (group CompletionsHandle)) (returns void))
+
+		(fn wove_completions_submit (params (group &CompletionsHandle) (permit PermitHandle) (run (fn-type (params i32) (returns i32))) (input i32) (key u32)) (returns bool)
+			(@pragma (c-ext-callback-thread run)))
+
+		(fn wove_completions_ready (params (group &CompletionsHandle)) (returns bool))
+
+		(fn wove_completions_take (params (group &CompletionsHandle)) (returns ReceiptHandle))
+
+		(fn wove_completions_count (params (group &CompletionsHandle)) (returns u32))
+
+		(fn wove_receipt_key (params (receipt &ReceiptHandle)) (returns u32)))
+
+	(use c-header "./wove_pool.h" (only (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
+
+	(struct Pool
+		(@doc "Keep the native pool handle under one Wove owner.")
+		(fields
+			(handle PoolHandle)))
+
+	(struct Receipt
+		(@doc "Keep the native receipt handle under one Wove owner.")
+		(fields
+			(handle ReceiptHandle)))
+
+	(struct Permit
+		(@doc "Keep the native permit handle under one Wove owner.")
+		(fields
+			(handle PermitHandle)))
+
+	(struct Completions
+		(@doc "Keep the native completions handle under one Wove owner.")
+		(fields
+			(handle CompletionsHandle)))
+
+	(fn open_pool (params (limit u32) (capacity u32)) (returns (optional Pool))
+		(@doc "Start all services or return an empty owner after joining the started prefix.")
+		(body
+			(let handle (call wove_pool_open limit capacity true))
+
+			(if handle.is-null
+				(@doc "An empty native handle conveys no ownership.")
+				(then (return (optional:none Pool))))
+
+			(return (optional:some (Pool:new (handle (move handle)))))))
+
+	(fn open_lazy_pool (params (limit u32) (capacity u32)) (returns (optional Pool))
+		(@doc "Allocate services as reservations arrive, up to the requested limit.")
+		(body
+			(let handle (call wove_pool_open limit capacity false))
+
+			(if handle.is-null
+				(@doc "An empty native handle conveys no ownership.")
+				(then (return (optional:none Pool))))
+
+			(return (optional:some (Pool:new (handle (move handle)))))))
+
+	(fn try_close (params (pool (mut Pool))) (returns bool)
+		(@doc "Close admission and drain work unless a permit is outstanding.")
+		(body
+			(return (call wove_pool_try_close &pool/handle))))
+
+	(fn try_reserve (params (pool &Pool)) (returns (optional Permit))
+		(@doc "Take one waiting slot immediately or return an empty permit.")
+		(body
+			(let handle (call wove_pool_reserve &pool/handle false))
+
+			(if handle.is-null
+				(@doc "An empty native handle conveys no ownership.")
+				(then (return (optional:none Permit))))
+
+			(return (optional:some (Permit:new (handle (move handle)))))))
+
+	(fn reserve_wait (params (pool &Pool)) (returns (optional Permit))
+		(@doc "Wait for a queued job to start if that can free a slot.")
+		(body
+			(let handle (call wove_pool_reserve &pool/handle true))
+
+			(if handle.is-null
+				(@doc "An empty native handle conveys no ownership.")
+				(then (return (optional:none Permit))))
+
+			(return (optional:some (Permit:new (handle (move handle)))))))
+
+	(fn try_spawn_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (permit Permit) (input i32)) (returns (optional Receipt))
+		(@doc "Consume one reservation and return the sole join right or an empty receipt.")
+		(body
+			(let handle (call wove_pool_spawn (move permit/handle) (fn-ref Run) input))
+
+			(if (owner:is-null handle)
+				(@doc "An empty native handle conveys no ownership.")
+				(then (return (optional:none Receipt))))
+
+			(return (optional:some (struct:new Receipt (handle (move handle)))))))
+
+	(fn join (params (receipt Receipt)) (returns i32)
+		(@doc "Collect one result while leaving the service available for another job.")
+		(body
+			(return (call wove_receipt_join (move receipt/handle)))))
+
+	(fn completions (params (pool &Pool)) (returns (optional Completions))
+		(@doc "Create an independent collection that owns its jobs through completion.")
+		(body
+			(let handle (call wove_completions_new &pool/handle))
+
+			(if handle.is-null
+				(@doc "An empty native handle conveys no ownership.")
+				(then (return (optional:none Completions))))
+
+			(return (optional:some (Completions:new (handle (move handle)))))))
+
+	(fn try_submit_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pending (mut Completions)) (permit Permit) (key u32) (input i32)) (returns bool)
+		(@doc "Submit a keyed job. Failure consumes the permit and keeps the collection unchanged.")
+		(body
+			(return
+				(call wove_completions_submit
+					&pending/handle (move permit/handle) (fn-ref Run) input key))))
+
+	(fn has_ready (params (pending &Completions)) (returns bool)
+		(@doc "Observe completion without taking the result.")
+		(body
+			(return (call wove_completions_ready &pending/handle))))
+
+	(fn pending_count (params (pending &Completions)) (returns u32)
+		(@doc "Count queued, running and completed jobs awaiting collection.")
+		(body
+			(return (call wove_completions_count &pending/handle))))
+
+	(fn pop_ready (params (pending (mut Completions))) (returns (optional Receipt))
+		(@doc "Wait for any member or return an empty receipt for an empty collection.")
+		(body
+			(let handle (call wove_completions_take &pending/handle))
+
+			(if handle.is-null
+				(@doc "An empty native handle conveys no ownership.")
+				(then (return (optional:none Receipt))))
+
+			(return (optional:some (Receipt:new (handle (move handle)))))))
+
+	(fn receipt_key (params (receipt &Receipt)) (returns u32)
+		(@doc "Read the original submission key before joining a completed job.")
+		(body
+			(return (call wove_receipt_key &receipt/handle))))
+
+	(fn try_map_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pool &Pool) (inputs &[]i32) (width u32)) (returns (optional []i32))
+		(@doc "Refill on any completion and preserve input order without holding more than width receipts.")
+		(body
+			(if (u32:eqz? width)
+				(@doc "No progress is possible with a zero admission bound.")
+				(then (return (optional:none ([] i32)))))
+
+			(let storage ([]:try-alloc i32 ([]:len inputs)))
+
+			(if (bool:or? (optional:none? storage) (u32:eqz? ([]:len inputs)))
+				(@doc "An empty mapping or failed allocation requires no worker.")
+				(then (return (move storage))))
+
+			(let-mut results (move (optional:unwrap storage)))
+			(let collection (call completions &pool))
+
+			(if (optional:none? collection)
+				(@doc "No input has been submitted if the pool is closed.")
+				(then (return (optional:none ([] i32)))))
+
+			(let-mut pending (move (optional:unwrap collection)))
+			(let-mut next 0u32)
+
+			(for (let completed) (range 0u32 ([]:len inputs))
+				(@doc "Retire exactly one result per iteration, refilling the rolling window first.")
+				(body
+					(while
+						(bool:and?
+							(u32:lt? next ([]:len inputs))
+							(u32:lt? (u32:sub next completed) width))
+						(@doc "Only outstanding receipts count towards the caller's width.")
+						(body
+							(let permit (call reserve_wait &pool))
+
+							(if (optional:none? permit)
+								(@doc "Dropping the collection drains every previously admitted job.")
+								(then (return (optional:none ([] i32)))))
+
+							(if
+								(bool:not?
+									(call (specialize try_submit_on Run)
+										(&mut pending) (move (optional:unwrap permit)) next
+										inputs[next]))
+								(@doc "No partial array escapes after a failed submission.")
+								(then (return (optional:none ([] i32)))))
+
+							(set next (u32:inc next))))
+
+					(let ready (call pop_ready (&mut pending)))
+					(let receipt (move (optional:unwrap ready)))
+					(let index (call receipt_key &receipt))
+					([]:set results index (call join (move receipt)))))
+
+			(return (optional:some (move results))))))
