@@ -47,7 +47,7 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 | `sys/mman.h`, `sys/shm.h`, `sys/msg.h`, `sys/uio.h`, `sys/socket.h` | Mapping lifetimes, command-specific records, remote address spaces and nested message graphs. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. The explicit `_l` calls leave ambient descriptor functions outstanding. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
-| `time.h`, `locale.h`, `mqueue.h` | Linux timer owners and notification lifetimes, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
+| `time.h`, `locale.h`, `mqueue.h` | Retained timer notification payloads, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
 | `fenv.h`, `math.h`, `termios.h` | Decimal rounding, width-specific classification and window-size calls depend on target declarations. Generic `isnan` does not export the individual names. |
 
 The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
@@ -725,8 +725,8 @@ a null result retains its conservative output loan. See the
 [POSIX UTC](https://man7.org/linux/man-pages/man3/gmtime.3p.html) and
 [local-time contracts](https://man7.org/linux/man-pages/man3/localtime.3p.html).
 
-Static calendar record invalidation and POSIX timer lifecycles retain their
-separate validation requirements.
+Reading a recycled calendar record still needs proof of exclusion. The
+[POSIX timer bindings](#posix-timers) separately track timer ownership.
 
 ## Unlocked byte and line I/O
 
