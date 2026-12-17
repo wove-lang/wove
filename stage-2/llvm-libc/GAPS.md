@@ -87,7 +87,7 @@ and the partial member contracts below still limit coverage.
 
 | Header | Removed surface and remaining requirement |
 | --- | --- |
-| `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional prefix and NSAP parsers take bounded caller storage. Formatting network prefixes requires a bit-count input bound, and NSAP output needs a size relation and conditional static or destination backing. |
+| `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_neta` and `inet_net_ntop` lend the destination. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. |
 | `dirent.h` | Renamed `readdir_entry` and `readdir64_entry` record views. Existing actual-name declarations remain; further raw record results need correct stream-associated lifetimes and nullable results. |
 | `fcntl.h` | Fixed-command `fcntl`/`fcntl64`, typed property companions and fixed-null extended opens. Raw command-dependent record/pointer/union operands need generic variadic contracts. `name_to_handle_at` needs caller-supplied flags with the corresponding mount-ID representation. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
