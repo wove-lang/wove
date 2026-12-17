@@ -3006,3 +3006,31 @@ controls. Existing Boolean source cases retain their error frames and accepted
 forwarding behavior. Exact JSON/human check/format recipes reuse the original
 wrong-kind and malformed-word fixtures, preserve open inputs and publication,
 and exercise a strict native true-argument repair taking its expected branch.
+
+## Exact u32 generic argument failures (#3743)
+
+`generic.u32_argument_required` explains the existing known type-tag rejection
+for an explicit function's selected u32 constant formal. It retains Source23,
+the original argument and selected formal/template evidence, and suggests a u32
+literal or checked generic constant forwarding without inferring an actual
+validated value. The existing i32 cause and unknown-tag/form/count outcomes
+remain unchanged. The common function key also handles trusted bridge function
+declarations; this explanation concerns their declared Wove generic contract,
+not native compatibility or other native admission checks.
+
+The already produced invalid-integer-spelling and out-of-range causes now
+survive function-u32 specialization with the proven BuiltinName:U32 and original
+formal location. Existing owned integer writers supply required type and bounds.
+Record-u32 applications and contextual extent words keep their prior contracts;
+legacy i32 literal transport is unchanged. Earlier metadata, type, argument and
+count precedence and the original primary intervals remain authoritative.
+
+The bounded original-reader audit selects 115 native rows and one host recipe;
+all original assertions pass unchanged on parent and candidate. Fourteen core
+paired public observations plus 32 distinct guard/admission/precedence
+observations cover both serializers, formatter preservation, records, malformed
+forms, counts, metadata, full-width bounds and prior arguments. Existing Boolean
+and unsigned-array source protocols retain all 23 cases. Exact public recipes
+cover tag, range and spelling failures plus a strict native checked-forwarding
+repair returning 42. The shared requirement packet and seed ABI remain covered;
+no new diagnostic runner, type syntax, evaluation or renderer lookup is added.
