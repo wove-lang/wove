@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-82 spellings in 17 headers have no same-name Wove
+69 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -69,9 +69,13 @@ results before using output. `openlog` accepts null or a static identifier.
 `syslog` takes the raw narrow format. The six narrow and wide
 scanning functions support initialized scalar outputs only. Buffer,
 allocation and pointer conversions and other variadic arguments remain
-open. `vprintf` accepts a caller-owned `va_list` directly from an exported
-parameter once per path. Other list consumers including `vsyslog` and
-Wove-side list creation and copying remain open.
+open. `vprintf`, `vfprintf`, `vdprintf`, `vsnprintf`, `vasprintf`,
+`vscanf`, `vfscanf`, `vsscanf`, `vwprintf`, `vfwprintf`, `vswprintf`,
+`vwscanf`, `vfwscanf`, `vswscanf` and `vsyslog` accept an active
+`va_list` directly from an exported parameter once per path. The native
+caller supplies compatible arguments and owns list cleanup. `sprintf`
+and `vsprintf` lack a proven output bound. Wove-side list creation and
+copying remain open.
 
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
@@ -87,9 +91,9 @@ Wove-side list creation and copying remain open.
 caller's actual mutable capacity. `asprintf` accepts an empty slot and the
 existing raw variadic argument forms. The native format must match the
 supplied types. The bindings preserve signed counts, embedded zero bytes and
-cleanup after failed line reads. Direct allocation views, retained stream
-buffers, wider-than-`u32` byte access, unsupported format operands and
-`vasprintf` remain separate gaps.
+cleanup after failed line reads. `vasprintf` requires the same empty output slot and publishes
+the allocation on a nonnegative result. Direct allocation views,
+wider-than-`u32` byte access and unsupported format operands remain open.
 
 The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
 until a proven null result or scope exit. Direct tests permit continuation.
@@ -963,8 +967,7 @@ The following boundaries remain relevant to future native API work:
   mutable output bound; restartable string
   conversions retain their separate pointer-output and termination gaps.
   The active `mblen`, `mbtowc` and `wctomb` APIs retain libc's anonymous state;
-  callers must serialize their calls and locale changes. Wide formatted I/O
-  also needs `va_list`.
+  callers must serialize their calls and locale changes. Wide list calls still require compatible native formats and arguments.
 - `mmap` accepts explicit null and rejects `MAP_FIXED` before entry. The
   returned owner supports whole-range `munmap`, bounded `msync`, `mprotect`,
   `madvise`, `posix_madvise`, `mlock`, `munlock` and Linux `mlock2`. Non-null
