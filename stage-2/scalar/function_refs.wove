@@ -367,6 +367,58 @@
 
 					(:set index index.inc)))))
 
+	(fn scoped_receiver (params (expected u32) (records &[]ScalarRecord)) (returns bool)
+		(@doc "Only synchronous void visitors with a nominal pointer need this direct native address.")
+		(body
+			(if (:not? (call is_callable_type expected))
+				(@doc "Adapted signatures use their own checked thunks.")
+				(then (return false)))
+
+			(let shape
+				(call callable_layout_shape records[(:to-u32 (call callable_index expected))]))
+			(let-mut leaf shape/leaves)
+
+			(while leaf.not-ltz?
+				(@doc "Use only canonical nominal pointers, never a spelling match.")
+				(body
+					(let input (call callable_leaf &records leaf))
+
+					(if (call is_scoped_native_pointer &records input/type)
+						(@doc "An opaque receiver cannot publish an escaping result.")
+						(then (return (:eq? shape/result (call void_type)))))
+
+					(set leaf input/next)))
+
+			(return false)))
+
+	(fn exact_receiver (params (expected u32) (callee ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
+		(@doc "A direct Wove receiver has exactly the declared parameter types and cannot forward a pointer result.")
+		(body
+			(if
+				(:or?
+					callee/body.ltz?
+					(:ne? callee/result (call void_type))
+					(:not? (call scoped_receiver expected &records)))
+				(@doc "Require a checked Wove body for this opaque callback.")
+				(then (return false)))
+
+			(let shape
+				(call callable_layout_shape records[(:to-u32 (call callable_index expected))]))
+			(let-mut leaf shape/leaves)
+
+			(for (let index) (range callee/params (:add callee/params callee/arity))
+				(@doc "Check each parameter independently, including mixed scalar leaves.")
+				(body
+					(let input (call callable_leaf &records leaf))
+
+					(if (:or? leaf.ltz? (:ne? input/type parameters[index.to-u32]/type))
+						(@doc "Neither erasure nor pointer conversions are implicit.")
+						(then (return false)))
+
+					(set leaf input/next)))
+
+			(return leaf.ltz?)))
+
 	(fn scoped_entry_signature (params (expected u32) (callee ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
 		(@doc "Match a single opaque input and an exact scalar or same-pointer result without making this address a first-class Wove callable.")
 		(body
@@ -400,6 +452,7 @@
 					(@doc "Only the retained native roles admit direct specialized references.")
 					(case ThreadCallback true)
 					(case RetainedCallback true)
+					(case SyncCallback (call scoped_receiver expected &records))
 					(case _ false)))
 			(let reference
 				(call read_function_reference
@@ -414,14 +467,19 @@
 			(let shape
 				(call function_reference_shape &nodes &records functions[target.to-u32] &parameters))
 			(let scoped
-				(:and?
-					(match mode
-						(@doc "Ordinary retained callbacks keep their existing scalar signature requirements.")
-						(case ThreadCallback true)
-						(case _ false))
+				(match mode
+					(@doc "Only the exact direct native callback role can introduce an opaque argument.")
+					(case SyncCallback
+						(call exact_receiver expected functions[target.to-u32] &parameters &records))
+					(case _
+						(:and?
+							(match mode
+								(@doc "Ordinary retained callbacks keep their existing scalar signature requirements.")
+								(case ThreadCallback true)
+								(case _ false))
 
-					(call scoped_entry_signature
-						expected functions[target.to-u32] &parameters &records)))
+							(call scoped_entry_signature
+								expected functions[target.to-u32] &parameters &records)))))
 
 			(if (:and? shape/error.gtz? scoped.not?)
 				(@doc "Unsupported signatures report at the referenced name in the caller.")

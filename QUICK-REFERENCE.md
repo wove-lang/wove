@@ -294,6 +294,8 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native scalar outputs | Pair `(c-ext-variadic ...)` and `(c-ext-scalar-outputs)`. Pass distinct initialized scalar locals, as in `(call sscanf "42" "%d" (&mut number))`. Match every conversion to its exact native destination. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | Concurrent callback | `(c-ext-callback-thread run)` accepts a direct `(fn-ref work)` whose reachable Wove helpers pass the thread entry check. |
+| Native allocation root | Declare an opaque `(c-ext-root-slot)` record. Mark the slot formal with `(c-ext-request root-insert)`, `root-observe`, `root-remove` or `root-destroy`. |
+| Unusable native result | A fixed native scoped pointer function with `(c-ext-discard-result)` can only be called as a direct statement. |
 | Explicit handle | `(c-ext-obligation)` on an opaque record. Use `(c-ext-request acquire 0)`, `(c-ext-request discharge 0)` or `(c-ext-request discharge-output OK)` on the first formal and test the call directly. |
 | Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |

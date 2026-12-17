@@ -5,6 +5,12 @@
 #include <search.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+static int tree_events;
+// Record traversal and key cleanup in the order received.
+static inline void tree_event(int event) { tree_events = tree_events * 10 + event; }
+// Observe native callback delivery without exposing node storage.
+static inline int tree_trace(void) { return tree_events; }
 // Keep the target-native element width visible as the original caller argument.
 static inline size_t fixture_width(void) { return sizeof(int32_t); }
 // Make zero-count callbacks and callbacks after failed bounds or width checks fail visibly.

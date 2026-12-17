@@ -1727,6 +1727,36 @@ cannot leave its scope on a returning path. There is no implicit release.
 (if (call pthread_join slot null).nez? (then (call _Exit 2i32)))
 ```
 
+### Native allocation roots
+
+A fieldless native record with `(@pragma (c-ext-root-slot))` represents a
+noncopyable root whose zero initializer denotes an empty collection. Use
+`(let-mut root (struct:alloc TreeRoot))`. The bridge declares one slot
+formal per operation with `(c-ext-request ROLE)`.
+
+- `root-insert` takes the original mutable address. A null immediate
+  presence result on the first attempt leaves a proven empty slot. A
+  duplicate key or later failure can leave existing allocations live.
+- `root-observe` uses the address or the root value without changing
+  ownership. `root-remove` takes the address and may leave other nodes.
+- `root-destroy` takes the original value first. It must accept an empty
+  root and unconditionally consume the complete collection, returning void.
+  Any possible allocation requires this explicit operation on returning
+  paths. A consumed binding cannot be reused.
+
+A fixed native scoped pointer return with `(c-ext-discard-result)` is
+usable only as a direct call statement. This preserves the actual C
+signature and checks every operand without storing or testing a possibly
+invalid return value. Other nonvoid calls still require a result consumer.
+
+A synchronous void callback may receive opaque scoped pointers alongside
+scalar arguments through a direct, exactly typed Wove function reference.
+The pointers grant no ownership or dereference and cannot escape the call.
+For Linux `<search.h>`, use a consistent comparator on the first byte of
+each immutable static key. Do not mutate the tree during traversal or
+release key storage from the explicit `tdestroy` callback. Supply null
+explicitly for the currently supported `twalk_r` context.
+
 ### Process termination
 
 A fixed native function with a void result and ordinary scalar inputs can

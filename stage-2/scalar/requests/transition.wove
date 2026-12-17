@@ -4,7 +4,7 @@
 	(@doc "Require stable original request storage through terminal result collection.")
 
 	(use wove-file "../../c/gather.wove" (only (type NativeVectorAccess)))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value scoped_native_null_kind) (value native_byte_cursor_kind) (value integer_literal_kind) (value record_constructor_kind) (value c_null_argument_kind) (value c_value_expression)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value scoped_native_is_null_kind) (value scoped_native_null_kind) (value native_byte_cursor_kind) (value integer_literal_kind) (value record_constructor_kind) (value c_null_argument_kind) (value c_value_expression)))
 	(use wove-file "../../source/integer_compare.wove" (only is_integer_comparison comparison_is_zero comparison_is_negated comparison_symbol))
 	(use wove-file "../../source/literals.wove" (only read_integer_magnitude))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -20,8 +20,8 @@
 	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./access.wove" (only independent_request_value valid_wait request_list))
 	(use wove-file "./calls.wove" (only (type RequestCall) request_call_count request_call_at))
-	(use wove-file "./effect.wove" (only explicit_obligation))
-	(use wove-file "./obligation.wove" (only begin_obligation refine_obligation))
+	(use wove-file "./effect.wove" (only root_effect explicit_obligation))
+	(use wove-file "./obligation.wove" (only transition_root begin_obligation refine_obligation))
 	(use wove-file "./state.wove" (only resolve_list (type RequestPhase) request_phase set_request_phase retains_request))
 
 	(fn scope_retains_request (params (flow &ProvenanceFlow) (scope i32)) (returns bool)
@@ -37,6 +37,7 @@
 					(match row/phase
 						(@doc "An auxiliary list record has no independent result. The request rows in this same scope enforce collection.")
 						(case Attachment (continue))
+						(case RootSpent (continue))
 						(case Unreadable (continue))
 						(case _))
 
@@ -286,6 +287,13 @@
 							(case Cancel true)
 							(case _ false)))))
 
+					(if (call root_effect request/effect)
+						(@doc "A root operation changes the slot independently of its return value.")
+						(then
+							(return
+								(call transition_root
+									(&mut context) &nodes &statements &expressions request))))
+
 					(if (call explicit_obligation request/effect)
 						(@doc "An explicit obligation has no asynchronous control block or retained request loan.")
 						(then
@@ -330,6 +338,10 @@
 
 					(match request/effect
 						(@doc "Only the declared operation may change this request's state.")
+						(case RootInsert (return false))
+						(case RootObserve (return false))
+						(case RootRemove (return false))
+						(case RootDestroy (return false))
 						(case Acquire (let _) (return false))
 						(case Discharge (let _) (return false))
 						(case DischargeOutput (let _) (return false))
@@ -398,6 +410,36 @@
 				(then (return)))
 
 			(let test expressions[condition.to-u32])
+
+			(if (:and? truth (:eq? test/kind scoped_native_is_null_kind))
+				(@doc "Only an immediate failed insertion into a proven empty root removes the allocation obligation.")
+				(then
+					(for (let index) (range 0u32 (call request_call_count &context/requests))
+						(@doc "Check the actual slot named by this predicate.")
+						(body
+							(let request (call request_call_at &context/requests index))
+
+							(if (:ne? request/site test/first)
+								(@doc "Other calls have independent outcomes.")
+								(then (continue)))
+
+							(let target expressions[request/argument.to-u32]/target)
+
+							(match (call request_phase &context/flow/requests/rows target)
+								(@doc "A failed insertion into a previously populated slot still requires cleanup.")
+								(case RootFirst
+									(let origin)
+
+									(if (:eq? origin test/first)
+										(@doc "The failed call left this empty slot unchanged.")
+										(then
+											(call set_request_phase
+												(&mut context/flow/requests) target
+												nodes[nodes[target.to-u32]/parent.to-u32]/parent
+												RequestPhase:Idle))))
+								(case _))))
+
+					(return)))
 
 			(if
 				(:or?
