@@ -21,9 +21,17 @@
 	(let operation_parameter "fn")
 	(let operation_signature "fn-type")
 
+	(enum GenericParameterContext
+		(@doc "Keep the actual generic declaration's supported-kind context nominal through readers and failure capture.")
+		(variants
+			(WoveFunction)
+			(Record)
+			(NativeFunction)))
+
 	(struct GenericParameter
-		(@doc "Distinguish an authored type parameter from a constant parameter and retain its declaration span.")
+		(@doc "Retain a checked parameter or its original failure, with only a branch-established context-specific kind cause.")
 		(fields
+			(reason DiagnosticReason)
 			(name i32)
 			(kind u32)
 			(start u32)
@@ -128,7 +136,26 @@
 		(body
 			(return
 				(GenericParameter:new
-					(name name) (kind kind) (start node/start) (end node/end) (error error)))))
+					(reason DiagnosticReason:None) (name name) (kind kind) (start node/start)
+					(end node/end) (error error)))))
+
+	(fn generic_parameter_kind_reason (params (declaration_context GenericParameterContext)) (returns DiagnosticReason)
+		(@doc "Only an actual declaration context selects its supported kind set after a rejecting kind guard.")
+		(body
+			(match declaration_context
+				(@doc "Each context names its own legal vocabulary without a parallel boolean or numeric mode.")
+				(case WoveFunction
+					(return DiagnosticReason:GenericFunctionParameterKindUnsupported))
+				(case Record (return DiagnosticReason:GenericRecordParameterKindUnsupported))
+				(case NativeFunction
+					(return DiagnosticReason:GenericNativeParameterKindUnsupported)))))
+
+	(fn generic_parameter_kind_failure (params (node SourceNode) (declaration_context GenericParameterContext)) (returns GenericParameter)
+		(@doc "Retain Source22 and the original rejecting node while capturing only the caller's supported-kind requirement.")
+		(body
+			(let-mut rejected (call generic_parameter_at node -1i32 0u32 22u32))
+			(:set rejected/reason (call generic_parameter_kind_reason declaration_context))
+			(return rejected)))
 
 	(fn parameter_kind (params (source &[]u8) (node SourceNode)) (returns u32)
 		(@doc "Distinguish the type, const, and fn parameter declaration tags.")
@@ -217,7 +244,7 @@
 		(body
 			(return (:eq? (call builtin_type_keyword &source start (:sub end start)) 5u32))))
 
-	(fn read_generic_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns GenericParameter)
+	(fn read_generic_parameter (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (declaration_context GenericParameterContext)) (returns GenericParameter)
 		(@doc "Check a type, exact constant, or function declaration and preserve its original parameter name.")
 		(body
 			(let parts (call form_parts &source &nodes node))
@@ -226,13 +253,37 @@
 
 			(if (:or? head.ltz? name.ltz?)
 				(@doc "A generic parameter is a tagged form with a bare name operand.")
-				(then (return (call generic_parameter_at node -1i32 0u32 22u32))))
+				(then
+					(let-mut rejected (call generic_parameter_at node -1i32 0u32 22u32))
+
+					(if (:and? head.not-ltz? parts/operands.not-ltz?)
+						(@doc "An unsupported named-form tag leaves its first ordinary operand in the payload view; inspect only that existing candidate, without resolving or reparsing a name.")
+						(then
+							(let tag nodes[head.to-u32])
+							(let candidate nodes[parts/operands.to-u32])
+
+							(if
+								(:and?
+									(:eq? tag/kind SourceNodeKind:Atom)
+									(:eq? (call parameter_kind &source tag) 0u32)
+									(call is_wove_name &source candidate)
+									(:not?
+										(call is_reserved_type_name
+											&source candidate/start candidate/end)))
+								(@doc "Only a real unsupported tag with a usable bare name establishes a kind failure; absent, malformed and reserved names keep their original first rejection.")
+								(then
+									(:set rejected/reason
+										(call generic_parameter_kind_reason declaration_context))))))
+
+					(return rejected)))
 
 			(let kind (call parameter_kind &source nodes[head.to-u32]))
 
 			(if kind.eqz?
 				(@doc "Only the supported parameter kinds have explicit argument syntax.")
-				(then (return (call generic_parameter_at nodes[head.to-u32] -1i32 0u32 22u32))))
+				(then
+					(return
+						(call generic_parameter_kind_failure nodes[head.to-u32] declaration_context))))
 
 			(let selected (call validate_form_metadata &source &nodes node parts))
 
@@ -241,8 +292,8 @@
 				(then
 					(return
 						(GenericParameter:new
-							(name -1i32) (kind 0u32) (start selected/start) (end selected/end)
-							(error selected/error)))))
+							(reason DiagnosticReason:None) (name -1i32) (kind 0u32)
+							(start selected/start) (end selected/end) (error selected/error)))))
 
 			(let spelling nodes[name.to-u32])
 			(let start spelling/start)
@@ -323,7 +374,7 @@
 								(then
 									(return
 										(GenericParameter:new
-											(name -1i32) (kind 0u32)
+											(reason DiagnosticReason:None) (name -1i32) (kind 0u32)
 											(start selected_requirement/start)
 											(end selected_requirement/end)
 											(error selected_requirement/error)))))
