@@ -3,7 +3,12 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-# Dedicated threads
+# Workers
+
+Use a [reusable pool](pool/README.md) for bounded admission and keyed completions.
+The compiler shares one lazy pool across compilation and linking.
+
+## Dedicated threads
 
 Import `worker/thread` by directory from a Wove source file. Each successful
 `try_spawn` starts one POSIX thread. The operation must be an ordinary Wove
