@@ -24,5 +24,8 @@ Constructor failure and early/normal scope exit prove cleanup with native
 closed-descriptor checks. Separate original-runner controls reject a byte
 view and an oversized extent for both raw link output and cwd snapshot
 forms. Fatal probes acquire no fixture resources and use fixed Char backing.
-Positive-capacity buffers are the supported form; allocating NULL-buffer
-`getcwd` and retained returned aliases remain outside this slice.
+
+The allocation control copies and releases the result of `getcwd(null, 0)`.
+Darwin also passes an explicit capacity computed from that path. Linux
+uses `get_current_dir_name`, which may select the environment's PWD spelling.
+Each second allocation is released on scope exit.

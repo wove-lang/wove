@@ -350,8 +350,11 @@ on both platforms. Reads and copies still require proven exclusion across
 all callers that can replace process-wide storage. Returning a pointer
 alone gives no such proof.
 
-`getcwd` and `if_indextoname` now lend the original destination. The allocating
-null-buffer extension of `getcwd` still needs conditional ownership.
+`getcwd` and `if_indextoname` lend the original destination. On Darwin and
+glibc an explicit null buffer for `getcwd` selects native allocation. Keep
+the supplied size argument. Linux extensions `get_current_dir_name` and
+`canonicalize_file_name` also return nullable owned text. Synchronize directory
+and environment changes when using the current directory or `PWD`.
 `ctermid` permits immediate consumption of either caller or static text.
 The remaining immediate text providers preserve the native result too.
 Callers must copy before reuse if they need independent bytes.

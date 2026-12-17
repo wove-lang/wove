@@ -28,7 +28,8 @@ rule that prerequisites precede their public selection:
    before importing Offset from `sys/types.h`.
 6. `stdlib.h.wove` requires PATH_MAX from `limits.h`, floating types from
    `math.h`, the already selected `stddef.h` and, on Linux, `locale.h`.
-7. `unistd.h.wove` requires the canonical CharCursor from `stddef.h`.
+7. `unistd.h.wove` requires the canonical CharCursor from `stddef.h` and
+   reuses AllocatedText from `stdlib.h` for allocating path calls.
 
 The Darwin bundled order is `stddef.h`, `stdint.h`, `limits.h`, `math.h`,
 `stdlib.h`, `sys/types.h`, `stdio.h`, `unistd.h`, `time.h`, `sys/time.h`,
