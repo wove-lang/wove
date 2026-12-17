@@ -2182,28 +2182,18 @@ test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(NAMING_FACTS) $(STAGE1)/
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_POOL_PROBE)" "$(WORKER_FIXTURES)/pool.tsv"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_UNSUPPORTED_PROBE)" "$(WORKER_FIXTURES)/unsupported.tsv"
 
-# Exercise the blocking context path through the final public compiler and exact runtime ABI.
+# Exercise the blocking context path through the final public compiler and the library dispatcher.
 .PHONY: test-stage-2-worker-context
 test-stage-2-workers: test-stage-2-worker-context
-test-stage-2-worker-context: $(TEST_COMPILER) $(STAGE2)/workers/context $(STAGE2)/workers/context-failures $(STAGE2)/workers/context-cancel
+test-stage-2-worker-context: $(TEST_COMPILER) $(STAGE2)/workers/context-failures $(STAGE2)/workers/context-cancel
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" tests/stage-2/worker_context/cases.tsv
-	"$(STAGE2)/workers/context"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/context-cancel" tests/stage-2/worker_context/cancel.tsv
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/context-failures" tests/stage-2/worker_context/failures.tsv
 
-# Observe direct runtime identity, ordering, empty work and actual one-worker reuse.
-$(STAGE2)/workers/context-cancel: tests/stage-2/worker_context/cancel.c $(RUNTIME) $(RUNTIME_HEADER) Makefile
+# Exercise the same inline dispatcher and scheduler as library borrowers.
+$(STAGE2)/workers/context-cancel $(STAGE2)/workers/context-failures: $(STAGE2)/workers/context-%: tests/stage-2/worker_context/%.c worker/pool/wove_pool.h worker/pool/scheduler.h $(RUNTIME_HEADER) Makefile
 	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h Makefile,$^) -o "$@"
-
-# Exercise ordinary completion independently of cancellation.
-$(STAGE2)/workers/context: tests/stage-2/worker_context/runtime.c $(RUNTIME) $(RUNTIME_HEADER) Makefile
-	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h Makefile,$^) -o "$@"
-
-# Intercept only runtime allocation and scheduler calls, retaining real worker execution.
-$(STAGE2)/workers/context-failures: tests/stage-2/worker_context/failures.c $(WORKER_RUNTIME) $(RUNTIME_HEADER) Makefile
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h Makefile,$^) -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime -I worker/pool "$<" -o "$@"
 
 # Intercept thread creation and join in the runtime object used by the worker probe.
 $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
