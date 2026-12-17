@@ -28,6 +28,9 @@
 
 		(fn wove_permit_drop (params (permit PermitHandle)) (returns void))
 
+		(fn wove_pool_map (params (pool &PoolHandle) (run (fn-type (params i32) (returns i32))) (inputs &[]i32) (results (mut []i32)) (count u32) (width u32)) (returns bool)
+			(@pragma (c-ext-callback-thread run) (c-ext-array inputs count) (c-ext-array results count)))
+
 		(fn wove_pool_spawn (params (permit PermitHandle) (run (fn-type (params i32) (returns i32))) (input i32)) (returns ReceiptHandle)
 			(@pragma (c-ext-callback-thread run)))
 
@@ -48,7 +51,7 @@
 
 		(fn wove_receipt_key (params (receipt &ReceiptHandle)) (returns u32)))
 
-	(use c-header "./wove_pool.h" (only (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
+	(use c-header "./wove_pool.h" (only (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_pool_map wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
 
 	(struct Pool
 		(@doc "Keep the native pool handle under one Wove owner.")
@@ -193,43 +196,12 @@
 				(then (return (move storage))))
 
 			(let-mut results (move (optional:unwrap storage)))
-			(let collection (call completions &pool))
 
-			(if (optional:none? collection)
-				(@doc "No input has been submitted if the pool is closed.")
+			(if
+				(bool:not?
+					(call wove_pool_map
+						&pool/handle (fn-ref Run) &inputs (&mut results) ([]:len inputs) width))
+				(@doc "Every admitted writer has finished before a partial output is released.")
 				(then (return (optional:none ([] i32)))))
-
-			(let-mut pending (move (optional:unwrap collection)))
-			(let-mut next 0u32)
-
-			(for (let completed) (range 0u32 ([]:len inputs))
-				(@doc "Retire exactly one result per iteration, refilling the rolling window first.")
-				(body
-					(while
-						(bool:and?
-							(u32:lt? next ([]:len inputs))
-							(u32:lt? (u32:sub next completed) width))
-						(@doc "Only outstanding receipts count towards the caller's width.")
-						(body
-							(let permit (call reserve_wait &pool))
-
-							(if (optional:none? permit)
-								(@doc "Dropping the collection drains every previously admitted job.")
-								(then (return (optional:none ([] i32)))))
-
-							(if
-								(bool:not?
-									(call (specialize try_submit_on Run)
-										(&mut pending) (move (optional:unwrap permit)) next
-										inputs[next]))
-								(@doc "No partial array escapes after a failed submission.")
-								(then (return (optional:none ([] i32)))))
-
-							(set next (u32:inc next))))
-
-					(let ready (call pop_ready (&mut pending)))
-					(let receipt (move (optional:unwrap ready)))
-					(let index (call receipt_key &receipt))
-					([]:set results index (call join (move receipt)))))
 
 			(return (optional:some (move results))))))

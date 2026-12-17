@@ -18,6 +18,7 @@ int observed_start(pthread_t *, const pthread_attr_t *, void *(*)(void *), void 
 int observed_join(pthread_t, void **);
 int32_t check_completion_order(void);
 int32_t check_owned_frames(void);
+int32_t check_batch_refusal(void);
 
 #define malloc observed_allocate
 #define pthread_create observed_start
