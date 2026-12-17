@@ -218,6 +218,13 @@ The requirement can use the enclosing generic types and constants. For example,
 `(fn Read (fn-type (params (& ([] T N))) (returns u32)))` requires the exact
 view element, access and extent after `T` and `N` are substituted.
 
+A direct `c-ext-callback` argument can use `(fn-ref Run)` when `Run` is a
+compile-time operation. The specialization supplies a concrete Wove function
+with the exact scalar callback signature. The native callee may keep this
+function address after it returns. No caller storage is captured. This
+permission is specific to the retained callback argument and does not
+create a general function value or extend a borrowed callback's lifetime.
+
 Every typed operation is checked against its supplied concrete Wove function
 when the enclosing function is specialized, including operations its body does
 not call. Ordered parameter types, arity, nominal identity, ownership, access,
