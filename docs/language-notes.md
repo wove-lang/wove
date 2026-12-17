@@ -1657,6 +1657,31 @@ Region owners grant no direct memory access. An inactive owner has no
 automatic release obligation. A live one releases the complete acquisition
 on scope exit.
 
+### Synchronized native controls
+
+```wove
+(use c-header "<pthread.h>" (only (value PTHREAD_ONCE_INIT) pthread_once))
+
+(let ready (native:static PTHREAD_ONCE_INIT))
+
+(fn start (params) (returns i32)
+    (body (return (call pthread_once &ready (fn-ref initialize)))))
+```
+
+Declare the control at module scope. Each binding creates a distinct object
+initialized by its native macro. Imports of that binding use the same address.
+The binding cannot be reassigned, copied, embedded in a record or array, or
+borrowed beyond a direct synchronized call. The native operation may change
+the control internally. The initializer callback takes no arguments and
+returns normally without recursively entering the same control.
+
+In a bridge, mark an opaque native struct with `(c-ext-static-control)`
+and declare the initializer as a `let` macro of that exact type. Mark each
+shared control parameter with `(c-ext-synchronized)`. The bridge promises
+synchronized access through the original address. The callback uses
+`c-ext-callback-sync`. The C11 equivalent uses `ONCE_FLAG_INIT` and
+`call_once`, which returns void.
+
 ### Native integer prefixes with byte payloads
 
 A bridge can declare a signed or unsigned native integer prefix followed
