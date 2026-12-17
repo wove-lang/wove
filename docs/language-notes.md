@@ -1716,6 +1716,15 @@ In addition to scalar signatures, an entry may accept one opaque scoped
 pointer. If it returns that pointer type, each return must supply the
 typed null directly. The input cannot escape through a return.
 
+A thread callback may also borrow builtin scalars for one invocation.
+For example, a receiver taking `&i32` and `i32` can implement
+`(fn-type (params (& i32 (@pragma (c-ext-void-ptr))) i32) (returns i32))`.
+The native caller promises initialized, aligned storage that stays live and
+unchanged throughout the invocation. If it borrows from the enclosing Wove
+call, it must finish every reader before returning. The callback may use a
+typed pointer or the explicit erased ABI above. Each argument is a builtin scalar or a
+readonly reference to one. The result is a builtin scalar or `void`.
+
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
 and recursion are supported. Calls through stored function values, shared
