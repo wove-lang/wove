@@ -87,15 +87,21 @@ A durable `_nightly-transaction.json` records those hashes plus the prior tag an
 release metadata before any stable asset is removed. Candidates use
 `_candidate-RUN-ASSET` names. Underscore-prefixed assets are not install inputs.
 
-The writer replaces the four payloads and provenance individually, verifies each
-stable download anonymously, updates the tag/metadata, then replaces
+The writer moves and confirms the tag before touching stable downloads. It then
+replaces the four payloads and provenance individually, verifies each stable
+download anonymously, updates release metadata, then replaces
 `SHA256SUMS` **last** and anonymously verifies the complete new byte set. Readers
 can see a partial replacement; their old or new checksum manifest must reject a
 mixed set. There can also be a short 404 window for an asset. Retry rather than
 installing unchecked bytes.
 
 A caught API/download failure during replacement restores the prior payloads,
-provenance, tag and metadata, then restores its checksum manifest last. If the
+provenance and finally the checksum manifest before restoring the tag and
+metadata. A rejected tag rollback therefore leaves a coherent prior download
+set. The writer preserves matching assets on retry and blocks new publication
+until the prior ref is confirmed. If the ref remains blocked, an operator
+must resolve the reported GitHub rejection before publication can continue.
+Keep the marker and backups intact for the next scheduled publisher. If the
 runner is killed or recovery itself fails, the remote marker and backup assets
 remain. The next serialized publisher resolves that transaction before starting
 another. It accepts a pending set only after all three actual native verification
