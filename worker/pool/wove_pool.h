@@ -237,24 +237,37 @@ static inline uint32_t wove_pool_dispatch(WovePool *pool, uint32_t width, uint32
 	return next;
 }
 
-/* Call-scoped arrays have separate storage and the same checked extent. */
+/* The caller lends one immutable context and disjoint arrays of equal extent. */
 typedef struct {
-	int32_t (*run)(int32_t);
+	const void *shared;
+	int32_t (*run)(const void *, int32_t);
 	const int32_t *inputs;
 	int32_t *results;
-} WoveScalarBatch;
+} WoveBatch;
 
 /* Only the index assigned by the coordinator may be written by this invocation. */
-static inline void wove_scalar_apply(void *context, uint32_t index) {
-	WoveScalarBatch *batch = context;
-	batch->results[index] = batch->run(batch->inputs[index]);
+static inline void wove_batch_apply(void *context, uint32_t index) {
+	WoveBatch *batch = context;
+	batch->results[index] = batch->run(batch->shared, batch->inputs[index]);
 }
 
 /* The Wove caller exposes only complete results. */
+static inline bool wove_pool_map_shared(WovePool *pool, const void *shared, int32_t (*run)(const void *, int32_t), const int32_t *inputs,
+		int32_t *results, uint32_t count, uint32_t width) {
+	WoveBatch batch = {shared, run, inputs, results};
+	return wove_pool_dispatch(pool, width, count, wove_batch_apply, &batch) == count;
+}
+
+/* A plain scalar handler uses the address of its original function pointer as the shared object. */
+static inline int32_t wove_scalar_apply(const void *context, int32_t value) {
+	int32_t (*const *run)(int32_t) = context;
+	return (*run)(value);
+}
+
+/* Both mapping forms drain the same indexed batch before the stack context expires. */
 static inline bool wove_pool_map(WovePool *pool, int32_t (*run)(int32_t), const int32_t *inputs,
 		int32_t *results, uint32_t count, uint32_t width) {
-	WoveScalarBatch batch = {run, inputs, results};
-	return wove_pool_dispatch(pool, width, count, wove_scalar_apply, &batch) == count;
+	return wove_pool_map_shared(pool, &run, wove_scalar_apply, inputs, results, count, width);
 }
 
 #endif
