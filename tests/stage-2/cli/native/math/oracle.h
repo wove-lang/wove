@@ -43,7 +43,8 @@ static inline int32_t long_results(long double sine, long double cosine, long do
 }
 #endif
 
-#ifdef __linux__
+// Long-double output checks do not require the separate IEC neighbor types.
+#if defined(__linux__) && !defined(WOVE_TEST_LONG)
 // Supply exact native inputs even when feature flags hide the neighbor functions.
 static inline _Float32 next_selection32(void) { return (_Float32)1; }
 // Supply a native double-width input.
