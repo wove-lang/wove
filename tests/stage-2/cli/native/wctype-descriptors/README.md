@@ -8,8 +8,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 Both origins also exercise ordinary ambient lookups in C17. A missing class
 returns none. Repeated classification survives transformation and a preserving
 call. A possible locale change on one branch invalidates the descriptor
-before the next reader. Both explicit close and implicit cleanup on a loop exit also invalidate
-the lookup. These rejection fixtures only check source.
+before the next reader. Explicit close, implicit field cleanup on a loop
+exit and replacement of a live owner also invalidate the lookup. These
+rejection fixtures only check source. A still-live owner and cleanup on a
+returning branch leave the continuing path usable.
 
 Linux bundled `<wctype.h>`, Darwin bundled `<xlocale.h>` and the project bridge
 use the canonical Class from `<wctype.h>` and the same owned Locale,
