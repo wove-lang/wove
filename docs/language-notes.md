@@ -1711,7 +1711,7 @@ pointer. If it returns that pointer type, each return must supply the
 typed null directly. The input cannot escape through a return.
 
 The compiler checks every reachable concrete Wove helper. Scalar locals,
-independent Wove records satisfying `Send`, integer arithmetic, direct calls
+independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
 and recursion are supported. Calls through stored function values, shared
 mutable state, worker launches and native owner cleanup remain excluded.
 A `thread.entry_effect` error points to the unproved operation. Ordinary
