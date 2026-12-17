@@ -200,6 +200,19 @@ static inline void wove_batch_finish(WoveTask *task, void *output) {
 	(void)output;
 }
 
+/* The caller holds its exclusive loan until dispatch has drained the sole slot. */
+typedef struct {
+	void (*run)(void *);
+	void *frame;
+} WovePoolInvocation;
+
+/* Dispatch admits exactly one index for a single exclusive frame. */
+static inline void wove_pool_apply(void *context, uint32_t index) {
+	WovePoolInvocation *invocation = context;
+	(void)index;
+	invocation->run(invocation->frame);
+}
+
 /* Return the admitted prefix only after retiring every outstanding context loan. */
 static inline uint32_t wove_pool_dispatch(WovePool *pool, uint32_t width, uint32_t count,
 		void (*apply)(void *, uint32_t), void *context) {
@@ -235,6 +248,12 @@ static inline uint32_t wove_pool_dispatch(WovePool *pool, uint32_t width, uint32
 	if (items != &single) free(items);
 	wove_pool_check(pthread_setcancelstate(previous, NULL));
 	return next;
+}
+
+/* Refusal precedes any use of the record by a service. */
+static inline bool wove_pool_invoke(WovePool *pool, void (*run)(void *), void *frame) {
+	WovePoolInvocation invocation = {run, frame};
+	return wove_pool_dispatch(pool, 1, 1, wove_pool_apply, &invocation) == 1;
 }
 
 /* The caller lends one immutable context and disjoint arrays of equal extent. */
