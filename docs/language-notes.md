@@ -3104,6 +3104,22 @@ and invokes no comparator, while native pointer-validity obligations remain.
 It grants no element access or ownership. End its enclosing block before
 mutating or consuming the borrowed base; the key's call loan ends on return.
 
+For `<string.h>`, select exactly one `strerror_r` signature. Both take
+an `i32` error, a mutable `Char` slice and a native `Size` count. The Wove
+flag selects a bridge declaration only. Supply matching Clang flags for
+the target header. With neither or both Wove flags the name is unavailable.
+
+- On macOS or Linux, `--define strerror_r_posix` selects the POSIX `i32`
+  status. Use the buffer as a string only after success. On glibc pass
+  `--cflag=-U_GNU_SOURCE --cflag=-D_POSIX_C_SOURCE=200809L`.
+- On Linux with glibc, `--define strerror_r_gnu --cflag=-D_GNU_SOURCE`
+  selects the GNU `CharCursor`. The count must be positive. The result
+  keeps the destination borrowed and may instead point at immutable static
+  text. It grants no writable access, offset or length. To own the message,
+  use `(native:copy-cstr (call strerror_r error (&mut buffer) count))`.
+  Even a one-byte buffer can yield a full static message or an empty
+  terminated string after truncation.
+
 The bundled `string.h`, `stdlib.h` and `inttypes.h` providers share the opaque
 `CharCursor` declared by `stddef.h`. The four terminated string searches return
 the native pointer, including null, borrowed from their searched text. The nine
