@@ -18,8 +18,9 @@
 	(use wove-file "../provenance/loans.wove" (only provenance_loan_count provenance_loan))
 	(use wove-file "../provenance/results.wove" (only checked_source_loans))
 	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
-	(use wove-file "../provenance/values.wove" (only retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
+	(use wove-file "../provenance/values.wove" (only (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_value is_native_maybe_output_slot_reference place_reference_target required_output_slot_reference is_optional_output_slot_reference))
+	(use wove-file "../scoped_native/mutable.wove" (only acquire_mutable_native_cursor))
 	(use wove-file "../scoped_native/values.wove" (only completed_scoped_native_lender))
 	(use wove-file "./access.wove" (only output_slot_origin))
 	(use wove-file "./roles.wove" (only (value output_forward_use)))
@@ -429,6 +430,93 @@
 						(@doc "A possible present destination cannot have an empty real address set.")
 						(then (return false)))
 
+					(let payload (call place_reference_target &records effect/reference))
+
+					(match effect/lender
+						(@doc "Start and resume publish pending state independently of the pointer bits written by the native function.")
+						(case Start
+							(let input)
+							(let slot destinations[0u32])
+
+							(if (:or? slot/local.not? (:ne? destinations.len 1u32))
+								(@doc "Only one definite local can own this sequence.")
+								(then (return false)))
+
+							(let original
+								(call provenance_binding &context/flow slot/target.to-u32.inc))
+							(let acquired
+								(call acquire_mutable_native_cursor
+									(&mut context) &records &expressions input payload site
+									original/scope))
+
+							(if acquired/known.not?
+								(@doc "The actual original mutable input must still supply an exclusive grant.")
+								(then (return false)))
+
+							(let fresh (call provenance_value &context/values acquired/value))
+
+							(match fresh/cursor
+								(@doc "Record the exact acquisition only after checked original storage was granted.")
+								(case MutableByteCursor
+									(let grant)
+									(let proof
+										(ResumeProof:new
+											(function expressions[site.to-u32]/target)
+											(slot slot/target) (history original/history)
+											(grant grant)))
+									(let pending
+										(call retain_native_cursor_witness
+											(&mut context/values) acquired/value
+											(NativeCursorWitness:Pending
+												(PendingResume:new (site site) (proof proof)))))
+
+									(if
+										(:not?
+											(call publish_output_destination
+												&source_bytes (&mut context) &nodes &records
+												&statements slot pending false false))
+										(@doc "The original input must outlive the entire state local.")
+										(then (return false))))
+								(case _ (return false)))
+
+							(continue))
+						(case Resume
+							(let previous
+								(call incoming_slot_provenance &context/evaluation effect/argument))
+							(let saved (call provenance_value &context/values previous))
+
+							(match saved/cursor
+								(@doc "Only a proven non-null previous result from this same function can resume.")
+								(case Ready
+									(let prior)
+
+									(if
+										(:or?
+											(:ne? prior/function expressions[site.to-u32]/target)
+											(:ne? destinations.len 1u32)
+											destinations[0u32]/local.not?
+											(:ne? prior/slot destinations[0u32]/target))
+										(@doc "A different function or physical slot cannot consume the permission.")
+										(then (return false)))
+
+									(let pending
+										(call retain_native_cursor_witness
+											(&mut context/values) previous
+											(NativeCursorWitness:Pending
+												(PendingResume:new (site site) (proof prior)))))
+
+									(if
+										(:not?
+											(call replace_binding_provenance
+												(&mut context) prior/slot.to-u32.inc pending))
+										(@doc "The slot remains pending until this call's own result is tested.")
+										(then (return false))))
+								(case _ (return false)))
+
+							(continue))
+						(case Restartable (let _) (return false))
+						(case _))
+
 					(let source
 						(match effect/lender
 							(@doc "Read the exact evaluation-time source kind; a native in/out result uses its captured incoming payload rather than the exclusive slot address or a later binding lookup.")
@@ -439,8 +527,7 @@
 								(call incoming_slot_provenance &context/evaluation effect/argument))
 							(case IncomingSlot
 								(call incoming_slot_provenance &context/evaluation effect/argument))
-							(case Absent 0u32)))
-					(let payload (call place_reference_target &records effect/reference))
+							(case _ 0u32)))
 					(let lender (call provenance_value &context/values source))
 
 					(if

@@ -10,7 +10,7 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../function_rows.wove" (only (type ScalarParameter) find_parameter))
 	(use wove-file "../parameter_types.wove" (only (type ParameterTypeRead) parameter_type_at))
-	(use wove-file "../records.wove" (only (type ScalarRecord) (type TypeScope) output_slot_index_in_role output_reference_node is_output_slot_reference place_reference_target place_reference_type record_type is_scoped_native_value is_scoped_native_pointer))
+	(use wove-file "../records.wove" (only (type ScalarRecord) (type TypeScope) is_writable_slice is_optional_output_slot_reference output_slot_index_in_role output_reference_node is_output_slot_reference place_reference_target place_reference_type record_type is_scoped_native_value is_scoped_native_pointer))
 	(use wove-file "../scoped_native/types.wove" (only scoped_result_source))
 	(use wove-file "./source.wove" (only (type OutputSource)))
 	(use wove-file "./types.wove" (only read_output_reference_payload))
@@ -49,6 +49,7 @@
 				(call parameter_type_at
 					node (call place_reference_type (call record_type key) true) 0u32))))
 
+	(let resume_cursor "c-ext-resume")
 	(let writable_cursor "c-ext-write-through")
 
 	(fn resolve_output_formals (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (first i32) (limit i32) (native bool)) (returns i32)
@@ -67,11 +68,14 @@
 					(let parts
 						(call form_parts
 							&source &nodes nodes[nodes[parameter/name.to-u32]/parent.to-u32]))
+					(let resume (call read_c_marker &source &nodes parts &resume_cursor))
 					(let writable (call read_c_marker &source &nodes parts &writable_cursor))
 
 					(if
 						(:or?
 							writable/error.nez?
+							resume/error.nez?
+							(:and? resume/present (:or? writable/present native.not? slot.not?))
 							(:and? writable/present (:or? native.not? slot.not?)))
 						(@doc "A write-through promise belongs only to a native output formal.")
 						(then (return parameter/name)))
@@ -93,6 +97,30 @@
 							(if lender.ltz?
 								(@doc "An undeclared name supplies no lender authority.")
 								(then (return effect/lender)))
+
+							(if resume/present
+								(@doc "A restart writes a required opaque cursor slot from an earlier exclusive original input.")
+								(then
+									(if
+										(:or?
+											(call is_optional_output_slot_reference
+												&records parameter/type)
+											(:not-lt? lender formal)
+											(:ne? effect/writes output_writes_always)
+											(:not?
+												(call is_writable_slice
+													parameters[lender.to-u32]/type))
+											(:not?
+												(call is_scoped_native_pointer
+													&records
+													(call place_reference_target
+														&records parameter/type))))
+										(@doc "Neither shared nor conditional outputs can transfer exclusive cursor authority.")
+										(then (return parameter/name)))
+
+									(set parameter/output_source (OutputSource:Restartable lender))
+									(:set parameters formal.to-u32 parameter)
+									(continue)))
 
 							(if
 								(:and?

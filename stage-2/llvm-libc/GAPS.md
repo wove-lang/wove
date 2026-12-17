@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the process
-and calendar bindings, 293 spellings in 26 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the mutable and
+wide string bindings, 287 spellings in 26 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -48,6 +48,14 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
 | `time.h`, `locale.h`, `mqueue.h` | Linux timer owners and notification lifetimes, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
 | `fenv.h`, `math.h`, `termios.h` | Decimal rounding, width-specific classification and window-size calls depend on target declarations. Generic `isnan` does not export the individual names. |
+
+The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
+until a proven null result or scope exit. Direct tests permit continuation.
+Copying a token into an optional value does not carry continuation proof.
+`strsep` retains its mutable cursor loan and distinguishes empty fields from
+null. Ambient `strtok` still needs exclusion of other users of its saved
+position. `strerror_r` has distinct GNU and POSIX result contracts, and
+`strnlen_s` depends on the optional bounds-checking interfaces.
 
 With C17 extensions, the staged Darwin and glibc SDKs both lack addressable
 declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
