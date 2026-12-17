@@ -14,5 +14,10 @@ static int invoke(int branch, ...) {
 
 /* Observe each branch's original argument and native byte count. */
 int main(void) {
-	return invoke(0, 4) == 1 && invoke(1, 2) == 2 ? 42 : 1;
+	int number = 0;
+	if (invoke(0, 4) != 1 || invoke(1, 2) != 2) return 1;
+	if (invoke(2, 42) != 2) return 2;
+	if (invoke(3, &number) != 1 || number != 42) return 3;
+	if (invoke(4, 42) != 2) return 4;
+	return 42;
 }
