@@ -64,6 +64,7 @@
 	(use wove-file "../diagnostics/native_fields.wove" (only native_field_context))
 	(use wove-file "../diagnostics/native_input_proofs.wove" (only native_input_context))
 	(use wove-file "../diagnostics/native_output_pairs.wove" (only native_output_pair_context))
+	(use wove-file "../diagnostics/native_selections.wove" (only native_selection_context))
 	(use wove-file "../diagnostics/native_value_proofs.wove" (only native_value_proof_context))
 	(use wove-file "../diagnostics/non_callable.wove" (only non_callable_value_context))
 	(use wove-file "../diagnostics/optional_fields.wove" (only optional_fields_context))
@@ -13470,20 +13471,33 @@
 			(:set expression_result/extent_check guard)
 			(return expression_result)))
 
-	(fn check_selected_record (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (tails &[]NativeChoice) (formal i32) (selector i32) (distance i32)) (returns i32)
-		(@doc "Require the actual native command and the selected presence of its already type-checked record.")
+	(fn selected_record_failure (params (nodes &[]SourceNode) (site i32) (reason DiagnosticReason)) (returns EntryRead)
+		(@doc "Retain the actual rejected node and the producer-selected cause in the existing source-read carrier, without a second status domain.")
+		(body
+			(let-mut rejected (call entry_at nodes[site.to-u32] -1i32 24u32))
+			(set rejected/reason reason)
+			(return rejected)))
+
+	(fn check_selected_record (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (tails &[]NativeChoice) (formal i32) (selector i32) (distance i32)) (returns EntryRead)
+		(@doc "Retain the original command or storage failure and its source interval after the same ordered fixed-selection checks.")
 		(body
 			(let supplied expressions[selector.to-u32])
 
 			(if (:ne? supplied/kind c_value_expression)
 				(@doc "A computed selector cannot prove a command's record contract.")
-				(then (return selector)))
+				(then
+					(return
+						(call selected_record_failure
+							&nodes selector DiagnosticReason:NativeSelectedCommandRequired))))
 
 			(let arm (call find_selected_arm &tails formal supplied/target))
 
 			(if arm.ltz?
 				(@doc "Only the declared constants or their canonical aliases are recognized.")
-				(then (return selector)))
+				(then
+					(return
+						(call selected_record_failure
+							&nodes selector DiagnosticReason:NativeSelectedCommandRequired))))
 
 			(let-mut argument selector)
 
@@ -13499,12 +13513,20 @@
 				(case Null
 					(if (:or? (:ne? actual/kind c_null_argument_kind) actual/target.not-ltz?)
 						(@doc "An arbitrary pointer constant cannot stand in for the absent record.")
-						(then (return argument))))
-				(case _ (if (:eq? actual/kind c_null_argument_kind)
-					(@doc "An input or output record must have a real address.")
-					(then (return argument)))))
+						(then
+							(return
+								(call selected_record_failure
+									&nodes argument DiagnosticReason:NativeSelectedNullRequired)))))
+				(case _
+					(if (:eq? actual/kind c_null_argument_kind)
+						(@doc "An input or output record must have a real address.")
+						(then
+							(return
+								(call selected_record_failure
+									&nodes argument
+									DiagnosticReason:NativeSelectedStorageRequired))))))
 
-			(return -1i32)))
+			(return (call entry_at nodes[selector.to-u32] -1i32 0u32))))
 
 	(fn check_selected_tail (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (tails &[]NativeChoice) (formal i32) (selector i32) (remaining i32)) (returns i32)
 		(@doc "Return the first rejected source operand, or no site after matching the command's entire tail.")
@@ -14219,14 +14241,15 @@
 													&nodes &expressions &bindings/tails
 													parameter/name argument distance))
 
-											(if invalid.not-ltz?
-												(@doc "Identify the unproven command or the exact mismatched pointer.")
+											(if invalid/error.gtz?
+												(@doc "Keep the original command or storage primary and its actual selected cause, without another resolution or type check.")
 												(then
-													(let rejected nodes[invalid.to-u32])
 													(return
-														(call body_error
-															caller rejected/start rejected/end
-															24u32)))))
+														(call body_error_with_context
+															caller invalid/start invalid/end
+															invalid/error
+															(call native_selection_context
+																invalid/error invalid/reason))))))
 										(case SelectedTail
 											(let invalid
 												(call check_selected_tail
@@ -14256,8 +14279,11 @@
 												(@doc "Only the defining native constant or its import alias proves the selected record contract.")
 												(then
 													(return
-														(call body_error
-															caller site/start site/end 24u32)))))
+														(call body_error_with_context
+															caller site/start site/end 24u32
+															(call native_selection_context
+																24u32
+																DiagnosticReason:NativeSelectedConstantRequired))))))
 										(case NativeVectorArray
 											(let requirement)
 											(let-mut captured expressions[argument.to-u32])
