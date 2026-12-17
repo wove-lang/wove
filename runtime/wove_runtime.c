@@ -445,6 +445,11 @@ void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_fi
 	if (wvrt_handle != NULL) { wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C handle is already initialized"); }
 }
 
+// Enforce a bridge-declared native field requirement before submitting the record.
+void wvrt_check_c_field(int valid, int32_t file, uint32_t start, uint32_t end) {
+	if (!valid) wvrt_trap_at_span(file, start, end, "unexpected C record field value");
+}
+
 // Fail before a native call can write beyond the caller's complete record.
 _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end) {
 	wvrt_trap_at_span(file, start, end, "C record capacity out of bounds");

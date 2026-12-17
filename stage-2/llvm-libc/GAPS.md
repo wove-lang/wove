@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the command stream
-and temporary name bindings, 170 spellings in 25 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the POSIX timer
+bindings, 165 spellings in 24 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -79,6 +79,15 @@ declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
 glibc target does expose `isnanf`, `isnanl` and `sem_clockwait`, while
 Darwin exposes `wcslcat` and `wcslcpy`. These observations do not cover
 other SDK versions, standards or macro-only interfaces.
+
+### POSIX timers
+
+Linux `time.h` provides `timer_create`, `timer_gettime`, `timer_settime`,
+`timer_getoverrun` and `timer_delete`. The initialized identifier can be
+zero. A null notification selects the native signal default. A supplied
+record requires explicit `SIGEV_NONE`. Signal payloads and thread callbacks
+need retained storage and delivery lifetime support. Darwin lacks the POSIX
+timer family in the tested SDK.
 
 ### Streams and temporary names
 
