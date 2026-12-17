@@ -22,8 +22,6 @@ from syntax import INDEX_BASE, INDEX_SUFFIX, IDENTIFIER, QUALIFIED_PART, OPERATI
 from inputs import module_entry
 from target import compiler_target
 from environment import CompileTimeEnvironment, environment_name
-from workers import WorkerType, POOL, SUBMISSION, PERMIT, C_TYPES as WORKER_C_TYPES, DROPS as WORKER_DROPS
-from workers import borrow_submission, expression as worker_expression, adapters as worker_adapters
 
 
 RECEIVER_OPERATION = re.compile(OPERATION_PART)
@@ -186,7 +184,7 @@ class Record:
 	c_name: str
 	fields: dict[str, RecordField]
 	native: bool = False
-	worker_variants: tuple[tuple[str, str | None], ...] | None = None
+	payload_variants: tuple[tuple[str, str | None], ...] | None = None
 	tag_variants: tuple[str, ...] | None = None
 
 
@@ -261,7 +259,7 @@ class FixedArrayType:
 
 
 Type = (str | NamedType | RecordRef | NativeCallback | NativeRef | NativePointerOwner | NativeStorage | NativePlaceRef |
-	BufferType | OptionalOwner | OptionalView | OptionalRecord | OptionalScalar | FixedArrayType | WorkerType)
+	BufferType | OptionalOwner | OptionalView | OptionalRecord | OptionalScalar | FixedArrayType)
 
 
 _BYTE_VIEW = BufferType(SHARED, U8)
@@ -372,9 +370,6 @@ def owns(kind: Type) -> bool:
 	# A present optional record owns exactly the active payload.
 	if isinstance(kind, OptionalRecord):
 		return owns(kind.payload)
-	# Worker references borrow a slot; the four runtime owners release their strong reference.
-	if isinstance(kind, WorkerType):
-		return kind.family != "submission"
 	# By-value records release their owned fields recursively.
 	if isinstance(kind, Record):
 		return any(owns(field.kind) for field in kind.fields.values())
@@ -386,17 +381,11 @@ def copyable(kind: Type) -> bool:
 	# A present optional value copies only its already copyable canonical payload.
 	if isinstance(kind, (OptionalRecord, OptionalScalar)):
 		return copyable(kind.payload)
-	# A shared pool capability keeps the original owner pointer without acquiring ownership.
-	if kind == SUBMISSION:
-		return True
 	return (isinstance(kind, (Record, FixedArrayType, NativeType)) or kind in SCALAR_TYPES) and not owns(kind)
 
 
 # Arrays and slices share descriptor layouts while values retain their native types.
 def c_type(kind: Type) -> str:
-	# Worker values retain the runtime's opaque pointer and shared owner-slot ABI.
-	if isinstance(kind, WorkerType):
-		return WORKER_C_TYPES[kind.family]
 	# The descriptor depends on the access mode and carries a typed element count.
 	if isinstance(kind, BufferType):
 		return C_TYPE[kind.access]
@@ -721,8 +710,8 @@ def record_definition(record: Record) -> list[str]:
 	if record.tag_variants is not None:
 		return [f"typedef int32_t {record.c_name};", ""]
 	# Several copyable alternatives share one native union derived from their authored payload schema.
-	if record.worker_variants is not None:
-		payloads = [record.fields[key] for _, key in record.worker_variants if key is not None]
+	if record.payload_variants is not None:
+		payloads = [record.fields[key] for _, key in record.payload_variants if key is not None]
 		# Keep the existing single-payload outcome layout; multiple alternatives occupy one active union member.
 		if len(payloads) > 1:
 			members = [f"        {c_type(member.kind)} {member.c_name.rsplit('.', 1)[-1]};" for member in payloads]
@@ -738,13 +727,8 @@ def record_definition(record: Record) -> list[str]:
 
 # Release record fields in reverse layout order and skip values without owners.
 def drop_statements(kind: Type, expression: str) -> Iterator[str]:
-	# The runtime's null-safe drop functions handle transferred worker slots as well.
-	if isinstance(kind, WorkerType):
-		# Shared owner-slot pointers never acquire a runtime strong reference.
-		if kind.family in WORKER_DROPS:
-			yield f"{WORKER_DROPS[kind.family]}({expression});"
 	# Absent options own no native slots.
-	elif isinstance(kind, OptionalRecord) and owns(kind):
+	if isinstance(kind, OptionalRecord) and owns(kind):
 		yield f"if ({expression}.wvrt_present) {{"
 		for statement in drop_statements(kind.payload, f"{expression}.wvrt_value"):
 			yield f"    {statement}"
@@ -752,9 +736,9 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 	# Inline record members keep their original descriptors.
 	elif isinstance(kind, Record):
 		# Only the selected payload owns storage; empty variants never inspect their inactive field.
-		if kind.worker_variants is not None:
+		if kind.payload_variants is not None:
 			# Actual declaration ordinals select their own payload; inactive union members never acquire cleanup.
-			for ordinal, (_, key) in enumerate(kind.worker_variants):
+			for ordinal, (_, key) in enumerate(kind.payload_variants):
 				# A unit alternative has no owned payload to release.
 				if key is None:
 					continue
@@ -854,7 +838,7 @@ def optional_value_definition(kind: OptionalRecord | OptionalScalar) -> list[str
 
 # Keep optional native resources inside ordinary, single-handle Wove wrappers.
 def handle_record(kind: Type) -> bool:
-	return (isinstance(kind, Record) and not kind.native and kind.worker_variants is None
+	return (isinstance(kind, Record) and not kind.native and kind.payload_variants is None
 		and len(kind.fields) == 1 and isinstance(next(iter(kind.fields.values())).kind, NativePointerOwner))
 
 
@@ -862,7 +846,7 @@ def handle_record(kind: Type) -> bool:
 def read_optional_enum(payload: Node, records: dict[str, NamedType]) -> OptionalRecord | None:
 	kind = records.get(payload.text) if isinstance(payload, Atom) and not payload.quoted else None
 	# Arrays and views retain their existing separate optional readers.
-	if not isinstance(kind, Record) or (kind.tag_variants is None and kind.worker_variants is None):
+	if not isinstance(kind, Record) or (kind.tag_variants is None and kind.payload_variants is None):
 		return None
 	# An owning or native enum needs a different cleanup or ABI contract, outside this seed slice.
 	if kind.native or not copyable(kind):
@@ -955,9 +939,6 @@ def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	# Ordinary record permissions preserve the original Wove storage through a pointer.
 	if view is None:
 		reference = checked_form(node, arity=1)
-		# The retained loader borrows an opaque pool through the original owner's slot.
-		if reference.tag == "&" and isinstance(reference.operands[0], Atom) and reference.operands[0].text == "worker-pool":
-			return SUBMISSION
 		# Named permission forms retain the address of their backing place.
 		if reference.tag not in ("&", "mut"):
 			raise SourceError(node.line)
@@ -1077,7 +1058,7 @@ class FunctionEmitter:
 	# Initialize the function scope, C names, and ownership state.
 	def __init__(
 		self, function: Function, module: Module, fixed_arrays: set[FixedArrayType],
-		owned_slots: set[Record], imports: dict[str, None] | None, workers: dict[str, Function] | None = None,
+		owned_slots: set[Record], imports: dict[str, None] | None,
 		optional_values: set[OptionalRecord | OptionalScalar] | None = None
 	):
 		self.function = function
@@ -1090,7 +1071,6 @@ class FunctionEmitter:
 		self.fixed_arrays = fixed_arrays
 		self.owned_slots = owned_slots
 		self.optional_values = optional_values if optional_values is not None else set()
-		self.workers = workers if workers is not None else {}
 		self.imports = imports
 		self.lines = []
 		self.scopes = [{}]
@@ -1326,12 +1306,6 @@ class FunctionEmitter:
 		# Once the family is known, the canonical handler checks the operation and its operands.
 		if isinstance(kind, (BufferType, FixedArrayType)):
 			family = "[]"
-		# Pool and permit absence keeps the existing owner predicate rather than a worker operation.
-		elif kind in (POOL, PERMIT) and f"owner:{operation}" == OWNER_NULL_OPERATION:
-			family = "owner"
-		# Worker receivers reuse the retained typed operations and their original slot checks.
-		elif isinstance(kind, WorkerType):
-			family = "worker"
 		elif isinstance(kind, Record) and kind.tag_variants is not None and operation in {"eq", "not-eq"}:
 			family = "enum"
 		elif isinstance(kind, (Record, RecordRef)):
@@ -1356,7 +1330,6 @@ class FunctionEmitter:
 		probe.loops = self.loops.copy()
 		probe.fixed_arrays = set()
 		probe.owned_slots = set()
-		probe.workers = self.workers.copy()
 		probe.imports = self.imports.copy() if self.imports is not None else None
 		probe.receiver_values = {}
 		return probe
@@ -1457,9 +1430,6 @@ class FunctionEmitter:
 			range_bounds = (start, end)
 		binding, origin = self.project(source, named=True, indexed_shared=not exclusive and range_bounds is None)
 		origin_kind = origin.kind
-		# A named pool capability forwards the original owner slot through helper scopes.
-		if kind is None and not exclusive and range_bounds is None and origin_kind in (POOL, SUBMISSION):
-			return borrow_submission(self, node)
 		# Trusted compiler locals retain ordinary record addresses without acquiring owned fields.
 		if kind is None and not exclusive and range_bounds is None:
 			# An ordinary record lends its existing storage rather than a copied aggregate.
@@ -1690,9 +1660,6 @@ class FunctionEmitter:
 				value = self.borrow(argument, kind)
 			elif isinstance(kind, RecordRef):
 				value = self.borrow_record(argument, kind)
-			# Retained executor helpers receive a shared pointer to the actual pool owner.
-			elif kind == SUBMISSION:
-				value = borrow_submission(self, argument)
 			elif isinstance(kind, NativePlaceRef):
 				value = self.borrow_native_place(argument, kind, initializing=native is not None and index in native.initializers)
 			elif isinstance(kind, NativeRef) and isinstance(argument, Form):
@@ -2076,9 +2043,6 @@ class FunctionEmitter:
 			for operand in rest[:-1]:
 				fold = replace(fold, operands=(fold, operand))
 			return self.expression(replace(expr, operands=(fold, rest[-1])))
-		# The trusted seed lowers only the retained loader's existing worker operations.
-		if expr.tag.startswith("worker:"):
-			return worker_expression(self, expr)
 		# Function literals follow the same rules as module initializers.
 		if expr.tag in SCALAR_TYPES:
 			return read_scalar_literal(expr)
@@ -2276,7 +2240,7 @@ class FunctionEmitter:
 				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
 			# The payload is either a transferred handle wrapper or a copyable canonical enum.
 			if handle_record(value.kind) or (isinstance(value.kind, Record) and copyable(value.kind)
-				and (value.kind.tag_variants is not None or value.kind.worker_variants is not None)):
+				and (value.kind.tag_variants is not None or value.kind.payload_variants is not None)):
 				kind = OptionalRecord(value.kind)
 				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
 			# Keep the payload signedness and preserve zero as a present value.
@@ -2338,8 +2302,7 @@ class FunctionEmitter:
 				value = self.binding(operand).value
 			# Borrowed native pointers contribute no owner or release operation.
 			if (not isinstance(value.kind, (OptionalOwner, NativePointerOwner))
-				and not (isinstance(value.kind, NativeType) and value.kind.scoped_pointer)
-				and value.kind not in (POOL, PERMIT)):
+				and not (isinstance(value.kind, NativeType) and value.kind.scoped_pointer)):
 				raise SourceError(operand.line)
 			return self.temporary(BOOL, f"{value.c} == NULL")
 
@@ -2372,7 +2335,7 @@ class FunctionEmitter:
 				f"wvrt_array_replace_value({c_type(element)}, {view.c}, {index.c}, {value.c}, "
 				f"-1, {node.line}, {node.line})")
 
-		# Detached source jobs leave their array's live slot before worker admission.
+		# Removing an owned record transfers its array slot to the caller.
 		if expr.tag == "[]:remove":
 			target, subscript = form(expr, arity=2).operands
 			binding, owner = self.project(target, named=True)
@@ -2608,20 +2571,6 @@ class FunctionEmitter:
 			binding = self.binding(target)
 			value = binding.value
 		kind = value.kind
-		# A moved permit must be checked before the following owned job is evaluated.
-		if kind == PERMIT:
-			result = self.temporary(kind,
-				f"wvrt_worker_permit_take_at_span(&{value.c}, -1, {node.line}, {node.line})")
-			self.moved.add(binding)
-			return result
-		# Receipt transfer clears the lexical slot so reverse cleanup cannot join it twice.
-		if isinstance(kind, WorkerType) and kind.family == "receipt":
-			result = self.temporary(kind, f"wvrt_worker_receipt_take(&{value.c})")
-			self.moved.add(binding)
-			return result
-		# Pool and receipt-queue transfers are not needed by the trusted loader source.
-		if isinstance(kind, WorkerType):
-			raise SourceError(node.line)
 		# Transfer a direct affine borrowed option without releasing its caller-owned backing.
 		if isinstance(kind, OptionalView) and kind.payload.access == MUT and unwrap is None and not projected:
 			result = self.temporary(kind, value.c)
@@ -2752,8 +2701,8 @@ class FunctionEmitter:
 			from tag_enums import emit_match
 			return emit_match(self, self.temporary(value.kind, value.c), written, node, arm_body)
 		# Payload outcomes retain their actual slot when owning and capture a copyable scrutinee once.
-		if isinstance(value.kind, Record) and value.kind.worker_variants is not None:
-			from worker_outcomes import emit_match
+		if isinstance(value.kind, Record) and value.kind.payload_variants is not None:
+			from payload_enums import emit_match
 			subject = self.temporary(value.kind, value.c) if copyable(value.kind) else value
 			return emit_match(self, subject, written, node, arm_body)
 		# The added expression slice needs only declaration-owned enum patterns.
@@ -3042,11 +2991,6 @@ class FunctionEmitter:
 			self.typed(statement, VOID)
 			return True
 
-		# Queue append is the only worker statement needed by the shared loader source.
-		if statement.tag == "worker:push":
-			self.typed(statement, VOID)
-			return True
-
 		# Every other statement in the seed introduces a binding.
 		if statement.tag not in ("let", "let-mut"):
 			raise SourceError(node.line)
@@ -3292,7 +3236,7 @@ def read_module(
 				implementations.append(node)
 			# Collect nominal record names before resolving any field type.
 			elif node.tag in ("struct", "enum"):
-				# Compiler-used fieldless enums and the retained worker outcome preserve nominal identity.
+				# Compiler-used fieldless enums and payload enums preserve nominal identity.
 				if node.tag == "enum":
 					from tag_enums import read_enum
 					name, record = read_enum(node, record_index + len(records))
@@ -3424,7 +3368,7 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 				else:
 					kind = module.type_bindings.get(member.kind)
 					# Preserve the destructor selected by the native pointer declaration.
-					if isinstance(kind, NativeType) and kind.pointer_drop and len(record.fields) == 1 and record.worker_variants is None:
+					if isinstance(kind, NativeType) and kind.pointer_drop and len(record.fields) == 1 and record.payload_variants is None:
 						kind = NativePointerOwner(kind)
 					elif not isinstance(kind, Record):
 						raise SourceError(member.line)
@@ -4528,8 +4472,8 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 			if isinstance(member.kind, OptionalRecord) and not copyable(member.kind.payload):
 				raise SourceError(member.line, sources[record])
 		# The trusted source needs ordinary records with copyable or safely detachable owned fields.
-		if record.worker_variants is not None:
-			payloads = [record.fields[key] for _, key in record.worker_variants if key is not None]
+		if record.payload_variants is not None:
+			payloads = [record.fields[key] for _, key in record.payload_variants if key is not None]
 			# The generic multiple-payload slice is copyable; existing single owning outcomes keep their established detach contract.
 			for payload in payloads:
 				kind = payload.kind
@@ -4585,7 +4529,6 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	optional_values.update(member.kind for record in records for member in record.fields.values() if isinstance(member.kind, (OptionalRecord, OptionalScalar)))
 	bodies = []
 	owned_slots = set()
-	workers = {}
 	# Lower bodies before the C preamble so the used inline and owning slot layouts are known.
 	for module in modules:
 		# Runtime sites and embedded paths belong to the source that defines each function.
@@ -4593,7 +4536,7 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 			# Emit provider bodies only once, regardless of their local aliases.
 			for function in module.functions.values():
 				references = retained if function.is_entry else ()
-				emitter = FunctionEmitter(function, module, fixed_arrays, owned_slots, imports, workers, optional_values)
+				emitter = FunctionEmitter(function, module, fixed_arrays, owned_slots, imports, optional_values)
 				bodies.extend(emitter.emit(references))
 				# Reuse the same borrowed host argument vector as the native compiler.
 				if function.is_entry:
@@ -4644,5 +4587,4 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 		lines.append("")
 	lines.extend(signature(function) + ";" for function in functions)
 	lines.append("")
-	lines.extend(worker_adapters(workers))
 	return "\n".join(lines + bodies)

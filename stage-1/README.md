@@ -45,19 +45,12 @@ while preserving unaffected siblings and the parent's recursive cleanup.
 Owned job-array parameters and record removal use the existing descriptor
 and live-slot transfer operations.
 
-Retained-worker lowering preserves shared pool parameters as pointers to the
-original owner slot, including helper forwarding. Lazy construction, blocking
-reservation, direct record-handler submission, receipt queues, joins and owner
-close/drop use the ordinary runtime ABI and nominal record drop adapters.
-`make test-seed-workers` checks seed-generated native execution, forwarding
-and cleanup through native thread and allocation ledgers.
+The native command driver uses ordinary optional handle records and a
+specialized scalar callback from `worker/pool`. The seed passes the callback
+directly to the bridge. `make test-seed-workers` checks lazy startup, shared
+pool forwarding, refusal and cleanup with thread and allocation ledgers.
 
-The native command consumer also uses ready-queue queries and transfers, pooled
-fallible admission, and its ordinary two-variant submission outcome. The seed
-accepts exactly one empty variant and one copyable ordinary record payload,
-created by pooled try-submit and handled by an exhaustive statement match.
-It preserves nominal payload identity and ordinary lexical arm cleanup. The
-compiler also uses nominal copyable fieldless enums: nullary variant values,
+The compiler also uses nominal copyable fieldless enums: nullary variant values,
 zero/default-first construction, typed fields/arrays and parameter/results, and
 exhaustive or final-wildcard statement matches lower with the same signed
 ordinal representation as Stage 2.

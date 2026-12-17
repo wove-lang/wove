@@ -9,7 +9,7 @@ from syntax import Atom, Form, SourceError, form, identifier
 # Fieldless variants use the same signed ordinal representation as Stage 2.
 def read_enum(node, index):
 	from compiler import Record, checked_form
-	from worker_outcomes import read_outcome
+	from payload_enums import read_outcome
 
 	variants, = form(node, "enum", 1).operands
 	choices = tuple(checked_form(choice) for choice in checked_form(variants, "variants").operands)
@@ -36,8 +36,8 @@ def construct(emitter, node):
 	name, separator, variant = spelling.partition(":")
 	kind = emitter.records.get(name) if separator else None
 	# Payload outcomes consume only their declared record through the shared ownership machinery.
-	if isinstance(kind, Record) and kind.worker_variants is not None:
-		from worker_outcomes import construct
+	if isinstance(kind, Record) and kind.payload_variants is not None:
+		from payload_enums import construct
 		return construct(emitter, node, kind, variant)
 	# Other nominal operations retain their original scalar, record and native handlers.
 	if not isinstance(kind, Record) or kind.tag_variants is None or variant not in kind.tag_variants:

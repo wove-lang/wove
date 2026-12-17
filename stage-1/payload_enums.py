@@ -36,13 +36,13 @@ def read_outcome(node, index):
 			member = f"wv_payload.wv_case_{ordinal}" if multiple else "wv_job"
 			fields[key] = RecordField(identifier(kind), member, kind.line)
 		alternatives.append((choice.tag, key))
-	return symbol, Record(f"wv_seed_record_{index}", fields, worker_variants=tuple(alternatives))
+	return symbol, Record(f"wv_seed_record_{index}", fields, payload_variants=tuple(alternatives))
 
 # Construct the exact nominal variant, consuming an owning record through its ordinary expression.
 def construct(emitter, node, kind, variant):
 	from compiler import c_type
 
-	variants = dict(kind.worker_variants)
+	variants = dict(kind.payload_variants)
 	# Leave other nominal operations to their original handlers.
 	if variant not in variants:
 		return None
@@ -67,7 +67,7 @@ def emit_match(emitter, subject, written, node, arm_body=None):
 	# Keep payload binding and ownership behavior shared with boolean expression arms.
 	if arm_body is None:
 		arm_body = emitter.scoped_statements
-	variants = dict(subject.kind.worker_variants)
+	variants = dict(subject.kind.payload_variants)
 	arms = []
 	seen = set()
 	fallback = False
