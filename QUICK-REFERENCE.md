@@ -291,6 +291,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
+| Copy inline text from a borrowed record | `(@pragma (c-ext-cstr-field d_name d_reclen))` grants `(native:copy-cstr (call readdir (&mut directory)) d_name)`. |
 | Terminated original view | `(@pragma (c-ext-cstr-view text))`; shared or exclusive `u8`/authored native `char` view contains NUL within its extent. A separate `c-ext-bytes` bound on `u8` is independent of termination. Unbounded views may declare explicit nullability. |
 | Macro-optional original interval | Use `(when-defined-bit flags NATIVE_CONST)` in `c-ext-cstr-end` to retain the ordinary NUL-view fallback when that native macro is absent. |
 | Initializer-selected array access | Declare `(c-ext-init-bit ignored Flags NATIVE_CONST)` on managed storage and add `(c-ext-capture-init-bit object ignored flags)` to its success-selected initializer. `(c-ext-array output count (unless-init-bit object ignored))` suppresses only that count obligation for matching successful evidence. `(c-ext-nullable-when-no-access output)` permits null only when all selected access is empty. |

@@ -809,7 +809,7 @@ wvrt_array *wvrt_snapshot_extended_cstr_at_span(const void *record, uintmax_t ex
 	__extension__ ({ \
 		__auto_type wvrt_record = (result); \
 		wvrt_record == NULL ? NULL : wvrt_snapshot_extended_cstr_at_span( \
-			wvrt_record, wvrt_record->extent, offsetof(__typeof__(*wvrt_record), field), \
+			wvrt_record, (uintmax_t)WVRT_INTEGER_EXTENT(wvrt_record->extent), offsetof(__typeof__(*wvrt_record), field), \
 			offsetof(__typeof__(*wvrt_record), extent) + sizeof(wvrt_record->extent), \
 			(file), (start), (end)); \
 	})

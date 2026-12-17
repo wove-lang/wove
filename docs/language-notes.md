@@ -2137,6 +2137,27 @@ supplies no length, writable storage, destructor or position relative to
 an array. It cannot describe text invalidated by a later call, a locale
 change or thread exit.
 
+A fixed native function returning a nullable record borrowed from an
+exclusive handle can declare `(@pragma (c-ext-cstr-field FIELD LENGTH))`.
+The bridge promises an accessible integer member LENGTH giving the readable
+record size in bytes and an inline terminated byte field FIELD. For example,
+`readdir` returns a stream-backed entry. A live entry loan excludes another
+read, repositioning and closing that stream. To keep the name independently,
+copy it at the call site.
+
+```wove
+(let name (native:copy-cstr (call readdir (&mut directory)) d_name))
+```
+
+The operation requires the direct call and its declared field. It calls
+the producer once and returns an optional owned byte array without the
+terminator. Native null stays absent. The copy preserves the producer's
+`errno`, so callers can clear it before the read and check it on absence.
+The byte count must fit `u32`, cover the length member and extend past
+the native offset of FIELD. The search stops at that count even for records
+shorter than the declared struct. Invalid bounds, a missing terminator
+or allocation failure trap at the copy.
+
 For ambient storage, `(@pragma (c-ext-immediate-result))` restricts the
 original nullable pointer to a direct `.is-null` test or one argument
 of a fixed native function marked `(@pragma (c-ext-immediate-reader))`.
