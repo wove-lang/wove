@@ -3148,3 +3148,22 @@ native declaration. Three permanent exact-output recipes retain open input and
 publication bytes; three check/format and strict native repairs exercise every
 advertised kind and return 42. The existing requirement packet shares Source22
 namespace, stale-fact and fallback controls without adding a test scaffold.
+
+## Empty generic parameter lists (#3780)
+
+`generic.parameter_list_empty` captures only the existing empty ordinary-operand
+guards in the shared Wove function/record reader and selected native reader, after
+metadata validation. Source22 and the original whole-form primary are unchanged.
+The help offers adding a parameter or removing an unneeded generic form, without
+inferring a missing name, unsupported kind, duplicate or unselected native failure.
+
+The existing declaration explanation module is generalized to `generic_parameters`
+and reuses its Source22 transport, bounded source normalization and stale-fact
+filtering. No argument count, lookup, native proof or grammar change is added.
+All 31 selected original consumer rows pass unchanged on the parent. Twelve
+paired check/format JSON/human observations cover all three contexts; 55 original
+precedence controls include metadata-only invalid lists in every context. Three
+exact public recipes reuse existing staged fixtures and preserve open inputs and
+publication bytes. Existing declaration repair recipes exercise valid kinds and
+return 42 under strict native flags. The shared requirement packet adds this
+cause to its existing namespace/fallback checks without a new scaffold.
