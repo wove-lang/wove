@@ -2191,6 +2191,17 @@ test-stage-2-worker-context: $(TEST_COMPILER) $(STAGE2)/workers/context $(STAGE2
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/context-cancel" tests/stage-2/worker_context/cancel.tsv
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/context-failures" tests/stage-2/worker_context/failures.tsv
 
+# Exercise the library dispatcher alongside the runtime until the built-in map is retired.
+test-stage-2-worker-context: test-worker-dispatch
+.PHONY: test-worker-dispatch
+test-worker-dispatch: $(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-cancel" tests/stage-2/worker_context/cancel.tsv
+	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-failures" tests/stage-2/worker_context/dispatch-failures.tsv
+
+$(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)/workers/dispatch-%: tests/stage-2/worker_context/dispatch-%.c worker/pool/wove_pool.h worker/pool/scheduler.h $(RUNTIME_HEADER) Makefile
+	mkdir -p "$(@D)"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime -I worker/pool "$<" -o "$@"
+
 # Observe direct runtime identity, ordering, empty work and actual one-worker reuse.
 $(STAGE2)/workers/context-cancel: tests/stage-2/worker_context/cancel.c $(RUNTIME) $(RUNTIME_HEADER) Makefile
 	mkdir -p "$(@D)"
