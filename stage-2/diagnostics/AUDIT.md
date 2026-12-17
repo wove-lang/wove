@@ -3034,3 +3034,31 @@ and unsigned-array source protocols retain all 23 cases. Exact public recipes
 cover tag, range and spelling failures plus a strict native checked-forwarding
 repair returning 42. The shared requirement packet and seed ABI remain covered;
 no new diagnostic runner, type syntax, evaluation or renderer lookup is added.
+
+## Enum generic argument requirements (#3765)
+
+`generic.enum_argument_required` retains the Source23 rejection at the existing
+function enum-constant identity and qualifier guards. It explains the selected
+formal's exact enum requirement and suggests `enum:new` for that enum and one of
+its variants, or checked constant forwarding from the same enum. An unresolved
+qualifier reaches the same requirement guard; no supplied type or unresolved-name
+cause is inferred. Original primaries, selected formal/template locations and
+source order remain authoritative.
+
+Only function applications transport this captured cause. Record applications,
+malformed constructors, metadata, missing variants, extra values and unknown
+variants keep their existing errors and priority. The expected-only packet uses
+the shared constant-requirement context validation; no renderer resolution or
+new semantic facts are introduced. Trusted bridge declarations, when they reach
+this common function key, retain their declared Wove generic contract.
+
+The evaluated-reader audit reuses unchanged Make ownership and selects one
+potentially related CLI row; its original assertions pass unchanged on parent
+and candidate. Twelve paired JSON/human check/format observations cover wrong
+enum qualifiers, forwarded constants and unavailable qualifiers. Twenty-nine
+distinct guard/admission/precedence observations retain original codes, spans
+and inputs. The eight existing generic-enum source cases remain covered.
+Four exact public recipes reuse those existing fixtures, retain open inputs
+and publication, and exercise a strict native checked-forwarding repair returning
+42. The shared requirement packet and seed ABI cover namespace fallback and stale
+fact filtering without adding a test runner or new syntax.
