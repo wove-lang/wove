@@ -2951,3 +2951,31 @@ private C arena-to-file boundary, the prior name is rebased through its already
 known owner range once. No name lookup, source traversal or native validation is
 repeated. Closed owned normalization keeps only the cause and prior local-name
 location, clearing stale namespace, provider, type, binding and argument data.
+
+## Required generic operation arguments (#3723)
+
+`generic.operation_argument_required` explains the existing Source23 rejection
+when an explicit ordinary function application's selected `fn` formal does not
+receive a resolved concrete Wove operation. It states the required function-name
+form and suggests a non-generic Wove function with the declared parameter and
+result contracts. It does not infer a supplied type, an unresolved-name cause or
+an unavailable declaration from unsuccessful operation resolution.
+
+The original operand interval, selected formal and actual defining template
+travel through existing specialization context and the shared owned packet.
+Normalization rejects unrelated namespaces, warnings and invalid primaries and
+clears unrelated type/count facts. Record applications, earlier selection and
+argument failures, missing/extra counts and resolved operation-signature
+mismatches retain their existing contracts. No resolver or type checker runs in
+the renderer, and no new argument syntax or native admission is introduced.
+
+The evaluated-reader inventory selected seven conservative native consumers
+from 1,407 Source23 expectation candidates; only the existing unresolved
+operation snapshot changed. Header profile alternatives contain no matching
+Source23 expectations. The existing generic operation source protocol retains
+all seven cases. Exact check/format JSON and human recipes cover an unknown
+name and an imported inline expression, selected formal/template evidence,
+UTF-8 provider paths, unchanged inputs, open descriptors and failed publication.
+A concrete-function repair executes with result 42. Check treats the host entry
+as unavailable for this role; formatting's ordinary-function interpretation
+continues reporting its existing checked signature mismatch.
