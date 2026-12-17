@@ -1117,6 +1117,10 @@ uint32_t wvrt_native_span(uintmax_t count, uint32_t length, uint32_t offset,
 void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end);
 
+// Require a terminator in the initialized suffix before lending its first byte.
+void *wvrt_native_terminated_cursor(wvrt_mut_slice source, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end);
+
 // Require one complete aligned native-sized window in initialized byte storage.
 void *wvrt_native_aligned_buffer(wvrt_mut_slice source, uint32_t index, size_t width, size_t alignment,
 	int32_t file, uint32_t start, uint32_t end);

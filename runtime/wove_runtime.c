@@ -2357,6 +2357,17 @@ void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
 	return (unsigned char *)source.wvrt_items + index;
 }
 
+// Require a terminator in the initialized suffix before lending its first byte.
+void *wvrt_native_terminated_cursor(wvrt_mut_slice source, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end) {
+	void *pointer = wvrt_native_mut_byte_cursor(source, index, file, start, end);
+	// The ordinary boundary permits one past the end, which has no readable terminator.
+	if (index == source.wvrt_length || memchr(pointer, 0, source.wvrt_length - index) == NULL) {
+		wvrt_trap_at_span(file, start, end, "unterminated native cursor");
+	}
+	return pointer;
+}
+
 // Retain the original byte loan without assuming an initialized typed object or reading padding.
 void *wvrt_native_aligned_buffer(wvrt_mut_slice source, uint32_t index, size_t width, size_t alignment,
 	int32_t file, uint32_t start, uint32_t end) {

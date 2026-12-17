@@ -8,9 +8,10 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../output/schema.wove" (only incoming_output_argument))
-	(use wove-file "../records.wove" (only native_cursor_construction measured_cursor (type ScalarRecord) is_record_type record_index is_fixed_array fixed_array_element is_scoped_native_record_layout is_scoped_native_pointer slice_element_type))
+	(use wove-file "../records.wove" (only terminated_cursor native_cursor_construction measured_cursor (type ScalarRecord) is_record_type record_index is_fixed_array fixed_array_element is_scoped_native_record_layout is_scoped_native_pointer slice_element_type))
 	(use wove-file "../scoped_native/mutable.wove" (only checked_mutable_native_cursor))
 	(use wove-file "./array_occurrences.wove" (only checked_array_occurrences))
+	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./evaluation.wove" (only incoming_slot_provenance evaluated_provenance))
 	(use wove-file "./flow.wove" (only provenance_binding))
@@ -22,7 +23,41 @@
 	(use wove-file "./occurrences.wove" (only (type ArrayOccurrences) array_occurrence_count array_occurrence_row))
 	(use wove-file "./sets.wove" (only known_origin_set origin_set_row origin_set_member))
 	(use wove-file "./types.wove" (only origin_free_value_type))
-	(use wove-file "./values.wove" (only provenance_value provenance_component provenance_value_count))
+	(use wove-file "./values.wove" (only (type LoanOrigins) provenance_value provenance_component provenance_value_count))
+
+	(fn unique_cursor_holder (params (context (mut ProvenanceContext)) (slot i32) (identity u32)) (returns bool)
+		(@doc "A saved cursor or dependent suffix retains the original acquisition even when its first slot was cleared. Compare complete current bindings, including aggregate and heap captures.")
+		(body
+			(for (let binding) &context/flow/bindings
+				(@doc "The actual slot is already checked at this call. Retired and overwritten values have no independent read access.")
+				(body
+					(if (:or? binding/has_value.not? (:eq? binding/identity slot.to-u32.inc))
+						(@doc "Exclude only the exact current writer and retired holders.")
+						(then (continue)))
+
+					(let loans
+						(call capture_value_loans
+							(&mut context/values) &context/flow binding/value
+							(LoanOrigins:new (identity 0u32))))
+
+					(if (:not? (call known_origin_set &context/values/loan_sets loans/identity))
+						(@doc "An unknown capture cannot establish exclusive access.")
+						(then (return false)))
+
+					(let row (call origin_set_row &context/values/loan_sets loans/identity))
+
+					(for (let offset) (range 0u32 row/count)
+						(@doc "Any possible retention of this acquisition conflicts, regardless of current cursor offsets.")
+						(body
+							(if
+								(:eq?
+									identity
+									(call origin_set_member
+										&context/values/loan_sets (:add row/first offset)))
+								(@doc "The captured value could still be read after mutation.")
+								(then (return false)))))))
+
+			(return true)))
 
 	(fn scatter_lender_count (params (lenders &CallLenders)) (returns u32)
 		(@doc "End the immutable frontier view before another explicit occurrence can grow its owner.")
@@ -394,6 +429,7 @@
 									(match (call incoming_output_argument &context/outputs argument)
 										(@doc "Readonly slots contribute all captured restrictions. A writable slot additionally requires an actual live mutable acquisition.")
 										(case IncomingSlot)
+										(case IncomingAlias (let _))
 										(case Resume
 											(let saved
 												(call provenance_value &context/values value))
@@ -419,6 +455,23 @@
 												(case _ (return false))))
 										(case WritableSlot
 											(let fact (call provenance_value &context/values value))
+
+											(if (call terminated_cursor &records fact/type)
+												(@doc "A terminated cursor permits direct text reads, so exclude aliases outside this call too.")
+												(then
+													(match fact/cursor
+														(@doc "Only an actual writable acquisition has a backing that could be shared.")
+														(case MutableByteCursor
+															(let grant)
+
+															(if
+																(:not?
+																	(call unique_cursor_holder
+																		(&mut context) row/target
+																		grant/identity))
+																(@doc "A dependent output or copied pointer must be cleared or leave scope first.")
+																(then (return false))))
+														(case _))))
 
 											(if
 												(:not?

@@ -29,13 +29,13 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-62 spellings in 17 headers have no same-name Wove
+61 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 62, the Darwin SDK and x86-64 glibc extension profiles declare
-28 on at least one target and 34 on neither. Availability alone establishes
+Of these 61, the Darwin SDK and x86-64 glibc extension profiles declare
+27 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
@@ -111,7 +111,8 @@ The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
 until a proven null result or scope exit. Direct tests permit continuation.
 Copying a token into an optional value does not carry continuation proof.
 `strsep` retains its mutable cursor loan and distinguishes empty fields from
-null. Ambient `strtok` still needs exclusion of other users of its saved
+null. Cursor construction checks for a NUL in the remaining bytes.
+Ambient `strtok` still needs exclusion of other users of its saved
 position. Select exactly one `strerror_r` contract with `--define strerror_r_posix`
 or `--define strerror_r_gnu` and matching native feature flags. POSIX returns
 status. GNU requires positive capacity and the actual pointer keeps the buffer
@@ -156,8 +157,11 @@ under the selected flags and SDK. The staged glibc target also exposes
 ### Remaining stdlib functions
 
 The C17 extension profiles on the tested Darwin SDK and glibc sysroot
-both expose `getsubopt`, `initstate` and `setstate`. The first requires
-in-place cursor updates and token and value lifetimes. The state pair
+both expose `getsubopt`, `initstate` and `setstate`. Linux `getsubopt` lends
+the value from the incoming option storage. Clear the output and all its
+aliases before advancing again. An unknown option on glibc returns the
+whole token through the value slot. Darwin can retain a pointer in
+`suboptarg` and needs a loan for that global beyond the call. The state pair
 requires retained writable storage and provenance for returned state
 addresses. Darwin `setkey` requires a readable array of at least 64 native
 characters containing individual zero or one values. Serialize access to
