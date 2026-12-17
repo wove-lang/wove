@@ -1681,6 +1681,16 @@ implicit owner cleanup lack a concurrent execution proof. A
 `thread.entry_effect` error points to the unproved operation. Ordinary
 `c-ext-callback` declarations retain their existing contract.
 
+### Process termination
+
+A fixed native function with a void result and ordinary scalar inputs can
+declare `(@pragma (c-ext-process-exit))` if it always terminates the entire
+process. Wove checks all operands before excluding that direct call's edge
+from ownership joins. The call stays explicit. A thread exit, a nonlocal
+transfer or a callback that can return control to the caller cannot make this
+promise. Any registered handlers must respect the same guarantee. Ordinary
+void calls and indirect references confer no exemption.
+
 ### Retained static character inputs
 
 `(@pragma (c-ext-static-cstr text))` passes a direct, NUL-free string literal

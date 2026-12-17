@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #include <aio.h>
 #include <signal.h>
+#include <stdlib.h>
 
 // Inspect the completed native buffer only after result collection.
 static inline int check_bytes(const struct aiocb *request) {
