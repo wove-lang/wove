@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After socket
-address outputs, 282 spellings in 26 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the pthread
+attribute bindings, 237 spellings in 26 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -64,6 +64,17 @@ declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
 glibc target does expose `isnanf`, `isnanl` and `sem_clockwait`, while
 Darwin exposes `wcslcat` and `wcslcpy`. These observations do not cover
 other SDK versions, standards or macro-only interfaces.
+
+### Thread attributes
+
+Thread, mutex, condition variable and read-write lock attributes use
+noncopyable native storage. Linux also exposes barrier attributes,
+`pthread_getattr_np`, condition clock selection, mutex robustness and
+read-write lock preference. Only successful initialization permits access
+and destruction. The scalar guard and stack sizes do not transfer storage.
+`pthread_attr_getstack` and `pthread_attr_setstack` still need a retained
+stack address, a proven extent and the created thread's lifetime. Attribute
+ownership alone grants no thread, synchronization or callback lifetime.
 
 ### Recycled calendar, locale and login records
 
