@@ -1246,6 +1246,12 @@ transport.
 
 ## Worker pools
 
+Dedicated launches, pooled launches and blocking maps check each concrete
+handler and its reachable helpers under the [concurrent callback rules](#concurrent-native-callbacks).
+The compiler checks owned inputs and results for `Send` and immutable contexts
+for `Sync` separately. An unmarked native call, indirect call or implicit native
+cleanup reports `thread.entry_effect` at the operation in the offending helper.
+
 `worker:open-pool` retains its eager startup and two `i32` operands.
 `worker:open-lazy-pool` starts no threads and reserves no thread or queue
 vectors when opened. Successful reservations grow storage and start workers
@@ -1730,6 +1736,11 @@ Native scalar constants are readable. Use
 lvalue whose storage is private to the calling thread. This permits reading
 the value in concurrent code. Capture the error before another native call.
 Writes to native globals remain excluded.
+
+A thread-safe producer with a `c-ext-thread-local-record` contract can supply
+an immediate `native:copy-record` when the entire copy satisfies `Send`. The
+native pointer stays inside that operation. Helpers can read immutable Wove
+record or array loans whose contents satisfy `Sync`.
 
 ### Explicit native obligations
 
