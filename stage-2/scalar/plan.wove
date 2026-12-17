@@ -4174,7 +4174,9 @@
 					&expressions))
 			(let copy_input
 				(:and?
-					(call is_optional_record_borrow actual)
+					(:or?
+						(call is_scoped_native_pointer &records actual)
+						(call is_optional_record_borrow actual))
 					node/parent.not-ltz?
 					(:eq? expressions[node/parent.to-u32]/kind native_copy_cstr_kind)
 					(:eq? expressions[node/parent.to-u32]/first index)))
@@ -9551,10 +9553,11 @@
 					(let field nodes[first.to-u32]/next_sibling)
 
 					(if
-						(:or?
-							field.ltz?
-							(:ne? nodes[field.to-u32]/kind SourceNodeKind:Atom)
-							nodes[field.to-u32]/next_sibling.not-ltz?)
+						(:and?
+							field.not-ltz?
+							(:or?
+								(:ne? nodes[field.to-u32]/kind SourceNodeKind:Atom)
+								nodes[field.to-u32]/next_sibling.not-ltz?))
 						(@doc "The second operand must be exactly one bare field name.")
 						(then (return (call entry_at node -1i32 24u32))))
 
@@ -11028,8 +11031,14 @@
 
 			(let conflict
 				(call find_conflicting_loan
-					&nodes &expressions &statements root statement binding/target true -1i32 true
-					&records &parameters (&mut loan_context)))
+					&nodes &expressions &statements
+					(if (:and? unwrap (:eq? type (call optional_byte_owner_type)))
+						(@doc "Check the exclusive access at the byte option capture before its own temporary is retained by the consuming unwrap.")
+						(then capture)
+						(else root))
+
+					statement binding/target true -1i32 true &records &parameters
+					(&mut loan_context)))
 
 			(if conflict/present
 				(@doc "A live view keeps its array owner available in the original binding.")
@@ -11557,6 +11566,7 @@
 									(call is_optional_owner expected)
 									(:gtz? (call optional_record_payload &records expected)))
 								(:or?
+									(:eq? tag native_copy_cstr_kind)
 									(:eq? tag array_try_alloc_kind)
 									(:eq? tag optional_none)
 									(:eq? tag optional_some)))))
@@ -12917,7 +12927,7 @@
 
 			(return true)))
 
-	(use wove-file "../source/c_markers.wove" (only read_c_immediate_result))
+	(use wove-file "../source/c_markers.wove" (only read_c_text_result read_c_immediate_result))
 	(use wove-file "./scoped_native/immediate.wove" (only immediate_reader))
 
 	(fn check_call_arguments (params (results (mut NativeCursorResults)) (source &[]u8) (nodes &[]SourceNode) (first i32) (limit i32) (caller ScalarFunction) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression)) (statements &[]ScalarStatement)) (returns BodyPlan)
@@ -12942,34 +12952,60 @@
 
 							(let producer functions[child/target.to-u32])
 
-							(if
-								(:or?
-									producer/body.not-ltz?
-									producer/return_source.ltz?
-									(:not? (call is_optional_record_borrow producer/result)))
-								(@doc "Require the original exclusive lender and a nullable record result.")
+							(if producer/body.not-ltz?
+								(@doc "Require a native declaration.")
 								(then (return (call body_error caller site/start site/end 24u32))))
 
 							(let form
 								(call form_parts &source &nodes nodes[producer/declaration.to-u32]))
-							(let field
-								(match (call borrowed_text_field &source &nodes form)
-									(@doc "Use only an explicitly declared field on the actual native call.")
-									(case Member (let member) member)
-									(case _ -1i32)))
-							(let name nodes[nodes[invocation/first.to-u32]/next_sibling.to-u32])
+							(let member_index nodes[invocation/first.to-u32]/next_sibling)
 
-							(if
-								(:or?
-									field.ltz?
-									(:not? (call same_name &source nodes[field.to-u32] name)))
-								(@doc "Only the exact trusted text field can be copied.")
-								(then (return (call body_error caller name/start name/end 24u32))))
+							(if member_index.ltz?
+								(@doc "A bare result needs a separate guarantee of terminated text. Scoped pointers alone have no such guarantee.")
+								(then
+									(let marker (call read_c_text_result &source &nodes form))
 
-							(let-mut copy invocation)
-							(set copy/auxiliary_first field)
-							(set copy/auxiliary_second nodes[field.to-u32]/next_sibling)
-							(:set expressions call_index.to-u32 copy)))
+									(if marker/present.not?
+										(@doc "Reject unmarked and binary pointers.")
+										(then
+											(return
+												(call body_error caller site/start site/end 24u32))))
+
+									(let-mut direct invocation)
+									(set direct/auxiliary_first -1i32)
+									(set direct/auxiliary_second -1i32)
+									(:set expressions call_index.to-u32 direct))
+								(else
+									(if
+										(:or?
+											producer/return_source.ltz?
+											(:not? (call is_optional_record_borrow producer/result)))
+										(@doc "Require the original exclusive lender and a nullable record result.")
+										(then
+											(return
+												(call body_error caller site/start site/end 24u32))))
+
+									(let field
+										(match (call borrowed_text_field &source &nodes form)
+											(@doc "Use only an explicitly declared field on the actual native call.")
+											(case Member (let member) member)
+											(case _ -1i32)))
+									(let name nodes[member_index.to-u32])
+
+									(if
+										(:or?
+											field.ltz?
+											(:not?
+												(call same_name &source nodes[field.to-u32] name)))
+										(@doc "Only the exact trusted text field can be copied.")
+										(then
+											(return
+												(call body_error caller name/start name/end 24u32))))
+
+									(let-mut copy invocation)
+									(set copy/auxiliary_first field)
+									(set copy/auxiliary_second nodes[field.to-u32]/next_sibling)
+									(:set expressions call_index.to-u32 copy)))))
 
 					(if
 						(:or?
