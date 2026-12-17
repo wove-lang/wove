@@ -3204,6 +3204,26 @@ without a precise position. The caller must supply valid remaining lengths
 and combinations of nullable arguments. For example, `iconv` can advance
 both cursors and reduce both counts before reporting `E2BIG`.
 
+Declare `(c-ext-cstr-cursor)` on a scoped native pointer to require a
+terminated suffix. `(Cursor:at (&mut bytes) index)` checks that the index
+is inside the initialized byte or native character view and that a NUL
+occurs at or after it within the view. The bridge promises to maintain
+this property for every present pointer it produces or updates.
+`(native:copy-cstr value)` on a local of this type copies through the first
+NUL, excluding it. Null gives absence and an initial NUL gives present
+empty bytes. A write through a terminated cursor requires exclusive access
+to its original backing, even if another cursor points at a different offset.
+
+A native output such as
+`(value (@pragma (c-ext-borrow-incoming)) (mut Cursor) (from slot) (writes maybe))`
+borrows the incoming backing of an earlier terminated cursor slot marked
+`(c-ext-write-through)`. Both slots must be supplied. The incoming source
+pointer is checked for null before the call. The derived pointer permits
+reads and grants no independent mutation rights. A possible nonwrite keeps
+the output's previous loans as well. Clear the output and any saved aliases
+or end their scopes before advancing the source again. For Linux `getsubopt`,
+supply distinct option names without embedded NUL, commas or equals signs.
+
 A scoped pointer field with `(@pragma (c-ext-scoped-field) (c-ext-static-mut-cstr))`
 requires a direct, NUL-free literal in the native call's by-value record
 constructor. Each literal site supplies writable static terminated storage.
@@ -3253,7 +3273,8 @@ still points into the input. Without a result proof the loan remains and
 resume is unavailable. Leaving the slot's scope abandons the sequence.
 Consuming a token with `native:copy-cstr` does not itself prove a non-null
 native result. As with other native arrays, callers must supply the required
-terminator within the original storage for `wcstok` and for `strsep` cursors.
+terminator within the original storage for `wcstok`. The `strsep` cursor
+checks termination at construction.
 
 Defaults, uninitialized slots, independent native factories, aggregates, arrays,
 ordinary reference wrappers, field/indexed/computed output destinations,

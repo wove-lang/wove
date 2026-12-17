@@ -10,7 +10,7 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../function_rows.wove" (only (type ScalarParameter) find_parameter))
 	(use wove-file "../parameter_types.wove" (only (type ParameterTypeRead) parameter_type_at))
-	(use wove-file "../records.wove" (only (type ScalarRecord) (type TypeScope) is_writable_slice is_optional_output_slot_reference output_slot_index_in_role output_reference_node is_output_slot_reference place_reference_target place_reference_type record_type is_scoped_native_value is_scoped_native_pointer))
+	(use wove-file "../records.wove" (only terminated_cursor (type ScalarRecord) (type TypeScope) is_writable_slice is_optional_output_slot_reference output_slot_index_in_role output_reference_node is_output_slot_reference place_reference_target place_reference_type record_type is_scoped_native_value is_scoped_native_pointer))
 	(use wove-file "../scoped_native/types.wove" (only scoped_result_source))
 	(use wove-file "./source.wove" (only (type OutputSource)))
 	(use wove-file "./types.wove" (only read_output_reference_payload))
@@ -53,6 +53,7 @@
 
 	(let nonzero_storage "c-ext-output-nonzero")
 	(let resume_cursor "c-ext-resume")
+	(let incoming_alias "c-ext-borrow-incoming")
 	(let writable_cursor "c-ext-write-through")
 
 	(fn resolve_output_formals (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (first i32) (limit i32) (native bool)) (returns i32)
@@ -73,10 +74,20 @@
 							&source &nodes nodes[nodes[parameter/name.to-u32]/parent.to-u32]))
 					(let conditional (call read_c_marker &source &nodes parts &nonzero_storage))
 					(let resume (call read_c_marker &source &nodes parts &resume_cursor))
+					(let alias (call read_c_marker &source &nodes parts &incoming_alias))
 					(let writable (call read_c_marker &source &nodes parts &writable_cursor))
 
 					(if
 						(:or?
+							alias/error.nez?
+							(:and?
+								alias/present
+								(:or?
+									native.not?
+									slot.not?
+									writable/present
+									resume/present
+									conditional/present))
 							conditional/error.nez?
 							(:and?
 								conditional/present
@@ -105,6 +116,40 @@
 							(if lender.ltz?
 								(@doc "An undeclared name supplies no lender authority.")
 								(then (return effect/lender)))
+
+							(if alias/present
+								(@doc "A later output can retain the original input suffix but never the mutable grant or the address of the source slot.")
+								(then
+									(if
+										(:or?
+											(:not-lt? lender formal)
+											(call is_optional_output_slot_reference
+												&records parameter/type)
+											(call is_optional_output_slot_reference
+												&records parameters[lender.to-u32]/type)
+											(:not?
+												(call terminated_cursor
+													&records
+													(call place_reference_target
+														&records parameter/type)))
+
+											(match parameters[lender.to-u32]/output_source
+												(@doc "Require an earlier explicit write-through slot with the same checked termination invariant.")
+												(case WritableSlot
+													(:not?
+														(call terminated_cursor
+															&records
+															(call place_reference_target
+																&records
+																parameters[lender.to-u32]/type))))
+												(case _ true)))
+										(@doc "Do not let unrelated values or absent destinations authorize a read.")
+										(then (return parameter/name)))
+
+									(set parameter/output_source
+										(OutputSource:IncomingAlias lender))
+									(:set parameters formal.to-u32 parameter)
+									(continue)))
 
 							(if conditional/present
 								(@doc "This fixed native output writes an opaque pointer only on nonzero status, from a distinct original storage owner.")
