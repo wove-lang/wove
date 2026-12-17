@@ -290,40 +290,36 @@ static inline bool wove_pool_map(WovePool *pool, int32_t (*run)(int32_t), const 
 	return wove_pool_map_shared(pool, &run, wove_scalar_apply, inputs, results, count, width);
 }
 
-/* Measure the pointee of the captured record without evaluating its value. */
-#define wove_record_width(record) ((uint64_t)sizeof(*(record)))
-
 /* Dispatch holds the entire exclusive loan until every admitted element is retired. */
 typedef struct {
-	unsigned char *items;
-	uint64_t width;
+	void *items;
 	const void *shared;
-	void (*run)(const void *, void *);
+	void (*run)(const void *, void *, uint32_t);
 } WoveElements;
 
-/* Each index is published exactly once and width was checked against the concrete record type. */
+/* Publish each index once. Only the typed adapter can access the underlying slot. */
 static inline void wove_element_apply(void *context, uint32_t index) {
 	WoveElements *elements = context;
-	elements->run(elements->shared, elements->items + elements->width * index);
+	elements->run(elements->shared, elements->items, index);
 }
 
 /* The caller can resume at the first unprocessed element after admission stops. */
 static inline uint32_t wove_pool_elements_shared(WovePool *pool, const void *shared, void *items,
-		uint32_t count, uint64_t width, void (*run)(const void *, void *), uint32_t window) {
-	WoveElements elements = {items, width, shared, run};
+		uint32_t count, void (*run)(const void *, void *, uint32_t), uint32_t window) {
+	WoveElements elements = {items, shared, run};
 	return wove_pool_dispatch(pool, window, count, wove_element_apply, &elements);
 }
 
 /* The plain operation uses its own stable function pointer for the shared object. */
-static inline void wove_plain_element(const void *shared, void *item) {
-	void (*const *run)(void *) = shared;
-	(*run)(item);
+static inline void wove_plain_element(const void *shared, void *items, uint32_t index) {
+	void (*const *run)(void *, uint32_t) = shared;
+	(*run)(items, index);
 }
 
-/* Both operations use the same checked stride and drain the same bounded window. */
+/* Both operations use the same opaque view and drain the same bounded window. */
 static inline uint32_t wove_pool_elements(WovePool *pool, void *items, uint32_t count,
-		uint64_t width, void (*run)(void *), uint32_t window) {
-	return wove_pool_elements_shared(pool, &run, items, count, width, wove_plain_element, window);
+		void (*run)(void *, uint32_t), uint32_t window) {
+	return wove_pool_elements_shared(pool, &run, items, count, wove_plain_element, window);
 }
 
 /* Each service owns only the retained exchange until publishing its completion. */
