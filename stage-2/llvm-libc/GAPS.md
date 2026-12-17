@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the private
-semaphore bindings, 226 spellings in 25 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the System V
+control bindings, 224 spellings in 25 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -56,6 +56,13 @@ Copying a token into an optional value does not carry continuation proof.
 null. Ambient `strtok` still needs exclusion of other users of its saved
 position. `strerror_r` has distinct GNU and POSIX result contracts, and
 `strnlen_s` depends on the optional bounds-checking interfaces.
+
+The `msgctl` and `shmctl` bindings cover `IPC_STAT` and `IPC_SET` with
+mutable native records and `IPC_RMID` with explicit null. Inspect status
+only after successful retrieval. Supply initialized permissions and queue
+limits for updates. Other commands need their own declared operand shapes.
+Message transfers still need a native long followed by bounded payload
+storage. Attachments need failure-sentinel and mapping lifetime support.
 
 Linux `sigwaitinfo` and `sigtimedwait` write optional opaque `WaitInfo`
 storage. Only a proven positive result permits `psiginfo` on that local.
