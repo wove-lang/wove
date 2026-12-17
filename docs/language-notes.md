@@ -2804,6 +2804,21 @@ without a precise position. The caller must supply valid remaining lengths
 and combinations of nullable arguments. For example, `iconv` can advance
 both cursors and reduce both counts before reporting `E2BIG`.
 
+A scoped pointer field with `(@pragma (c-ext-scoped-field) (c-ext-static-mut-cstr))`
+requires a direct, NUL-free literal in the native call's by-value record
+constructor. Each literal site supplies writable static terminated storage.
+Add `(c-ext-nullable)` to allow a typed null. Spell every such field explicitly.
+The caller must synchronize access to retained data and preserve any native
+invariants, including stable hash keys.
+
+A fixed native i32 function may declare
+`(result (@pragma (c-ext-output-nonzero)) (mut Pointer) (from table) (writes maybe))`
+with an exclusively borrowed storage owner. Pass a whole local pointer slot
+and a whole local table. Test the original call against zero. Only the nonzero
+edge makes the output readable, and the slot retains the table loan through
+its enclosing scope. A failed or untested call leaves the slot unreadable
+even if it previously contained a valid pointer. No pointee access is granted.
+
 For opaque native records, `(out (@pragma (c-ext-positive-output)) (mut Info))`
 promises initialization when a fixed native call returns a positive `i32`.
 An explicitly nullable output may be omitted with `null`, which establishes
@@ -2948,7 +2963,9 @@ Allocation alone does not grant this access. Wove records completion only after
 the declared native initializer actually returns; its return value is preserved.
 The ordinary activation contract remains separate: `c-ext-init` activates on
 success, its finite `statuses` form uses the declared accepted values, and
-`c-ext-init-always` activates on every completed return. A failed initialization
+`c-ext-init-always` activates on every completed return.
+For caller-allocated storage, `(c-ext-init-nonzero table)` activates on any
+nonzero native i32 status. The caller still receives the exact status. A failed initialization
 remains inactive and eligible for retry. A diagnostic read does not activate the
 object, initialize its native fields, reset any tail bounds, or create a
 destructor obligation. Unattempted and failed owners are freed without calling
