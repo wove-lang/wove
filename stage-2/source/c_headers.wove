@@ -34,8 +34,8 @@
 	(use wove-file "./c_tokens.wove" (only c_macro_token_mode))
 	(use wove-file "./functions.wove" (only read_return_origin collect_function_fields))
 	(use wove-file "./generics.wove" (only function_generic_list))
-	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword import_form))
-	(use wove-file "./module.wove" (only form_parts next_form_operand next_form_metadata source_keyword select_module_root select_form is_declaration_group next_declaration read_module_for_target validate_form_metadata (type FormParts) (type SelectedDeclaration)))
+	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword import_form read_import is_import_name))
+	(use wove-file "./module.wove" (only form_parts next_form_operand next_form_metadata source_keyword select_module_root select_form is_declaration_group next_declaration read_module_for_target validate_form_metadata (type Selection) (type FormParts) (type SelectedDeclaration)))
 	(use wove-file "./namespace.wove" (only (type DeclarationNamespace) (type NamespaceRequest)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./output/effects.wove" (only output_effect))
@@ -48,6 +48,7 @@
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 	(use wove-file "./type_forms.wove" (only reference_mode read_type_shape))
 	(use wove-file "./types.wove" (only source_builtin_type void_type is_builtin_integer is_builtin_integer_value is_builtin_float is_builtin_scalar is_256bit_integer))
+	(use wove-file "./use_kind.wove" (only (type UseKind)))
 
 	(struct HeaderMatch
 		(@doc "Identify the selected C bridge and the bundled default it may replace at a use site.")
@@ -2452,6 +2453,121 @@
 			(return
 				(call find_bridge_member
 					&source &nodes bundled tag &spelling start end context &flags))))
+
+	(enum CallableExport
+		(@doc "Distinguish ordinary selection from an explicit forwarding path or an invalid export.")
+		(variants
+			(Ordinary)
+			(Local)
+			(Path SourceNode)
+			(Rejected Selection)
+			(Invalid SourceNode)))
+
+	(let re_export_head "re-export")
+
+	(fn callable_export (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8)) (returns CallableExport)
+		(@doc "Read only active callable exports. Never resolve a provider merely because an unrelated name was selected.")
+		(body
+			(let parts (call form_parts &source &nodes nodes[bridge.to-u32]))
+			(let-mut row parts/operands)
+			(let-mut result CallableExport:Ordinary)
+
+			(while row.not-ltz?
+				(@doc "Walk active groups in the same order as native member lookup.")
+				(body
+					(let item nodes[row.to-u32])
+					(let form (call form_parts &source &nodes item))
+					(:set row (call next_declaration &source &nodes item bridge))
+
+					(if (call is_declaration_group &source &nodes form)
+						(@doc "Skip disabled and unselected group contents.")
+						(then
+							(let choice
+								(call select_form &source &nodes item form true context &flags))
+
+							(if choice/error.gtz?
+								(@doc "Preserve the guard diagnostic before consulting its activation decision.")
+								(then (return (CallableExport:Rejected choice))))
+
+							(if (:and? choice/active form/operands.not-ltz?)
+								(@doc "Visit this group's first member before its following siblings.")
+								(then (:set row form/operands)))))
+
+					(if
+						(:and?
+							form/head.not-ltz?
+							(call head_matches &source nodes[form/head.to-u32] &re_export_head))
+						(@doc "Use the normal import grammar but require literal bare callable names without aliases.")
+						(then
+							(let choice
+								(call select_form &source &nodes item form true context &flags))
+
+							(if choice/error.gtz?
+								(@doc "Preserve the guard diagnostic before consulting its activation decision.")
+								(then (return (CallableExport:Rejected choice))))
+
+							(if choice/active
+								(@doc "Inactive forwarding declarations impose no provider requirements.")
+								(then
+									(let request
+										(call read_import &source &nodes item form/operands))
+
+									(if
+										(:or?
+											request/error.gtz?
+											(:ne? request/provider UseKind:CHeader)
+											request/second.ltz?)
+										(@doc "An empty list cannot forward a callable.")
+										(then (return (CallableExport:Invalid item))))
+
+									(let-mut name request/second)
+
+									(while name.not-ltz?
+										(@doc "An exported spelling designates exactly one provider.")
+										(body
+											(let token nodes[name.to-u32])
+
+											(if (:not? (call is_import_name &source token))
+												(@doc "Aliases and namespace wrappers are not exported names.")
+												(then (return (CallableExport:Invalid token))))
+
+											(if
+												(call same_bytes
+													&source token/start token/end &spelling start
+													end)
+												(@doc "Delay native lookup until this exact name is requested.")
+												(then
+													(match result
+														(@doc "Reject two active paths for the same public name.")
+														(case Ordinary
+															(set result
+																(CallableExport:Path
+																	nodes[request/first.to-u32])))
+														(case Path
+															(let _)
+															(return (CallableExport:Invalid token)))
+														(case Local
+															(return (CallableExport:Invalid token)))
+														(case _ (return result)))))
+
+											(:set name token/next_sibling)))))))))
+
+			(let local
+				(call find_bridge_member
+					&source &nodes bridge ImportKeyword:Function &spelling start end context
+					&flags))
+
+			(if (:or? local/declaration.not-ltz? local/error.gtz?)
+				(@doc "A local definition shadows the fallback provider, but never a competing path in the same scope.")
+				(then
+					(match result
+						(@doc "Ordinary declarations retain their original admission and diagnostics.")
+						(case Path (let path) (return (CallableExport:Invalid path)))
+						(case Ordinary (return CallableExport:Local))
+						(case Local (return result))
+						(case _ (return result)))))
+
+			(return result)))
 
 	(let forwarded_type_doc "@doc")
 

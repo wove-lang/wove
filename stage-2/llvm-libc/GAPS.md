@@ -34,11 +34,10 @@ function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Five other rows have bindings in a different provider. Both SDKs compile
-`select` through `sys/time.h` and `htonl`, `htons`, `ntohl`, `ntohs` through
-`netinet/in.h`. Wove imports currently require `sys/select.h` and
-`arpa/inet.h` respectively. Those imports leave the checklist's original
-header paths incomplete. In contrast, `getentropy` is available through
+Five rows share callable declarations. `sys/time.h` re-exports `select`
+from `sys/select.h`. `netinet/in.h` re-exports `htonl`, `htons`, `ntohl`
+and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
+`getentropy` is available through
 `sys/random.h` on both targets and through `unistd.h` on Linux.
 
 | Remaining families | Examples and shared prerequisites |
