@@ -62,6 +62,7 @@
 	(use wove-file "../diagnostics/match_payload_assignments.wove" (only match_payload_assignment_context))
 	(use wove-file "../diagnostics/module_assignments.wove" (only module_assignment_context))
 	(use wove-file "../diagnostics/native_fields.wove" (only native_field_context))
+	(use wove-file "../diagnostics/native_input_proofs.wove" (only native_input_context))
 	(use wove-file "../diagnostics/native_output_pairs.wove" (only native_output_pair_context))
 	(use wove-file "../diagnostics/native_value_proofs.wove" (only native_value_proof_context))
 	(use wove-file "../diagnostics/non_callable.wove" (only non_callable_value_context))
@@ -13603,14 +13604,14 @@
 
 			(return (call native_owner_declaration statement/type))))
 
-	(fn bounded_walk_input (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (pointer i32) (first i32) (ordinal i32)) (returns bool)
-		(@doc "Accept only two original field projections on a single live native walk binding.")
+	(fn bounded_walk_input_reason (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (pointer i32) (first i32) (ordinal i32)) (returns DiagnosticReason)
+		(@doc "Retain the cause from the existing ordered native input proof checks, or None for the same accepted pair.")
 		(body
 			(let length (call output_operand &nodes first 0i32 ordinal))
 
 			(if length.ltz?
 				(@doc "Require the complete original count argument.")
-				(then (return false)))
+				(then (return DiagnosticReason:NativeInputOriginalFieldsRequired)))
 
 			(let address expressions[pointer.to-u32])
 			(let count expressions[length.to-u32])
@@ -13622,7 +13623,7 @@
 					address/first.ltz?
 					count/first.ltz?)
 				(@doc "Copied values, literal counts and conversions cannot establish this relationship.")
-				(then (return false)))
+				(then (return DiagnosticReason:NativeInputOriginalFieldsRequired)))
 
 			(let lender expressions[address/first.to-u32])
 			(let owner (call walk_owner &nodes &statements lender))
@@ -13634,7 +13635,7 @@
 					(:ne? other/kind local_reference_kind)
 					(:ne? other/target lender/target))
 				(@doc "The same type or owner alone cannot identify the current element of a nested walk.")
-				(then (return false)))
+				(then (return DiagnosticReason:NativeInputSameWalkItemRequired)))
 
 			(match (call bounded_field &source &nodes nodes[owner.to-u32])
 				(@doc "The original declaration establishes which field carries this pointer's native extent.")
@@ -13642,14 +13643,19 @@
 					(let field)
 					(let name nodes[field.to-u32])
 					(let extent nodes[name/next_sibling.to-u32])
-					(return
+
+					(if
 						(:and?
 							(call same_name
 								&source name nodes[nodes[address/first.to-u32]/next_sibling.to-u32])
 							(call same_name
 								&source extent
-								nodes[nodes[count/first.to-u32]/next_sibling.to-u32]))))
-				(case _ (return false)))))
+								nodes[nodes[count/first.to-u32]/next_sibling.to-u32]))
+						(@doc "Only the same two declared fields retain the original successful proof.")
+						(then (return DiagnosticReason:None)))
+
+					(return DiagnosticReason:NativeInputDeclaredPairRequired))
+				(case _ (return DiagnosticReason:NativeInputDeclaredPairRequired)))))
 
 	(fn tracks_record_output (params (mode CArgumentMode)) (returns bool)
 		(@doc "Identify native operands requiring a local definite assignment check.")
@@ -14004,32 +14010,38 @@
 											(let ordinal)
 
 											(if
-												(:and?
-													(:ne?
-														expressions[argument.to-u32]/kind
-														c_null_argument_kind)
-													(:not?
-														(call bounded_walk_input
-															&source &nodes &statements &expressions
-															argument invocation/first ordinal)))
-												(@doc "A present optional pointer requires the same live address proof.")
+												(:ne?
+													expressions[argument.to-u32]/kind
+													c_null_argument_kind)
+												(@doc "Explicit nullable absence keeps its existing runtime zero-count guard and never asks for a live field proof.")
 												(then
-													(return
-														(call body_error
-															caller site/start site/end 24u32)))))
+													(let reason
+														(call bounded_walk_input_reason
+															&source &nodes &statements &expressions
+															argument invocation/first ordinal))
+
+													(if (:not? (call reason_is_none reason))
+														(@doc "A present optional pointer retains the same proof failure and original pointer span.")
+														(then
+															(return
+																(call body_error_with_context
+																	caller site/start site/end 24u32
+																	(call native_input_context
+																		24u32 reason))))))))
 										(case BoundedInput
 											(let ordinal)
+											(let reason
+												(call bounded_walk_input_reason
+													&source &nodes &statements &expressions argument
+													invocation/first ordinal))
 
-											(if
-												(:not?
-													(call bounded_walk_input
-														&source &nodes &statements &expressions
-														argument invocation/first ordinal))
-												(@doc "A bounded native read needs the exact pointer and length of one live entry.")
+											(if (:not? (call reason_is_none reason))
+												(@doc "A required native read retains the same proof failure and original pointer span without admitting absence.")
 												(then
 													(return
-														(call body_error
-															caller site/start site/end 24u32)))))
+														(call body_error_with_context
+															caller site/start site/end 24u32
+															(call native_input_context 24u32 reason))))))
 										(case InferredScalar
 											(let variable)
 
