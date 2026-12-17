@@ -17,7 +17,7 @@ The 21 improved cases cover scalar categories, argument ordinals, binding,
 inline, stored, alias and formal targets, shadowing/interning, generic/imported
 inner bodies, metadata, UTF-8/CRLF and result-before-inner-arity/name/ownership
 failures. The 17 negative controls retain earlier outer target/result/arity
-errors, indirect/native/worker/nominal/owning/provenance inner results, bad inner
+errors, indirect/native/nominal/owning/provenance inner results, bad inner
 arguments and existing direct return/ordinary argument explanations. Three
 accepted binding/inline/generic cases retain strict native result42.
 

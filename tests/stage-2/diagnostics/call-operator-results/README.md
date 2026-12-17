@@ -23,7 +23,7 @@ and ordinal. Return and ordinary-call argument proofs remain separate. There is
 no second resolver/projector walk, renderer inference, ancestor search, new
 operator support or accepted-language change.
 
-Native, worker, indirect, entry, variadic, provenance-bearing, nominal, owning,
+Native, indirect, entry, variadic, provenance-bearing, nominal, owning,
 contextual and unproven targets keep their established paths. Specialized
 target forms and float/bool/shift/rotate/bit-count/integer-check/type-operand
 equality contexts remain excluded. Operator consumer-result, metadata and arity
@@ -49,9 +49,9 @@ results, imports, attached metadata and UTF-8 bytes with physical CRLF. Two
 accepted ordinary programs execute with status 42. A forbidden cfg directive
 is a genuine unchanged Source 21 control; no selection error is removed.
 
-The public manifest has 106 cases: paired JSON/human checks, ten production
+The public manifest includes paired JSON/human checks, production
 cc/bin failures protecting old artifacts, and two accepted native executions.
-Forty-four supplied graphs pin the same primary, reason and absent optional
+Supplied graphs pin the same primary, reason and absent optional
 binding/annotation evidence. Six existing public rows and two existing graphs adopt
 this exact role: the #1698 operator-descendant pair, #1685 operator-child pair
 and original operator call-result-control pair; that original pair also gains

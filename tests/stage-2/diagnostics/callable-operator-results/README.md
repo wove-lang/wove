@@ -18,7 +18,7 @@ fields, shadowing/interning, metadata, imported/generic bodies, UTF-8/CRLF and
 result precedence before inner arity/argument/name errors. The rejection
 controls retain earlier operand and operator-result/arity errors, matching-result
 inner argument/arity failures, other consumer roles, excluded float/shift parents,
-native/worker calls, caller provenance and unrelated deferred conditional
+native calls, caller provenance and unrelated deferred conditional
 errors. Three matching Integer/Boolean programs retain strict native result42.
 
 Inline forwarders require the exact pending indirect call, original failed
@@ -28,7 +28,7 @@ public packet field is introduced.
 
 The CLI manifest checks exact JSON/human output, poisoned output preservation,
 rejected publication to explicit output paths and strict accepted execution.
-The 53 graph cases include a reused legacy Boolean result-before-arity control.
+The graph cases include a reused legacy Boolean result-before-arity control.
 Existing operator packet units cover unchanged transport and presentation.
 
 

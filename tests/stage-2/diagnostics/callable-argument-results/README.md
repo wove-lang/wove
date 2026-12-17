@@ -16,7 +16,7 @@ inline, stored, alias and formal targets, shadowing/interning, metadata,
 UTF-8/CRLF, imported declarations, a generic enclosing body and result precedence
 before inner missing/extra/bad/unresolved arguments. The rejection controls
 retain outer target/arity and earlier operand errors, matching-result inner
-argument/arity failures, other consumer roles, unrelated deferred conditional errors, native and worker calls, caller
+argument/arity failures, other consumer roles, unrelated deferred conditional errors, native calls, caller
 provenance and unsupported nominal/owning function references. Three matching
 binding/inline/formal programs retain strict native result42.
 

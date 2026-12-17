@@ -247,8 +247,8 @@ runtime symbols, and the ABI entry `main` use their declared spellings.
 
 | Roles | Ordinal |
 | --- | --- |
-| Functions, export trampolines, worker adapters | Checked function table row |
-| Record, enum, fixed-array and callable layouts, ownership helpers and worker drops | Checked layout table row |
+| Functions and export trampolines | Checked function table row |
+| Record, enum, fixed-array and callable layouts and ownership helpers | Checked layout table row |
 | Aggregate fields and enum payloads | Layout row and checked member spelling within its C aggregate |
 | Parameters | Parameter index within the owning function |
 | Locals, captures, loop labels | Defining or capture row relative to the owning function |
@@ -1160,7 +1160,7 @@ at the call, including an imported alias or selected generic. Its `binding`
 labels that spelling as `function called here`, and its `related` location
 labels the defining name as `function declared here` in its original file.
 Code 35 and the primary whole-call span stay unchanged. Native variadic,
-indirect and worker call contracts use their existing diagnostics.
+and indirect call contracts use their existing diagnostics.
 
 An assignment to an ordinary immutable lexical `let` uses
 `reason: "binding.immutable_local_assignment"`. It names the resolved local,

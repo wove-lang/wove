@@ -153,7 +153,7 @@ own original file identities and spans through the shared packet. JSON exposes
 both counts; human output uses the same prepared explanation and declaration
 label. Neither renderer resolves the call again or proposes an argument edit.
 
-Unknown targets, earlier type failures, native variadic and worker contracts
+Unknown targets, earlier type failures, native variadic contracts
 keep their existing diagnostics. Resolved supported indirect calls are explained
 separately by #1466. This completes only the resolved
 ordinary-call portion of the baseline Source 35 row above.
@@ -194,7 +194,7 @@ expectations; the latter continue to assert the original codes and spans.
 `name.unresolved_value` only at the completed ordinary expression lookup in
 `scalar/plan.wove`. The checked name has exhausted visible lexical, parameter,
 generic and selected module values. Callable lookup remains a speculative
-fallback; storage, worker, assignment, type, field and variant contracts keep
+fallback; storage, assignment, type, field and variant contracts keep
 their existing checks. A bare function name can be absent from the value
 namespace even when calling that function succeeds.
 
@@ -220,7 +220,7 @@ checks both presentations after overwriting the original source and filename.
 `name.unresolved_call` after ordinary bare-name callable-value fallback and
 the final concrete function lookup fail. This describes an unavailable
 concrete call target, including an unapplied generic declaration; it does
-not assert that a function or name is absent. The present ABI entry, worker,
+not assert that a function or name is absent. The present ABI entry,
 annotated operation/specialization, indirect signature, non-callable shadow,
 function-reference, type, member, constructor and invalid-name checks retain
 their existing failures. Target rejection still precedes argument checking.
@@ -485,7 +485,7 @@ supplied counts from their checked operand chains. They keep Source 35,
 the whole-call missing-argument span, the first excess argument span, and
 resolution/result-compatibility precedence. Accepted inline targets contribute
 counts without inventing a binding name. Unknown or non-callable targets,
-argument type failures, direct/native/worker calls keep their own contracts.
+argument type failures, direct/native calls keep their own contracts.
 
 A selected lexical read retains its actual parameter or local declaration.
 Capture that name and the written target in the defining caller's original
@@ -703,7 +703,7 @@ Source 24 and current byte spans remain unchanged. Internal reason 42 is
 The existing failed direct-call result gate retains the selected Wove function,
 expected and actual result types, original call node and containing statement.
 A failure-only role check admits a closed scalar proof only for that statement's
-actual direct return operand. Native, worker, indirect, entry, provenance-bearing,
+actual direct return operand. Native, indirect, entry, provenance-bearing,
 nominal and owning categories retain their existing paths. Result-before-argument
 admission and the whole-call Source24 span stay unchanged. The existing return
 projector confirms the exact root and caller result, then uses reason34 and the
@@ -2069,7 +2069,7 @@ unbound literal-null Source34 remain outside this slice and open in #2664.
   code/location/file/bounds or warning packets fall back to their generic form;
   unavailable snapshots retain the cause without inventing a name. Clear stale
   declaration, argument, type, count and other evidence. No lookup is repeated.
-- Wove view borrows, named embeds and worker storage operands share this cause
+- Wove view borrows, and named embeds share this cause
   with native owner/storage lookups. Selected wrong kinds, earlier borrow-shape
   and ownership failures, selected native null aliases and nullable call slots,
   ordinary/field receiver resolution and callable fallback keep their existing
@@ -2131,7 +2131,7 @@ metadata, ownership and result-origin precedence remains unchanged.
 - An error-only bounded zip enriches only the exact argument root of an already
   published ordinary/native fixed direct-call row and its canonical visible
   ScalarParameter interval. It retains the actual ordinal, optional written
-  call/formal names and raw Wove annotation. Nested, indirect, worker, variadic,
+  call/formal names and raw Wove annotation. Nested, indirect, variadic,
   missing/extra-arity and earlier-argument failures supply no borrowed evidence.
 - Fresh nonwarning Source24 normalization requires the selected ordinal and a
   known typed permission. It clears stale counts, types and unrelated facts;
@@ -2197,7 +2197,7 @@ metadata, ownership and result-origin precedence remains unchanged.
   consume visible ordinals. The ordinary argument loop is structurally unchanged.
 - Existing result/target resolution, arity, guards and row publication remain in
   their original order. Native aliases and context markers, nominal types,
-  nested/operator/result failures, variadic, worker and indirect calls retain
+  nested/operator/result failures, variadic and indirect calls retain
   their existing causes or generic diagnostics. Reasons119–125 stay independent.
 - Written native aliases and optional selected formal annotations use existing
   physical source evidence. Renderers perform no native lookup, compatibility
@@ -2253,7 +2253,7 @@ metadata, ownership and result-origin precedence remains unchanged.
 - Admit only fully published fixed direct calls with complete bounded actual /
   visible-formal order, the original primary bytes, and matching selected formal
   and seed type. Preserve target/result resolution, arity, ownership and borrow
-  precedence. Worker, indirect, variadic, nested/result and unsupported native or
+  precedence. Indirect, variadic, nested/result and unsupported native or
   structural families retain their existing explanations or generic failure.
 - Support original nongeneric named structs/enums, native nullptr values and
   native owners in this bounded display slice. Copy both selected canonical
@@ -2915,7 +2915,7 @@ builds under strict C17 and runs42.
 `call.entry_target_unavailable` belongs only to the actual resolved function's
 entry flag in `plan_call` and `read_function_reference`. Direct calls preserve
 Source34, while fn-ref preserves Source24; both retain the authored target span.
-Worker handlers and unresolved annotated targets retain their original failures, and
+Unresolved annotated targets retain their original failures, and
 fn-ref form, lookup and output-source checks retain their original precedence.
 No name spelling, declaration, signature or argument evidence is inferred.
 

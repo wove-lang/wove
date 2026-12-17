@@ -232,10 +232,6 @@ NATIVE_HEADER_CI_TARGETS = $(or $(shell $(PYTHON) "$(NATIVE_CLI_FIXTURES)/header
 	$(error Invalid or empty native header CI partition))
 WORKER_FIXTURES := $(NATIVE_CLI_FIXTURES)/workers
 WORKER_RUNTIME := $(STAGE2)/workers/runtime.o
-WORKER_PROBE := $(STAGE2)/workers/failure
-WORKER_QUEUE_PROBE := $(STAGE2)/workers/queue-failure
-WORKER_POOL_PROBE := $(STAGE2)/workers/pool
-WORKER_UNSUPPORTED_PROBE := $(STAGE2)/workers/unsupported
 BYTE_SNAPSHOT_FIXTURES := $(NATIVE_CLI_FIXTURES)/byte-snapshot
 SNAPSHOT_PROBE_RUNTIME := $(STAGE2)/snapshot/runtime.o
 SNAPSHOT_PROBE_SUPPORT := tests/support/snapshot
@@ -1161,13 +1157,12 @@ test-native/descriptor-provenance/cases.tsv: $(EMISSION_FACTS)
 
 WORKER_SCOPE_OBSERVER := $(STAGE2)/workers/scope.o
 WORKER_SCOPE_FLAGS := -O3 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
-WORKER_QUERY_VALUES = --value emission_facts "$(abspath $(EMISSION_FACTS))" \
-	--value scope_builder "$(abspath $(WORKER_FIXTURES)/scope.py)" \
+WORKER_QUERY_VALUES = --value scope_builder "$(abspath $(WORKER_FIXTURES)/scope.py)" \
 	--value scope_observer "$(abspath $(WORKER_SCOPE_OBSERVER))" \
 	--value native_clang "$(CLANG)" --value runtime_include "$(abspath runtime)"
 
 test-native/workers/cases.tsv: NATIVE_QUERY_VALUES = $(WORKER_QUERY_VALUES)
-test-native/workers/cases.tsv test-stage-2-workers: $(EMISSION_FACTS) $(WORKER_SCOPE_OBSERVER)
+test-native/workers/cases.tsv test-stage-2-workers: $(WORKER_SCOPE_OBSERVER)
 
 # Keep the observer on the original allocator and native thread APIs.
 $(WORKER_SCOPE_OBSERVER): $(WORKER_FIXTURES)/scope.c $(RUNTIME_HEADER) Makefile
@@ -2172,27 +2167,18 @@ test-stage-2-workers: export WOVE_TEST_CLANG = $(CLANG)
 test-stage-2-workers: export WOVE_TEST_CFLAGS = $(CFLAGS)
 test-stage-2-workers: export WOVE_TEST_RUNTIME = $(STAGE1)/runtime.o
 test-stage-2-workers: export WOVE_TEST_WORKER_RUNTIME = $(WORKER_RUNTIME)
-test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(NAMING_FACTS) $(STAGE1)/runtime.o $(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE) $(WORKER_UNSUPPORTED_PROBE)
+test-stage-2-workers: $(TEST_COMPILER) $(SOURCE_SCAN) $(NAMING_FACTS) $(STAGE1)/runtime.o $(WORKER_RUNTIME)
 	$(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/cases.tsv
 	WOVE_TEST_RUNTIME="$(WORKER_RUNTIME)" $(PYTHON) tests/stage-2/check_graphs.py "$(SOURCE_SCAN)" tests/stage-2/worker_records/ledger.tsv
 	$(PYTHON) tests/stage-2/check_units.py "$(SOURCE_SCAN)" tests/stage-2/numbered_units/workers.jsonc --names "$(NAMING_FACTS)"
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" "$(WORKER_FIXTURES)/cases.tsv" $(WORKER_QUERY_VALUES)
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_PROBE)" "$(WORKER_FIXTURES)/failure.tsv"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_QUEUE_PROBE)" "$(WORKER_FIXTURES)/queue-failure.tsv"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_POOL_PROBE)" "$(WORKER_FIXTURES)/pool.tsv"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(WORKER_UNSUPPORTED_PROBE)" "$(WORKER_FIXTURES)/unsupported.tsv"
 
-# Exercise the blocking context path through the final public compiler and exact runtime ABI.
+# Run the Wove context and native dispatcher contracts together.
 .PHONY: test-stage-2-worker-context
 test-stage-2-workers: test-stage-2-worker-context
-test-stage-2-worker-context: $(TEST_COMPILER) $(STAGE2)/workers/context $(STAGE2)/workers/context-failures $(STAGE2)/workers/context-cancel
+test-stage-2-worker-context: $(TEST_COMPILER) test-worker-dispatch
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" tests/stage-2/worker_context/cases.tsv
-	"$(STAGE2)/workers/context"
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/context-cancel" tests/stage-2/worker_context/cancel.tsv
-	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/context-failures" tests/stage-2/worker_context/failures.tsv
 
-# Exercise the library dispatcher alongside the runtime until the built-in map is retired.
-test-stage-2-worker-context: test-worker-dispatch
 .PHONY: test-worker-dispatch
 test-worker-dispatch: $(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-cancel" tests/stage-2/worker_context/cancel.tsv
@@ -2202,36 +2188,11 @@ $(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)
 	mkdir -p "$(@D)"
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime -I worker/pool "$<" -o "$@"
 
-# Observe direct runtime identity, ordering, empty work and actual one-worker reuse.
-$(STAGE2)/workers/context-cancel: tests/stage-2/worker_context/cancel.c $(RUNTIME) $(RUNTIME_HEADER) Makefile
+# Track generic runtime storage alongside the library's thread and transfer ledger.
+$(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER) Makefile
 	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h Makefile,$^) -o "$@"
-
-# Exercise ordinary completion independently of cancellation.
-$(STAGE2)/workers/context: tests/stage-2/worker_context/runtime.c $(RUNTIME) $(RUNTIME_HEADER) Makefile
-	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h Makefile,$^) -o "$@"
-
-# Intercept only runtime allocation and scheduler calls, retaining real worker execution.
-$(STAGE2)/workers/context-failures: tests/stage-2/worker_context/failures.c $(WORKER_RUNTIME) $(RUNTIME_HEADER) Makefile
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h Makefile,$^) -o "$@"
-
-# Intercept thread creation and join in the runtime object used by the worker probe.
-$(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER)
-	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -Dpthread_create=fixture_worker_create \
-		-Dpthread_join=fixture_worker_join -Dmalloc=fixture_worker_malloc -Dfree=fixture_worker_free \
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Dmalloc=fixture_worker_malloc -Dfree=fixture_worker_free \
 		-Dcalloc=fixture_worker_calloc -c "$<" -o "$@"
-
-# The probe can still call the original thread APIs when a case allows them.
-$(WORKER_POOL_PROBE): $(WORKER_FIXTURES)/ready.h
-$(WORKER_PROBE) $(WORKER_QUEUE_PROBE) $(WORKER_POOL_PROBE): $(STAGE2)/workers/%: $(WORKER_FIXTURES)/%.c $(WORKER_RUNTIME) $(RUNTIME_HEADER)
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime $(filter-out %.h,$^) -o "$@"
-
-# Force only the platform gate off to execute the real non-POSIX pool implementation on the host.
-$(WORKER_UNSUPPORTED_PROBE): $(WORKER_FIXTURES)/unsupported.c $(RUNTIME) $(RUNTIME_HEADER) Makefile
-	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -U__unix__ -U__APPLE__ -I runtime $(filter-out %.h Makefile,$^) -o "$@"
 
 .PHONY: test-native-byte-snapshot-failures
 test-native-byte-snapshot-failures: $(BYTE_SNAPSHOT_PROBE)

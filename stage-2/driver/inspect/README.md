@@ -357,13 +357,12 @@ field and binding queries. Other type shapes remain unavailable, and
 `coverage.type_projection:"partial"` continues to describe the rendering boundary
 even when named-function coverage is complete.
 
-References retain definitions, import selections, direct calls, function values,
-worker handlers and worker launches as distinct roles. Both tokens of an aliased
+References retain definitions, import selections, direct calls and function values as distinct roles. Both tokens of an aliased
 selection are retained. `span` is the original expression or name span and
 `operand_span` is only its target operand. Specialization type arguments are not
 references to the specialized function. Caller and callee inventories contain
-only direct calls and worker launches, preserve repeated sites, and retain each
-checked instance separately. Function values and receipt-queue handlers are not
+only direct calls, preserve repeated sites, and retain each
+checked instance separately. Function values are not
 ordinary call edges. `indirect_sites` lists the selected function's indirect calls
 with null targets; no runtime call graph is inferred.
 

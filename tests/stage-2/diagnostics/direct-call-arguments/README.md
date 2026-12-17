@@ -16,7 +16,7 @@ There is no new reason, renderer, help field or schema.
 
 The failure-only gate confirms the untouched pending seed, original call span,
 immediate completed direct parent and selected body-backed inner result. Both
-authored targets must be plain names. Native, worker, indirect, entry, variadic,
+authored targets must be plain names. Native, indirect, entry, variadic,
 provenance-bearing, nominal, owning, inferred and other unproven forms retain
 their established paths. Specialized target forms are excluded. The existing
 argument projector performs its single bounded error-only ordinal zip against

@@ -1258,77 +1258,60 @@ transport.
 
 ## Worker pools
 
-Dedicated launches, pooled launches and blocking maps check each concrete
-handler and its reachable helpers under the [concurrent callback rules](#concurrent-native-callbacks).
-The compiler checks owned inputs and results for `Send` and immutable contexts
-for `Sync` separately. An unmarked native call, indirect call or implicit native
-cleanup reports `thread.entry_effect` at the operation in the offending helper.
+The repository provides [thread](../worker/thread/thread.wove),
+[transfer](../worker/transfer/transfer.wove) and [pool](../worker/pool/pool.wove)
+modules for POSIX threads. From a file in the project root, import just the
+operations you need, for example
 
-`worker:open-pool` retains its eager startup and two `i32` operands.
-`worker:open-lazy-pool` starts no threads and reserves no thread or queue
-vectors when opened. Successful reservations grow storage and start workers
-according to actual demand, up to the supplied limits. A budget of one still
-uses one native worker and the same submission queue. Idle workers remain
-available for later batches. Zero limits or unavailable native threads produce
-a null owner. A failed first worker start cannot produce a usable permit;
-failed later growth may retain the existing service capacity.
+```lisp
+(use wove-file "./worker/pool" (only open_lazy_pool try_map_owned_on try_close))
+```
 
-The waiting limit counts queued jobs and unused permits; running jobs are
-separate. Reserve before moving a job. Resolve every permit and drain every
-receipt before leaving a batch boundary. `worker:try-close` reports false
-while unused permits remain. Scope cleanup retires receipts and unused
-permits; pool cleanup closes admission and joins workers once those
-reservations are resolved. Existing strong permits and receipts can outlive
-their pool owner.
+The [concurrent callback rules](#concurrent-native-callbacks) apply to each
+specialized handler and its reachable helpers. Jobs and results must satisfy
+`Send`. Shared contexts must satisfy `Sync`. A disallowed native call,
+indirect call or implicit native cleanup reports `thread.entry_effect` at
+the offending operation.
 
-A shared `(& worker-pool)` reference only grants submission access. It can
-be forwarded or retained in an immutable local loan of the original pool
-slot. It cannot close the pool, become a new owner, or escape through a
-return, record field, function value, or C export. End a named capability's
-block before moving or closing its owner. Pool, permit and receipt owners
-otherwise keep their inferred types; no by-value `worker-pool` type or mutable
-submission reference is introduced.
+### Dedicated threads
 
-`(worker:has-ready pool pending)` borrows a pool and a receipt queue and reports
-whether any member has completed. It neither consumes a receipt nor resets its
-completion state. `(worker:pop-ready pool pending)` waits for any completed
-member and transfers that existing receipt to a fresh inferred local, for an
-ordinary `worker:join`. An empty query is false; popping an empty queue traps.
-Every nonempty member must belong to the supplied pool. Dedicated receipts and
-mixed-pool queues retain their existing joins but cannot use these ready
-operations. A shared pool submission capability can supply the pool operand.
-Notifications are scoped to the caller's queue; unrelated pool completions do
-not satisfy its predicate. No numeric receipt token escapes into Wove.
+Use `spawn` for a moved job or `spawn_copy` for a copyable value. Check
+`accepted` on the returned submission before consuming it with `finish` for
+a result or `recover` for the original refused job. Dropping an accepted
+submission waits for completion and releases its result. Collect a whole
+array of accepted submissions with `join_all` to preserve input order.
 
-`(worker:try-spawn-on handler pending Outcome (move permit) job)` uses the same
-caller-declared empty-success/original-job enum as `worker:try-spawn` and the
-same exact handler and queue types. It consumes a valid permit on either
-outcome. Admission failure keeps the original evaluated job in the rejected
-variant and leaves queue membership unchanged. The ordinary explicit move is
-required for an existing owning job. Results still use normal receipt joins.
-The pool's waiting limit counts queued jobs and unused permits; a rolling
-consumer that needs a total running-plus-queued bound must also cap its own
-outstanding receipts.
+For a FIFO, construct a `queue` and call `try_enqueue`. A present refusal
+owns the original job. Only accepted jobs contribute to `queued`.
+Call `take_first` on a nonempty queue to wait for the oldest result.
 
-`(worker:map-on &pool &context handler (move jobs))` blocks until a pooled
-batch has finished. The named ordinary Wove handler takes the immutable context
-first and one owned job second; its owned result becomes one element of the
-returned array, in input order. Jobs and results use the same transferable array
-or ordinary record endpoints as other workers. Context endpoints are shared
-ordinary records or shared array views, recursively containing only ordinary
-Wove scalars, records and owned arrays. Native, scoped, worker, borrowed and
-callable storage is excluded from that graph. A direct shared scalar endpoint
-is not supported.
+### Pool lifetime and completion
 
-The context retains its original storage and one call-scoped shared loan through
-operand evaluation, all admitted jobs and failure cleanup. Handlers cannot mutate
-or retain it. The batch consumes its jobs, preserves exact context view extents,
-and returns no escaping receipt. Empty input starts no worker. A one-worker pool
-still executes on a native worker. Allocation or admission failure releases
-unconsumed jobs and partial results, drains every admitted job, then traps at the
-written batch form. Existing process-fatal handler traps retain their behavior.
-The pool remains reusable after successful batches. Existing asynchronous
-operations and their handler signatures are unchanged.
+`open_pool` starts the team eagerly. `open_lazy_pool` starts service threads
+on demand. Both take positive `u32` limits for threads and waiting slots
+and return an optional pool. Borrow the pool for submission. A permit from
+`try_reserve` or `reserve_wait` occupies a waiting slot until used or dropped.
+`try_close` needs exclusive access and can be retried after outstanding
+permits have been consumed. Closing drains queued work. A task may still
+be collected after the submission owner has been released.
+
+Use a `task_group` for completion order. Submit frames with `submit_frame`,
+poll with `task_ready` or take the next completed task with `take_task`.
+Each group observes only its own submissions. A refused transfer leaves the
+frame with its caller.
+
+### Blocking maps
+
+`try_map_owned_on` takes a borrowed pool, a shared context, an owned job
+array and a positive width. Its handler takes the shared context followed
+by one job and returns one result. A shared array view retains its original
+offset and length. Every admitted callback finishes before the loan ends.
+Empty input needs no thread. Even a single lane runs on a service thread.
+
+Success returns an array in input order. Admission failure returns an empty
+option after draining accepted work and releasing partial results and
+unconsumed jobs. The operation consumes the input in both cases. Handler
+traps are process-fatal.
 
 ## C interop
 
@@ -1809,7 +1792,7 @@ must satisfy `Sync`. The bridge must drain every reader before returning.
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
 and recursion are supported. Calls through stored function values, shared
-mutable state, worker launches and native owner cleanup remain excluded.
+mutable state and native owner cleanup remain excluded.
 A `thread.entry_effect` error points to the unproved operation. Ordinary
 `c-ext-callback` declarations retain their existing contract.
 

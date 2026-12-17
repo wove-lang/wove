@@ -21,8 +21,7 @@ performed by this catalog.
 Entity facts retain the exact checked row, existing symbol role, logical owner
 and cached declaration-key span. Storage rows index the checked statement table;
 their target names supply the separate cached declaration key. Concrete generic functions follow their
-defining module. Worker adapters follow their target, callbacks follow their
-concrete capture owner, and erased worker drops follow their payload layout.
+defining module. Callbacks follow their concrete capture owner.
 Layouts without an authored file use an explicit structural-support role while
 retaining their individual checked layout identities. This permits later
 selective dependencies without requiring a universal layout header.
@@ -46,9 +45,8 @@ prepared-helper order; it is not a new declaration ordering policy.
 
 `make test-native-module-ownership` runs the standalone controls with the final
 compiler. They cover empty work, aliases and reordered discovery, defining
-ownership of generic instances, structural layouts, module storage and worker
-adapters/drops, callback captures, snapshot releases, explicit product roles,
-invalid preparation inputs, and the runtime behavior of the worker input.
+ownership of generic instances, structural layouts, module storage, owner drops, callback captures, snapshot releases, explicit product roles,
+invalid preparation inputs, and the runtime behavior of the owning input.
 Ownership controls also run under AddressSanitizer and UndefinedBehaviorSanitizer.
 
 `prepare_type_header_plan` in `types/` separates physical C declarations from
