@@ -43,3 +43,37 @@ The adjacent `wove_thread.h` owns the native frame, adapts the retained
 function address to the POSIX entry signature and waits before freeing the
 frame. The module uses no built-in worker operations. Pools, borrowed contexts
 and arbitrary owned payloads remain outside this API.
+
+## Blocking calls and batches
+
+For a single result, import `try_spawn_join` from `worker/thread`.
+`(call (specialize try_spawn_join double) 21i32)` waits for the thread and
+returns `some(42)`. A failed launch returns `none`.
+
+Import `worker/queue` for several outstanding jobs. Each submission can
+choose a different operation with the same scalar signature.
+
+```lisp
+(use wove-file "./worker/queue" (only thread_queue try_submit join_all try_map))
+
+(fn pair (params) (returns (optional []i32))
+    (body
+        (let-mut queue (call thread_queue))
+        (if (:not? (call (specialize try_submit double) (&mut queue) 3i32))
+            (then (return (optional:none []i32))))
+        (if (:not? (call (specialize try_submit double) (&mut queue) 5i32))
+            (then (return (optional:none []i32))))
+        (return (optional:some (call join_all (&mut queue))))))
+```
+
+`try_submit` returns false if storage or launch fails. Earlier jobs stay in
+the queue. `join_all` returns results in submission order and leaves the queue
+empty for reuse. Dropping the queue joins outstanding threads, including on
+early return.
+
+For a shared input view, `(call (specialize try_map double) &inputs 4u32)`
+launches up to four dedicated threads per batch and waits for each batch
+before starting the next. The result is an optional owned array in input
+order. A positive width with empty input yields an empty array. Zero width,
+allocation failure or launch failure yields `none`. Already started jobs
+finish before the call returns and their partial results are discarded.
