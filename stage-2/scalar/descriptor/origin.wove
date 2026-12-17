@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Normalize one borrowed value over checked expression links; scope and access decisions remain in the existing loan checker.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value conditional_else) (value conditional_then) (value conditional_value) (value optional_none) (value optional_view_unwrap) (value pending_conditional)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value conditional_else) (value conditional_then) (value conditional_value) (value direct_call_kind) (value optional_none) (value optional_view_unwrap) (value pending_conditional)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/slice_options.wove" (only))
 	(use wove-file "../expression_rows.wove" (only binding_initializer (type ScalarExpression) is_indexed_record_place))
@@ -14,10 +14,19 @@
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target shared_native_owner_borrow_owner))
 	(use wove-file "./types.wove" (only descriptor_payload descriptor_owner_type is_optional_descriptor))
 
+	(enum DescriptorSource
+		(@doc "Separate owner and formal loans from descriptors tied to the current ambient environment.")
+		(variants
+			(Unknown)
+			(Absent)
+			(Owner)
+			(Formal)
+			(Ambient)))
+
 	(struct DescriptorOrigin
-		(@doc "Status is unknown, explicit absence, canonical Owner place, or unpaired incoming descriptor formal; local and formal roots occupy distinct namespaces.")
+		(@doc "Ambient descriptors identify their original lookup site; local and formal roots occupy distinct namespaces.")
 		(fields
-			(status u32)
+			(status DescriptorSource)
 			(owner u32)
 			(target i32)
 			(local bool)
@@ -36,23 +45,25 @@
 		(body
 			(return
 				(DescriptorOrigin:new
-					(status 0u32) (owner 0u32) (target -1i32) (local false) (place -1i32)))))
+					(status DescriptorSource:Unknown) (owner 0u32) (target -1i32) (local false)
+					(place -1i32)))))
 
 	(fn absent_origin (params) (returns DescriptorOrigin)
 		(@doc "Only a checked explicit absence and its supported propagation need no lending Owner.")
 		(body
 			(return
 				(DescriptorOrigin:new
-					(status 1u32) (owner 0u32) (target -1i32) (local false) (place -1i32)))))
+					(status DescriptorSource:Absent) (owner 0u32) (target -1i32) (local false)
+					(place -1i32)))))
 
 	(fn formal_origin (params (owner u32) (formal i32) (abstract bool)) (returns DescriptorOrigin)
 		(@doc "Represent an incoming source by its exact formal row, distinguishing an abstract descriptor origin from a paired Owner place.")
 		(body
-			(let-mut status 2u32)
+			(let-mut status DescriptorSource:Owner)
 
 			(if abstract
 				(@doc "An unpaired incoming descriptor retains its abstract formal-origin status.")
-				(then (:set status 3u32)))
+				(then (:set status DescriptorSource:Formal)))
 
 			(return
 				(DescriptorOrigin:new
@@ -63,7 +74,8 @@
 		(body
 			(if
 				(:or?
-					(:lt? left/status 2u32)
+					(:eq? left/status DescriptorSource:Unknown)
+					(:eq? left/status DescriptorSource:Absent)
 					(:ne? left/status right/status)
 					(:ne? left/owner right/owner)
 					(:not? (call same_binding left/target left/local right/target right/local)))
@@ -76,15 +88,18 @@
 	(fn join_origins (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (left DescriptorOrigin) (right DescriptorOrigin)) (returns DescriptorOrigin)
 		(@doc "Join explicit absence with one possible present origin, and reject unknown or different present sources.")
 		(body
-			(if (:or? left/status.eqz? right/status.eqz?)
+			(if
+				(:or?
+					(:eq? left/status DescriptorSource:Unknown)
+					(:eq? right/status DescriptorSource:Unknown))
 				(@doc "Joining an unknown origin cannot produce a known descriptor source.")
 				(then (return (call unknown_origin))))
 
-			(if (:eq? left/status 1u32)
+			(if (:eq? left/status DescriptorSource:Absent)
 				(@doc "Explicit absence adds no competing present origin to the right branch.")
 				(then (return right)))
 
-			(if (:eq? right/status 1u32)
+			(if (:eq? right/status DescriptorSource:Absent)
 				(@doc "Explicit absence adds no competing present origin to the left branch.")
 				(then (return left)))
 
@@ -179,11 +194,14 @@
 	(fn origin_conflicts (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (origin DescriptorOrigin) (target i32) (local bool) (place i32)) (returns bool)
 		(@doc "Feed a proved shared descriptor origin into existing exclusive-access checks; unresolved origins fail closed and explicit absence has no loan.")
 		(body
-			(if (:eq? origin/status 1u32)
-				(@doc "Explicit descriptor absence carries no active loan to conflict with access.")
+			(if
+				(:or?
+					(:eq? origin/status DescriptorSource:Absent)
+					(:eq? origin/status DescriptorSource:Ambient))
+				(@doc "Neither absence nor ambient state borrows a local owner.")
 				(then (return false)))
 
-			(if (:ne? origin/status 2u32)
+			(if (:ne? origin/status DescriptorSource:Owner)
 				(@doc "Unresolved or abstract present origins remain conservative exclusive-access conflicts.")
 				(then (return true)))
 
@@ -251,8 +269,8 @@
 
 					(return
 						(DescriptorOrigin:new
-							(status 2u32) (owner owner) (target origin/target) (local origin/local)
-							(place origin/path)))))
+							(status DescriptorSource:Owner) (owner owner) (target origin/target)
+							(local origin/local) (place origin/path)))))
 
 			(if (:ne? expressions[pointer.to-u32]/type owner)
 				(@doc "Named and projected handle places preserve their original exact Owner type.")
@@ -294,8 +312,9 @@
 
 							(return
 								(DescriptorOrigin:new
-									(status 2u32) (owner owner) (target place/target)
-									(local (:eq? place/kind 6u32)) (place path)))))))
+									(status DescriptorSource:Owner) (owner owner)
+									(target place/target) (local (:eq? place/kind 6u32))
+									(place path)))))))
 
 			(return (call unknown_origin))))
 
@@ -415,9 +434,29 @@
 
 			(let-mut first -1i32)
 
-			(if (:eq? kind 3u32)
+			(if (:eq? kind direct_call_kind)
 				(@doc "A checked direct call points at the evaluated actual selected by its resolved result source formal.")
-				(then (:set first row/projection)))
+				(then
+					(if
+						(:and?
+							row/projection.ltz?
+							(call is_optional_descriptor &records row/type)
+
+							(match row/ambient_effect
+								(@doc "An unknown result source must never imply an ambient descriptor.")
+								(case Lookup true)
+								(case _ false)))
+						(@doc "Only an explicitly ambient native lookup can return an optional descriptor without a source argument. Ordered checking still requires the live lookup.")
+						(then
+							(return
+								(DescriptorStep:new
+									(kind 1u32) (first -1i32) (second -1i32)
+									(origin
+										(DescriptorOrigin:new
+											(status DescriptorSource:Ambient) (owner owner)
+											(target value) (local false) (place -1i32)))))))
+
+					(:set first row/projection)))
 
 			(if (:eq? kind 6u32)
 				(@doc "Immutable copies follow an earlier lexical initializer, never mutable storage or module values.")
@@ -456,8 +495,7 @@
 					(if first.ltz?
 						(@doc "An unwrap without a direct source follows its earlier immutable option initializer.")
 						(then
-							(:set
-								first
+							(:set first
 								(call binding_initializer &nodes &statements row/target value))))
 
 					(if (:or? first.ltz? (:not-lt? first expressions.len.to-i32))
@@ -571,7 +609,7 @@
 					(if (:eq? step/kind 1u32)
 						(@doc "An origin leaf is complete without reading any child expression.")
 						(then
-							(if step/origin/status.eqz?
+							(if (:eq? step/origin/status DescriptorSource:Unknown)
 								(@doc "A terminal origin with no known status remains unavailable.")
 								(then (return invalid)))
 
@@ -638,13 +676,12 @@
 									(if (:eq? step/kind 3u32)
 										(@doc "Only compatible present sources survive a branch join; explicit none contributes no Owner.")
 										(then
-											(:set
-												origin
+											(:set origin
 												(call join_origins
 													&nodes &expressions origin
 													facts[second.to-u32]))))
 
-									(if origin/status.eqz?
+									(if (:eq? origin/status DescriptorSource:Unknown)
 										(@doc "An incomplete joined origin cannot be memoized as a successful source.")
 										(then (return invalid)))
 

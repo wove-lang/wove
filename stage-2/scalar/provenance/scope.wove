@@ -3,15 +3,58 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Retire facts only at checked lexical exits and retain heap captures reachable through surviving values or explicitly live temporaries.")
 
-	(use wove-file "../output/states.wove" (only copy_output_states (value output_written_path)))
+	(use wove-file "../native_owner_types.wove" (only is_native_owner))
+	(use wove-file "../output/states.wove" (only has_current_lookups copy_output_states (value output_written_path)))
 	(use wove-file "../requests/state.wove" (only outer_requests copy_requests))
-	(use wove-file "./flow.wove" (only (value array_storage_kind) valid_storage_kind (type ProvenanceFlow) new_provenance_flow copy_provenance_flow provenance_storage put_binding_fact put_storage_fact))
+	(use wove-file "./flow.wove" (only (type ProvenanceBinding) (value native_resource_storage_kind) (value array_storage_kind) valid_storage_kind (type ProvenanceFlow) new_provenance_flow copy_provenance_flow provenance_storage put_binding_fact put_storage_fact))
 	(use wove-file "./grants/flow.wove" (only copy_grant_flow))
 	(use wove-file "./grants/transfer.wove" (only leave_grant_scope prune_scope_grants))
 	(use wove-file "./optional/scope.wove" (only retain_outer_exclusive_options exclusive_option_histories exclusive_option_current_loans))
 	(use wove-file "./optional/types.wove" (only copy_exclusive_options_into))
 	(use wove-file "./sets.wove" (only (value unknown_origin_set) known_origin_set origin_set_row origin_set_member join_origin_sets))
 	(use wove-file "./values.wove" (only (type ProvenanceValues) (type StorageOrigins) (type LoanOrigins) provenance_value))
+
+	(fn may_drop_native (params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (binding ProvenanceBinding)) (returns bool)
+		(@doc "Look through current storage roots for a possible native resource, including those nested in owned records or arrays.")
+		(body
+			(if binding/has_value.not?
+				(@doc "A conditional move can remove definite contents while leaving a cleanup on another predecessor.")
+				(then (return binding/identity.nez?)))
+
+			(if (call is_native_owner binding/type)
+				(@doc "A direct handle may require cleanup independently of any retained backing allocations.")
+				(then (return true)))
+
+			(return (call contains_native_resource (&mut values) &flow binding/value))))
+
+	(fn contains_native_resource (params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (snapshot u32)) (returns bool)
+		(@doc "Check the prior contents of a binding or indexed receiver before its storage roots are replaced.")
+		(body
+			(if snapshot.eqz?
+				(@doc "No current value snapshot can prove the absence of a nested destructor.")
+				(then (return true)))
+
+			(let value (call provenance_value &values snapshot))
+			(let roots (call storage_origin_closure (&mut values) &flow value/storage))
+
+			(if (:not? (call known_origin_set &values/storage_sets roots/identity))
+				(@doc "An incomplete reachable set cannot establish a destructor-free exit.")
+				(then (return true)))
+
+			(let row (call origin_set_row &values/storage_sets roots/identity))
+
+			(for (let index) (range 0u32 row/count)
+				(@doc "An array's own storage has no native destructor but a contained owner can have one.")
+				(body
+					(let identity
+						(call origin_set_member &values/storage_sets (:add row/first index)))
+					(let storage (call provenance_storage &flow identity))
+
+					(if (:eq? storage/kind native_resource_storage_kind)
+						(@doc "One possible native cleanup is sufficient to revoke ambient facts.")
+						(then (return true)))))
+
+			(return false)))
 
 	(fn live_storage_origins (params (values (mut ProvenanceValues)) (flow &ProvenanceFlow) (retained StorageOrigins)) (returns StorageOrigins)
 		(@doc "Resolve stable heap references through current capture maps. This is liveness over already checked summaries, not proof of copyability, initialized access or complete type shape.")
@@ -159,7 +202,14 @@
 				(body
 					(if (:ne? binding/scope scope)
 						(@doc "Outer copies and moved destinations keep their own facts after a temporary descriptor's block ends.")
-						(then (let stored (call put_binding_fact (&mut surviving) binding))))))
+						(then (let stored (call put_binding_fact (&mut surviving) binding)))
+						(else
+							(if
+								(:and?
+									(call has_current_lookups &surviving/outputs)
+									(call may_drop_native (&mut values) &flow binding))
+								(@doc "An implicit native drop may change the ambient environment before fallthrough, break or continue.")
+								(then (set surviving/outputs/ambient ([]i32:alloc 0u32))))))))
 
 			(let-mut histories retained_loans/identity)
 			(let-mut current retained_loans/identity)
