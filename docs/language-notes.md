@@ -1467,7 +1467,7 @@ Declare the outer parameter as `(context (mut C))`, name it as
 `(object context)` and use `(mut C (@pragma (c-ext-void-ptr)))` for the
 corresponding callback input when its native type is `void *`. The receiver
 takes `(mut C)`. The source must be present and exclusive, and cannot
-supply any other input of that invocation. Array elements stay readonly.
+supply any other input of that invocation. Array elements stay readonly for synchronous comparators.
 For `qsort_r` on macOS, the context precedes the comparator and is
 its first input. On GNU/Linux it follows the comparator and is its last
 input. Both forms use the caller's original context storage.
@@ -1751,6 +1751,16 @@ Only one callback input may receive the exclusive frame. Native code must
 leave it untouched during the invocation, wait for the handler to finish
 before returning, and never retain its address. Only the code address may
 outlive the call. A generic Wove wrapper can require `(type T Send)`.
+
+An exclusive thread callback may also take one element of a writable
+array of inline Wove records. Declare the original formal as `(mut []T)`
+with `(c-ext-array items count)` and `(c-ext-element-size items width)`.
+Use `(c-ext-callback-source run (element items))` with the same erased
+mutable receiver as for a single record. The compiler checks the count,
+native element width and concrete `Send` type. The native operation must
+only lend initialized elements within that range, keep concurrent loans
+disjoint and drain all callbacks before returning. Owning records use
+wrapped slots and cannot cross this contiguous array boundary.
 
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
