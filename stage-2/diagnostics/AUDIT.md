@@ -3094,3 +3094,29 @@ covered. Three new exact recipes reuse existing fixtures and preserve open input
 and publication; the existing strict native forwarding repair returns 42.
 The original owned packet gains a Source23 projection and an uncaptured Source23
 control while retaining all Source34 namespace, snapshot and capacity assertions.
+
+## Unsupported generic enum argument forms (#3773)
+
+`generic.enum_argument_required` also explains the existing unsupported-form
+exit for a selected function's enum constant argument. Literal atoms, non-enum
+forms and runtime binding names retain Source23 and their complete original
+operand primary. The existing selected formal/template evidence and enum:new
+or checked-constant forwarding repair are reused without resolving an inner
+call or runtime name, inferring its type or adding constant evaluation.
+
+The shared operand reader accepts a caller-established typed form cause only
+at that original exit. Ordinary constructor, formatter and enclosing-parameter
+readers retain their original interface with no generic form cause. Recognized
+constructors with missing operands, rejected metadata, extra values, wrong enum
+identity or member errors remain independent. Only the existing function key
+transports the captured cause; record applications keep their original result.
+
+All seven surviving selected original consumers pass unchanged on parent and
+candidate. Twelve paired public observations cover literal, typed form and a
+real runtime enum binding; 45 guard/precedence observations retain codes, spans
+and input bytes, including unresolved inner calls and record exclusions. Two
+new exact JSON/human check/format recipes reuse the original enum fixtures and
+preserve open inputs/publication. Existing packets, 15 enum source protocol
+cases and the existing strict native forwarding repair remain covered; no new
+packet scaffold, reason, lookup, type syntax, acceptance or duplicate repair
+row is introduced.
