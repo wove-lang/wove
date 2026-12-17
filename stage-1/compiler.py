@@ -3726,7 +3726,7 @@ class NativeDeclarations:
 			if pragma.tag == "cfg":
 				continue
 			# These declarations do not change the seed call ABI. The seed has no retained configuration calls.
-			if pragma.tag in ("c-ext-optional", "c-ext-prototype", "c-ext-fresh"):
+			if pragma.tag in ("c-ext-optional", "c-ext-prototype", "c-ext-fresh", "c-ext-thread-safe"):
 				form(pragma, arity=0)
 				continue
 			# Model only the original-byte descriptor contract consumed by compiler source.
@@ -3975,6 +3975,12 @@ class NativeDeclarations:
 		operand, = form(node, arity=1).operands
 		operand = type_prefix_form(operand)
 		adaptations = tuple(pragma for pragma in native_pragmas(node) if pragma.tag != "cfg")
+		# The native lvalue itself selects thread-local storage. Preserve its ordinary scalar ABI.
+		if len(adaptations) == 1 and adaptations[0].tag == "c-ext-thread-local":
+			form(adaptations[0], arity=0)
+			if node.tag != "let-mut" or identifier(operand) not in SCALAR_TYPES:
+				raise SourceError(node.line)
+			adaptations = ()
 		# Vector globals are immutable expressions that produce fresh byte-row owners.
 		if adaptations:
 			if len(adaptations) != 1 or node.tag != "let":

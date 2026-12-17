@@ -293,6 +293,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Non-null byte backing | `(c-ext-nonnull buffer)` or `(c-ext-nonnull left right)` requires original bounded `u8` backing even at zero count; extent and permissions stay unchanged. |
 | Native scalar outputs | Pair `(c-ext-variadic ...)` and `(c-ext-scalar-outputs)`. Pass distinct initialized scalar locals, as in `(call sscanf "42" "%d" (&mut number))`. Match every conversion to its exact native destination. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
+| Concurrent native access | [`(c-ext-thread-safe)` on a fixed function and `(c-ext-thread-local)` on a scalar lvalue](docs/language-notes.md#concurrent-native-callbacks). |
 | Concurrent callback | `(c-ext-callback-thread run)` accepts a direct `(fn-ref work)` whose reachable Wove helpers pass the thread entry check. |
 | Native allocation root | Declare an opaque `(c-ext-root-slot)` record. Mark the slot formal with `(c-ext-request root-insert)`, `root-observe`, `root-remove` or `root-destroy`. |
 | Unusable native result | A fixed native scoped pointer function with `(c-ext-discard-result)` can only be called as a direct statement. |
