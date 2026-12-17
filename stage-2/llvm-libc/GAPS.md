@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the System V
-control bindings, 224 spellings in 25 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the fixed CPU
+affinity bindings, 222 spellings in 25 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -42,7 +42,8 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
-| `pthread.h`, `threads.h`, `sched.h`, `semaphore.h` | Thread callbacks, retained arguments, identity, synchronization and destruction of initialized storage. |
+| `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
+| `pthread.h`, `threads.h`, `semaphore.h` | Thread callbacks, retained arguments, identity, synchronization and destruction of initialized storage. |
 | `sys/mman.h`, `sys/shm.h`, `sys/msg.h`, `sys/uio.h`, `sys/socket.h` | Mapping lifetimes, command-specific records, remote address spaces and nested message graphs. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. The explicit `_l` calls leave ambient descriptor functions outstanding. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
