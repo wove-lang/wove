@@ -72,7 +72,7 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
 LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
-COMPILER_INPUTS := wovec.jsonc $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
+COMPILER_INPUTS := wovec.jsonc $(wildcard worker/pool/*.wove worker/pool/*.h) $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
@@ -2329,11 +2329,11 @@ test-stage-2-process: $(SOURCE_SCAN) $(STAGE1)/runtime.o
 test-stage-2-object-jobs: $(STAGE2)/object-jobs
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$<" "$(OBJECT_JOB_FIXTURES)/cases.tsv"
 
-$(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc observe.h) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
-	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-finstrument-functions --cflag=-Dmalloc=object_fixture_malloc --cflag=$(call shell_quote,-I$(abspath $(OBJECT_JOB_FIXTURES))) --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
+$(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc observe.h inject.h) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
+	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-Iworker/pool --cflag=$(call shell_quote,-include$(abspath $(OBJECT_JOB_FIXTURES)/inject.h)) --cflag=$(call shell_quote,-I$(abspath $(OBJECT_JOB_FIXTURES))) --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
 
-# Keep the observer outside instrumentation so its native hook cannot recursively instrument itself.
-$(STAGE2)/object-jobs-observe.o: $(OBJECT_JOB_FIXTURES)/observe.c $(RUNTIME_HEADER) Makefile
+# Compile the observer without the pool fault hook so its allocator calls the system malloc.
+$(STAGE2)/object-jobs-observe.o: $(OBJECT_JOB_FIXTURES)/observe.c $(OBJECT_JOB_FIXTURES)/observe.h Makefile
 	mkdir -p "$(@D)"
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime -c "$<" -o "$@"
 
