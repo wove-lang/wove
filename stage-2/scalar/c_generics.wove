@@ -4,8 +4,8 @@
 	(@doc "Resolve substituted native signature types through the existing canonical type table.")
 
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
-	(use wove-file "../source/c_arguments.wove" (only read_c_view_type))
-	(use wove-file "../source/c_callback_sources.wove" (only next_c_operation c_operation_kind))
+	(use wove-file "../source/c_arguments.wove" (only find_named_c_formal read_c_view_type))
+	(use wove-file "../source/c_callback_sources.wove" (only (type CallbackSourceRole) next_c_operation read_c_operation read_c_callback_source))
 	(use wove-file "../source/c_generics.wove" (only c_generic_parameter))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_owners.wove" (only is_c_storage_type))
@@ -128,28 +128,51 @@
 					(call is_record_type type)
 					(call is_native_record records[(:to-u32 (call record_index type))])))))
 
-	(fn has_callback_sources (params (source &[]u8) (nodes &[]SourceNode) (operand i32)) (returns bool)
+	(fn callback_source_role (params (source &[]u8) (nodes &[]SourceNode) (operand i32)) (returns CallbackSourceRole)
 		(@doc "Only signatures with callback sources can defer a Wove record array to the disjoint element checks.")
 		(body
 			(let owner (call type_use_function_owner &source &nodes operand 3u32))
 
 			(if owner.ltz?
 				(@doc "A native result never supplies an invocation loan.")
-				(then (return false)))
+				(then (return CallbackSourceRole:Unspecified)))
 
 			(let parts (call form_parts &source &nodes nodes[owner.to-u32]))
+			(let parameter nodes[nodes[operand.to-u32]/parent.to-u32])
+			(let list nodes[parameter/parent.to-u32])
+			(let first (:get (call form_parts &source &nodes list) operands))
+			(let formal
+				(call find_named_c_formal &source &nodes first nodes[parameter/first_child.to-u32]))
 			(let-mut index (call next_c_operation &source &nodes parts -1i32))
 
 			(while index.not-ltz?
 				(@doc "Size and zero-access directives alone cannot authorize a record view.")
 				(body
-					(if (:eq? (call c_operation_kind &source &nodes nodes[index.to-u32]) 1u8)
-						(@doc "The signature checker still requires a matching exclusive source for each view.")
-						(then (return true)))
+					(let operation (call read_c_operation &source &nodes first index))
+
+					(if (:eq? operation/kind 1u8)
+						(@doc "Only the original formal named by the source can acquire an element view.")
+						(then
+							(let-mut role operation/operand)
+
+							(while role.not-ltz?
+								(@doc "Defer a wrapped slot only when this very formal is an indexed source.")
+								(body
+									(let parent
+										(call read_c_callback_source &source &nodes first role))
+
+									(if
+										(:and?
+											parent/error.ltz?
+											(:eq? parent/parent formal/position))
+										(@doc "Full signature validation checks access, uniqueness and the receiver type.")
+										(then (return parent/role)))
+
+									(:set role nodes[role.to-u32]/next_sibling)))))
 
 					(:set index (call next_c_operation &source &nodes parts index))))
 
-			(return false)))
+			(return CallbackSourceRole:Unspecified)))
 
 	(fn read_instantiated_c_parameter (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (index i32)) (returns ParameterTypeRead)
 		(@doc "Keep exact substituted identities and native owner permissions without resolving the old type-parameter spelling as a bridge name.")
@@ -176,15 +199,22 @@
 					shape/extent.ltz?
 					(:eq? operand/generic_kind checked_type_operand)
 					(call is_wove_record &records operand/generic_value)
-					(call has_callback_sources &source &nodes index)
 					(call invocation_context
 						&source &nodes &records (&mut bindings)
 						(call place_reference_type operand/generic_value true)))
-				(@doc "An inline Send record can lend each disjoint element to a checked mutable thread entry. Wrapped owner slots have a different stride.")
+				(@doc "Retain the Wove view until source validation rules out direct native access to wrapped slots.")
 				(then
-					(return
-						(call resolved_parameter_view
-							&records node operand operand/generic_value 38u32 false true))))
+					(match (call callback_source_role &source &nodes index)
+						(@doc "Only an indexed adapter can interpret a wrapped owner slot.")
+						(case Indexed
+							(return
+								(call resolved_parameter_view
+									&records node operand operand/generic_value 38u32 true true)))
+						(case Element
+							(return
+								(call resolved_parameter_view
+									&records node operand operand/generic_value 38u32 false true)))
+						(case _ (return (call parameter_type_at node 0u32 23u32))))))
 
 			(if
 				(:and?

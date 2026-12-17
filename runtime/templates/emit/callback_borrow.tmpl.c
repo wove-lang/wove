@@ -1,6 +1,9 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+@index@, uint32_t wvrt_index@index-end@
+@view@(*(const wvrt_mut_slice *)@view-end@
+@position@), wvrt_index@position-end@
 @definition@static __attribute__((unused)) @definition-end@
 @body@{
 @body-end@

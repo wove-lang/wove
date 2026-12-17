@@ -1780,6 +1780,20 @@ only lend initialized elements within that range, keep concurrent loans
 disjoint and drain all callbacks before returning. Owning records use
 wrapped slots and cannot cross this contiguous array boundary.
 
+For either inline or owning records, use the indexed form
+`(c-ext-callback-source run (indexed items))` with `(c-ext-array items count)`
+and `(c-ext-callback-thread run)`. Omit the element width. The final callback
+operand must be the exclusive record reference. An earlier shared context
+retains its `Sync` requirement. The C function receives an opaque view pointer
+and passes it unchanged to the adapter followed by a zero-based `uint32_t`
+index. The adapter checks the view bounds and any slot live flag before
+lending the record. The callback cannot consume the slot.
+
+The native dispatcher must keep each index below the declared count, admit
+it at most once, and wait for every admitted callback before returning even
+on partial failure. The exclusive view and any shared context expire at
+return. Bounds checks alone cannot establish disjointness.
+
 The compiler checks every reachable concrete Wove helper. Scalar locals,
 independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
 and recursion are supported. Calls through stored function values, shared
