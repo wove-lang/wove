@@ -39,15 +39,34 @@ result. An unjoinable thread or a callback that exits without returning a
 result aborts the process.
 
 The compiler checks the entry function and every direct Wove helper it
-calls through the `c-ext-callback-thread` contract. Use local scalar
-operations and direct calls. Native calls, shared globals, indirect calls,
-worker launches and implicit owner cleanup produce `thread.entry_effect`
+calls through the `c-ext-callback-thread` contract. Use independent local values and direct calls. Native functions
+need explicit thread-safe contracts. Unsafe shared state, indirect calls,
+worker launches and unproven native cleanup produce `thread.entry_effect`
 at the operation that prevents safe execution.
 
 The adjacent `wove_thread.h` owns the native frame, adapts the retained
 function address to the POSIX entry signature and waits before freeing the
-frame. The module uses no built-in worker operations. Pools, borrowed contexts
-and arbitrary owned payloads remain outside this API.
+frame. The module uses no built-in worker operations. For a caller-defined
+`Send` record, `try_run` lends the entire frame exclusively until join. A
+failed launch leaves the record unchanged.
+
+### Owned calls
+
+Use `invoke_owned` for operations that consume an owned job and return an
+owned result. Both types must support explicit moves and satisfy `Send`.
+For example, given `widen` taking `[]u8` and returning `[]i32`,
+
+```lisp
+(let outcome (call (specialize invoke_owned []u8 []i32 widen) (move job)))
+(if (call (specialize completed []u8 []i32) &outcome)
+    (then (let result (call (specialize take_result []u8 []i32) (move outcome))))
+    (else (let original (call (specialize take_job []u8 []i32) (move outcome)))))
+```
+
+A launch refusal preserves the original job. A successful call waits for
+the handler and owns its result, including an empty array. Choose the
+matching accessor after checking completion. Either accessor consumes the
+outcome. Dropping it releases whichever value it holds.
 
 ## Blocking calls and batches
 

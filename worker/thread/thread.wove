@@ -60,4 +60,49 @@
 	(fn try_run (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns bool)
 		(@doc "Lend the record to one worker until completion. A failed launch leaves it untouched.")
 		(body
-			(return (call (specialize wove_thread_invoke T) (fn-ref Run) (&mut frame))))))
+			(return (call (specialize wove_thread_invoke T) (fn-ref Run) (&mut frame)))))
+
+	(struct Invocation
+		(@doc "Hold one job until launch succeeds, then one result until collection.")
+		(generic (type T Send) (type R Send))
+		(fields
+			(jobs []T)
+			(results []R)))
+
+	(fn deliver (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (frame (mut (specialize Invocation T R)))) (returns void)
+		(@doc "Move the sole input through the selected operation and publish its owned output.")
+		(body
+			(let job ([]:remove frame/jobs 0u32))
+			(let value (call Run (move job)))
+			([]:push frame/results (move value))))
+
+	(fn invoke_owned (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (job T)) (returns (specialize Invocation T R))
+		(@doc "Join before returning. A refused launch returns the original job in the same frame.")
+		(body
+			(let-mut jobs ([]:alloc T 0u32))
+			([]:push jobs (move job))
+			(let-mut frame
+				(struct:new (specialize Invocation T R)
+					(jobs (move jobs)) (results ([]:alloc R 0u32))))
+			(let started
+				(call (specialize wove_thread_invoke (specialize Invocation T R))
+					(fn-ref (specialize deliver T R Run)) (&mut frame)))
+			(return (move frame))))
+
+	(fn completed (generic (type T Send) (type R Send)) (params (frame &(specialize Invocation T R))) (returns bool)
+		(@doc "Even a zero-length array returned by the handler occupies one result slot.")
+		(body
+			(let values &frame/results)
+			(return (u32:not-eqz? ([]:len values)))))
+
+	(fn take_result (generic (type T Send) (type R Send)) (params (frame (specialize Invocation T R))) (returns R)
+		(@doc "Consume a completed invocation and transfer its only result.")
+		(body
+			(let-mut values (move frame/results))
+			(return ([]:remove values 0u32))))
+
+	(fn take_job (generic (type T Send) (type R Send)) (params (frame (specialize Invocation T R))) (returns T)
+		(@doc "Recover the unchanged input after a launch refusal.")
+		(body
+			(let-mut jobs (move frame/jobs))
+			(return ([]:remove jobs 0u32)))))
