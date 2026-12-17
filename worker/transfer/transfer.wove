@@ -2,6 +2,8 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
+	(use wove-file "../thread" (only (type Invocation) deliver take_result take_job))
+
 	(bridge c-header "./wove_transfer.h"
 
 		(type Handle
@@ -56,4 +58,81 @@
 		(body
 			(return
 				(call (specialize wove_transfer_join T)
-					(move pending/right/handle) (fn-ref Run) (&mut frame))))))
+					(move pending/right/handle) (fn-ref Run) (&mut frame)))))
+
+	(struct Submission
+		(@doc "Hold the original job on refusal or the replacement frame and join right on success.")
+		(generic (type T Send) (type R Send))
+		(fields
+			(frame (specialize Invocation T R))
+			(pending (optional Right))))
+
+	(fn spawn (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (job T)) (returns (specialize Submission T R))
+		(@doc "Send a job to an independent thread and keep its destination until collection.")
+		(body
+			(let-mut jobs ([]:alloc T 0u32))
+			([]:push jobs (move job))
+			(let-mut frame
+				(struct:new (specialize Invocation T R)
+					(jobs (move jobs)) (results ([]:alloc R 0u32))))
+			(let handle
+				(call (specialize wove_transfer_start (specialize Invocation T R))
+					(fn-ref (specialize deliver T R Run)) (&mut frame)))
+
+			(if (owner:is-null handle)
+				(@doc "No worker has touched the caller's job.")
+				(then
+					(return
+						(struct:new (specialize Submission T R)
+							(frame (move frame)) (pending (optional:none Right))))))
+
+			(return
+				(struct:new (specialize Submission T R)
+					(frame (move frame))
+					(pending (optional:some (struct:new Right (handle (move handle)))))))))
+
+	(fn accepted (generic (type T Send) (type R Send)) (params (submission &(specialize Submission T R))) (returns bool)
+		(@doc "Only an accepted job owns a join right.")
+		(body
+			(return (bool:not? (optional:none? submission/pending)))))
+
+	(fn recover (generic (type T Send) (type R Send)) (params (submission (specialize Submission T R))) (returns T)
+		(@doc "Recover a refused job before dropping its empty destination.")
+		(body
+			(return (call (specialize take_job T R) (move submission/frame)))))
+
+	(fn finish (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (submission (specialize Submission T R))) (returns R)
+		(@doc "Wait for an accepted job and extract its result.")
+		(body
+			(let-mut frame (move submission/frame))
+			(let pending (move submission/pending))
+			(let right (move (optional:unwrap pending)))
+			(let ok
+				(call (specialize wove_transfer_join (specialize Invocation T R))
+					(move right/handle) (fn-ref (specialize deliver T R Run)) (&mut frame)))
+			(return (call (specialize take_result T R) (move frame)))))
+
+	(fn join_all (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (pending [](specialize Submission T R))) (returns []R)
+		(@doc "Consume an ordered batch without shifting its remaining owners.")
+		(body
+			(let-mut batch (move pending))
+			(let count ([]:len batch))
+			(let-mut results ([]:alloc R count))
+
+			(for (let index) (range 0u32 count)
+				(@doc "Fill consumed front slots from the tail. The second half then pops in order.")
+				(body
+					(let last (u32:sub ([]:len batch) 1u32))
+					(let tail ([]:remove batch last))
+
+					(if (u32:lt? index last)
+						(@doc "Swap in a later receipt until the tail itself holds the next submission.")
+						(then
+							(let receipt ([]:replace batch index (move tail)))
+							(let value (call (specialize finish T R Run) (move receipt)))
+							([]:set results index (move value)))
+						(else
+							(let value (call (specialize finish T R Run) (move tail)))
+							([]:set results index (move value))))))
+
+			(return (move results)))))

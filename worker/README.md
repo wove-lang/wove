@@ -115,3 +115,18 @@ empty replacements. Pass the same specialization to
 `(call (specialize join Frame work) (move pending) (&mut frame))` to replace
 the destination and release any arrays it held. Only the original handler
 runs. Dropping the right waits for completion and releases the result.
+
+For a consuming operation that takes one owned job and returns an owned
+result, use `spawn` from `worker/transfer` with both `worker/thread` and
+`worker/transfer` on the include path. For example, a handler that turns
+a byte array into an integer array can be launched with
+`(call (specialize spawn []u8 []i32 widen) (move input))`. Inspect the
+submission with `(call (specialize accepted []u8 []i32) &submission)`.
+On refusal, `recover` consumes the submission and returns the original job.
+On success, `finish` consumes it and returns the handler result.
+
+An owned array of accepted submissions can be consumed with
+`(call (specialize join_all []u8 []i32 widen) (move pending))`.
+Joins and results follow submission order even when threads finish out
+of order. Each submission retains its original handler. The supplied
+specialization checks the frame type during collection.

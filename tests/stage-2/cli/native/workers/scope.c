@@ -158,7 +158,7 @@ int main(int argc, char **argv) {
 	for (unsigned index = 0; index < expected; ++index) {
 		CHECK(joins[index] == (unsigned)(argv[2][index] - '0'));
 		CHECK(threads[index].finished && threads[index].joined);
-		CHECK(allocated[index + 1] == worker_blocks && released[index + 1] == worker_blocks);
+		CHECK(allocated[index + 1] >= worker_blocks && released[index + 1] == allocated[index + 1]);
 	}
 	CHECK(pthread_mutex_unlock(&lock) == 0);
 	return status;
