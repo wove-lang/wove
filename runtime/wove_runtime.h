@@ -468,6 +468,11 @@ static inline const volatile void *wvrt_handle_minus_one(const volatile void *ha
 
 void wvrt_check_c_handle(const volatile void *wvrt_handle, int32_t wvrt_file,
 	uint32_t wvrt_start, uint32_t wvrt_end);
+// Only the captured cursor advances. The original owner stays at the head.
+#define WVRT_LINKED_RECORDS(cursor, link) for (; (cursor) != NULL; (cursor) = (cursor)->link)
+// Never publish the sentinel or advance beyond it.
+#define WVRT_TERMINATED_RECORDS(cursor, key) for (; (cursor) != NULL && (cursor)->key != 0; ++(cursor))
+
 // A failed output may be indeterminate. Overwrite it through its exact native slot without reading it.
 #define WVRT_C_HANDLE_FINISH_INIT(slot, inactive) ((inactive) ? (void)(*(slot) = 0) : (void)0)
 

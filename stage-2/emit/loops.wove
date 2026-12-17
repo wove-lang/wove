@@ -6,13 +6,15 @@
 	(use wove-file "../scalar/array/types.wove" (only is_array_owner))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/flow.wove" (only (type ScalarStatement) (value for_mut_binding)))
-	(use wove-file "../scalar/records.wove" (only is_readable_slice (type ScalarRecord)))
+	(use wove-file "../scalar/native_owner_types.wove" (only native_owner_declaration))
+	(use wove-file "../scalar/records.wove" (only is_place_reference is_readable_slice (type ScalarRecord)))
+	(use wove-file "../source/c_snapshots.wove" (only native_walk))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./records.wove" (only write_value_type))
 	(use wove-file "./runtime.wove" (only write_slice_items write_slice_length close_runtime_call))
-	(use wove-file "./text.wove" (only c_byte c_literal_text write_local_name write_temporary_name))
+	(use wove-file "./text.wove" (only c_span c_byte c_literal_text write_local_name write_temporary_name))
 
 	(let declare_index "uint32_t ")
 	(let zero_value "=0;")
@@ -32,25 +34,22 @@
 		(body
 			(let-mut cursor offset)
 
-			(if writable.not?
+			(if (:and? writable.not? (:not? (call is_place_reference type)))
 				(@doc "Range values and shared items are declared as const values.")
 				(then (:set cursor (call c_literal_text &immutable (&mut output) cursor writing))))
 
-			(:set
-				cursor
+			(:set cursor
 				(call write_value_type
 					&source &nodes &records type (&mut output) cursor &name_plan writing))
 
 			(if writable
 				(@doc "An exclusive item's pointer stays bound to its element throughout the iteration.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call c_literal_text &const_item_pointer (&mut output) cursor writing)))
 				(else (:set cursor (call c_byte (&mut output) cursor 32u8 writing))))
 
-			(:set
-				cursor
+			(:set cursor
 				(call write_local_name
 					&source &nodes name tree_base (&mut output) cursor &name_plan writing))
 			(:set cursor (call c_byte (&mut output) cursor 61u8 writing))
@@ -62,29 +61,24 @@
 					(if writable
 						(@doc "Take the original element address for an exclusive view and load a value for a shared view.")
 						(then
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text
 									&writable_pointer_cast (&mut output) cursor writing)))
 						(else
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text &pointer_cast (&mut output) cursor writing))))
 
-					(:set
-						cursor
+					(:set cursor
 						(call write_value_type
 							&source &nodes &records type (&mut output) cursor &name_plan writing))
 					(:set cursor (call c_literal_text &cast_pointer (&mut output) cursor writing))
-					(:set
-						cursor
+					(:set cursor
 						(call write_temporary_name
 							&nodes view (&mut output) cursor &name_plan writing))
 					(:set cursor (call write_slice_items (&mut output) cursor writing))
 					(:set cursor (call c_literal_text &open_element (&mut output) cursor writing))))
 
-			(:set
-				cursor
+			(:set cursor
 				(call write_temporary_name &nodes row (&mut output) cursor &name_plan writing))
 
 			(if loading
@@ -92,8 +86,7 @@
 				(then (:set cursor (call c_byte (&mut output) cursor 93u8 writing))))
 
 			(:set cursor (call c_literal_text &discarding (&mut output) cursor writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_local_name
 					&source &nodes name tree_base (&mut output) cursor &name_plan writing))
 			(return (call c_byte (&mut output) cursor 59u8 writing))))
@@ -155,6 +148,41 @@
 
 			(return (call c_byte (&mut output) close 59u8 writing))))
 
+	(let linked_records "WVRT_LINKED_RECORDS(")
+	(let terminated_records "WVRT_TERMINATED_RECORDS(")
+
+	(fn write_walk_body (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (block i32) (owner u32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Advance only the saved native pointer and bind an immutable address on each nonterminal step.")
+		(body
+			(let declaration nodes[(:to-u32 (call native_owner_declaration owner))])
+			(let-mut cursor offset)
+			(let-mut name -1i32)
+
+			(match (call native_walk &source &nodes declaration)
+				(@doc "The original traversal contract supplies both the stepping rule and the member spelling.")
+				(case Linked
+					(let record)
+					(set name record)
+					(set cursor (call c_literal_text &linked_records (&mut output) cursor writing)))
+				(case Terminated
+					(let record)
+					(set name record)
+					(set cursor
+						(call c_literal_text &terminated_records (&mut output) cursor writing)))
+				(case _ (return (WriteResult:Failed WriteFailure:Unavailable))))
+
+			(let member nodes[nodes[name.to-u32]/next_sibling.to-u32])
+			(set cursor
+				(call write_temporary_name &nodes block (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor (call c_span &source member/start member/end (&mut output) cursor writing))
+			(set cursor (call c_literal_text &open_body (&mut output) cursor writing))
+			(let first statements[block.to-u32]/target)
+			(return
+				(call write_iteration_binding
+					&source &nodes &records first statements[first.to-u32]/type block -1i32
+					tree_base false (&mut output) cursor &name_plan writing))))
+
 	(fn write_for_body (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (row i32) (block i32) (tree_base i32) (array_view bool) (owner i32) (site ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc `Open a counted loop and bind the current values before its first source statement.
 
@@ -169,19 +197,16 @@
 				(then
 					(:set view block)
 					(:set cursor (call c_literal_text &declare_index (&mut output) cursor writing))
-					(:set
-						cursor
+					(:set cursor
 						(call write_temporary_name
 							&nodes row (&mut output) cursor &name_plan writing))
 					(:set cursor (call c_literal_text &zero_value (&mut output) cursor writing))))
 
 			(:set cursor (call c_literal_text &open_for (&mut output) cursor writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_temporary_name &nodes row (&mut output) cursor &name_plan writing))
 			(:set cursor (call c_byte (&mut output) cursor 60u8 writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_temporary_name &nodes block (&mut output) cursor &name_plan writing))
 
 			(if array_view
@@ -189,8 +214,7 @@
 				(then (:set cursor (call write_slice_length (&mut output) cursor writing))))
 
 			(:set cursor (call c_literal_text &next_iteration (&mut output) cursor writing))
-			(:set
-				cursor
+			(:set cursor
 				(call write_temporary_name &nodes row (&mut output) cursor &name_plan writing))
 			(:set cursor (call c_literal_text &open_body (&mut output) cursor writing))
 			(let first statements[block.to-u32]/target)
@@ -200,8 +224,7 @@
 			(if (:lt? -1i32 second)
 				(@doc "In the indexed form bind the view-relative index before the item.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_iteration_binding
 							&source &nodes &records first 11u32 row -1i32 tree_base false
 							(&mut output) cursor &name_plan writing))

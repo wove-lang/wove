@@ -11,6 +11,7 @@
 	(use wove-file "../array/types.wove" (only is_array_owner))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement) (value break_statement) (value continue_statement) (value for_statement) is_iteration_binding))
+	(use wove-file "../native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../output/refinement.wove" (only refine_output_condition))
 	(use wove-file "../records.wove" (only (type ScalarRecord) slice_element_type is_writable_slice array_owner_element))
 	(use wove-file "../requests/transition.wove" (only scope_retains_request refine_request))
@@ -22,8 +23,9 @@
 	(use wove-file "./flow.wove" (only (type ProvenanceFlow) (type ProvenanceBinding) put_binding_fact new_provenance_flow copy_provenance_flow join_provenance_flows same_provenance_flow))
 	(use wove-file "./grants/references/graph.wove" (only (type ReferenceContractGraph) new_reference_contract_graph))
 	(use wove-file "./grants/temporaries.wove" (only finish_carrier_holders retained_evaluation_storage retained_evaluation_loans))
-	(use wove-file "./leaf.wove" (only known_origin_transfer))
+	(use wove-file "./leaf.wove" (only (type ProvenanceTransfer) known_origin_transfer))
 	(use wove-file "./lifetime.wove" (only loans_outlive_local))
+	(use wove-file "./native_borrows.wove" (only checked_native_borrow_value))
 	(use wove-file "./owned/matches.wove" (only owned_match_case owned_wildcard_possible))
 	(use wove-file "./scope.wove" (only leave_provenance_scope_with_loans))
 	(use wove-file "./statement.wove" (only check_statement_provenance_with_contracts))
@@ -633,6 +635,14 @@
 			(set exits/continues (move continues))
 			(return (move exits))))
 
+	(fn walk_item (params (context (mut ProvenanceContext)) (element u32) (owner u32)) (returns ProvenanceTransfer)
+		(@doc "An interior address may retain only the original owner loan.")
+		(body
+			(let retained
+				(call capture_value_loans
+					(&mut context/values) &context/flow owner (LoanOrigins:new (identity 0u32))))
+			(return (call checked_native_borrow_value (&mut context) element retained))))
+
 	(fn walk_checked_for (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (remaining u32)) (returns EntryRead)
 		(@doc "Keep the standalone ordered entry explicit about unavailable cross-function reference contracts while preserving its original checked-flow behavior.")
 		(body
@@ -680,10 +690,15 @@
 						(then (return checked/checked)))))
 
 			(let-mut element row/type)
+			(let walking (call is_native_owner row/type))
 
-			(if range.not?
-				(@doc "Only already checked non-range views supply an iterator element; owned consuming sources use the same canonical slot codec.")
-				(then (set element (call control_iterator_element &records row/type))))
+			(if walking
+				(@doc "The sole item binding carries the resolved native reference type.")
+				(then (set element statements[statements[body.to-u32]/target.to-u32]/type))
+				(else
+					(if range.not?
+						(@doc "Only already checked non-range views supply an iterator element; owned consuming sources use the same canonical slot codec.")
+						(then (set element (call control_iterator_element &records row/type))))))
 
 			(if
 				(:and?
@@ -708,10 +723,14 @@
 						(@doc "A shared or consuming iterator selects a current element snapshot from its genuine backing at each replay; it never reuses a first-pass element cache.")
 						(then
 							(let selected
-								(call checked_array_element_provenance
-									(&mut context) evaluated/value row/type element
-									(LoanOrigins:new (identity 0u32))
-									(StorageOrigins:new (identity 0u32))))
+								(if walking
+									(@doc "Keep the original head loan through every interior reference, including control-flow joins.")
+									(then (call walk_item (&mut context) element evaluated/value))
+									(else
+										(call checked_array_element_provenance
+											(&mut context) evaluated/value row/type element
+											(LoanOrigins:new (identity 0u32))
+											(StorageOrigins:new (identity 0u32))))))
 
 							(if selected/normal
 								(@doc "Only a normal element selection can seed an iteration; a terminal one ends this edge.")
