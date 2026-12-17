@@ -1608,6 +1608,27 @@ pointer without creating backing storage or a loan. The formal remains
 `&[]u8`, and every present argument keeps the same static-storage restrictions.
 The contract does not apply to macros, variadic calls or mutable formals.
 
+### Native integer prefixes with byte payloads
+
+A bridge can declare a signed native integer prefix representable as `i64`
+followed immediately by payload bytes. For example, `<sys/msg.h>` uses
+`(type Message (@pragma (c-ext-owned byte-prefix)) (c-type "long"))`.
+
+* `(native:alloc Message 3i64 "abc")` checks the prefix conversion and
+  copies the shared bytes. `(native:alloc Message 7u32)` reserves space
+  for seven bytes and the prefix without making either readable.
+* On a fixed native call, `(c-ext-prefix-bytes buffer count)` pairs the
+  storage loan with a native integer byte count. A shared loan requires
+  initialized storage and checks against the readable length. A mutable
+  loan checks capacity and invalidates previous contents before entry.
+  Its native signed result must be negative on failure or give the number
+  of bytes initialized, excluding the prefix. Zero publishes just the prefix.
+* `(native:tail-load &message)` reads the prefix as `i64`.
+  `(native:tail-report &message)` returns the readable length as `u32`.
+  `(native:tail-load &message index)` reads one byte below that length.
+  All three require initialized storage. Moves transfer the allocation,
+  and scope exit releases it.
+
 ### Terminated original character inputs
 
 `(@pragma (c-ext-cstr-view text))` on a fixed synchronous bridge function lends

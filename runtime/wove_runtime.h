@@ -499,6 +499,56 @@ void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_fi
 
 typedef struct wvrt_c_storage wvrt_c_storage;
 
+// A native integer prefix precedes exactly the caller's payload. Both operands are captured.
+wvrt_c_storage *wvrt_prefix_new(size_t, size_t, uint32_t, int32_t, uint32_t, uint32_t);
+_Noreturn void wvrt_prefix_range(int32_t, uint32_t, uint32_t);
+void wvrt_prefix_check(wvrt_c_storage *, uint32_t, int32_t, uint32_t, uint32_t);
+void wvrt_prefix_receive(wvrt_c_storage *, uint32_t, int32_t, uint32_t, uint32_t);
+void wvrt_prefix_finish(wvrt_c_storage *, uint32_t);
+void wvrt_prefix_fill(wvrt_c_storage *, const void *, wvrt_slice);
+#define WVRT_PREFIX_NEW(type, capacity, file, start, end) \
+	wvrt_prefix_new(sizeof(type), _Alignof(type), (capacity), (file), (start), (end))
+
+// Check the original integer before conversion, including negative and extended-width counts.
+#define WVRT_PREFIX_BOUND(check, owner, count, file, start, end) \
+	do { \
+		uint32_t wvrt_bound; \
+		/* The storage capacity is always a Wove u32. */ \
+		if (__builtin_add_overflow((count), 0, &wvrt_bound)) { \
+			wvrt_record_capacity_trap((file), (start), (end)); \
+		} \
+		check((owner), wvrt_bound, (file), (start), (end)); \
+	} while (0)
+#define WVRT_PREFIX_CHECK(...) WVRT_PREFIX_BOUND(wvrt_prefix_check, __VA_ARGS__)
+#define WVRT_PREFIX_RECEIVE(...) WVRT_PREFIX_BOUND(wvrt_prefix_receive, __VA_ARGS__)
+
+// Only publish a count representable by the allocation, including zero.
+#define WVRT_PREFIX_FINISH(owner, result) \
+	do { \
+		uint32_t wvrt_received; \
+		/* A negative result leaves the destination inactive. */ \
+		if (!__builtin_add_overflow((result), 0, &wvrt_received)) { \
+			wvrt_prefix_finish((owner), wvrt_received); \
+		} \
+	} while (0)
+
+// Check the conversion before creating the owner or lending any payload bytes.
+#define WVRT_PREFIX_COPY(type, prefix, payload, file, start, end) \
+	__extension__ ({ \
+		type wvrt_header; \
+		/* Preserve the entire prefix or reject the narrowing. */ \
+		if (__builtin_add_overflow((prefix), 0, &wvrt_header)) { \
+			wvrt_prefix_range((file), (start), (end)); \
+		} \
+		wvrt_c_storage *wvrt_message = WVRT_PREFIX_NEW(type, (payload).wvrt_length, file, start, end); \
+		wvrt_prefix_fill(wvrt_message, &wvrt_header, (payload)); \
+		wvrt_message; \
+	})
+
+// Fetch an initialized native prefix or its current valid payload size without exposing a pointer.
+#define WVRT_PREFIX_READ(type, owner, file, start, end) \
+	(wvrt_c_storage_access((owner), 0, (file), (start), (end)), (int64_t)*(const type *)wvrt_c_storage_data(owner))
+
 // Use the declared byte-tail members and their actual native layout.
 #define WVRT_C_TAIL_ALLOC(type, count, bytes, capacity, file, start, end) \
 	__extension__ ({ \
