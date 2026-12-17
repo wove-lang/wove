@@ -445,6 +445,11 @@ void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_fi
 	if (wvrt_handle != NULL) { wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C handle is already initialized"); }
 }
 
+// Fail before a native call can write beyond the caller's complete record.
+_Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end) {
+	wvrt_trap_at_span(file, start, end, "C record capacity out of bounds");
+}
+
 // Validate the requested prefix before a C call borrows the original byte storage.
 void wvrt_check_c_bytes(wvrt_slice wvrtview, int64_t wvrtsize, int64_t wvrtcount,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {

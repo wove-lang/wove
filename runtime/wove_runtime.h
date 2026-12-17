@@ -285,6 +285,19 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
    WVRT_INTEGER_LESS_EQUAL(wvrt_domain_count, wvrt_domain_maximum); \
  })
 
+_Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end);
+
+// Compare a native in/out byte count before the call changes the original length.
+#define wvrt_check_c_record_capacity(record, length, file, start, end) \
+	__extension__ ({ \
+		__auto_type wvrt_count = *(length); \
+		size_t wvrt_bytes; \
+		/* Reject negative and unrepresentable counts before comparing native sizes. */ \
+		if (__builtin_add_overflow(wvrt_count, 0, &wvrt_bytes) || wvrt_bytes > sizeof(*(record))) { \
+			wvrt_record_capacity_trap((file), (start), (end)); \
+		} \
+	})
+
 // Reduce a native product to the slice's u32 domain while retaining failure priority.
 #define wvrt_check_c_bytes_native(view, size, count, file, start, end) \
 	__extension__ ({ \
