@@ -6,6 +6,7 @@
 
 extern int *fixture_slot(void) __attribute__((nothrow, const));
 extern int *fixture_other_slot(void);
+extern void fixture_store(int value);
 extern void fixture_barrier(void);
 
 #define fixture_lvalue (*fixture_slot())
