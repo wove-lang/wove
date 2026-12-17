@@ -2158,7 +2158,7 @@ the native offset of FIELD. The search stops at that count even for records
 shorter than the declared struct. Invalid bounds, a missing terminator
 or allocation failure trap at the copy.
 
-On a fixed function returning a scoped native pointer,
+On a fixed function returning a scoped native pointer or nullable pointer owner,
 `(@pragma (c-ext-cstr-result))` promises that a present pointer addresses
 readable NUL-terminated text. `(native:copy-cstr (call getenv &key))` copies
 the bytes before the terminator into an optional owner, preserving native
@@ -2167,6 +2167,20 @@ the original call. A pointer type or immediate-use restriction alone gives
 no permission to scan for text. For example, `nl_langinfo` may return binary
 data. A destination-backed result keeps its lender through copying, and the
 owned copy remains usable after the destination changes.
+
+When the original call acquires a native pointer owner, the explicit copy
+consumes the result and releases a present pointer once with its declared
+destructor. A bare call such as `(call strdup &text)` keeps the native owner.
+Only null can signal failure for a terminated text owner.
+
+A bridge can declare `(c-ext-allocated-when-null destination Owner)` together
+with `c-ext-cstr-result` on a fixed scoped pointer result `(from destination)`.
+The named destination must be a nullable writable array with a checked extent.
+Literal `null` selects the named pointer owner. A supplied view lends the
+original storage, which the compiler never releases as a native allocation.
+For example, `(native:copy-cstr (call realpath &path null))` copies and releases
+a successful allocation. Passing `(&mut buffer)` instead requires at least
+`PATH_MAX` characters and keeps the buffer borrowed through the copy.
 
 For ambient storage, `(@pragma (c-ext-immediate-result))` restricts the
 original nullable pointer to a direct `.is-null` test, an explicitly granted

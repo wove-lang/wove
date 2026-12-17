@@ -21,16 +21,17 @@
 	(use wove-file "../source/c_arguments.wove" (only read_c_arguments mark_c_argument_type (type CArgument)))
 	(use wove-file "../source/c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal))
-	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_array_constants read_c_function))
+	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_result_type read_c_array_constants read_c_function))
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
 	(use wove-file "../source/c_markers.wove" (only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
+	(use wove-file "../source/c_owners.wove" (only read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
 	(use wove-file "../source/c_record_out.wove" (only read_c_record_out (type CRecordOut)))
 	(use wove-file "../source/c_records.wove" (only))
 	(use wove-file "../source/c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "../source/c_scope.wove" (only connect_bridge_overlay declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only borrowed_text_field read_c_snapshot is_optional_byte_owner array_snapshot_element))
+	(use wove-file "../source/c_snapshots.wove" (only allocation_when_null borrowed_text_field read_c_snapshot is_optional_byte_owner array_snapshot_element))
 	(use wove-file "../source/c_source_relations.wove" (only check_c_source_relation))
 	(use wove-file "../source/exports.wove" (only c_export_directive))
 	(use wove-file "../source/failure.wove" (only admission_reason_context no_source_failure))
@@ -67,14 +68,14 @@
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row))
 	(use wove-file "./flow.wove" (only block_statement (type ScalarStatement) (value c_constant_binding) (value c_readonly_binding) (value c_writable_binding) (value c_macro_binding) (value c_lossless_macro_binding) (value c_null_value_binding)))
 	(use wove-file "./function_refs.wove" (only register_callable_references))
-	(use wove-file "./function_rows.wove" (only parameter_with_interior_source find_function_instance find_parameter function_with_specialization (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "./function_rows.wove" (only parameter_with_interior_source find_function_instance find_parameter function_with_specialization (type NativeAllocation) (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "./generics/carriers.wove" (only advance_instantiation_records (type InstantiationCursor)))
 	(use wove-file "./generics/diagnostics.wove" (only capture_operation_signatures))
 	(use wove-file "./generics/functions.wove" (only expand_graph_functions (type FunctionInstance)))
 	(use wove-file "./generics/requirements.wove" (only operation_requirement check_operation_requirement))
 	(use wove-file "./generics/selector_uses.wove" (only defer_uninstantiated_selectors))
 	(use wove-file "./generics/workspace.wove" (only original_tree_rows))
-	(use wove-file "./native_owner_types.wove" (only native_owner_type native_owner_row_limit is_native_owner))
+	(use wove-file "./native_owner_types.wove" (only native_owner_type native_owner_row_limit is_native_owner native_owner_declaration))
 	(use wove-file "./optional/types.wove" (only register_optional_records))
 	(use wove-file "./output/source.wove" (only has_output_source is_output_value_source))
 	(use wove-file "./plan.wove" (only register_function_with_sections register_concrete_function_with_sections read_parameters register_module_bindings (type FunctionScope)))
@@ -1701,7 +1702,7 @@
 						(@doc "Only an actual native record supplies the extent field and its C layout.")
 						(then (return (call entry_at origin -1i32 23u32))))))
 
-			(let drop snapshot/drop)
+			(let-mut drop snapshot/drop)
 			(let invalid
 				(call attach_c_arguments
 					&arena &nodes &arguments &records (&mut parameters) next_param))
@@ -1775,6 +1776,8 @@
 								(then (return (call entry_at nodes[param/name.to-u32] -1i32 23u32))))))))
 
 			(let-mut result_type concrete_result)
+			(let allocation_contract (call allocation_when_null &arena &nodes parts))
+			(let-mut allocation NativeAllocation:Fixed)
 			(let from result_node/next_sibling)
 			(let-mut return_source -1i32)
 			(let-mut snapshot_schema -1i32)
@@ -1871,6 +1874,43 @@
 							(:set rejected/reason DiagnosticReason:ReturnOriginUnresolvedParameter)
 							(return rejected)))
 
+					(let-mut lender parameters[return_source.to-u32])
+
+					(match allocation_contract
+						(@doc "A nullable writable array may lend its result only in the supplied-storage branch.")
+						(case Pair
+							(let formal)
+							(let slot nodes[formal.to-u32])
+							(let owner
+								(call read_c_result_type
+									&arena &nodes nodes[slot/next_sibling.to-u32]
+									(call declaring_c_bridge &arena &nodes node) context &flags
+									CRecordScope:Prepared &no_c_record_cache 0i32))
+
+							(if
+								(:or?
+									owner/error.nez?
+									owner/declaration.ltz?
+									owner/drop_known.not?
+									(:ne?
+										return_source
+										(call find_parameter
+											&arena &nodes slot &parameters next_param limit))
+									(:not? (call is_scoped_native_pointer &records result_type))
+									(:not? (call is_writable_slice lender/type)))
+								(@doc "Use the declared output lender and a canonical native owner.")
+								(then (return (call entry_at slot -1i32 23u32))))
+
+							(match lender/c_mode
+								(@doc "Validate present storage with the original fixed array requirements.")
+								(case NullableArray (set lender/c_mode CArgumentMode:Array))
+								(case _ (return (call entry_at slot -1i32 23u32))))
+
+							(set allocation
+								(NativeAllocation:WhenNull
+									(call native_owner_type owner/declaration))))
+						(case _))
+
 					(if (call is_scoped_native_value &records result_type)
 						(@doc "A trusted fixed native function returns the exact opaque alias by value while retaining only its actual prepared original source.")
 						(then
@@ -1878,7 +1918,7 @@
 								(:or?
 									(:not?
 										(call scoped_native_result_source
-											&records result_type parameters[return_source.to-u32]))
+											&records result_type lender))
 									caller_backed
 									snapshot/active
 									contracts/macro
@@ -1959,31 +1999,12 @@
 													(:set result_type
 														(call optional_record_borrow_type layout))))))))))))
 
-			(let text_result (call read_c_text_result &arena &nodes parts))
-
-			(if
-				(:or?
-					text_result/error.nez?
-					(:and?
-						text_result/present
-						(:or?
-							contracts/macro
-							contracts/variadic.nez?
-							snapshot/active
-							(:not? (call is_scoped_native_pointer &records result_type)))))
-				(@doc "Only fixed native pointer results can authorize a direct terminated text copy.")
-				(then
-					(let-mut rejected (call entry_at result_node -1i32 23u32))
-					(set rejected/start text_result/start)
-					(set rejected/end text_result/end)
-					(return rejected)))
-
 			(let text_field (call borrowed_text_field &arena &nodes parts))
 
 			(match text_field
 				(@doc "A terminated member projects only a direct optional stream-backed record with an established lender.")
 				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
-				(case Member
+				(case Pair
 					(let field)
 
 					(if
@@ -2012,6 +2033,61 @@
 
 							(:set result_type (call native_value_type &records row)))
 						(else (:set result_type (call native_owner_type resource))))))
+
+			(let text_result (call read_c_text_result &arena &nodes parts))
+
+			(if
+				(:or?
+					text_result/error.nez?
+					(:and?
+						text_result/present
+						(:or?
+							contracts/macro
+							contracts/variadic.nez?
+							snapshot/active
+							(:or?.not?
+								(call is_native_owner result_type)
+								(call is_scoped_native_pointer &records result_type)))))
+				(@doc "Only fixed native pointer results can authorize a direct terminated text copy.")
+				(then
+					(let-mut rejected (call entry_at result_node -1i32 23u32))
+					(set rejected/start text_result/start)
+					(set rejected/end text_result/end)
+					(return rejected)))
+
+			(match allocation_contract
+				(@doc "The alternate result requires a terminated pointer and a validated destination.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+
+					(if (:or? return_source.ltz? text_result/present.not?)
+						(@doc "Always require the lender and explicit text contract.")
+						(then (return (call entry_at nodes[site.to-u32] -1i32 23u32))))))
+
+			(let acquired
+				(match allocation
+					(@doc "Resolve the destructor once regardless of which branch supplies ownership.")
+					(case Fixed result_type)
+					(case WhenNull (let owner) owner)))
+
+			(if (:and? text_result/present (call is_native_owner acquired))
+				(@doc "An explicit copy consumes a nullable pointer owner through its own declared destructor.")
+				(then
+					(let owner
+						(call read_c_owner
+							&arena &nodes
+							nodes[(:to-u32 (call native_owner_declaration acquired))]))
+
+					(if (:or? owner/storage owner/drop.ltz?)
+						(@doc "Managed record storage cannot supply a terminated pointer.")
+						(then (return (call entry_at result_node -1i32 23u32))))
+
+					(match owner/failure
+						(@doc "Only null is an absent terminated pointer.")
+						(case Null (set drop owner/drop))
+						(case _ (return (call entry_at result_node -1i32 23u32))))))
 
 			(let invalid_transition
 				(call attach_handle_transitions
@@ -2167,7 +2243,7 @@
 						(@doc "Retain a checked position formal only when the result declares an input-backed offset.")
 						(then offset_checked/position)
 						(else 0i32)))
-					(c_snapshot snapshot/active) (c_snapshot_drop drop)
+					(allocation allocation) (c_snapshot snapshot/active) (c_snapshot_drop drop)
 					(c_snapshot_field snapshot_field) (c_snapshot_extent snapshot/extent)
 					(c_snapshot_source projection) (c_snapshot_record snapshot_schema)
 					(c_snapshot_array snapshot/array) (c_snapshot_bytes snapshot/bytes)
