@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-126 spellings in 19 headers have no same-name Wove
+124 spellings in 19 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -106,9 +106,13 @@ With C17 extensions, the staged Darwin and glibc SDKs both lack addressable
 declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
 `isnanf16`, `isnanf80`, `isnanf128`, `mq_clockreceive`, `mq_clocksend`,
 `posix_close`, `posix_getdents`, `tcgetwinsize` and `tcsetwinsize`. The
-glibc target does expose `isnanf`, `isnanl` and `sem_clockwait`, while
-Darwin exposes `wcslcat` and `wcslcpy`. These observations do not cover
-other SDK versions, standards or macro-only interfaces.
+Linux bridge declares `isnanf` and `isnanl` with native integer results.
+On the staged glibc SDK only the extensions profile exposes these names
+in C11, C17 and C23. Darwin exposes neither in the tested profiles.
+Neither SDK exposes `isnanf16`, `isnanf80` or `isnanf128` in those profiles.
+Generic `isnan` remains a separate macro. Clang controls availability
+under the selected flags and SDK. The staged glibc target also exposes
+`sem_clockwait`, while Darwin exposes `wcslcat` and `wcslcpy`.
 
 ### POSIX timers
 
