@@ -141,10 +141,115 @@
 						(@doc "Swap in a later receipt until the tail itself holds the next submission.")
 						(then
 							(let receipt ([]:replace batch index (move tail)))
-							(let value (call (specialize finish T R Run) (move receipt)))
-							([]:set results index (move value)))
-						(else
-							(let value (call (specialize finish T R Run) (move tail)))
-							([]:set results index (move value))))))
+							([]:set results index (call (specialize finish T R Run) (move receipt))))
+						(else ([]:set results index (call (specialize finish T R Run) (move tail)))))))
 
-			(return (move results)))))
+			(return (move results))))
+
+	(struct Queue
+		(@doc "Reuse the empty replacement frame and retain only join rights in submission order.")
+		(generic (type T Send) (type R Send))
+		(fields
+			(items []Right)
+			(ready []Right)
+			(frame (specialize Invocation T R))))
+
+	(fn queue (generic (type T Send) (type R Send)) (params) (returns (specialize Queue T R))
+		(@doc "Start an empty queue with one destination for exchange.")
+		(body
+			(return
+				(struct:new (specialize Queue T R)
+					(items ([]:alloc Right 0u32)) (ready ([]:alloc Right 0u32))
+					(frame
+						(struct:new (specialize Invocation T R)
+							(jobs ([]:alloc T 0u32)) (results ([]:alloc R 0u32))))))))
+
+	(struct Refused
+		(@doc "Return the original input for local execution or retry.")
+		(generic (type T Send))
+		(fields
+			(job T)))
+
+	(fn refuse (generic (type T Send)) (params (job T)) (returns (optional (specialize Refused T)))
+		(@doc "Return the input without adding a join obligation.")
+		(body
+			(return (optional:some (struct:new (specialize Refused T) (job (move job)))))))
+
+	(fn length (params (items &[]Right)) (returns u32)
+		(@doc "Read the number of uncollected rights.")
+		(body
+			(return items.len)))
+
+	(fn queued (generic (type T Send) (type R Send)) (params (pending &(specialize Queue T R))) (returns u32)
+		(@doc "Count admitted jobs that still need collection.")
+		(body
+			(return (u32:add (call length &pending/items) (call length &pending/ready)))))
+
+	(fn try_enqueue (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (pending (mut (specialize Queue T R))) (job T)) (returns (optional (specialize Refused T)))
+		(@doc "Reserve queue and frame storage before launch so refusal always returns the original job.")
+		(body
+			(let count (call (specialize queued T R) &pending))
+
+			(if (u32:eq? count 0xffffffffu32)
+				(@doc "Keep the complete queue length representable.")
+				(then (return (call (specialize refuse T) (move job)))))
+
+			(let used (call length &pending/items))
+
+			(if (bool:or? (u32:eqz? used) (u32:eq? (u32:and used (u32:dec used)) 0u32))
+				(@doc "Grow both stacks at the same power-of-two boundaries before admitting another job.")
+				(then
+					(let-mut target 1u32)
+
+					(if (u32:nez? used)
+						(@doc "Double nonempty batches up to the largest representable extent.")
+						(then
+							(set target
+								(if (u32:lt? used 0x80000000u32)
+									(then (u32:mul used 2u32))
+									(else 0xffffffffu32)))))
+
+					(if
+						(bool:or?
+							(bool:not? ([]:try-reserve pending/items target))
+							(bool:not? ([]:try-reserve pending/ready target)))
+						(@doc "Refuse before launching if collection would require additional storage.")
+						(then (return (call (specialize refuse T) (move job)))))))
+
+			(if (bool:not? ([]:try-reserve pending/frame/jobs 1u32))
+				(@doc "Keep earlier receipts intact when the next slot cannot be reserved.")
+				(then (return (call (specialize refuse T) (move job)))))
+
+			([]:push pending/frame/jobs (move job))
+			(let handle
+				(call (specialize wove_transfer_start (specialize Invocation T R))
+					(fn-ref (specialize deliver T R Run)) (&mut pending/frame)))
+
+			(if (owner:is-null handle)
+				(@doc "A refused launch restores the original job before returning.")
+				(then (return (call (specialize refuse T) ([]:remove pending/frame/jobs 0u32)))))
+
+			([]:push pending/items (struct:new Right (handle (move handle))))
+			(return (optional:none (specialize Refused T)))))
+
+	(fn take_first (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (pending (mut (specialize Queue T R)))) (returns R)
+		(@doc "Join the earliest admitted job into the reusable frame.")
+		(body
+			(if (u32:eq? (call length &pending/ready) 0u32)
+				(@doc "Reverse each batch once in the reserved space so successive removals pop the oldest right.")
+				(then
+					(let-mut count (call length &pending/items))
+
+					(while (u32:nez? count)
+						(@doc "Move every join obligation exactly once before collecting any of this batch.")
+						(body
+							(set count (u32:dec count))
+							(let item ([]:remove pending/items count))
+							([]:push pending/ready (move item))))))
+
+			(let last (call length &pending/ready))
+			(let right ([]:remove pending/ready (u32:sub last 1u32)))
+			(let ok
+				(call (specialize wove_transfer_join (specialize Invocation T R))
+					(move right/handle) (fn-ref (specialize deliver T R Run)) (&mut pending/frame)))
+			(return ([]:remove pending/frame/results 0u32)))))
