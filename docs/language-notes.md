@@ -3700,8 +3700,23 @@ Every receive buffer must be writable and disjoint across the whole batch.
 The bridge promises synchronous access and preservation of the original
 descriptor pointers and input bounds.
 
-For connected socket messages, supply `(MessagePointer:null)` in both
-`msg_name` and `msg_control`. Fields marked `(c-ext-zero)` take a literal
+A scoped pointer with `(c-ext-aligned-buffer Storage)` accepts
+`(Pointer:at (&mut bytes) offset)` on initialized `u8` storage. The window
+must contain at least `sizeof(Storage)` bytes at the native alignment of
+`Storage`. It grants byte access only. On a checked header or one direct
+embedded header, declare `(c-ext-buffer-field pointer count)`. Before each
+call Wove checks the current byte count against that native size for every
+submitted row. A null pointer requires zero. The bridge must preserve
+the pointer and restrict writes to the offered count.
+
+For socket messages use `(MessagePointer:at (&mut bytes) 0u32)` for
+`msg_name` with storage sized for `SocketStorage`, or supply
+`(MessagePointer:null)` and zero. Keep the submitted `msg_namelen`
+separately. Only after a successful receive, and only for completed rows,
+interpret the smaller of the submitted and reported lengths as fresh address
+bytes. A later send requires initialized input through its own submitted
+length. Use `(MessagePointer:null)` for `msg_control` and zero for
+`msg_controllen`. Fields marked `(c-ext-zero)` take a literal
 zero or a checked conversion such as `(int:convert SockLen 0u32)`.
 Pass the original flags. Linux sends check the evaluated flags for
 `MSG_ZEROCOPY` before making the call. For `recvmmsg`, supply null or a

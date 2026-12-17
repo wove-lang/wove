@@ -8,7 +8,7 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../output/schema.wove" (only incoming_output_argument))
-	(use wove-file "../records.wove" (only measured_cursor (type ScalarRecord) is_record_type record_index is_fixed_array fixed_array_element is_scoped_native_record_layout is_scoped_native_pointer slice_element_type))
+	(use wove-file "../records.wove" (only native_cursor_construction measured_cursor (type ScalarRecord) is_record_type record_index is_fixed_array fixed_array_element is_scoped_native_record_layout is_scoped_native_pointer slice_element_type))
 	(use wove-file "../scoped_native/mutable.wove" (only checked_mutable_native_cursor))
 	(use wove-file "./array_occurrences.wove" (only checked_array_occurrences))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
@@ -30,7 +30,7 @@
 			(let rows &lenders/rows)
 			(return rows.len)))
 
-	(fn append_scatter_sequence (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (sequence ArrayOccurrences) (element u32) (remaining u32) (access NativeVectorAccess) (lenders (mut CallLenders))) (returns bool)
+	(fn append_scatter_sequence (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (sequence ArrayOccurrences) (element u32) (remaining u32) (levels u32) (access NativeVectorAccess) (lenders (mut CallLenders))) (returns bool)
 		(@doc "Walk complete immutable sequence runs with multiplicity before any lender set union. Two copies of a run with actual writable lenders suffice to expose its duplicate conflict; null-only runs require no per-element expansion.")
 		(body
 			(let-mut current sequence)
@@ -70,7 +70,7 @@
 								(:not?
 									(call append_scatter_components
 										(&mut context) &records &expressions row/value element
-										remaining access (&mut lenders)))
+										remaining levels access (&mut lenders)))
 								(@doc "Every original component requires its exact current acquisition and captured expected owner.")
 								(then (return false)))
 
@@ -84,14 +84,14 @@
 										(:not?
 											(call append_scatter_components
 												(&mut context) &records &expressions row/value
-												element remaining access (&mut lenders)))
+												element remaining levels access (&mut lenders)))
 										(@doc "The repeated actual occurrence retains every original writable component.")
 										(then (return false)))))
 
 							(set current row/prefix)
 							(set budget budget.dec)))))))
 
-	(fn append_scatter_components (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (value u32) (type u32) (remaining u32) (access NativeVectorAccess) (lenders (mut CallLenders))) (returns bool)
+	(fn append_scatter_components (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (value u32) (type u32) (remaining u32) (levels u32) (access NativeVectorAccess) (lenders (mut CallLenders))) (returns bool)
 		(@doc "Traverse complete actual native descriptor fields, preserving distinct occurrence identity. Genuine mutable cursor links retain their expected acquisition owner; opaque native bits and lifetime-only from dependencies supply no writable capability.")
 		(body
 			(let fact (call provenance_value &context/values value))
@@ -118,7 +118,7 @@
 							(return
 								(call append_scatter_sequence
 									(&mut context) &records &expressions contents/occurrences
-									element remaining.dec access (&mut lenders))))
+									element remaining.dec 0u32 access (&mut lenders))))
 						(case ByteCursor (return (:eq? access NativeVectorAccess:CheckedRead)))
 						(case MutableByteCursor
 							(let acquisition)
@@ -169,7 +169,7 @@
 					(return
 						(call append_scatter_sequence
 							(&mut context) &records &expressions fact/occurrences
-							(call fixed_array_element &records layout) remaining.dec access
+							(call fixed_array_element &records layout) remaining.dec 0u32 access
 							(&mut lenders)))))
 
 			(if
@@ -178,6 +178,11 @@
 					(:ne? fact/count layout/count.to-u32))
 				(@doc "An opaque, incomplete or differently shaped layout cannot masquerade as initialized native descriptor fields.")
 				(then (return false)))
+
+			(let nested (if levels.eqz?
+				(@doc "Only the header itself and one direct embedded header are checked by the native preflight.")
+				(then 0u32)
+				(else levels.dec)))
 
 			(for (let offset) (range 0u32 fact/count)
 				(@doc "Each complete original field contributes its actual child once; equal pointer IDs in different fields remain distinct occurrences.")
@@ -190,6 +195,34 @@
 						(case Payload
 							(let child)
 							(let actual (call provenance_value &context/values child))
+
+							(match (call native_cursor_construction &records actual/type)
+								(@doc "Aligned byte storage has a fixed minimum extent, but each current count still needs a matching preflight.")
+								(case Buffer
+									(let _)
+									(let paired
+										(match layout/cursor
+											(@doc "Only the named pointer receives the check for this member.")
+											(case Fields
+												(let fields)
+												(:eq? fields/member component/key))
+											(case _ false)))
+
+									(if paired
+										(@doc "Even a null pointer requires a current zero count. Reject paths outside the preflight.")
+										(then
+											(if
+												(:or?
+													levels.eqz?
+													(:not? (call checked_vector_access access)))
+												(@doc "Only direct checked headers and their inline members are visited before entry.")
+												(then (return false))))
+										(else
+											(match actual/window
+												(@doc "An unpaired field admits only an explicit absent pointer.")
+												(case Null)
+												(case _ (return false))))))
+								(case _))
 
 							(if
 								(:and?
@@ -207,7 +240,7 @@
 								(:not?
 									(call append_scatter_components
 										(&mut context) &records &expressions child actual/type
-										remaining.dec access (&mut lenders)))
+										remaining.dec nested access (&mut lenders)))
 								(@doc "Any unsupported or noncurrent child loses complete scatter eligibility without erasing passive restrictions.")
 								(then (return false))))
 						(case _ (return false)))))
@@ -259,7 +292,7 @@
 			(if
 				(:not?
 					(call append_scatter_sequence
-						(&mut context) &records &expressions sequence element remaining access
+						(&mut context) &records &expressions sequence element remaining 2u32 access
 						(&mut direct)))
 				(@doc "Every actual occurrence must be complete before publishing this argument's frontier.")
 				(then (return false)))
@@ -288,7 +321,7 @@
 			(if
 				(:not?
 					(call append_scatter_components
-						(&mut context) &records &expressions binding/value fact/type remaining
+						(&mut context) &records &expressions binding/value fact/type remaining 2u32
 						access (&mut direct)))
 				(@doc "Collect each actual occurrence before joining historical captures.")
 				(then (return false)))
@@ -391,8 +424,8 @@
 												(:not?
 													(call append_scatter_components
 														(&mut context) &records &expressions value
-														fact/type 1u32 NativeVectorAccess:Exclusive
-														(&mut direct)))
+														fact/type 1u32 0u32
+														NativeVectorAccess:Exclusive (&mut direct)))
 												(@doc "A shared pointer, invalidated grant or incomplete payload cannot supply writable native storage.")
 												(then (return false))))
 										(case _ (return false)))

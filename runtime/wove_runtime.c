@@ -3530,6 +3530,17 @@ void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
 	return (unsigned char *)source.wvrt_items + index;
 }
 
+// Retain the original byte loan without assuming an initialized typed object or reading padding.
+void *wvrt_native_aligned_buffer(wvrt_mut_slice source, uint32_t index, size_t width, size_t alignment,
+	int32_t file, uint32_t start, uint32_t end) {
+	void *pointer = wvrt_native_mut_byte_cursor(source, index, file, start, end);
+	// The byte boundary check makes subtraction safe even at the end of the source.
+	if (!pointer || width > source.wvrt_length - index || !alignment || (uintptr_t)pointer % alignment) {
+		wvrt_record_capacity_trap(file, start, end);
+	}
+	return pointer;
+}
+
 // Narrow a shared view only after proving the offset and extent fit.
 wvrt_optional_slice wvrt_slice_try_exact(wvrt_slice view, uint32_t offset, uint32_t extent) {
 	// Subtract first so a large offset or extent cannot overflow or form an invalid pointer.

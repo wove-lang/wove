@@ -62,12 +62,13 @@ C11 joins can write an integer result on success. Non-null arguments, raw
 pointer results, cancellation and interchange with thread identity values
 still need separate lifetime and ownership proofs.
 
-Connected payloads use `sendmsg` and `recvmsg` on both targets and
+Socket messages use `sendmsg` and `recvmsg` on both targets and
 `sendmmsg` and `recvmmsg` under Linux extensions. Supply initialized fixed
-vectors, explicit null address and control pointers and zero capacities.
-Only the completed prefix has new batch results. Address storage, ancillary
-data, descriptor passing and retained or asynchronous payloads still need
-their own contracts.
+vectors and an aligned initialized byte window for the optional address.
+The address count is checked on each call. Only completed rows have fresh
+results, limited to the submitted capacity even after truncation. Typed
+address projections, ancillary data, descriptor passing and retained or
+asynchronous payloads remain unsupported. Supply null and zero for control.
 
 POSIX and C11 thread-specific keys support explicit null destructors and
 static literal payloads. The getters allow immediate presence tests only.

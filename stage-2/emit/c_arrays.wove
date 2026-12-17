@@ -4,9 +4,10 @@
 	(@doc "Share original array pointer and capacity checks across ordinary and first-record input obligations.")
 
 	(use wove-file "../c/arguments.wove" (only c_array_count_domain c_array_count_formal (value c_constant_array_count)))
+	(use wove-file "../c/gather.wove" (only checked_vector_access))
 	(use wove-file "../c/scaled_array.wove" (only (type ScaledArrayRequirement)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "../scalar/records.wove" (only is_object_address is_owning_array_element record_index is_writable_slice slice_element_type (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only native_cursor_construction native_field_type record_type record_index is_record_type is_scoped_native_record_layout is_object_address is_owning_array_element is_writable_slice slice_element_type (type ScalarRecord)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "./c_actuals.wove" (only (type CActual)))
@@ -18,8 +19,8 @@
 	(use wove-file "./names.wove" (only (value heap_slot_role)))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./records.wove" (only write_layout_role_name write_value_type write_array_layout_argument))
-	(use wove-file "./runtime.wove" (only open_array_layout_query close_runtime_call write_c_count))
-	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name))
+	(use wove-file "./runtime.wove" (only open_array_layout_query write_slice_items close_runtime_call write_c_count))
+	(use wove-file "./text.wove" (only c_span c_byte c_literal_text write_temporary_name))
 
 	(let literal_array_check "wvrt_check_c_array(")
 	(let scaled_array_check "wvrt_check_c_array_scaled_native(")
@@ -68,6 +69,116 @@
 					(return (call c_byte (&mut output) qualified 42u8 writing))))
 
 			(return (call c_byte (&mut output) type 42u8 writing))))
+
+	(let buffer_check "wvrt_check_c_buffers(")
+
+	(fn write_buffer_member (params (source &[]u8) (nodes &[]SourceNode) (prefix i32) (field SourceNode) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Spell only the original member path relative to the submitted row.")
+		(body
+			(let-mut cursor (call c_byte (&mut output) offset 44u8 writing))
+
+			(if prefix.not-ltz?
+				(@doc "An inline header is reached through its original direct field.")
+				(then
+					(let name nodes[nodes[prefix.to-u32]/first_child.to-u32])
+					(set cursor
+						(call c_span &source name/start name/end (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 46u8 writing))))
+
+			(return (call c_span &source field/start field/end (&mut output) cursor writing))))
+
+	(fn write_buffer_checks (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (actuals &[]CActual) (argument i32) (count i32) (row u32) (type u32) (prefix i32) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (names &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Check each current count on the captured header or submitted prefix, including one directly embedded header.")
+		(body
+			(if (:not? (call is_record_type type))
+				(@doc "Scalar siblings have no nested buffer relation.")
+				(then (return offset)))
+
+			(let layout records[(:to-u32 (call record_index type))])
+
+			(if (:not? (call is_scoped_native_record_layout layout))
+				(@doc "Only retaining native records carry pointer fields.")
+				(then (return offset)))
+
+			(let-mut cursor offset)
+
+			(match layout/cursor
+				(@doc "The selected record supplies the declared pair and the pointer's canonical capacity type.")
+				(case Fields
+					(let fields)
+					(let pointer
+						(call native_field_type &source &nodes &records layout fields/pointer))
+
+					(match (call native_cursor_construction &records pointer)
+						(@doc "Only a registered aligned buffer is eligible for this check.")
+						(case Buffer
+							(let target)
+							(set cursor
+								(call c_literal_text &buffer_check (&mut output) cursor writing))
+							(set cursor
+								(call write_temporary_name
+									&nodes argument (&mut output) cursor &names writing))
+
+							(if count.ltz?
+								(@doc "A direct header contributes exactly one row. A batch uses its checked native count.")
+								(then
+									(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+									(set cursor (call c_byte (&mut output) cursor 49u8 writing)))
+								(else
+									(set cursor
+										(call write_slice_items (&mut output) cursor writing))
+									(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+									(set cursor
+										(call write_extent_count_value
+											&nodes actuals[count.to-u32] (&mut output) cursor &names
+											writing))))
+
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(set cursor
+								(call write_value_type
+									&source &nodes &records row (&mut output) cursor &names
+									writing))
+							(set cursor
+								(call write_buffer_member
+									&source &nodes prefix
+									nodes[nodes[fields/pointer.to-u32]/first_child.to-u32]
+									(&mut output) cursor writing))
+							(set cursor
+								(call write_buffer_member
+									&source &nodes prefix nodes[fields/length.to-u32] (&mut output)
+									cursor writing))
+							(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+							(set cursor
+								(call write_value_type
+									&source &nodes &records (call record_type target) (&mut output)
+									cursor &names writing))
+							(let site nodes[argument.to-u32])
+							(set cursor
+								(call close_runtime_call
+									(&mut output) cursor caller/file
+									(:sub site/start caller/source_base)
+									(:sub site/end caller/source_base) writing))
+							(set cursor (call c_byte (&mut output) cursor 59u8 writing)))
+						(case _)))
+				(case _))
+
+			(if prefix.ltz?
+				(@doc "The loan checker rejects non-null buffers deeper than one inline record or behind an indirect vector.")
+				(then
+					(let-mut field layout/first)
+
+					(while field.not-ltz?
+						(@doc "Consider each direct field once without walking through any stored pointer.")
+						(body
+							(let nested
+								(call native_field_type &source &nodes &records layout field))
+							(set cursor
+								(call write_buffer_checks
+									&source &nodes &records &actuals argument count row nested field
+									caller (&mut output) cursor &names writing))
+							(set field nodes[field.to-u32]/next_sibling)))))
+
+			(return cursor)))
 
 	(fn write_c_array_check (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (actuals &[]CActual) (argument i32) (parameter ScalarParameter) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Check a literal, formal or canonical native constant against the captured native array view.")
@@ -222,6 +333,21 @@
 					(&mut output) cursor caller/file (:sub node/start source_base)
 					(:sub node/end source_base) writing))
 			(set cursor (call c_byte (&mut output) cursor 59u8 writing))
+
+			(match parameter/c_mode
+				(@doc "Inspect only the submitted prefix after validating outer storage and before leaving its count domain.")
+				(case NativeVectorArray
+					(let role)
+
+					(if (call checked_vector_access role/access)
+						(@doc "Ordinary native arrays have no nested transfer permission.")
+						(then
+							(let row (call slice_element_type &records parameter/type))
+							(set cursor
+								(call write_buffer_checks
+									&source &nodes &records &actuals argument parameter/c_count row
+									row -1i32 caller (&mut output) cursor &name_plan writing)))))
+				(case _))
 
 			(match (call c_array_count_domain parameter/c_mode)
 				(@doc "Only the conditional original-count branch owns this generated gate.")
