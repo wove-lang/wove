@@ -1668,6 +1668,19 @@ expression is evaluated once. There is no separate ownership or cleanup
 for the overlapping members. Storing, reading, borrowing, nesting or
 returning the union, and declaring pointer arms, are unsupported.
 
+### Concurrent native callbacks
+
+Use `(@pragma (c-ext-callback-thread run))` on a fixed C function when
+`run` may execute on another thread. Supply a direct `fn-ref` with the exact
+scalar signature. The native caller can retain the code address.
+
+The compiler checks every reachable concrete Wove helper. Scalar locals,
+integer arithmetic, direct calls and recursion are supported. Calls through
+stored function values, native calls, shared globals, worker launches and
+implicit owner cleanup lack a concurrent execution proof. A
+`thread.entry_effect` error points to the unproved operation. Ordinary
+`c-ext-callback` declarations retain their existing contract.
+
 ### Retained static character inputs
 
 `(@pragma (c-ext-static-cstr text))` passes a direct, NUL-free string literal

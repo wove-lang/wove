@@ -1,0 +1,212 @@
+(module scalar_thread_entry
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Check native thread entry points against the completed concrete call graph.")
+
+	(use wove-file "../../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_retained_callback_argument) (value direct_call_kind) (value fn_ref_kind) (value integer_literal_kind) (value parameter_reference_kind) (value local_reference_kind) (value true_literal_kind) (value false_literal_kind) (value boolean_not_kind) (value boolean_and_kind) (value boolean_or_kind) (value boolean_equal_kind) (value boolean_not_equal_kind) (value checked_conversion_kind) (value typed_integer_conversion) (value comparison_base) (value comparison_limit) (value arithmetic_base) (value arithmetic_limit) (value word_base) (value word_limit) (value division_base) (value division_limit) (value bit_count_base) (value bit_count_limit) (value conditional_value) (value conditional_then) (value conditional_else)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/types.wove" (only is_builtin_scalar void_type))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement) (value c_value_assignment) (value owner_assignment) (value owner_field_assignment)))
+	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../provenance/order.wove" (only source_contains_site))
+	(use wove-file "../records.wove" (only is_callable_type))
+
+	(struct EntryFailure
+		(@doc "Keep the exact failing expression in its own defining file.")
+		(fields
+			(function i32)
+			(site i32)))
+
+	(fn concurrent (params (mode CArgumentMode)) (returns bool)
+		(@doc "Ordinary retained callbacks make no thread admission claim.")
+		(body
+			(match mode
+				(@doc "Use only the selected formal contract.")
+				(case ThreadCallback (return true))
+				(case _ (return false)))))
+
+	(fn local_operation (params (kind u32)) (returns bool)
+		(@doc "Admit scalar operations with no external state. New expression families need an explicit proof.")
+		(body
+			(return
+				(:or?
+					kind.eqz?
+					(:eq? kind fn_ref_kind)
+					(:eq? kind integer_literal_kind)
+					(:eq? kind parameter_reference_kind)
+					(:eq? kind local_reference_kind)
+					(:eq? kind true_literal_kind)
+					(:eq? kind false_literal_kind)
+					(:eq? kind boolean_not_kind)
+					(:eq? kind boolean_and_kind)
+					(:eq? kind boolean_or_kind)
+					(:eq? kind boolean_equal_kind)
+					(:eq? kind boolean_not_equal_kind)
+					(:eq? kind checked_conversion_kind)
+					(:eq? kind typed_integer_conversion)
+					(:eq? kind conditional_value)
+					(:eq? kind conditional_then)
+					(:eq? kind conditional_else)
+					(:and? (:not-lt? kind comparison_base) (:lt? kind comparison_limit))
+					(:and? (:not-lt? kind arithmetic_base) (:lt? kind arithmetic_limit))
+					(:and? (:not-lt? kind division_base) (:lt? kind division_limit))
+					(:and? (:not-lt? kind word_base) (:lt? kind word_limit))
+					(:and? (:not-lt? kind bit_count_base) (:lt? kind bit_count_limit))))))
+
+	(fn enqueue (params (target i32) (seen (mut []bool)) (pending (mut []i32)) (limit u32)) (returns u32)
+		(@doc "Mark before enqueueing so cycles and shared helpers contribute one body each.")
+		(body
+			(if seen[target.to-u32].not?
+				(@doc "Concrete targets already distinguish generic specializations.")
+				(then
+					(:set seen target.to-u32 true)
+					(:set pending limit target)
+					(return limit.inc)))
+
+			(return limit)))
+
+	(fn scalar_helper (params (callee ScalarFunction) (parameters &[]ScalarParameter)) (returns bool)
+		(@doc "Only Wove bodies with independent scalar endpoints can extend the call closure without implied drops or hidden references.")
+		(body
+			(if
+				(:or?
+					callee/body.ltz?
+					(:and?
+						(:ne? callee/result (call void_type))
+						(:not? (call is_builtin_scalar callee/result))))
+				(@doc "An external body or non-scalar return needs a separate effect proof.")
+				(then (return false)))
+
+			(for (let index) (range callee/params (:add callee/params callee/arity))
+				(@doc "Do not grant an unused parameter an implicit cleanup edge.")
+				(body
+					(if (:not? (call is_builtin_scalar parameters[index.to-u32]/type))
+						(@doc "Reject ownership and borrow transfer at the direct call.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn check_thread_entries (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (count i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns EntryFailure)
+		(@doc "Every admitted entry needs the same proof. Check the union of their reachable bodies to completion before accepting any cycle.")
+		(body
+			(let clear (EntryFailure:new (function -1i32) (site -1i32)))
+			(let-mut selected false)
+
+			(for (let index) (range 0i32 count)
+				(@doc "Skip graph traversal entirely if no native signature admits a concurrent entry.")
+				(body
+					(let fn_row functions[index.to-u32])
+
+					(if fn_row/body.ltz?
+						(@doc "Only native signatures select callback lifetimes.")
+						(then
+							(for (let parameter)
+								(range
+									fn_row/params
+									(:add fn_row/params fn_row/arity))
+								(@doc "A signature can mix callback roles.")
+								(body
+									(if (call concurrent parameters[parameter.to-u32]/c_mode)
+										(@doc "The first selected role enables root collection.")
+										(then
+											(set selected true)
+											(break)))))))
+
+					(if selected
+						(@doc "There is no need to inspect more signatures.")
+						(then (break)))))
+
+			(if selected.not?
+				(@doc "Existing worker launches keep their transport rules.")
+				(then (return clear)))
+
+			(let-mut seen ([]bool:alloc count.to-u32))
+			(let-mut pending ([]i32:alloc count.to-u32))
+			(let-mut limit 0u32)
+
+			(for (let index) (range 0u32 expressions.len)
+				(@doc "A direct callback reference keeps its resolved concrete definition independently of source aliases.")
+				(body
+					(let row expressions[index])
+
+					(if (:ne? row/kind c_retained_callback_argument)
+						(@doc "Other function values cannot enter this contract.")
+						(then (continue)))
+
+					(let parent nodes[index]/parent)
+					(let invoke expressions[parent.to-u32])
+					(let callee functions[invoke/target.to-u32])
+					(let-mut arg invoke/first)
+
+					(for (let formal) (range callee/params (:add callee/params callee/arity))
+						(@doc "Respect the original argument position even when ordinary callbacks share the signature.")
+						(body
+							(if (:eq? arg.to-u32 index)
+								(@doc "Only the selected thread callback contributes a root.")
+								(then
+									(if (call concurrent parameters[formal.to-u32]/c_mode)
+										(@doc "The retained callback checker has resolved a direct Wove target.")
+										(then
+											(set limit
+												(call enqueue
+													row/target (&mut seen) (&mut pending) limit))))
+
+									(break)))
+
+							(set arg nodes[arg.to-u32]/next_sibling)))))
+
+			(let-mut next 0u32)
+
+			(while (:lt? next limit)
+				(@doc "Visit the finite closure of direct calls, including back edges and concrete instantiations.")
+				(body
+					(let target pending[next])
+					(set next next.inc)
+					(let caller functions[target.to-u32])
+
+					(for (let site) (range caller/body caller/tree_limit)
+						(@doc "The canonical statement and expression tables include operations without explicit call syntax.")
+						(body
+							(if (:not? (call source_contains_site &nodes caller/body site))
+								(@doc "The following declaration has independent effects.")
+								(then (break)))
+
+							(let stmt statements[site.to-u32])
+							(let op expressions[site.to-u32])
+
+							(if
+								(:or?
+									(:eq? stmt/kind c_value_assignment)
+									(:eq? stmt/kind owner_assignment)
+									(:eq? stmt/kind owner_field_assignment)
+									(:and?
+										(:or? (:eq? stmt/kind 15u32) (:eq? stmt/kind 16u32))
+										(:or?.not?
+											(call is_builtin_scalar stmt/type)
+											(call is_callable_type stmt/type))))
+								(@doc "A global write or a local with an implicit destructor can invoke an external effect without an explicit call.")
+								(then (return (EntryFailure:new (function target) (site site)))))
+
+							(if (:eq? op/kind direct_call_kind)
+								(@doc "Only concrete Wove bodies can extend the proof.")
+								(then
+									(let child functions[op/target.to-u32])
+
+									(if (:not? (call scalar_helper child &parameters))
+										(@doc "A native call or a returned owner cannot be discharged by the scalar body proof.")
+										(then
+											(return
+												(EntryFailure:new (function target) (site site)))))
+
+									(set limit
+										(call enqueue op/target (&mut seen) (&mut pending) limit)))
+								(else
+									(if (:not? (call local_operation op/kind))
+										(@doc "Indirect calls, globals, worker launches and unsupported operations fail at their own authored span.")
+										(then
+											(return
+												(EntryFailure:new (function target) (site site)))))))))))
+
+			(return clear))))
