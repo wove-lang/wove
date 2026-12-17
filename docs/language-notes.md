@@ -540,6 +540,11 @@ the distinction between an inline fixed array and its named borrowed view.
 
 `([] T)` owns growable storage; `([] T N)` is an inline fixed layout. Borrow permissions wrap the referred-to type: `(& ([] T))`, `(mut ([] T))`, `(& Header)`, or `(mut i32)`. An exact view keeps its extent inside the array form, such as `(& ([] u8 4))`. A fixed or exact extent can be a bare nonnegative decimal, an exact `u32` constant or expression, or a `u32` generic constant. The entry argument type is `(& ([] (& ([] u8))))`; its rows are shared byte descriptors, distinct from a view of owning byte arrays `(& ([] ([] u8)))`. These forms preserve the same element, lifetime, and mutability checks.
 
+When a shared function parameter `&T` specializes with an owning array
+such as `[]u32`, the parameter receives a shared slice `&[]u32`. Passing a
+subrange preserves its starting position and length. Ownership stays with
+the caller.
+
 A string literal can supply a shared byte-view parameter directly. For
 example, `(call length "abc")` passes three bytes to a function taking
 `&[]u8`. The bytes have immutable static storage. The length counts decoded
