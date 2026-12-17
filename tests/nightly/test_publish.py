@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/nightly"))
 import package
@@ -131,13 +132,66 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(set(self.remote.assets(self.remote.info)), set(package.FILES))
 
     def test_api_faults_restore_bytes_tag_and_metadata(self):
-        for fault in (("rename", package.ARCHIVES[1]), ("tag", f"{20:040x}"),
+        for fault in (("rename", package.ARCHIVES[1]),
                       ("metadata", "Nightly"), ("rename", "SHA256SUMS")):
             with self.subTest(fault=fault):
                 self.remote.fault = fault
                 with self.assertRaisesRegex(RuntimeError, "injected"):
                     self.deliver()
                 self.assert_restored()
+
+    # A rejected publication ref must not even temporarily replace a stable download.
+    def test_rejected_tag_preserves_stable_asset_ids(self):
+        before = self.remote.assets(self.remote.info)
+        self.remote.fault = ("tag", f"{20:040x}")
+        with self.assertRaisesRegex(RuntimeError, "injected tag"):
+            self.deliver()
+        self.assert_restored()
+        self.assertEqual(self.remote.assets(self.remote.info), before)
+
+    # Reproduce the old writer dying after restoring payloads but before the checksum.
+    def test_interrupted_rollback_repairs_manifest_even_if_ref_stays_blocked(self):
+        self.deliver()
+        transaction = self.remote.transaction()
+        assets = self.remote.assets(self.remote.info)
+        for name in package.FILES[:-1]:
+            self.remote.delete(assets[name])
+            self.remote.upload(self.remote.info, name, self.old[name])
+        prior = self.remote.assets(self.remote.info)
+        for attempt in range(2):
+            self.remote.fault = ("tag", transaction["tag"])
+            with self.assertRaisesRegex(RuntimeError, "injected tag"):
+                self.deliver(21)
+            self.assertEqual(self.remote.stable(), self.old)
+            self.assertEqual(self.remote.transaction(), transaction)
+            self.assertEqual(self.remote.tag(), transaction["commit"])
+            current = self.remote.assets(self.remote.info)
+            for name in package.FILES:
+                self.assertEqual(self.remote.read(current[publish.BACKUP + name]), self.old[name])
+                if attempt or name != "SHA256SUMS":
+                    self.assertEqual(current[name], prior[name])
+            prior = current
+        publish.recover(self.remote, self.remote.release(), transaction)
+        self.assert_restored()
+
+    # Ref failures must explain the rejection without reproducing untrusted GitHub content.
+    def test_ref_diagnostic_limits_api_evidence(self):
+        remote = publish.GitHub("owner/repo", None)
+        with patch.object(publish.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stdout = b'{"message":"private details without `workflows` permission"}'
+            run.return_value.stderr = b"gh: private details (HTTP 403)"
+            with self.assertRaises(RuntimeError) as failure:
+                remote.api("git/refs/tags/nightly", "PATCH", {"sha": "private target"})
+            self.assertEqual(str(failure.exception),
+                "GitHub PATCH git/refs/tags/nightly: HTTP 403, without workflows permission")
+
+    # Retrying a completed rollback must not require permission to write an unchanged ref.
+    def test_matching_ref_is_read_only(self):
+        remote = publish.GitHub("owner/repo", None)
+        with patch.object(remote, "api", return_value={"object": {"sha": "same"}}) as api:
+            remote.set_tag("same")
+            api.assert_called_once_with("git/ref/tags/nightly", missing=True)
 
     def test_failed_anonymous_stable_download_restores_prior_set(self):
         self.remote.anonymous_fault = package.ARCHIVES[1]

@@ -6,6 +6,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import urllib.parse
@@ -43,10 +44,23 @@ class GitHub:
         if value is not None:
             command += ["--input", "-"]
         result = subprocess.run(command, input=json_bytes(value) if value is not None else None, capture_output=True)
-        # Only expected missing-resource responses become absence.
-        if missing and result.returncode and b"HTTP 404" in result.stderr:
-            return None
-        result.check_returncode()
+        # Report only fixed categories and numeric status, never raw API output or request data.
+        if result.returncode:
+            status = re.search(rb"\bHTTP (\d{3})\b", result.stderr)
+            # Only expected missing-resource responses become absence.
+            if missing and status and status[1] == b"404":
+                return None
+            evidence = (result.stdout + result.stderr).lower().replace(b"`", b"")
+            reason = "request failed"
+            # Distinguish common ref rejection causes without echoing server-controlled messages.
+            for phrase in (b"without workflows permission", b"resource not accessible by integration",
+                           b"repository rule violations", b"protected tag", b"rate limit exceeded"):
+                # Use the known literal only, even when the response includes private context.
+                if phrase in evidence:
+                    reason = phrase.decode()
+                    break
+            code = f"HTTP {status[1].decode()}" if status else f"gh exit {result.returncode}"
+            raise RuntimeError(f"GitHub {method} {path.split('?')[0]}: {code}, {reason}")
         return json.loads(result.stdout) if result.stdout else None
 
     # Release and tag discovery is read-only until the full local candidate has passed verification.
@@ -102,11 +116,12 @@ class GitHub:
     # Only the fixed nightly ref may move; ordinary releases are outside this writer.
     def set_tag(self, sha):
         current = self.tag()
+        # An unchanged ref needs no write, including after a rejected publication.
+        if current == sha:
+            return
         # Rollback restores the exact former ref, including its absence.
         if sha is None:
-            # Deleting the fixed ref restores its original absence.
-            if current is not None:
-                self.api("git/refs/tags/nightly", "DELETE")
+            self.api("git/refs/tags/nightly", "DELETE")
         # Create a missing nightly ref without affecting other tags.
         elif current is None:
             self.api("git/refs", "POST", {"ref": "refs/tags/nightly", "sha": sha})
@@ -178,6 +193,20 @@ def cleanup(remote, release, transaction):
         remote.delete(marker)
 
 
+# Retain the marker and backups until both the prior ref and release state are restored.
+def finish_restore(remote, release, transaction):
+    remote.set_tag(transaction["tag"])
+    # Do not retire recovery data on an unconfirmed ref update.
+    if remote.tag() != transaction["tag"]:
+        raise RuntimeError("nightly tag restoration not confirmed")
+    # Initial failure restores the absence of a public release.
+    if transaction["created"]:
+        remote.delete_release(release)
+    else:
+        remote.metadata(release, transaction["metadata"])
+        cleanup(remote, release, transaction)
+
+
 # Restore all prior bytes, checksum marker last, while retaining backups if any recovery operation fails.
 def restore(remote, release, transaction):
     assets = remote.assets(release)
@@ -193,51 +222,39 @@ def restore(remote, release, transaction):
     # A previous working set must still have coherent checksum and provenance records.
     if saved:
         verify_set(saved)
-    # Restore payload and provenance bytes before restoring their checksum commit point.
-    for name in FILES[:-1]:
-        current = remote.assets(release).get(name)
-        # Clear the current stable name before uploading its old verified bytes.
+    # Repair even an interrupted older rollback with only the checksum left to restore.
+    for name in FILES:
+        current = assets.get(name)
+        # Keep already restored assets available and preserve their immutable IDs.
+        if current and remote.read(current) == saved.get(name):
+            continue
+        # Clear a mismatched stable name before restoring its verified backup.
         if current:
             remote.delete(current)
         # An initially absent nightly has no old payload to install.
         if name in saved:
             checked_upload(remote, release, name, saved[name])
-    remote.set_tag(transaction["tag"])
-    remote.metadata(release, transaction["metadata"])
-    current = remote.assets(release).get("SHA256SUMS")
-    # The old checksum name must be vacant before its verified copy is restored.
-    if current:
-        remote.delete(current)
-    # No prior nightly means no checksum-verified install can be restored.
+    # A rejected ref write must leave a coherent prior set, including its checksum manifest.
     if saved:
-        checked_upload(remote, release, "SHA256SUMS", saved["SHA256SUMS"])
-        verify_set({name: remote.read(remote.assets(release)[name]) for name in FILES})
-    # Initial failure restores the absence of a public release.
-    if transaction["created"]:
-        remote.delete_release(release)
-    else:
-        cleanup(remote, release, transaction)
+        restored = remote.assets(release)
+        verify_set({name: remote.read(restored[name]) for name in FILES})
+    finish_restore(remote, release, transaction)
 
 
 # A surviving marker represents a pending transaction, never a last-known-good nightly by itself.
 def recover(remote, release, transaction):
     assets = remote.assets(release)
     # Recovery may have completed before interruption during scratch cleanup.
-    restored = all(name in assets and digest(remote.read(assets[name])) == checksum
-                   for name, checksum in transaction["before"].items())
-    restored = restored and not any(name in assets for name in FILES if name not in transaction["before"])
+    current = {name: remote.read(assets[name]) for name in FILES if name in assets}
+    hashes = {name: digest(data) for name, data in current.items()}
     # Cleanup can resume after restoration without depending on already deleted backups.
-    if restored and remote.tag() == transaction["tag"]:
-        remote.metadata(release, transaction["metadata"])
-        # A fully restored initial failure returns to no prerelease.
-        if transaction["created"]:
-            remote.delete_release(release)
-        else:
-            cleanup(remote, release, transaction)
+    if hashes == transaction["before"]:
+        # Validate the prior set even when only ref or cleanup work remains.
+        if current:
+            verify_set(current)
+        finish_restore(remote, release, transaction)
         return
-    complete = all(name in assets and digest(remote.read(assets[name])) == checksum
-                   for name, checksum in transaction["after"].items())
-    complete = complete and remote.tag() == transaction["commit"]
+    complete = hashes == transaction["after"] and remote.tag() == transaction["commit"]
     verdict = remote.verified(transaction["run_id"], transaction["run_attempt"]) if complete else False
     # Pending native checks cannot promote a transaction or authorize backup removal.
     if verdict is None:
@@ -328,6 +345,11 @@ def publish(remote, files, commit, run_id):
         raise
     # After the marker exists, every ordinary publication failure restores the prior state.
     try:
+        # Reject a forbidden tag move before disturbing any stable asset.
+        remote.set_tag(commit)
+        # Confirm the target before replacing the previous verified downloads.
+        if remote.tag() != commit:
+            raise RuntimeError("nightly tag update not confirmed")
         # Replace each stable payload and provenance while the previous checksum marker remains.
         for name in FILES[:-1]:
             current = remote.assets(release).get(name)
@@ -338,7 +360,6 @@ def publish(remote, files, commit, run_id):
             # Fail and recover if the public stable URL serves unexpected bytes.
             if remote.anonymous(name) != files[name]:
                 raise ValueError(f"anonymous stable download mismatch: {name}")
-        remote.set_tag(commit)
         remote.metadata(release, {"name": "Nightly", "body": BODY, "prerelease": True})
         current = remote.assets(release).get("SHA256SUMS")
         # Publish the new checksum marker only after payloads, tag and metadata succeeded.
