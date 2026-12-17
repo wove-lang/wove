@@ -104,7 +104,8 @@ finish before the call returns and their partial results are discarded.
 
 ## Asynchronous owned frames
 
-Import `worker/transfer` and add its directory to the native include path.
+Import `worker/transfer` and compile with `--cflag=-Iworker/transfer`,
+`--cflag=-Iworker/thread` and `--cflag=-pthread`.
 Define a `Send` record with only owned dynamic array fields and a handler
 taking that record by mutable reference and returning void.
 
@@ -116,9 +117,11 @@ empty replacements. Pass the same specialization to
 the destination and release any arrays it held. Only the original handler
 runs. Dropping the right waits for completion and releases the result.
 
-For a consuming operation that takes one owned job and returns an owned
-result, use `spawn` from `worker/transfer` with both `worker/thread` and
-`worker/transfer` on the include path. For example, a handler that turns
+Use `spawn` for a consuming operation that takes one owned job.
+Use `spawn_copy` for a copyable job, for example
+`(call (specialize spawn_copy Tile []u8 draw) tile)`. The worker gets a
+snapshot and the caller can immediately modify the original. Either form
+can return a plain or owned result. For example, a handler that turns
 a byte array into an integer array can be launched with
 `(call (specialize spawn []u8 []i32 widen) (move input))`. Inspect the
 submission with `(call (specialize accepted []u8 []i32) &submission)`.
