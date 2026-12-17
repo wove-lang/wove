@@ -21,12 +21,45 @@
 	(struct OutputStates
 		(@doc "Own the sparse optional-formal state array so insertion grows actual compiler flow storage rather than a borrowed array view.")
 		(fields
-			(rows []OutputState)))
+			(rows []OutputState)
+			(initialized []i32)))
 
 	(fn new_output_states (params) (returns OutputStates)
 		(@doc "Start an empty independent presence/write state map.")
 		(body
-			(return (OutputStates:new (rows ([]OutputState:alloc 0u32))))))
+			(return
+				(OutputStates:new
+					(rows ([]OutputState:alloc 0u32)) (initialized ([]i32:alloc 0u32))))))
+
+	(fn initialized_record (params (states &OutputStates) (binding i32)) (returns bool)
+		(@doc "Only a proven write to this exact local can authorize a native reader.")
+		(body
+			(for (let item) &states/initialized
+				(@doc "Bindings are stable across control flow and distinct under shadowing.")
+				(body
+					(if (:eq? item binding)
+						(@doc "Repeated shared reads preserve this fact.")
+						(then (return true)))))
+
+			(return false)))
+
+	(fn forget_record (params (states (mut OutputStates)) (binding i32)) (returns void)
+		(@doc "An overwrite or exclusive borrow invalidates the previous success even when a subsequent call fails.")
+		(body
+			(if (:not? (call initialized_record &states binding))
+				(@doc "Do not allocate for ordinary writes.")
+				(then (return)))
+
+			(let-mut kept ([]i32:alloc 0u32))
+
+			(for (let item) &states/initialized
+				(@doc "Keep proofs for independent original storage.")
+				(body
+					(if (:ne? item binding)
+						(@doc "Only the modified slot loses its proof.")
+						(then (:push kept item)))))
+
+			(set states/initialized (move kept))))
 
 	(fn copy_output_states (params (source &OutputStates)) (returns OutputStates)
 		(@doc "Every independent control or lexical-exit successor retains original optional-formal presence/write state without sharing mutable rows.")
@@ -37,6 +70,11 @@
 				(@doc "Formal identities and immutable value/history facts survive lexical cleanup unchanged.")
 				(body
 					(:push copied/rows state)))
+
+			(for (let item) &source/initialized
+				(@doc "Success facts are local to the copied branch.")
+				(body
+					(:push copied/initialized item)))
 
 			(return (move copied))))
 
@@ -114,8 +152,7 @@
 					(if left_written
 						(@doc "Both reachable written values retain their own source histories.")
 						(then
-							(set
-								current
+							(set current
 								(call join_provenance_values (&mut values) current right/value)))
 						(else (set current right/value)))))
 
@@ -150,11 +187,32 @@
 									(parameter state/parameter) (paths 0u32) (value 0u32)
 									(history (LoanOrigins:new (identity unknown_origin_set)))))))))
 
+			(for (let item) &left/initialized
+				(@doc "Definite initialization is the intersection of reachable predecessor proofs.")
+				(body
+					(if (call initialized_record &right item)
+						(@doc "Both incoming paths must have established this record.")
+						(then (:push joined/initialized item)))))
+
 			(return (move joined))))
 
 	(fn same_output_states (params (left &OutputStates) (right &OutputStates)) (returns bool)
 		(@doc "Loop convergence includes presence/write correlation, complete current values and retained histories under each original formal identity.")
 		(body
+			(let a &left/initialized)
+			(let b &right/initialized)
+
+			(if (:ne? a.len b.len)
+				(@doc "A changed set of initialized locals requires another loop pass.")
+				(then (return false)))
+
+			(for (let item) &left/initialized
+				(@doc "Set equality is independent of branch discovery order.")
+				(body
+					(if (:not? (call initialized_record &right item))
+						(@doc "A missing proof changes which consumers are legal.")
+						(then (return false)))))
+
 			(let left_rows &left/rows)
 			(let right_rows &right/rows)
 
