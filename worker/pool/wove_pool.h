@@ -296,20 +296,33 @@ static inline bool wove_pool_map(WovePool *pool, int32_t (*run)(int32_t), const 
 typedef struct {
 	unsigned char *items;
 	uint64_t width;
-	void (*run)(void *);
+	const void *shared;
+	void (*run)(const void *, void *);
 } WoveElements;
 
 /* Each index is published exactly once and width was checked against the concrete record type. */
 static inline void wove_element_apply(void *context, uint32_t index) {
 	WoveElements *elements = context;
-	elements->run(elements->items + elements->width * index);
+	elements->run(elements->shared, elements->items + elements->width * index);
 }
 
 /* The caller can resume at the first unprocessed element after admission stops. */
+static inline uint32_t wove_pool_elements_shared(WovePool *pool, const void *shared, void *items,
+		uint32_t count, uint64_t width, void (*run)(const void *, void *), uint32_t window) {
+	WoveElements elements = {items, width, shared, run};
+	return wove_pool_dispatch(pool, window, count, wove_element_apply, &elements);
+}
+
+/* The plain operation uses its own stable function pointer for the shared object. */
+static inline void wove_plain_element(const void *shared, void *item) {
+	void (*const *run)(void *) = shared;
+	(*run)(item);
+}
+
+/* Both operations use the same checked stride and drain the same bounded window. */
 static inline uint32_t wove_pool_elements(WovePool *pool, void *items, uint32_t count,
 		uint64_t width, void (*run)(void *), uint32_t window) {
-	WoveElements elements = {items, width, run};
-	return wove_pool_dispatch(pool, window, count, wove_element_apply, &elements);
+	return wove_pool_elements_shared(pool, &run, items, count, width, wove_plain_element, window);
 }
 
 #endif

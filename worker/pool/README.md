@@ -50,6 +50,10 @@ the completed prefix, so a caller can resume at the first unprocessed
 index after an admission failure. Each accepted operation finishes
 before control returns.
 
+Use `(call (specialize for_each_shared_on Config Item shift) &pool &config (&mut items) 4u32)`
+when every update also needs a shared `Sync` record. The operation takes
+`&Config` and `(mut Item)`. The same prefix and completion guarantees apply.
+
 ## Admission and shutdown
 
 - `open_pool` starts every service up front. `open_lazy_pool` starts services
