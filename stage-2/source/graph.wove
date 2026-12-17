@@ -13,7 +13,8 @@
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference rebase_c_argument_reference is_c_argument_reference_reason))
 	(use wove-file "../diagnostics/context.wove" (only (type SourceLocation) (type DeclarationConflict) (type DiagnosticContext) no_declaration_conflict declaration_conflict_context no_source_location no_diagnostic_context))
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle reason_is_bridge_export_missing reason_is_bridge_provider_missing reason_is_entry_module_cfg_excluded))
+	(use wove-file "../diagnostics/import_conflicts.wove" (only import_conflict_context))
+	(use wove-file "../diagnostics/reason.wove" (only reason_is_import_local_name_conflict (type DiagnosticReason) reason_is_none reason_is_import_cycle reason_is_bridge_import_cycle reason_is_bridge_export_missing reason_is_bridge_provider_missing reason_is_entry_module_cfg_excluded))
 	(use wove-file "../text/boolean.wove" (only read_boolean_word))
 	(use wove-file "../text/position.wove" (only no_byte_position))
 	(use wove-file "./array_extent.wove" (only no_array_extent (type ArrayExtent)))
@@ -511,6 +512,20 @@
 
 			(if
 				(:and?
+					(:eq? result/error 30u32)
+					(:eq? read/error 30u32)
+					(call reason_is_import_local_name_conflict read/reason)
+					(:eq? result/start read/start)
+					(:eq? result/end read/end)
+					(:or? read/file.ltz? (:eq? result/file read/file)))
+				(@doc "Attach both selected name sites only to this original first failure; recovery cannot overwrite a different earlier error.")
+				(then
+					(:set retained/failure
+						(call source_failure read/reason (call no_byte_position)))
+					(:set retained/conflict read/conflict)))
+
+			(if
+				(:and?
 					(:eq? result/error 27u32)
 					(:eq? read/error 27u32)
 					(:eq? result/start read/start)
@@ -652,6 +667,13 @@
 					(:set context/reason DiagnosticReason:BridgeExportMissing)
 					(:set context/related result/dependency_entry)
 					(return context)))
+
+			(if (call reason_is_import_local_name_conflict result/failure/reason)
+				(@doc "Import collisions keep their selected local-name evidence before ordinary duplicate-declaration projection can reinterpret it.")
+				(then
+					(return
+						(call import_conflict_context
+							result/error result/failure/reason result/conflict))))
 
 			(let conflict (call declaration_conflict_context result/conflict))
 
@@ -1539,13 +1561,36 @@
 					&source &source start end &bindings index importer false 0u32 namespace
 					(&mut begin)))
 
+			(if existing.not-ltz?
+				(@doc "Retain the binding already selected by the failed namespace publication; its local owner, not its exported provider, owns the prior spelling.")
+				(then
+					(let-mut rejected (call graph_read index start end 30u32))
+					(let prior bindings[existing.to-u32])
+
+					(if
+						(:and?
+							(:eq? prior/owner importer)
+							(:ne? namespace DeclarationNamespace:None)
+							(:lt? prior/start prior/end)
+							(:lte? prior/end source.len))
+						(@doc "Only an actual earlier local-name span supplies both-site evidence; synthetic or unavailable names retain the generic failure.")
+						(then
+							(:set rejected/reason DiagnosticReason:ImportLocalNameConflict)
+							(:set rejected/conflict
+								(DeclarationConflict:new
+									(kind namespace)
+									(original
+										(SourceLocation:new
+											(file prior/owner) (start prior/start)
+											(end prior/end)))))))
+
+					(return rejected)))
+
 			(if
-				(:or?
-					existing.not-ltz?
-					(:and?
-						(:eq? namespace DeclarationNamespace:Type)
-						(call is_reserved_type_name &source start end)))
-				(@doc "A conflict points at the new local spelling.")
+				(:and?
+					(:eq? namespace DeclarationNamespace:Type)
+					(call is_reserved_type_name &source start end))
+				(@doc "A reserved type name is not an observed binding collision and keeps its original diagnostic and primary.")
 				(then (return (call graph_read index start end 30u32))))
 
 			(if (:not-lt? index bindings.len.to-i32)
@@ -2823,6 +2868,43 @@
 
 			(return rejected)))
 
+	(fn rebase_c_import_conflict (params (files &[]SuppliedFile) (read GraphRead) (checked GraphRead)) (returns GraphRead)
+		(@doc "At the existing private C arena-to-file conversion only, rebase the already captured earlier local name through its known owner file, without another binding or provider lookup.")
+		(body
+			(let-mut retained read)
+			(let prior checked/conflict/original)
+
+			(if
+				(:and?
+					(:eq? read/error 30u32)
+					(:eq? checked/error 30u32)
+					(call reason_is_import_local_name_conflict checked/reason)
+					checked/file.ltz?
+					prior/file.not-ltz?
+					(:lt? prior/file files.len.to-i32))
+				(@doc "This call site alone proves that the unchecked name spans address the shared arena; an already physical failure is never rebased twice.")
+				(then
+					(let owner files[prior/file.to-u32])
+
+					(if
+						(:and?
+							(:not-lt? prior/start owner/source_start)
+							(:lt? prior/start prior/end)
+							(:lte? prior/end owner/source_end))
+						(@doc "Only the selected owner's actual bounded bytes authorize converting the previous local-name location.")
+						(then
+							(:set retained/reason checked/reason)
+							(:set retained/conflict
+								(DeclarationConflict:new
+									(kind checked/conflict/kind)
+									(original
+										(SourceLocation:new
+											(file prior/file)
+											(start (:sub prior/start owner/source_start))
+											(end (:sub prior/end owner/source_start))))))))))
+
+			(return retained)))
+
 	(fn retain_c_dependency_failure (params (read GraphRead) (checked GraphRead)) (returns GraphRead)
 		(@doc "Carry only an explicitly captured missing-provider or missing-export cause across the existing private-value physical-source rebase.")
 		(body
@@ -2967,9 +3049,12 @@
 						(then
 							(return
 								(call retain_c_dependency_failure
-									(call c_scope_error
-										&files &trees use/owner offset checked/start checked/end
-										checked/error)
+									(call rebase_c_import_conflict
+										&files
+										(call c_scope_error
+											&files &trees use/owner offset checked/start checked/end
+											checked/error)
+										checked)
 									checked))))
 
 					(let-mut rejected
@@ -2982,6 +3067,13 @@
 							(reason DiagnosticReason:None) (next offset) (start checked/start)
 							(end checked/end) (error checked/error) (file checked/file)
 							(conflict checked/conflict)))
+
+					(if
+						(:and?
+							(:eq? checked/error 30u32)
+							(call reason_is_import_local_name_conflict checked/reason))
+						(@doc "A deeper private scope already converted both sites to physical file coordinates; retain its cause and never rebase them again.")
+						(then (:set rejected/reason checked/reason)))
 
 					(if
 						(:and?

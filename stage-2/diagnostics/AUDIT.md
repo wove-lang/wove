@@ -2932,3 +2932,22 @@ shared-argument-borrow rejection in the forbidden-entry fixture therefore keeps
 its own Source24 reason and exact location in format; it is not relabelled as an
 entry error. The dedicated host recipe retains this mode-specific precedence
 alongside both check/build entry explanations and open-file preservation.
+
+## Imported local-name collisions (#3703)
+
+`import.local_name_conflict` belongs only to `publish_binding_from` after its
+existing namespace lookup selects a real previous local name. Source30 and the
+new selector's primary remain unchanged. The retained original uses the selected
+binding's owner and local-name span, never its canonical provider declaration.
+Both import/local and import/alias conflicts share the static explanation, a
+previous-name note and an explicit as/rename repair. Reserved type names, missing
+exports, invalid selectors, ordinary duplicate declarations and table capacity
+retain their separate guards and precedence.
+
+The existing GraphRead reason and DeclarationConflict carry the evidence. Only a
+matching first failure transfers both sites through graph completion; import
+projection precedes ordinary declaration-conflict projection. At the existing
+private C arena-to-file boundary, the prior name is rebased through its already
+known owner range once. No name lookup, source traversal or native validation is
+repeated. Closed owned normalization keeps only the cause and prior local-name
+location, clearing stale namespace, provider, type, binding and argument data.
