@@ -216,6 +216,7 @@ NATIVE_HEADER_SHARDS ?= 0 1 2 3
 NATIVE_HEADER_SHARD_COUNT := 4
 NATIVE_HEADER_TESTS := $(addprefix test-native-,$(NATIVE_HEADER_GROUPS))
 NATIVE_HEADER_TARGETS := $(foreach group,$(NATIVE_HEADER_GROUPS),$(addprefix test-native-header/$(group)/,$(NATIVE_HEADER_SHARDS)))
+NATIVE_HEADER_EXTRA_nl_types := test-native-catalog
 NATIVE_HEADER_EXTRA_utime := test-native-utime-oracle
 NATIVE_HEADER_EXTRA_regex := test-native-regex-startend-oracle
 NATIVE_HEADER_EXTRA_spawn := test-native-spawn-deployment
@@ -2131,6 +2132,17 @@ test-native-utime-oracle: $(STAGE2)/utime/oracle
 $(STAGE2)/utime/oracle: $(NATIVE_CLI_FIXTURES)/utime/oracle.c $(NATIVE_CLI_FIXTURES)/utime/oracle.h
 	mkdir -p "$(@D)"
 	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -Wall -Wextra -Wpedantic -Werror "$<" -o "$@"
+
+# Use the host catalog format when its standard generator is installed.
+.PHONY: test-native-catalog
+test-native-catalog: $(TEST_COMPILER)
+	@if command -v gencat >/dev/null 2>&1; then \
+		set -e; mkdir -p "$(STAGE2)/catalog"; \
+		CLANG='$(CLANG)' "$(TEST_COMPILER)" build "$(NATIVE_CLI_FIXTURES)/nl_types/messages.wove" -o "$(STAGE2)/catalog/messages" --cflag=-D_XOPEN_SOURCE=700; \
+		cd "$(STAGE2)/catalog"; \
+		printf '%s\n' '$$set 1' '1 A' > messages.msg; gencat messages.cat messages.msg; \
+		status=0; ./messages || status=$$?; test "$$status" -eq 42; \
+	else echo 'gencat unavailable, skipping catalog message lookup'; fi
 
 # Exercise the original nonterminated, maximum-count NOSUB call without ASan's regexec interceptor.
 .PHONY: test-native-regex-startend-oracle
