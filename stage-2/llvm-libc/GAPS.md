@@ -85,14 +85,12 @@ and the partial member contracts below still limit coverage.
 
 ## Native values still replaced by snapshots
 
-Across the supported profiles, 10 function results and three globals still
+Across the supported profiles, five function results and three globals still
 use `c-ext-snapshot`. Each symbol is counted once. A copied value does not
 provide the native pointer, its identity or its lifetime.
 
 | Family | Remaining | Symbols | Required support |
 | --- | ---: | --- | --- |
-| Mixed origins | 3 | `basename`, `dirname`, `realpath` | Preserve interior, ambient or allocated results as allowed by the arguments and target. |
-| Allocated text | 2 | `strdup`, `strndup` | Transfer the nullable native allocation and release it exactly once. |
 | Database records | 4 | `getgrgid`, `getgrnam`, `getgruuid`, `getgrent` | Protect recycled records and nested member vectors through use. |
 | State array | 1 | `seed48` | Bound the returned array and respect replacement on later calls. |
 | Environment global | 1 | `environ` | Preserve the vector and its entries across environment mutation only with proven loans. |
@@ -489,10 +487,14 @@ consume the pointer predicate, then reuse their original owned path without
 its logical trailing NUL. The registered `temporary-paths` group exercises
 both bridge origins under native declaration and feature-profile selection.
 
-`realpath` remains allocation-mode-only: its present declaration requires a
-null resolved argument and returns an owned optional snapshot. The complete
-caller-provided resolved-buffer mode still needs a capacity and conditional
-ownership contract; this temporary-path slice does not restore that mode.
+`realpath` borrows a supplied writable `PATH_MAX` destination or returns a
+nullable native owner for literal `null`. `strdup` and `strndup` return native
+owners as well. Callers can request independent bytes with `native:copy-cstr`.
+The `<libgen.h>` forms of `basename` and `dirname` consume writable terminated
+paths and restrict use of the original result to immediate consumption,
+covering input aliases and recycled static storage. The GNU `<string.h>`
+form of `basename` remains separate because including `<libgen.h>` can
+change the active declaration for the translation unit.
 
 ## Actual descriptor control
 

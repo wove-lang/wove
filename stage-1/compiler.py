@@ -3661,10 +3661,24 @@ class NativeDeclarations:
 	# Resolve the C signature and adapt only the contracts admitted by the seed.
 	def function(self, key: str, node: Form) -> NativeFunction:
 		symbol, operands, constants, result_node = read_native_function(node)
+		# Bootstrap uses only the explicit null branch of a destination-selected acquisition.
+		allocation = None
+		for directive in native_pragmas(node):
+			# Identify the destination before reading its array and nullable contracts.
+			if directive.tag == "c-ext-allocated-when-null":
+				destination, owner = form(directive, arity=2).operands
+				kind = self.local_type(key, identifier(owner))
+				if allocation is not None or not isinstance(kind, NativeType) or kind.pointer_drop is None:
+					raise SourceError(directive.line)
+				allocation = identifier(destination), kind.pointer_drop
 		parameters = {}
 		# Keep named formal order and distinguish borrowed handles from byte descriptors.
 		for name, operand in operands.items():
 			operand = type_prefix_form(operand)
+			# No descriptor or element conversion is evaluated for the absent destination.
+			if allocation is not None and name == allocation[0]:
+				parameters[name] = _MUT_BYTE_VIEW
+				continue
 			view = array_view_operand(operand)
 			# A named native borrow retains its handle or caller-place representation.
 			if isinstance(operand, Form) and operand.tag in ("&", "mut") and view is None:
@@ -3759,8 +3773,14 @@ class NativeDeclarations:
 				variadic_start = position
 				continue
 			# A nullable native reference accepts either its ordinary loan or literal null.
+			if pragma.tag == "c-ext-allocated-when-null":
+				continue
+			# The seed rejects every supplied destination at the actual argument.
 			if pragma.tag == "c-ext-nullable":
 				names = tuple(map(identifier, pragma.operands))
+				if allocation is not None and names == (allocation[0],):
+					null_only.add(allocation[0])
+					continue
 				# Only reference formals use this nullable representation in the seed.
 				if not names or any(not isinstance(parameters.get(name), (NativeRef, NativePlaceRef)) for name in names):
 					raise SourceError(pragma.line)
@@ -3841,6 +3861,9 @@ class NativeDeclarations:
 			if pragma.tag == "c-ext-array":
 				buffer, count = form(pragma, arity=2).operands
 				name = identifier(buffer)
+				# This branch cannot access a destination and has no capacity to check.
+				if allocation is not None and name == allocation[0]:
+					continue
 				# A typed array contract needs a unique non-vector view.
 				view = parameters.get(name)
 				if not isinstance(view, BufferType) or view == _C_STRING_ROWS or name in arrays:
@@ -3872,8 +3895,16 @@ class NativeDeclarations:
 			size = positions[factors[0]] if factors else None
 			extents[buffer] = (positions[buffer], size, positions[count])
 		# A view has exactly one supported representation. Null-only operands still have a string ABI.
-		adapted = [*strings, *string_views, *extents, *arrays, *vectors]
-		if not null_only <= strings or len(adapted) != len(set(adapted)) or any(
+		absent = set()
+		# The allocation branch requires a declared nullable destination and an explicit text copy.
+		if allocation is not None:
+			name, release = allocation
+			if name not in parameters or name not in null_only or text_field != NativeStringResult():
+				raise SourceError(node.line)
+			absent.add(name)
+			text_field = NativeStringResult(release=release)
+		adapted = [*strings, *string_views, *extents, *arrays, *vectors, *absent]
+		if not null_only <= strings | absent or len(adapted) != len(set(adapted)) or any(
 			isinstance(kind, BufferType) and name not in adapted for name, kind in parameters.items()
 		):
 			raise SourceError(node.line)
@@ -3888,7 +3919,12 @@ class NativeDeclarations:
 			for kind in parameters.values())):
 			raise SourceError(node.line)
 		# Resolve the borrowed native record separately from an implicit string snapshot.
-		if immediate:
+		if allocation is not None:
+			result = self.call_value_type(key, result_node)
+			# Only the fixed direct call can carry this acquisition into an explicit copy.
+			if immediate or snapshot or macro or variadic_start is not None or not isinstance(result, NativeType) or not result.scoped_pointer:
+				raise SourceError(node.line)
+		elif immediate:
 			result = self.call_value_type(key, result_node)
 			# Reject a bare ambient pointer or a borrowed record carrying contradictory lifetime markers.
 			if text_field != NativeStringResult() or snapshot or macro or variadic_start is not None or not isinstance(result, NativeType) or not result.scoped_pointer:
@@ -4487,8 +4523,9 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	lines = [f"#include {operand}" for operand in headers]
 	lines.append("")
 	# Erase the runtime callback ABI through an actual native call, without classifying the destructor signature.
-	releases = sorted({binding.snapshot.release for module in modules for binding in module.bindings.values()
-		if isinstance(binding, NativeFunction) and binding.snapshot is not None and binding.snapshot.release is not None})
+	releases = sorted({copy.release for module in modules for binding in module.bindings.values()
+		if isinstance(binding, NativeFunction) for copy in (binding.snapshot, binding.text_field)
+		if copy is not None and copy.release is not None})
 	# Emit one thunk per authored destructor name before any body can use it.
 	for release in releases:
 		lines.append(f"static inline __attribute__((unused)) void wv_seed_snapshot_release_{release}(void *value) {{ (void)({release})((char *)value); }}")
