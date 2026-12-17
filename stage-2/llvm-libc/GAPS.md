@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After loader
-queries, 131 spellings in 20 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After ambient wide-character
+descriptors, 127 spellings in 19 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -60,7 +60,7 @@ and `va_list` calls including `vsyslog` remain open.
 | `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
 | `pthread.h`, `threads.h`, `semaphore.h` | Thread callbacks, retained arguments, identity and concurrent or repeated lock ownership. |
 | `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, residency vectors, remote address spaces and nested message graphs. |
-| `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. The explicit `_l` calls leave ambient descriptor functions outstanding. |
+| `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
 | `time.h`, `locale.h`, `mqueue.h` | Retained timer notification payloads, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
 | `fenv.h`, `math.h`, `termios.h` | Decimal rounding, width-specific classification and window-size calls depend on target declarations. Generic `isnan` does not export the individual names. |
@@ -895,8 +895,11 @@ The following boundaries remain relevant to future native API work:
 - Static libc database records and text may be invalidated by subsequent native
   calls. Owned snapshots only establish the contract explicitly declared for
   that actual API; they do not justify substituting a narrowed native call.
-- Locale-dependent descriptors must retain their producing locale association;
-  ambient/global-locale invalidation remains a separate requirement.
+- Ambient `wctype` and `wctrans` descriptors survive pure computations,
+  `iswctype`, `towctrans` and declared preserving calls. An unmarked call
+  requires a fresh lookup. Explicit `_l` descriptors retain a distinct owner
+  loan. Exclude concurrent locale changes throughout ambient use. Passing
+  ambient descriptors through ordinary Wove helpers remains unsupported.
 - Unsupported platform headers and feature profiles remain Clang availability
   boundaries. No replacement native implementation or fallback shim is implied.
 

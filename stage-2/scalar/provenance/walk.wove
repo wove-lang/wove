@@ -8,7 +8,8 @@
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../borrowed_places.wove" (only is_temporary_carrier_borrow))
 	(use wove-file "../conditional.wove" (only is_pending_value))
-	(use wove-file "../descriptor/origin.wove" (only native_handle_operation_origin))
+	(use wove-file "../descriptor/origin.wove" (only (type DescriptorSource) native_handle_operation_origin))
+	(use wove-file "../descriptor/types.wove" (only descriptor_payload))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../loans.wove" (only checked_access_conflict loan_conflict_at))
@@ -17,7 +18,7 @@
 	(use wove-file "../output/refinement.wove" (only refine_output_condition))
 	(use wove-file "../output/roles.wove" (only (value output_unwrap_read_use)))
 	(use wove-file "../output/schema.wove" (only output_formal))
-	(use wove-file "../output/states.wove" (only initialized_record))
+	(use wove-file "../output/states.wove" (only initialized_record current_lookup has_current_lookups))
 	(use wove-file "../owners.wove" (only is_owner_take native_handle_consume_kind native_storage_mut_borrow_kind))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type is_scoped_native_value is_optional_readonly_view is_optional_exclusive_view))
 	(use wove-file "../requests/access.wove" (only request_address_allowed request_operand wait_member independent_request_value))
@@ -216,7 +217,7 @@
 									&expressions &records site expressions[operand.to-u32]/type
 									row/kind))
 
-							(if (:eq? origin/status 2u32)
+							(if (:eq? origin/status DescriptorSource:Owner)
 								(@doc "An exact owner place retains its independent operand lifetime boundary.")
 								(then (:set operand_consumer -1i32)))))
 
@@ -324,6 +325,24 @@
 			(if (:or? (:eq? row/kind 3u32) (:eq? row/kind indirect_call_kind))
 				(@doc "Validate the complete actual call frontier before any preparation effect or ordinary native completion.")
 				(then
+					(match row/ambient_effect
+						(@doc "Check the ambient environment after all arguments have evaluated, including any nested calls.")
+						(case Invalidate
+							(if (call has_current_lookups &context/flow/outputs)
+								(@doc "Unrelated calls need no descriptor state allocation.")
+								(then (set context/flow/outputs/ambient ([]i32:alloc 0u32)))))
+						(case Preserve)
+						(case Lookup
+							(if (:not? (call current_lookup &context/flow/outputs site))
+								(@doc "A fresh lookup reestablishes this site's validity without growing loop state.")
+								(then (:push context/flow/outputs/ambient site))))
+						(case Read
+							(let lookup)
+
+							(if (:not? (call current_lookup &context/flow/outputs lookup))
+								(@doc "An intervening call may have changed the ambient environment on a reachable path.")
+								(then (return (call entry_at node -1i32 24u32))))))
+
 					(let preparation_call
 						(call checked_native_preparation_call
 							&source_bytes (&mut context) &records &nodes &statements &expressions
@@ -428,7 +447,10 @@
 						(call native_handle_operation_origin
 							&expressions &records site row/type row/kind))
 
-					(if (:or? (:not? (call is_native_owner row/type)) (:ne? origin/status 2u32))
+					(if
+						(:or?
+							(:not? (call is_native_owner row/type))
+							(:ne? origin/status DescriptorSource:Owner))
 						(@doc "A native handoff still requires the exact original checked Owner place; arbitrary pointer values and unsupported operations do not acquire a lifecycle transfer.")
 						(then (return (call entry_at node -1i32 24u32))))
 
@@ -729,8 +751,13 @@
 						(@doc "Apply the complete checked carrier-call contract before exposing its result.")
 						(then (return (call entry_at node -1i32 24u32))))))
 
+			(let parent
+				(if (:gtz? (call descriptor_payload &records row/type))
+					(@doc "Opaque descriptors have no heap payload. Their lexical owner loan is checked against later arguments in loans.wove and ambient readers revalidate at the call boundary.")
+					(then -1i32)
+					(else consumer)))
 			(let retained
-				(call retain_completed_provenance (&mut context) site consumer result/value))
+				(call retain_completed_provenance (&mut context) site parent result/value))
 
 			(if retained.not?
 				(@doc "Retain the call result before releasing evaluated arguments.")

@@ -2392,6 +2392,27 @@ For example, `(native:copy-cstr (call realpath &path null))` copies and releases
 a successful allocation. Passing `(&mut buffer)` instead requires at least
 `PATH_MAX` characters and keeps the buffer borrowed through the copy.
 
+A native function marked `(c-ext-ambient)` either returns one optional
+borrowed descriptor or accepts one bare descriptor. It preserves the
+ambient environment. For example, an ambient lookup and reader use the
+same nominal type as the explicit-locale pair.
+
+```wove
+(let maybe (call wctype "alpha"))
+(if maybe.none? (then (return 1i32)))
+(let letters maybe.unwrap)
+(let first (call iswctype a letters))
+(let second (call iswctype b letters))
+```
+
+A reader requires the original ambient lookup to remain valid on every
+path, including while evaluating its other arguments. Pure operations and
+native calls promising `(c-ext-preserves-ambient)` keep the proof. Other
+calls invalidate it. Ambient and explicit owner sources are distinct.
+Callers must prevent concurrent changes to the ambient environment from
+lookup through the last use. For wide descriptors this includes changes to
+the current locale and its character classification rules.
+
 For ambient storage, `(@pragma (c-ext-immediate-result))` restricts the
 original nullable pointer to a direct `.is-null` test, an explicitly granted
 text copy or one argument

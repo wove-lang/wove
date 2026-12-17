@@ -3,7 +3,12 @@ Copyright (c) 2026 wove contributors
 SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 
-# Explicit-locale classification and transformation descriptors
+# Classification and transformation descriptors
+
+Both origins also exercise ordinary ambient lookups in C17. A missing class
+returns none. Repeated classification survives transformation and a preserving
+call. A possible locale change on one branch invalidates the descriptor
+before the next reader. The rejection fixture only checks source.
 
 Linux bundled `<wctype.h>`, Darwin bundled `<xlocale.h>` and the project bridge
 use the canonical Class from `<wctype.h>` and the same owned Locale,
