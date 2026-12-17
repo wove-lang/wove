@@ -25,7 +25,7 @@
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
-	(use wove-file "../source/c_owners.wove" (only has_storage is_c_storage_type read_c_owner))
+	(use wove-file "../source/c_owners.wove" (only owns_region has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
 	(use wove-file "../source/c_record_out.wove" (only read_c_record_out (type CRecordOut)))
 	(use wove-file "../source/c_records.wove" (only))
@@ -1355,6 +1355,10 @@
 						(element (call native_value_type &records row)) (extent count/extent))))))
 
 	(let prefix_bytes_marker "c-ext-prefix-bytes")
+	(let region_length_marker "c-ext-region-length")
+	(let region_end_marker "c-ext-end-region")
+	(let region_mask_marker "c-ext-forbid-bits")
+	(let region_bytes_marker "c-ext-region-bytes")
 	(let required_field_marker "c-ext-require-field")
 	(let positive_output_marker "c-ext-positive-output")
 	(let positive_reader_marker "c-ext-positive-reader")
@@ -1781,18 +1785,173 @@
 					(set prefix pointer)
 					(set extents extents.inc)))
 
+			(let-mut region_length -1i32)
+			(let-mut region_owner -1i32)
+			(let-mut region_count -1i32)
+
+			(match (call native_name_pair &arena &nodes parts &region_mask_marker)
+				(@doc "A named integer mask excludes operations which would replace unrelated native storage.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+					(let name nodes[site.to-u32])
+					(let position
+						(call find_parameter &arena &nodes name &parameters next_param limit))
+
+					(if (:or? position.ltz? contracts/macro contracts/variadic.nez?)
+						(@doc "A guard requires a fixed caller-supplied flag operand.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(let-mut flags parameters[position.to-u32])
+
+					(if (:or? (:ne? flags/type 5u32) (:not? (call is_c_value_mode flags/c_mode)))
+						(@doc "A mask guards one unmodified i32 value.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(set flags/c_mode (CArgumentMode:RegionMask name/next_sibling))
+					(:set parameters position.to-u32 flags)
+					(set extents extents.inc)))
+
+			(match (call native_name_pair &arena &nodes parts &region_bytes_marker)
+				(@doc "Resolve both members of a bounded base-address operation before classifying its loans.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+					(let name nodes[site.to-u32])
+					(set region_owner
+						(call find_parameter &arena &nodes name &parameters next_param limit))
+					(set region_count
+						(call find_parameter
+							&arena &nodes nodes[name/next_sibling.to-u32] &parameters next_param
+							limit))
+
+					(if
+						(:or?
+							region_owner.ltz?
+							region_count.ltz?
+							contracts/macro
+							contracts/variadic.nez?
+							(:not? (call is_native_owner parameters[region_owner.to-u32]/type))
+							(:not? (call is_native_integer parameters[region_count.to-u32]/type)))
+						(@doc "The count must retain its native integer identity.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(let owner
+						(call read_c_owner
+							&arena &nodes
+							nodes[(:to-u32 (call native_owner_declaration parameters[region_owner.to-u32]/type))]))
+
+					(match owner/storage
+						(@doc "Only an owner with a captured extent can prove this bound.")
+						(case SizedRegion)
+						(case _ (return (call entry_at name -1i32 23u32))))
+
+					(set extents extents.inc)))
+
 			(for (let index) (range next_param limit)
 				(@doc "A status-gated record must remain opaque and use a direct fixed native call.")
 				(body
 					(let-mut formal parameters[index.to-u32])
 					(let item nodes[formal/name.to-u32])
 					(let part (call form_parts &arena &nodes nodes[item/parent.to-u32]))
+					(let length_marker
+						(call read_c_marker &arena &nodes part &region_length_marker))
+					(let end_marker (call read_c_marker &arena &nodes part &region_end_marker))
+
+					(if (:or? length_marker/error.nez? end_marker/error.nez?)
+						(@doc "Reject malformed or repeated region markers at the formal.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(if length_marker/present
+						(@doc "The owner remembers exactly one captured native length.")
+						(then
+							(if
+								(:or?
+									contracts/macro
+									contracts/variadic.nez?
+									region_length.not-ltz?
+									(:not? (call is_native_integer formal/type)))
+								(@doc "A fixed acquisition supplies exactly one native length.")
+								(then (return (call entry_at item -1i32 23u32))))
+
+							(match formal/c_mode
+								(@doc "The original by-value length cannot also have another access role.")
+								(case Value (set formal/c_mode CArgumentMode:RegionLength))
+								(case _ (return (call entry_at item -1i32 23u32))))
+
+							(set region_length index)
+							(:set parameters index.to-u32 formal)))
+
+					(if end_marker/present
+						(@doc "A release returns its native status and keeps exclusive access through the transition.")
+						(then
+							(if
+								(:or?
+									contracts/macro
+									contracts/variadic.nez?
+									(:ne? concrete_result 5u32)
+									(:not? (call is_native_owner formal/type))
+									(:not?
+										(call owns_region
+											(call read_c_owner
+												&arena &nodes
+												nodes[(:to-u32 (call native_owner_declaration formal/type))]))))
+								(@doc "Only a native region supports status-dependent retirement.")
+								(then (return (call entry_at item -1i32 23u32))))
+
+							(match formal/c_mode
+								(@doc "The address must be held exclusively until the native result is known.")
+								(case StorageMut (set formal/c_mode CArgumentMode:RegionRelease))
+								(case _ (return (call entry_at item -1i32 23u32))))
+
+							(:set parameters index.to-u32 formal)))
 
 					(if (call is_native_owner formal/type)
 						(@doc "Value storage exposes its address only to an initializer and remains opaque to mutable or nullable loans.")
 						(then
 							(let row (call native_owner_declaration formal/type))
 							(let owner (call read_c_owner &arena &nodes nodes[row.to-u32]))
+
+							(if (call owns_region owner)
+								(@doc "A region supplies the returned address directly, never the address of its owner slot.")
+								(then
+									(match owner/storage
+										(@doc "Only sized regions can lend bounded ranges to operations other than release.")
+										(case SizedRegion
+											(if (:ne? index region_owner)
+												(@doc "Require the paired native length even for explicit release.")
+												(then (return (call entry_at item -1i32 23u32))))
+
+											(let-mut size parameters[region_count.to-u32])
+
+											(match size/c_mode
+												(@doc "A range check must not overwrite an existing argument policy.")
+												(case Value)
+												(case _ (return (call entry_at item -1i32 23u32))))
+
+											(let ordinal (:sub index next_param))
+
+											(match formal/c_mode
+												(@doc "A release must cover the entire range. Ordinary loans permit bounded prefixes.")
+												(case StorageShared
+													(set size/c_mode
+														(CArgumentMode:RegionLimit ordinal)))
+												(case StorageMut
+													(set size/c_mode
+														(CArgumentMode:RegionLimit ordinal)))
+												(case RegionRelease
+													(set size/c_mode
+														(CArgumentMode:RegionExact ordinal)))
+												(case _ (return (call entry_at item -1i32 23u32))))
+
+											(:set parameters region_count.to-u32 size))
+										(case _
+											(match formal/c_mode
+												(@doc "An unsized attachment cannot lend any implicit range.")
+												(case RegionRelease)
+												(case _ (return (call entry_at item -1i32 23u32))))))))
 
 							(match owner/storage
 								(@doc "Only an explicitly bounded argument can expose a prefix and its tail.")
@@ -2496,6 +2655,38 @@
 								(@doc "A writer promises a signed native count or negative failure.")
 								(then (return (call entry_at result_node -1i32 23u32)))))
 						(case _))))
+
+			(if (call is_native_owner result_type)
+				(@doc "A region producer must be a fixed native call and preserve its declared extent.")
+				(then
+					(let owner
+						(call read_c_owner
+							&arena &nodes
+							nodes[(:to-u32 (call native_owner_declaration result_type))]))
+
+					(if (call owns_region owner)
+						(@doc "Managed result capture needs the ordinary native argument path.")
+						(then
+							(if
+								(:or?
+									contracts/macro
+									contracts/variadic.nez?
+									(match owner/storage
+										(@doc "Only a sized acquisition takes a declared byte count.")
+										(case SizedRegion region_length.ltz?)
+										(case _ region_length.not-ltz?)))
+								(@doc "Never invent or discard an acquisition length.")
+								(then (return (call entry_at result_node -1i32 23u32))))
+
+							(set storage true))
+						(else
+							(if region_length.not-ltz?
+								(@doc "Ordinary handles cannot retain mapping lengths.")
+								(then (return (call entry_at result_node -1i32 23u32)))))))
+				(else
+					(if region_length.not-ltz?
+						(@doc "A scalar result has no owner for the captured extent.")
+						(then (return (call entry_at result_node -1i32 23u32))))))
 
 			(let text_result (call read_c_text_result &arena &nodes parts))
 			(let presence (call read_c_presence_only &arena &nodes parts))

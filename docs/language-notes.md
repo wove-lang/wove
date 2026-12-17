@@ -1608,10 +1608,35 @@ pointer without creating backing storage or a loan. The formal remains
 `&[]u8`, and every present argument keeps the same static-storage restrictions.
 The contract does not apply to macros, variadic calls or mutable formals.
 
+### Returned native regions
+
+A bridge can give an opaque `void *` result the owner contract
+`(c-ext-owned (drop munmap) (sized-region -1))`. The acquisition's native
+`size_t` formal carries `(@pragma (c-ext-region-length))`. The owner retains
+the original byte count and base address. Only the declared minus-one
+sentinel means failure. A successful zero address remains live.
+
+* `(c-ext-region-bytes base length)` checks the native byte count against
+  the owner before entry. Use a mutable loan for protection changes.
+* Mark the mutable release formal with `(@pragma (c-ext-end-region))`.
+  Release requires the original size. The native `i32` status passes through.
+  Zero retires the owner. Failure preserves it for retry or scope cleanup.
+* `(c-ext-owned (drop shmdt) (region -1))` models an address without a
+  known extent. Only the matching exclusive release can borrow it.
+* `(c-ext-forbid-bits flags MAP_FIXED)` rejects a captured `i32` flag word
+  with any of the specified bits set. The caller still supplies the flags
+  and the explicit null address hint.
+
+Region owners grant no direct memory access. An inactive owner has no
+automatic release obligation. A live one releases the complete acquisition
+on scope exit.
+
 ### Native integer prefixes with byte payloads
 
-A bridge can declare a signed native integer prefix representable as `i64`
-followed immediately by payload bytes. For example, `<sys/msg.h>` uses
+A bridge can declare a signed or unsigned native integer prefix followed
+immediately by payload bytes. Construction requires the supplied `i64` to fit
+the native type. A native writer must return prefix values representable as
+`i64`. For example, `<sys/msg.h>` uses signed `long` in
 `(type Message (@pragma (c-ext-owned byte-prefix)) (c-type "long"))`.
 
 * `(native:alloc Message 3i64 "abc")` checks the prefix conversion and

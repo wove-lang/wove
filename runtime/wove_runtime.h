@@ -548,6 +548,22 @@ void wvrt_prefix_fill(wvrt_c_storage *, const void *, wvrt_slice);
 // Fetch an initialized native prefix or its current valid payload size without exposing a pointer.
 #define WVRT_PREFIX_READ(type, owner, file, start, end) \
 	(wvrt_c_storage_access((owner), 0, (file), (start), (end)), (int64_t)*(const type *)wvrt_c_storage_data(owner))
+// Reserve the owner before evaluating the native acquisition so allocation failure cannot leak an address.
+wvrt_c_storage *wvrt_region_reserve(size_t, int32_t, uint32_t, uint32_t);
+wvrt_c_storage *wvrt_region_publish(wvrt_c_storage *, void *);
+size_t wvrt_region_size(const wvrt_c_storage *);
+void wvrt_region_release(wvrt_c_storage *, int);
+void wvrt_region_limit(wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);
+void wvrt_region_exact(wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);
+void wvrt_region_flags(unsigned int, unsigned int, int32_t, uint32_t, uint32_t);
+#define WVRT_REGION_NEW(length, file, start, end, call) \
+	__extension__ ({ \
+		wvrt_c_storage *wvrt_slot = wvrt_region_reserve((length), (file), (start), (end)); \
+		wvrt_region_publish(wvrt_slot, (call)); \
+	})
+
+// These two arguments are used together only for automatic whole-region cleanup.
+#define WVRT_REGION_ARGUMENTS(owner) (*(void **)wvrt_c_storage_data(owner)), wvrt_region_size(owner)
 
 // Use the declared byte-tail members and their actual native layout.
 #define WVRT_C_TAIL_ALLOC(type, count, bytes, capacity, file, start, end) \

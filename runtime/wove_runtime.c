@@ -995,6 +995,7 @@ typedef enum { WVRT_NO_TAIL, WVRT_MEMBER_TAIL, WVRT_PREFIX_TAIL } wvrt_tail_layo
 
 struct wvrt_c_storage {
 	wvrt_tail_layout tail_layout;
+	size_t region_length;
 	wvrt_hold_state hold;
 	int32_t hold_file;
 	uint32_t hold_start, hold_end;
@@ -1029,6 +1030,7 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "could not allocate C storage");
 	}
 	wvrt_storage->wvrt_result = WVRT_VECTOR_UNTRACKED;
+	wvrt_storage->region_length = 0;
 	wvrt_storage->wvrt_layout = WVRT_VECTOR_PLAIN;
 	wvrt_storage->wvrt_operation = WVRT_VECTOR_FRESH;
 	wvrt_storage->hold = WVRT_IDLE;
@@ -1091,6 +1093,49 @@ void wvrt_prefix_finish(wvrt_c_storage *owner, uint32_t result) {
 	if (result > owner->payload_limit) return;
 	owner->payload_limit = result;
 	owner->wvrt_active = 1;
+}
+
+// Keep the acquired address in a slot separate from its active state and original extent.
+wvrt_c_storage *wvrt_region_reserve(size_t length, int32_t file, uint32_t start, uint32_t end) {
+	int saved = errno;
+	wvrt_c_storage *slot = wvrt_c_storage_new(sizeof(void *), _Alignof(void *), file, start, end);
+	slot->region_length = length;
+	errno = saved;
+	return slot;
+}
+
+// Zero can be a live address. Only the declared all-ones sentinel indicates failure.
+wvrt_c_storage *wvrt_region_publish(wvrt_c_storage *slot, void *address) {
+	*(void **)slot->wvrt_data = address;
+	slot->wvrt_active = address != (void *)(intptr_t)-1;
+	return slot;
+}
+
+// Automatic cleanup always uses the same length as the original acquisition.
+size_t wvrt_region_size(const wvrt_c_storage *slot) {
+	return slot->region_length;
+}
+
+// Preserve the live owner for a later retry after any nonzero release status.
+void wvrt_region_release(wvrt_c_storage *slot, int status) {
+	if (status == 0) slot->wvrt_active = 0;
+}
+
+// A base-address operation may cover only a prefix of the original range.
+void wvrt_region_limit(wvrt_c_storage *slot, size_t count, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(slot, 0, file, start, end);
+	if (count > slot->region_length) wvrt_record_capacity_trap(file, start, end);
+}
+
+// A partial unmap would split ownership and invalidate whole-range cleanup.
+void wvrt_region_exact(wvrt_c_storage *slot, size_t count, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(slot, 0, file, start, end);
+	if (count != slot->region_length) wvrt_record_capacity_trap(file, start, end);
+}
+
+// Reject replacement flags before native entry without modifying the captured value.
+void wvrt_region_flags(unsigned int flags, unsigned int mask, int32_t file, uint32_t start, uint32_t end) {
+	if (flags & mask) wvrt_trap_at_span(file, start, end, "forbidden native flags");
 }
 
 // Allocate the full header and the requested byte tail at the native alignment.
