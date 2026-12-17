@@ -31,6 +31,13 @@
 		(fn wove_pool_map (params (pool &PoolHandle) (run (fn-type (params i32) (returns i32))) (inputs &[]i32) (results (mut []i32)) (count u32) (width u32)) (returns bool)
 			(@pragma (c-ext-callback-thread run) (c-ext-array inputs count) (c-ext-array results count)))
 
+		(fn wove_pool_map_shared (generic (type T)) (params (pool &PoolHandle) (context (&
+						(@pragma (c-ext-void-ptr))
+						T)) (run (fn-type (params (&
+								(@pragma (c-ext-void-ptr))
+								T) i32) (returns i32))) (inputs &[]i32) (results (mut []i32)) (count u32) (width u32)) (returns bool)
+			(@pragma (c-ext-callback-thread run) (c-ext-array inputs count) (c-ext-array results count)))
+
 		(fn wove_pool_spawn (params (permit PermitHandle) (run (fn-type (params i32) (returns i32))) (input i32)) (returns ReceiptHandle)
 			(@pragma (c-ext-callback-thread run)))
 
@@ -51,7 +58,7 @@
 
 		(fn wove_receipt_key (params (receipt &ReceiptHandle)) (returns u32)))
 
-	(use c-header "./wove_pool.h" (only (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_pool_map wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
+	(use c-header "./wove_pool.h" (only (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_pool_map wove_pool_map_shared wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
 
 	(struct Pool
 		(@doc "Keep the native pool handle under one Wove owner.")
@@ -182,14 +189,19 @@
 		(body
 			(return (call wove_receipt_key &receipt/handle))))
 
-	(fn try_map_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pool &Pool) (inputs &[]i32) (width u32)) (returns (optional []i32))
-		(@doc "Refill on any completion and preserve input order without holding more than width receipts.")
+	(fn batch_storage (params (count u32) (width u32)) (returns (optional []i32))
+		(@doc "Reserve all results before publishing any frame or lending a context.")
 		(body
-			(if (u32:eqz? width)
+			(if width.eqz?
 				(@doc "No progress is possible with a zero admission bound.")
 				(then (return (optional:none ([] i32)))))
 
-			(let storage ([]:try-alloc i32 ([]:len inputs)))
+			(return ([]i32:try-alloc count))))
+
+	(fn try_map_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pool &Pool) (inputs &[]i32) (width u32)) (returns (optional []i32))
+		(@doc "Refill on any completion and preserve input order within the requested width.")
+		(body
+			(let storage (call batch_storage ([]:len inputs) width))
 
 			(if (bool:or? (optional:none? storage) (u32:eqz? ([]:len inputs)))
 				(@doc "An empty mapping or failed allocation requires no worker.")
@@ -201,6 +213,27 @@
 				(bool:not?
 					(call wove_pool_map
 						&pool/handle (fn-ref Run) &inputs (&mut results) ([]:len inputs) width))
+				(@doc "Every admitted writer has finished before a partial output is released.")
+				(then (return (optional:none ([] i32)))))
+
+			(return (optional:some (move results)))))
+
+	(fn try_map_shared_on (generic (type T Sync) (fn Run (fn-type (params &T i32) (returns i32)))) (params (pool &Pool) (context &T) (inputs &[]i32) (width u32)) (returns (optional []i32))
+		(@doc "Lend one immutable context to the entire batch and drain every reader before returning.")
+		(body
+			(let storage (call batch_storage ([]:len inputs) width))
+
+			(if (bool:or? (optional:none? storage) (u32:eqz? ([]:len inputs)))
+				(@doc "An empty mapping or failed allocation requires no worker.")
+				(then (return (move storage))))
+
+			(let-mut results (move (optional:unwrap storage)))
+
+			(if
+				(bool:not?
+					(call (specialize wove_pool_map_shared T)
+						&pool/handle &context (fn-ref Run) &inputs (&mut results) ([]:len inputs)
+						width))
 				(@doc "Every admitted writer has finished before a partial output is released.")
 				(then (return (optional:none ([] i32)))))
 
