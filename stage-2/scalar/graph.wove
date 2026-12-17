@@ -23,7 +23,7 @@
 	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal))
 	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_result_type read_c_array_constants read_c_function))
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
-	(use wove-file "../source/c_markers.wove" (only read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
+	(use wove-file "../source/c_markers.wove" (only read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
@@ -1354,6 +1354,9 @@
 					(FixedArrayShape:new
 						(element (call native_value_type &records row)) (extent count/extent))))))
 
+	(let positive_output_marker "c-ext-positive-output")
+	(let positive_reader_marker "c-ext-positive-reader")
+
 	(fn register_bridge_signature (params (arena &[]u8) (nodes &[]SourceNode) (declaration i32) (resource i32) (copy_result bool) (scope FunctionScope) (context SelectionContext) (functions (mut []ScalarFunction)) (index i32) (parameters (mut []ScalarParameter)) (next_param i32) (records &[]ScalarRecord) (bindings (mut BindingView)) (flags &[]u8)) (returns EntryRead)
 		(@doc "Register a checked C bridge signature using the same parameter rows as Wove functions.")
 		(body
@@ -1721,6 +1724,71 @@
 			(if invalid_selector.not-ltz?
 				(@doc "Resolve the entire selector relation before publishing the native signature.")
 				(then (return (call entry_at nodes[invalid_selector.to-u32] -1i32 23u32))))
+
+			(for (let index) (range next_param limit)
+				(@doc "A status-gated record must remain opaque and use a direct fixed native call.")
+				(body
+					(let-mut formal parameters[index.to-u32])
+					(let item nodes[formal/name.to-u32])
+					(let part (call form_parts &arena &nodes nodes[item/parent.to-u32]))
+					(let producer (call read_c_marker &arena &nodes part &positive_output_marker))
+					(let reader (call read_c_marker &arena &nodes part &positive_reader_marker))
+
+					(if
+						(:or?
+							producer/error.nez?
+							reader/error.nez?
+							(:and? producer/present reader/present))
+						(@doc "A single original operand cannot both prove and require a write.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(if (:and? producer/present.not? reader/present.not?)
+						(@doc "Unmarked record arguments keep their existing permissions.")
+						(then (continue)))
+
+					(if
+						(:or?
+							contracts/macro
+							contracts/variadic.nez?
+							(:not? (call is_place_reference formal/type))
+							(:and?
+								producer/present
+								(:or?
+									(:ne? concrete_result 5u32)
+									(:not? (call is_mutable_place_reference formal/type))))
+							(:and? reader/present (call is_mutable_place_reference formal/type)))
+						(@doc "Only an exclusive output can establish a positive i32 result proof. Readers must be shared.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(let target (call place_reference_target &records formal/type))
+
+					(if
+						(:or?
+							(:not? (call is_record_type target))
+							(:not?
+								(call is_native_record
+									records[(:to-u32 (call record_index target))]))
+							records[(:to-u32 (call record_index target))]/count.nez?)
+						(@doc "Fields could expose a failed or incomplete native write outside this contract.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(match formal/c_mode
+						(@doc "Only an ordinary output can also opt into explicit native null.")
+						(case Value
+							(set formal/c_mode
+								(if reader/present
+									(@doc "A required reader keeps the active record's original address.")
+									(then CArgumentMode:PositiveReader)
+									(else CArgumentMode:PositiveOutput))))
+						(case NullableNativeReference
+							(if reader/present
+								(@doc "Absent readers cannot identify an initialized local.")
+								(then (return (call entry_at item -1i32 23u32))))
+
+							(set formal/c_mode CArgumentMode:NullablePositiveOutput))
+						(case _ (return (call entry_at item -1i32 23u32))))
+
+					(:set parameters index.to-u32 formal)))
 
 			(let-mut write (call bounded_output &arena &nodes parts))
 			(let optional_write (call nullable_output &arena &nodes parts))

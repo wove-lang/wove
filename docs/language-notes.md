@@ -2621,6 +2621,15 @@ without a precise position. The caller must supply valid remaining lengths
 and combinations of nullable arguments. For example, `iconv` can advance
 both cursors and reduce both counts before reporting `E2BIG`.
 
+For opaque native records, `(out (@pragma (c-ext-positive-output)) (mut Info))`
+promises initialization when a fixed native call returns a positive `i32`.
+An explicitly nullable output may be omitted with `null`, which establishes
+no proof. Test the call directly against zero. On the positive edge,
+`(info (@pragma (c-ext-positive-reader)) &Info)` permits repeated shared reads
+of the same mutable local. Assignment or exclusive borrowing invalidates that
+proof before the next write. All paths reaching a read must prove success.
+A stored status, another binding or a field projection cannot establish it.
+
 For a fixed immediate pointer producer, a final output parameter may declare
 `(state (@pragma (c-ext-resume)) (mut State) (from input) (writes always))`.
 The earlier input is a nullable mutable string view or original array. Start

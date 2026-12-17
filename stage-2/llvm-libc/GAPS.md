@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the pthread
-attribute bindings, 237 spellings in 26 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the signal
+wait bindings, 229 spellings in 26 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -56,6 +56,13 @@ Copying a token into an optional value does not carry continuation proof.
 null. Ambient `strtok` still needs exclusion of other users of its saved
 position. `strerror_r` has distinct GNU and POSIX result contracts, and
 `strnlen_s` depends on the optional bounds-checking interfaces.
+
+Linux `sigwaitinfo` and `sigtimedwait` write optional opaque `WaitInfo`
+storage. Only a proven positive result permits `psiginfo` on that local.
+Union fields remain inaccessible. Both targets offer legacy signal mask,
+disposition and restart calls under extension profiles. Neither tested SDK
+exposes `sig2str` or `str2sig`. Callback dispositions, queued union values
+and retained alternate stacks still need distinct lifetime contracts.
 
 With C17 extensions, the staged Darwin and glibc SDKs both lack addressable
 declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
