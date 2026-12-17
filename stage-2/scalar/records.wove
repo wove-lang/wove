@@ -22,7 +22,7 @@
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 	(use wove-file "../source/c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker))
-	(use wove-file "../source/c_records.wove" (only read_c_inline_field))
+	(use wove-file "../source/c_records.wove" (only read_c_inline_field (value static_control_marker) (value frame_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
 	(use wove-file "../source/enum_forms.wove" (only (value enum_declaration) (value variants_list) (value match_case)))
 	(use wove-file "../source/failure.wove" (only selection_reason_context))
@@ -47,7 +47,6 @@
 	(use wove-file "./constants.wove" (only fold_u32))
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
 	(use wove-file "./fields/shared.wove" (only shared_field_element shared_nominal_field_target shared_field_element_at_operand shared_nominal_field_target_at_operand))
-	(use wove-file "./frames/role.wove" (only (value storage)))
 	(use wove-file "./native_borrows/kinds.wove" (only (value shared_native_owner_borrow_name)))
 	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value optional_buffered_record_base) (value optional_reference_base) (value optional_array_base) native_owner_type native_owner_declaration is_native_owner))
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
@@ -1397,28 +1396,45 @@
 				(call storage_value_type
 					&source &nodes &records (&mut bindings) file source_base index))))
 
-	(fn frame_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
-		(@doc "Only an explicit declaration can designate a native environment, irrespective of header or symbol spelling.")
+	(fn opaque_record_marker (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32) (tag &[]u8)) (returns bool)
+		(@doc "Check the defining opaque native record independently of local type aliases.")
 		(body
 			(if
 				(:or?
 					(:not? (call is_record_type type))
 					(:not-lt? (:to-u32 (call record_index type)) records.len))
-				(@doc "Other scalar types never acquire a frame restriction.")
+				(@doc "Only record types index the layout table.")
 				(then (return false)))
 
 			(let layout records[(:to-u32 (call record_index type))])
 
 			(if (:or? (:not? (call is_native_record layout)) layout/name.ltz? layout/count.nez?)
-				(@doc "Only a named native layout has an environment marker.")
+				(@doc "Special storage contracts require named opaque native layouts.")
 				(then (return false)))
 
 			(let definition nodes[layout/name.to-u32]/parent)
 			(let marker
 				(call read_c_marker
-					&source &nodes (call form_parts &source &nodes nodes[definition.to-u32])
-					&storage))
+					&source &nodes (call form_parts &source &nodes nodes[definition.to-u32]) &tag))
 			(return marker/present)))
+
+	(fn frame_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "An environment occupies a single automatic slot.")
+		(body
+			(return (call opaque_record_marker &source &nodes &records type &frame_marker))))
+
+	(fn static_control (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "A synchronized control belongs to its one module definition.")
+		(body
+			(return (call opaque_record_marker &source &nodes &records type &static_control_marker))))
+
+	(fn fixed_location (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Neither an automatic environment nor a static control may move inside an aggregate.")
+		(body
+			(return
+				(:or?
+					(call frame_type &source &nodes &records type)
+					(call static_control &source &nodes &records type)))))
 
 	(fn owned_array_leaf_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (index i32)) (returns u32)
 		(@doc "Array elements can move between slots. A saved environment must stay in one automatic slot.")
@@ -1427,8 +1443,8 @@
 				(call allocation_leaf_type
 					&source &nodes &records (&mut bindings) file source_base index))
 
-			(if (call frame_type &source &nodes &records type)
-				(@doc "Exclude both fixed and dynamically allocated arrays of environments.")
+			(if (call fixed_location &source &nodes &records type)
+				(@doc "Exclude both fixed and dynamically allocated arrays of fixed-location objects.")
 				(then (return 0u32)))
 
 			(return type)))
@@ -7481,8 +7497,8 @@
 										&nodes &records (&mut bindings) layout/file
 										layout/source_base parts/operands type field 3u32)))
 
-							(if (call frame_type &source &nodes &records type)
-								(@doc "Reject an embedded environment at the innermost field so no enclosing value can copy it.")
+							(if (call fixed_location &source &nodes &records type)
+								(@doc "Reject a fixed-location object at the innermost field so no enclosing value can copy it.")
 								(then
 									(return (call layout_error &source &nodes layout member 23u32))))
 
