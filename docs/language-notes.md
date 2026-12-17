@@ -2376,6 +2376,15 @@ existing loans, overlap checks and explicit result lenders remain in force.
 Conflicting source policies or different count formals cannot share a source.
 The fixed, present, unadapted-view restrictions of `through-zero` also apply.
 
+For a fixed function with `(c-ext-array buffer count)`, write
+`(buffer (@pragma (c-ext-positive-count)) (mut []Char))` to require
+`1 <= count <= buffer.len` before entering C. The same rule works on shared
+views. The count must be a named by-value integer and is evaluated once.
+With `(c-ext-nullable buffer)`, explicit `null` skips the bound and forwards
+the original count. A present empty view still fails. Ordinary array bounds
+continue to allow zero. This marker cannot combine with spare capacity,
+conditional absence, a computed extent or a mutable count slot.
+
 A fixed native function can additionally declare
 `(c-ext-array-spare buffer count N)`. Pair it with the exact existing
 `(c-ext-array buffer count)` relationship, in either metadata order. DATA must
