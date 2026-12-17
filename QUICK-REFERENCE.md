@@ -204,6 +204,7 @@ matching colon shorthand is ambiguous; use explicit `(enum:new Status new)` or
 | Select exports | `(only scan (type Token) (value alphabet))`; paths relative to importing file. |
 | Rename an import | `(as scan_next next)`, `(type (as Token ScanToken))`. |
 | Generic parameters | `(generic (type T) (const N u32))`; constants can also be `i32`, `bool`, fieldless enums. Compile-time operations: `(fn Before)`. |
+| [Thread capabilities](docs/language-notes.md#thread-capabilities) | `(generic (type Job Send) (type Context Sync) (type T Send Sync))`. |
 | Typed operation | `(fn Before (fn-type (params T T) (returns bool)))` inside `generic`; checked when specialized, even if unused. |
 | Specialize | Type: `(specialize Block u8 4u32)`; call: `(call (specialize identity i32) 42i32)`. Composite type argument: `(specialize Cell (optional i32))`. |
 
