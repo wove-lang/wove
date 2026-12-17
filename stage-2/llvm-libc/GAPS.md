@@ -29,13 +29,13 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-65 spellings in 17 headers have no same-name Wove
+63 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 65, the Darwin SDK and x86-64 glibc extension profiles declare
-31 on at least one target and 34 on neither. Availability alone establishes
+Of these 63, the Darwin SDK and x86-64 glibc extension profiles declare
+29 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
@@ -167,9 +167,11 @@ Neither tested profile declared `free_aligned_sized`, `free_sized`,
 On profiles exposing `sig_t`, `signal` and `sigset` admit only `SIG_DFL`
 and `SIG_IGN`, plus `SIG_HOLD` for `sigset`. Their return can be compared
 with `SIG_ERR` and other native values. Unknown prior handlers cannot be
-invoked or installed. Asynchronous registration and `sigaction` require
-callback lifetimes and action union support. `sigaltstack` needs usable
-query outputs and stable storage until deactivation. Neither tested C17
+invoked or installed. `sigaction` and `sigaltstack` accept an explicit null
+request for queries. Successful queries expose `sa_flags` and `ss_flags`.
+Installing an action requires callback lifetimes and the action union.
+Changing the alternate stack requires stable backing through deactivation.
+Neither tested C17
 extension profile declared `sig2str` or `str2sig`.
 
 ### POSIX timers
