@@ -8,7 +8,7 @@
 	The caller supplies file ranges inside an immutable byte arena and separate
 	writable storage for module rows, local bindings, edges, and selectors.`)
 
-	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
+	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes) bytes_find))
 	(use wove-lib "lib:collections/hash_filter" (only hash_filter_single hash_filter_union hash_filter_may_contain))
 	(use wove-file "../c/identifiers.wove" (only is_c_identifier))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference rebase_c_argument_reference is_c_argument_reference_reason))
@@ -20,7 +20,7 @@
 	(use wove-file "./binding_hash.wove" (only binding_key_mix))
 	(use wove-file "./c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "./c_dependency_paths.wove" (only scoped_uses count_bridge_uses type_dependency_use (type CDependencyProvider) (type BridgeUse)))
-	(use wove-file "./c_headers.wove" (only (type HeaderMatch) (type CMemberRead) (type CMemberResolution) (type CRecordScope) find_c_record_dependency find_c_header find_header_kind find_c_declaration find_c_member))
+	(use wove-file "./c_headers.wove" (only callable_export (type CallableExport) header_match (type HeaderMatch) (type CMemberRead) (type CMemberResolution) (type CRecordScope) find_c_record_dependency find_c_header find_header_kind find_c_declaration find_c_member))
 	(use wove-file "./c_scope.wove" (only connect_bridge_overlay))
 	(use wove-file "./extent.wove" (only immutable_extent_value))
 	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure admission_reason_context (type SourceFailure)))
@@ -2350,6 +2350,128 @@
 
 			(return (call graph_read count 0u32 0u32 0u32))))
 
+	(fn export_from_file (params (arena &[]u8) (files &[]SuppliedFile) (file i32) (bridge i32) (source &[]u8) (selector GraphSelector) (context SelectionContext) (flags &[]u8) (syntax &[]FileFacts)) (returns CallableExport)
+		(@doc "Look up a callable in the original, unrelocated provider syntax.")
+		(body
+			(let input files[file.to-u32])
+			(return
+				(call callable_export
+					&arena[input/source_start..input/source_end]
+					(& syntax[file.to-u32]/parsed/nodes) bridge &source selector/original_start
+					selector/original_end context &flags))))
+
+	(fn resolve_export (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (initial HeaderMatch) (selector GraphSelector) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts)) (path (mut []CScopeVisit))) (returns HeaderMatch)
+		(@doc "Follow one unchanged spelling at a time. Private type prerequisites never enter this path.")
+		(body
+			(match selector/namespace
+				(@doc "A named type or value cannot be redirected by a callable export.")
+				(case Implicit)
+				(case Exact
+					(let requested)
+
+					(if (:ne? requested DeclarationNamespace:Function)
+						(@doc "Keep ordinary private and public namespaces separate.")
+						(then (return initial)))))
+
+			(let-mut current initial)
+			(let-mut depth 0i32)
+
+			(while true
+				(@doc "Each traversed path must lead to a distinct active provider.")
+				(body
+					(let-mut owner current/file)
+					(let-mut forward
+						(call export_from_file
+							&arena &files owner current/node &source selector context &flags
+							&syntax))
+
+					(match forward
+						(@doc "The project provider decides first. Only absence can consult a bundled fallback.")
+						(case Ordinary
+							(if current/default_file.not-ltz?
+								(@doc "Read inherited paths in the fallback file's source coordinates.")
+								(then
+									(:set owner current/default_file)
+									(set forward
+										(call export_from_file
+											&arena &files owner current/default_node &source
+											selector context &flags &syntax)))))
+						(case Local)
+						(case Path (let _))
+						(case Invalid (let _)))
+
+					(match forward
+						(@doc "Bind ordinary names through the original machinery and decode only a requested path.")
+						(case Ordinary (return current))
+						(case Local (return current))
+						(case Invalid
+							(let site)
+							(return (call header_match owner -1i32 site/start site/end 26u32)))
+						(case Path
+							(let token)
+							(let input files[owner.to-u32])
+							(let-mut bytes ([]u8:alloc (:sub token/end token/start)))
+							(let key
+								(call decode_string
+									&arena[input/source_start..input/source_end]
+									(Token:new
+										(kind TokenKind:String) (start token/start) (end token/end)
+										(error 0u32) (reason DiagnosticReason:None))
+									(&mut bytes)))
+
+							(if key/error.gtz?
+								(@doc "Malformed keys point into their declaring provider.")
+								(then
+									(return
+										(call header_match owner -1i32 key/start key/end key/error))))
+
+							(let next
+								(call find_c_header
+									&arena &files &bytes[0u32..key/written] context &flags
+									(&mut syntax)))
+
+							(if next/error.gtz?
+								(@doc "Keep selection diagnostics in their original file.")
+								(then (return next)))
+
+							(if next/file.ltz?
+								(@doc "The selected path needs an actual provider.")
+								(then
+									(return
+										(call header_match owner -1i32 token/start token/end 27u32))))
+
+							(if (:not-lt? depth path.len.to-i32)
+								(@doc "Preserve the graph's retryable capacity boundary.")
+								(then
+									(return
+										(call header_match owner -1i32 token/start token/end 16u32))))
+
+							(:set path
+								depth.to-u32
+								(CScopeVisit:new (file current/file) (node current/node)))
+							(:set depth depth.inc)
+							(let-mut earlier 0i32)
+
+							(while (:lt? earlier depth)
+								(@doc "Revisiting a provider for the same callable closes a forwarding cycle.")
+								(body
+									(let seen path[earlier.to-u32])
+									(:set earlier earlier.inc)
+
+									(if
+										(:and?
+											(:eq? seen/file next/file)
+											(:eq? seen/node next/node))
+										(@doc "Point to the closing edge, independently of private type dependencies.")
+										(then
+											(return
+												(call header_match
+													owner -1i32 token/start token/end 28u32))))))
+
+							(set current next)))))))
+
+	(let export_spelling "re-export")
+
 	(fn resolve_c_header_operation (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Validate a declared project key or resolve a C header use before checking its members.")
 		(body
@@ -2419,9 +2541,93 @@
 				(then (return (call graph_read offset 0u32 0u32 0u32))))
 
 			(let-mut visiting ([]CScopeVisit:alloc bindings.len))
+			(let input files[provider.to-u32])
+			(let keyword
+				(call bytes_find &arena[input/source_start..input/source_end] &export_spelling 0u32))
+
+			(if (:and? header/default_file.ltz? keyword.none?)
+				(@doc "An absent keyword rules out forwarding. Keep ordinary selections in one admission pass.")
+				(then
+					(return
+						(call bind_c_header_scope
+							&arena &files &source importer header edge &selectors (&mut bindings)
+							offset context (&mut visiting) 0i32 &flags (&mut syntax)))))
+
+			(let-mut index edge/first)
+			(let-mut count offset)
+			(let-mut pending edge)
+
+			(while (:lt? index edge/limit)
+				(@doc "Keep consecutive ordinary selections together. Redirect only explicitly forwarded calls.")
+				(body
+					(let selector selectors[index.to-u32])
+					(let chosen
+						(call resolve_export
+							&arena &files &source header selector context &flags (&mut syntax)
+							(&mut visiting)))
+
+					(if
+						(:or?
+							chosen/error.gtz?
+							(:ne? chosen/file header/file)
+							(:ne? chosen/node header/node))
+						(@doc "Publish earlier declarations in source order before reaching this forwarding path.")
+						(then
+							(if (:lt? pending/first index)
+								(@doc "Commit each ordinary prefix using the provider's shared native prerequisites.")
+								(then
+									(:set pending/limit index)
+									(let saved
+										(call bind_c_header_scope
+											&arena &files &source importer header pending &selectors
+											(&mut bindings) count context (&mut visiting) 0i32
+											&flags (&mut syntax)))
+
+									(if saved/error.gtz?
+										(@doc "The earlier selection owns its failure.")
+										(then (return saved)))
+
+									(:set count saved/next)))
+
+							(if chosen/error.gtz?
+								(@doc "Retain the defining file of a rejected forwarding edge.")
+								(then
+									(let-mut failure
+										(call graph_read count chosen/start chosen/end chosen/error))
+									(:set failure/file chosen/file)
+									(return failure)))
+
+							(let-mut single edge)
+							(:set single/first 0i32)
+							(:set single/limit 1i32)
+							(let-mut calls ([]GraphSelector:alloc 1u32))
+							(let-mut exact selector)
+							(:set exact/namespace
+								(NamespaceRequest:Exact DeclarationNamespace:Function))
+							(:set calls 0u32 exact)
+							(let saved
+								(call bind_c_header_scope
+									&arena &files &source importer chosen single &calls
+									(&mut bindings) count context (&mut visiting) 0i32 &flags
+									(&mut syntax)))
+
+							(if saved/error.gtz?
+								(@doc "A missing callable cannot silently bind a same-spelling constant.")
+								(then (return saved)))
+
+							(:set count saved/next)
+							(:set pending/first index.inc)))
+
+					(:set index index.inc)))
+
+			(if (:eq? pending/first edge/limit)
+				(@doc "Every selector has already been published.")
+				(then (return (call graph_read count 0u32 0u32 0u32))))
+
+			(:set pending/limit edge/limit)
 			(return
 				(call bind_c_header_scope
-					&arena &files &source importer header edge &selectors (&mut bindings) offset
+					&arena &files &source importer header pending &selectors (&mut bindings) count
 					context (&mut visiting) 0i32 &flags (&mut syntax)))))
 
 	(fn pending_c_layout_provider (params (files &[]SuppliedFile) (modules &[]GraphModule) (bindings &[]GraphBinding) (first i32) (end i32)) (returns i32)

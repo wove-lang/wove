@@ -1503,6 +1503,15 @@ that declaration under the same ordered header context. Type and value selectors
 keep separate namespaces. Callable and mutable-global imports remain outside
 this bridge-local constant rule.
 
+A bridge can expose another provider's functions with
+`(re-export c-header "<sys/select.h>" (only select))`. List bare callable
+names. Each requested name resolves through the original provider and keeps
+its native spelling, types, availability, macros and argument contracts.
+A caller can rename the import with `as`. Ordinary collision rules apply
+when selecting both paths. Chains may forward the same name through several
+providers. A cycle for that name is invalid. An unrelated export does not
+activate its provider, and private type imports remain private.
+
 A native function may tie a selector to the nominal type of a shared
 or exclusive record parameter. For example, with the original constants
 and record types in the declaring bridge's scope,
