@@ -69,8 +69,8 @@ their existing contracts. Locals, parameters, labels and members keep their loca
 C scopes and existing spellings.
 
 The live preflight compares selected native/export identifiers with actual
-generated roles and cached stems. Layout selectors and retained callback,
-snapshot-release and worker lists are shared by preflight, measurement and
+generated roles and cached stems. Layout selectors and retained callback and
+snapshot-release lists are shared by preflight, measurement and
 writing. Unused helper-shaped native names remain accepted. Opaque native type
 payloads, headers, members and macro bodies are not inspected. A separate
 injectable declaration registry exercises collision handling; the installed
@@ -105,7 +105,7 @@ The numbered-unit fixtures retain complete one-unit/serial byte equality,
 repeated emission, exact and insufficient capacities, native object definitions
 and imports, linking, execution and cleanup. Symbol expectations come from
 checked Wove tables through the test-only supplied-graph transport, including
-specializations, module storage and worker adapters. Table ordinals are lookup
+specializations, and module storage. Table ordinals are lookup
 facts, not components of the expected generated names.
 
 The library tests use native evidence instead of scanning C declarations:

@@ -41,12 +41,12 @@ result aborts the process.
 The compiler checks the entry function and every direct Wove helper it
 calls through the `c-ext-callback-thread` contract. Use independent local values and direct calls. Native functions
 need explicit thread-safe contracts. Unsafe shared state, indirect calls,
-worker launches and unproven native cleanup produce `thread.entry_effect`
+and unproven native cleanup produce `thread.entry_effect`
 at the operation that prevents safe execution.
 
 The adjacent `wove_thread.h` owns the native frame, adapts the retained
 function address to the POSIX entry signature and waits before freeing the
-frame. The module uses no built-in worker operations. For a caller-defined
+frame. For a caller-defined
 `Send` record, `try_run` lends the entire frame exclusively until join. A
 failed launch leaves the record unchanged.
 

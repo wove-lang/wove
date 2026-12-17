@@ -24,7 +24,7 @@ below covers only direct call arms of an actually returned value-if. The existin
 actual value root and confirms the caller result. No second resolver, type
 inference, signature lookup or successful-path work is added.
 
-Native, worker, indirect, entry and provenance-bearing contracts remain on
+Native, indirect, entry and provenance-bearing contracts remain on
 their existing paths. Nominal, owning and unknown scalar keys keep the generic
 fallback. Earlier target, argument, metadata and ownership checks retain their
 current order. A result mismatch still wins before later missing/extra,
@@ -52,12 +52,11 @@ statement metadata, nested explicit returns, UTF-8/physical CRLF origins,
 scalar width/sign/bool/float/byte types, result-before-argument precedence and
 all excluded roles. A substituted generic returns spelling has no invented
 builtin annotation note. The borrowed-result control fails at the actual call
-after a valid explicit borrow body. The existing invalid worker handler and a valid handler's
-incompatible result are separate controls.
+after a valid explicit borrow body.
 
-The public manifest has 108 cases: 94 paired JSON/human checks, twelve
-production cc/bin failures protecting old artifacts, and two native executions
-through accepted ordinary direct calls returning 42. Forty-one supplied graphs
+The public manifest includes paired JSON/human checks,
+production cc/bin failures protecting old artifacts, and native executions
+through accepted ordinary direct calls returning 42. Supplied graphs
 pin the unchanged primary, semantic context and optional original annotation.
 Five existing public expectation rows adopt the same role: the original return
 pair, the argument inventory's helper-return pair, and the arity inventory's

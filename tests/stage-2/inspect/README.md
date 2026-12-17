@@ -12,7 +12,7 @@ serializes established internal facts; it is not an installed query command.
 
 The seven cases cover repeated direct calls, borrowed-result parameter
 identity, a body error after successful signatures, generic instantiation,
-retained worker-queue handler identity, unresolved target selection, and a
+unresolved target selection, and a
 missing native scalar category. Query planning must not invoke the trap.
 
 `FunctionPlan` owns one request's source-linked semantic tables. Callers must

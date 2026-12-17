@@ -28,17 +28,17 @@ Earlier outer target/result/arity and argument failures retain precedence. An
 inner result mismatch still precedes later inner missing/extra/bad/unresolved
 arguments. Matching results preserve the existing inner arity/argument error.
 Ordinary direct inner calls and ordinary outer calls retain their prior reason
-45 and reason 12 paths. Native/worker results, nominal/owning signatures,
+45 and reason 12 paths. Native results, nominal/owning signatures,
 borrowed-result callers, other consumer roles and unrelated deferred joins retain their existing paths.
 
 The authored programs cover explained roots, rejecting controls and accepted
 programs. Bare, alias, formal,
 stored, inline and conditional targets, first/second arguments, structural
 interning, scalar bool/float/wide types, imports, attached metadata and
-UTF-8/physical CRLF are represented. The 123 CLI rows pair JSON/human output,
+UTF-8/physical CRLF are represented. The CLI rows pair JSON/human output,
 check default JSON, preserve prior artifacts across twelve failing production
 cc/bin commands and run all four accepted programs with strict sanitizer flags.
-The graph manifest covers all forty-nine rejecting programs; accepted programs
+The graph manifest covers the rejecting programs. Accepted programs
 also receive independent opaque generated-C and native-runtime comparisons.
 
 A source audit considered 1,658 existing generic Source 24 native-CLI JSON

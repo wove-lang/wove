@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 The dedicated CLI manifest keeps exact JSON and human presentation for exhausted
 storage-role value lookups. Native owner/storage operands, ordinary Wove view
-borrows, named embeds and worker storage share the actual value namespace.
+borrows and named embeds share the actual value namespace.
 Imported bodies retain original byte spans, quoted UTF-8 filenames and CRLF.
 
 Resolved wrong types, moved owners, lexical/parameter shadows, earlier borrow

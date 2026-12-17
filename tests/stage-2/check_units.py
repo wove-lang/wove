@@ -135,7 +135,7 @@ def check_native(probe, case, layout, parts, facts=None):
 		# Every symbol expectation belongs to a framed C source, with headers staged separately.
 		if facts is None:
 			# Each legacy expectation still belongs to an actually emitted C part.
-			for field in ("symbols", "data", "workers", "imports"):
+			for field in ("symbols", "data", "imports"):
 				assert set(layout.get(field, {})) <= set(units), (field, layout.get(field), units)
 		# Compile every C source, including units with no exported generated functions.
 		for unit in units:
@@ -156,11 +156,6 @@ def check_native(probe, case, layout, parts, facts=None):
 				# Shared descriptors and values are external. Their byte backing arrays remain private.
 				data = {name for name, kind in table.items() if kind != "U" and name.startswith(("wgd", "wgs", "wgD", "wgS", "wgb", "wga"))}
 				assert data == set(layout.get("data", {}).get(unit, [])), (unit, data)
-				# Numbered adapters and erased drop callbacks each have one definition owner.
-				if "workers" in layout:
-					workers = {name for name, kind in table.items()
-						if kind == "T" and (generated_symbol(name, "w") or generated_symbol(name, "z"))}
-					assert workers == set(layout["workers"].get(unit, [])), (unit, workers)
 				for dependency in layout.get("imports", {}).get(unit, []):
 					assert table.get(dependency) == "U", (unit, dependency, table)
 			objects.append(str(object_file))

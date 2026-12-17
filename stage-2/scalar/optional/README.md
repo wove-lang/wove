@@ -23,7 +23,7 @@ results, presence, unwrap, replacement and normal/early cleanup for ordinary
 and owning records, including supported nested/imported nominal payloads.
 Native borrowed and scoped records retain their existing restrictions.
 Fields, array elements, generic type arguments and generic optional wrappers,
-references, indirect-call and callback signatures, worker endpoints and library
+references, indirect-call and callback signatures and library
 exports remain explicitly closed. Ordinary record payloads may themselves
 contain supported nested or imported records, array owners and fixed owner
 slots; a present option preserves their existing completeness checks. Synthetic
@@ -69,7 +69,7 @@ affine. Named forwarding requires `move`, even for known absence. Presence tests
 retain availability and backing restrictions; consuming unwrap keeps the runtime
 presence guard and transfers the payload only on its normal present successor.
 Written outer extent promises remain closed rather than being erased into the
-unbounded descriptor key. No optional slot reference, replacement, result, aggregate, worker or native ABI
+unbounded descriptor key. No optional slot reference, replacement, result, aggregate or native ABI
 transport is introduced.
 
 The ordered flow owns current option certificates beside grants and bindings.

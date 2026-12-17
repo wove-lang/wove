@@ -247,20 +247,17 @@ Trait methods can end in `?`. Bind `(fn eq? foo_equals)` in the `impl` and call 
 
 ## Workers
 
-Handlers take/return one owned array or named Wove struct; move existing jobs. Borrowed/native values cannot cross the boundary.
+Import the [worker modules](docs/language-notes.md#worker-pools) with `use wove-file`.
+These examples use a `Send` job and result and a `Sync` context.
 
-| Use | Write |
+| Operation | Example |
 | --- | --- |
-| Start and wait | `(worker:spawn-join digest (move job))`. |
-| Collect later | `(let receipt (worker:spawn digest (move job)))`, `(worker:join receipt)`. |
-| Blocking shared-context batch | `(worker:map-on &pool &context digest (move jobs))`. |
-| Queue receipts | `worker:receipt-queue`, `worker:push`, `worker:join-all`. |
-| Recover launch failure | `(worker:try-spawn digest pending Launch (move job))`; caller-declared outcome enum. |
-| Observe/take a ready receipt | `(worker:has-ready pool pending)`, `(let receipt (worker:pop-ready pool pending))`. |
-| Recover pooled admission failure | `(worker:try-spawn-on digest pending Launch (move permit) (move job))`. |
-| Reuse threads | `worker:open-pool`, `worker:try-reserve` / `worker:reserve-wait`, `worker:spawn-on`, `worker:try-close`. |
-| Start workers on demand | `(worker:open-lazy-pool jobs waiting)`; `u32` limits, one queue for every budget. [Pool rules](docs/language-notes.md#worker-pools). |
-| Lend submission access | `(params (submission &worker-pool))`, called with `&pool`; no close, move or escape. |
+| Start a dedicated thread | `(let ticket (call (specialize spawn Job Result digest) (move job)))` |
+| Check admission | `(call (specialize accepted Job Result) &ticket)` |
+| Collect an accepted job | `(call (specialize finish Job Result digest) (move ticket))` |
+| Recover a refused job | `(call (specialize recover Job Result) (move ticket))` |
+| Open a pool on demand | `(call open_lazy_pool 4u32 8u32)` returns an optional pool. |
+| Map in input order | `(call (specialize try_map_owned_on Context Job Result run) &pool &context (move jobs) 4u32)` |
 
 ## C interop
 
