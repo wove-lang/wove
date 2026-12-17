@@ -29,13 +29,13 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-63 spellings in 17 headers have no same-name Wove
+62 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 63, the Darwin SDK and x86-64 glibc extension profiles declare
-29 on at least one target and 34 on neither. Availability alone establishes
+Of these 62, the Darwin SDK and x86-64 glibc extension profiles declare
+28 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
@@ -111,7 +111,11 @@ until a proven null result or scope exit. Direct tests permit continuation.
 Copying a token into an optional value does not carry continuation proof.
 `strsep` retains its mutable cursor loan and distinguishes empty fields from
 null. Ambient `strtok` still needs exclusion of other users of its saved
-position. `strerror_r` has distinct GNU and POSIX result contracts, and
+position. Select exactly one `strerror_r` contract with `--define strerror_r_posix`
+or `--define strerror_r_gnu` and matching native feature flags. POSIX returns
+status. GNU requires positive capacity and the actual pointer keeps the buffer
+borrowed even when the message uses static storage. Automatic signature
+selection remains unavailable.
 `strnlen_s` depends on the optional bounds-checking interfaces.
 
 The `msgctl` and `shmctl` bindings cover `IPC_STAT` and `IPC_SET` with
