@@ -36,9 +36,12 @@ fetch each status through a separate query. Leading zeroes in decimal
 literals do not introduce C octal spelling. Zero is active only when it is
 included in an explicit list.
 
-A trailing list follows one or more ordinary storage-owner formals and
+A trailing list follows one or more storage or pointer owner formals and
 applies the same result predicate to each. Each owner has one initialization
-contract. Status selection does not extend opaque pointer-out initialization.
+contract. An empty pointer slot publishes its native output only on a
+listed status. Other returns clear the slot without reading the failed
+output. A bridge must exclude any failure that still requires cleanup
+from this inactive set.
 The original bare `c-ext-init` and unconditional `c-ext-init-always` retain their
 existing behavior. Status selection does not add support for macro
 initializers or relax the existing variadic pointer-contract checks.

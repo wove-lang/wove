@@ -109,10 +109,25 @@ static inline int fixture_start_text(const char *text, fixture_result *output, i
 	return fixture_start(output, mode);
 }
 
-/* Retain a genuine pointer-out declaration for the unsupported finite-status handle control. */
-static inline int fixture_handle_init(void **output) { *output = NULL; return 0; }
-/* Supply the normal destructor type for that pointer handle. */
-static inline void fixture_handle_drop(void *value) { free(value); }
+/* Failed calls may leave the output untouched or write a non-owning address. */
+static inline int fixture_handle_init(void **output, int32_t mode) {
+	if (*output != NULL) { abort(); }
+	if (mode == 0) { return FIXTURE_NEGATIVE; }
+	/* Only the selected nonzero status publishes a releasable handle. */
+	if (mode == 1) {
+		*output = &fixture_calls;
+		return 0;
+	}
+	*output = malloc(1);
+	return *output ? FIXTURE_PARTIAL : FIXTURE_NEGATIVE;
+}
+
+/* Count the accepted handle once at its scope exit. */
+static inline void fixture_handle_drop(void *value) {
+	if (value == &fixture_calls) { abort(); }
+	++fixture_drops;
+	free(value);
+}
 
 /* Fail the fixture distinctly if an invalid second initialization reaches the producer. */
 static void fixture_verify_one_call(void) { if (fixture_calls != 1) { _Exit(91); } }

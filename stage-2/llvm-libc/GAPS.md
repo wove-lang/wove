@@ -92,6 +92,22 @@ and the partial member contracts below still limit coverage.
   exclusion for shared reads. Darwin-specific password record extensions
   remain outside the portable copy layout.
 
+## Resolver and interface lists
+
+`getaddrinfo` accepts nullable node, service and hints and publishes an
+`Addresses` owner only on zero status. `if_nameindex` returns the nullable
+`Interfaces` owner. The respective release operations consume the original
+heads. Both providers remain partial. Reading individual entries requires
+a loan of the whole owner through a forward walk, following `ai_next` to
+null for addresses or stopping before the first zero `if_index` for interfaces.
+Interior entries must never become owners.
+
+`getnameinfo` still needs a bounded native socket-address view and independent
+nullable output buffers with native lengths. The host, network, protocol and
+service database pointers allow immediate presence tests only. Reading or
+copying recycled records requires exclusion of competing lookups and bounds
+for nested aliases and addresses.
+
 ## Native values still replaced by snapshots
 
 No bundled function result uses `c-ext-snapshot`. Three globals still do.

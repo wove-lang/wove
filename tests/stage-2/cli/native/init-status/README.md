@@ -15,8 +15,9 @@ inactive, and retry an inactive owner. Empty and multiple partial owners,
 all native allocation boundaries, moved owners, explicit consumption and
 live vector loans use the existing ownership machinery. An exit observer
 proves that a second initialization of an active complete or partial owner
-does not enter the producer. Opaque pointer-out, macro and variadic
-initialization retain their existing scope.
+does not enter the producer. The pointer-out control checks untouched and non-owning failures,
+retry and a single release on a declared nonzero success. Macro and
+variadic initialization retain their existing scope.
 
 Source diagnostics cover malformed fields and literals. Clang diagnostics
 cover absent, floating, pointer, nonconstant and oversized statuses when the

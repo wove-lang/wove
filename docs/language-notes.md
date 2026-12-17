@@ -2787,6 +2787,11 @@ existing null and destructor rules to occupied slots. Initialize with a fresh
 owner or an explicit move. Replacement, removal, growth and fixed-element
 moves preserve ownership and release each remaining resource once.
 
+For an empty native pointer owner, `(c-ext-init result (statuses 0))`
+accepts the returned pointer only on zero status. A failed call clears
+the slot without inspecting the output. Use the bare `c-ext-init` when
+the pointer itself determines whether cleanup is required even on error.
+
 Indexed shared and exclusive owner loans evaluate the index once and retain
 the containing array's lifetime. Dependent descriptors keep that same origin;
 overlapping mutation or ownership transfer remains excluded conservatively.
