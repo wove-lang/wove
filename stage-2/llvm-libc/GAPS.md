@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After thread-specific
-keys, 134 spellings in 21 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After loader
+queries, 131 spellings in 20 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -356,8 +356,17 @@ main program. Optional GNU `dlmopen(namespace, path, flags)` retains all three
 caller operands; a null path requires `LM_ID_BASE`. Native flags, namespace and
 search rules, dependency constructors, errors and reference counts remain the
 caller's obligations. Successful `Library` values retain the existing owned
-`dlclose` reference; failed null results acquire no resource. `dlerror` retains
-its copied diagnostic contract. No self-open wrapper or hidden selector is added.
+`dlclose` reference; failed null results acquire no resource.
+
+`dlsym` borrows the live library. Clear `dlerror` before lookup and check it
+afterward because a null address alone does not establish a lookup failure.
+The caller can explicitly copy a diagnostic with `native:copy-cstr`.
+The original symbol address permits a presence test or immediate `dladdr`
+query. Only positive status establishes the opaque image output. GNU
+`dlinfo` accepts the explicit `RTLD_DI_LMID` request and caller-initialized
+`Lmid_t` storage. Use the resulting namespace only on zero status.
+Other requests, pseudo-handles, escaping pointers, invocation and access
+to image-backed fields still need additional lifetime or type contracts.
 See the [native loader contract](https://man7.org/linux/man-pages/man3/dlopen.3.html).
 The registered `dlfcn` group covers both bridge origins and real image cleanup;
 GNU execution requires an available native declaration.

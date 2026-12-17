@@ -1532,8 +1532,11 @@ specialized record loan also supports `c-ext-record-storage` for an
 explicit native storage pointer type. The concrete pointee must be a
 complete native record.
 
-A fixed function can instead select the presence of a later nullable
-record reference. Write the precise loan or `null` in each arm.
+A fixed function can restrict a later reference to a native record or
+integer alias. For example, `(c-ext-selects request output (RTLD_DI_LMID
+(mut LoaderNamespace)))` requires the named request and an exclusive
+reference to the declared namespace type. Only a nullable formal permits
+a `null` arm.
 
 ```wove
 (@pragma (c-ext-nullable status)
@@ -2396,8 +2399,11 @@ of a fixed native function marked `(@pragma (c-ext-immediate-reader))`.
 The reader promises to accept null and to read a present pointer without
 writing, invalidating, retaining or returning it. The reader takes one
 matching nominal pointer and returns an integer or void. Other arguments
-must be integer literals, locals or parameters, so no expression can call
-back into native code between production and consumption.
+may be integer literals, locals, parameters or direct exclusive borrows
+of opaque local records marked `c-ext-positive-output` on the formal.
+For example, `(call dladdr (call dlsym &library "malloc") (&mut info))`
+keeps the handle live through the query. No intervening expression can
+call back into native code.
 
 For example, with `one` already bound to the native size value,
 `(call mblen (call ptsname master) one)` passes the original pointer
