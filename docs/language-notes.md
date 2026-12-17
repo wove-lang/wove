@@ -227,8 +227,8 @@ create a general function value or extend a borrowed callback's lifetime.
 
 A direct retained or threaded callback can also name an explicit specialization,
 such as `(fn-ref (specialize adapt Job Result Run))`. The concrete function
-must match the callback signature in both modes. Only `c-ext-callback-thread`
-also checks the reachable call graph for thread safety, just as it does for
+must match the callback signature in both modes. Both `c-ext-callback-thread` and
+`c-ext-callback-exchange` check the reachable call graph for thread safety, as for
 a named thread entry. A specialized reference cannot be stored as an ordinary
 function value.
 
@@ -1751,6 +1751,24 @@ Only one callback input may receive the exclusive frame. Native code must
 leave it untouched during the invocation, wait for the handler to finish
 before returning, and never retain its address. Only the code address may
 outlive the call. A generic Wove wrapper can require `(type T Send)`.
+
+To transfer independent storage across calls, use
+`(c-ext-callback-exchange run)` with the same exclusive object source.
+The only callback input is a mutable erased `Send` record with one or more
+direct owned dynamic arrays and no other fields. The callback returns void.
+Native code receives a `wvrt_exchange_adapter` from `wove_runtime.h`.
+Initialize a `wvrt_exchange` to zero and call the adapter with the exchange,
+the caller's frame and `WVRT_EXCHANGE_PREPARE`. Failure leaves the caller
+untouched. Success binds the concrete operation and creates empty arrays.
+`WVRT_EXCHANGE_SWAP` swaps the owned arrays with a matching frame in the
+same compiled program. A different nominal type returns false without
+changing either value. Reverse the swap on launch refusal.
+
+Only the exchange may outlive the call. Never retain the caller's address.
+Use the bound adapter with a null peer for `WVRT_EXCHANGE_INVOKE` and
+`WVRT_EXCHANGE_DROP`. Serialize access, wait for the invocation to finish
+before collecting, and drop every prepared exchange exactly once, including
+abandoned results. The native owner must never duplicate the exchange.
 
 An exclusive thread callback may also take one element of a writable
 array of inline Wove records. Declare the original formal as `(mut []T)`

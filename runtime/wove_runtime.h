@@ -977,6 +977,28 @@ const void *wvrt_require_borrow_at_span(const void *wvrt_value, int32_t wvrt_fil
 void wvrt_optional_require_present_at_span(bool present, int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_drop(wvrt_array *wvrt_buffer);
 
+// An exchange adapter owns the concrete type, invocation and cleanup of a retained value.
+typedef enum {
+	WVRT_EXCHANGE_PREPARE,
+	WVRT_EXCHANGE_SWAP,
+	WVRT_EXCHANGE_INVOKE,
+	WVRT_EXCHANGE_DROP
+} wvrt_exchange_action;
+typedef struct wvrt_exchange wvrt_exchange;
+typedef bool (*wvrt_exchange_adapter)(wvrt_exchange *, void *, wvrt_exchange_action);
+struct wvrt_exchange {
+	void *storage;
+	wvrt_exchange_adapter adapter;
+	uint32_t identity;
+};
+
+// Allocate empty arrays with the original element layout before changing any caller storage.
+bool wvrt_exchange_prepare(wvrt_exchange *owner, const void *source, size_t size,
+	const size_t *fields, size_t count);
+
+// Release all direct array fields and invalidate the retained storage.
+void wvrt_exchange_drop(wvrt_exchange *owner, const size_t *fields, size_t count);
+
 void wvrt_inline_slot_require(bool live, int32_t file, uint32_t start, uint32_t end);
 
 // Point at a populated inline element while preserving the pointer's access mode.

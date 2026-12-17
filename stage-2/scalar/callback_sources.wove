@@ -4,15 +4,17 @@
 	(@doc "Validate trusted native-operation source relationships after canonical parameter specialization, without importing caller-local grants into a receiver body.")
 
 	(use wove-file "../c/arguments.wove" (only is_c_array_mode is_c_sync_callback_mode accepts_c_null))
+	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/c_callback_sources.wove" (only next_c_operation read_c_operation c_operation_for read_c_callback_source))
 	(use wove-file "../source/module.wove" (only (type FormParts)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_builtin_scalar void_type is_builtin_integer))
+	(use wove-file "./array/types.wove" (only is_array_owner))
 	(use wove-file "./callback_borrows.wove" (only callback_borrow_formal callback_borrow_leaf))
 	(use wove-file "./entry/check.wove" (only concurrent))
 	(use wove-file "./entry/context.wove" (only is_wove_record))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
-	(use wove-file "./records.wove" (only (type ScalarRecord) is_native_integer is_writable_slice is_place_reference is_mutable_place_reference place_reference_target slice_element_type))
+	(use wove-file "./records.wove" (only (type ScalarRecord) member_value_type record_index is_native_integer is_writable_slice is_place_reference is_mutable_place_reference place_reference_target slice_element_type))
 
 	(enum InvocationAccess
 		(@doc "Within a single invocation one source may lend several readonly inputs or one exclusive context.")
@@ -65,6 +67,55 @@
 					(set leaf input/next)))
 
 			(return true)))
+
+	(fn exchange_signature (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (name i32)) (returns bool)
+		(@doc "Only an exclusive Send receiver over direct dynamic-array owners can be replaced by an independently initialized empty record.")
+		(body
+			(let index (call callback_borrow_formal &source &nodes &records name))
+
+			(if index.ltz?
+				(@doc "Scalar callbacks cannot carry a checked ownership exchange.")
+				(then (return false)))
+
+			(let signature records[index.to-u32])
+
+			(if
+				(:or?
+					(:ne? signature/count 1i32)
+					(:ne? signature/argument_file.to-u32 (call void_type)))
+				(@doc "The sole result stays in the exchanged record.")
+				(then (return false)))
+
+			(let leaf (call callback_borrow_leaf &records signature/first))
+
+			(if (:or? leaf/erased.not? (:not? (call is_mutable_place_reference leaf/type)))
+				(@doc "An exchange cannot retain a shared reference or a typed native address.")
+				(then (return false)))
+
+			(let type (call place_reference_target &records leaf/type))
+
+			(if (:not? (call is_wove_record &records type))
+				(@doc "Only the ordinary Wove record registrar proves Send for an exclusive erased leaf.")
+				(then (return false)))
+
+			(let layout records[(:to-u32 (call record_index type))])
+			(let-mut field layout/first)
+
+			(while field.not-ltz?
+				(@doc "Each original descriptor supplies its exact element layout and drop operation for the replacement.")
+				(body
+					(let member nodes[field.to-u32])
+					(let value
+						(call member_value_type
+							&source &nodes &records (&mut bindings) layout member))
+
+					(if (:not? (call is_array_owner value))
+						(@doc "No native, borrowed, optional or nested field may acquire a fabricated empty value.")
+						(then (return false)))
+
+					(:set field member/next_sibling)))
+
+			(return layout/count.gtz?)))
 
 	(fn writable_elements (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Track ordinary record arrays separately from scalar and native array contracts.")
@@ -174,6 +225,7 @@
 							(if (match target/c_mode
 								(@doc "The relationship covers an invocation, independently of whether the code address is retained.")
 								(case SyncCallback false)
+								(case ExchangeCallback false)
 								(case ThreadCallback false)
 								(case _ true))
 								(@doc "Nullable and unchecked retained callbacks cannot acquire an invocation source.")

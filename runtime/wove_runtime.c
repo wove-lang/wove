@@ -2013,6 +2013,41 @@ static void wvrt_array_drop_range(wvrt_array *wvrtbuffer, uint32_t wvrtstart, ui
 	}
 }
 
+// Access an array field only at an offset supplied by the concrete compiler-generated adapter.
+static wvrt_array *wvrt_exchange_field(const void *value, size_t offset) {
+	wvrt_array *array;
+	memcpy(&array, (const unsigned char *)value + offset, sizeof array);
+	return array;
+}
+
+// Release a prepared prefix on allocation failure, or the complete retained value at retirement.
+void wvrt_exchange_drop(wvrt_exchange *owner, const size_t *fields, size_t count) {
+	while (count) wvrt_array_drop(wvrt_exchange_field(owner->storage, fields[--count]));
+	free(owner->storage);
+	*owner = (wvrt_exchange){0};
+}
+
+// Create the replacement before transferring any array. A failed preparation never mutates source.
+bool wvrt_exchange_prepare(wvrt_exchange *owner, const void *source, size_t size,
+		const size_t *fields, size_t count) {
+	owner->storage = malloc(size);
+	if (!owner->storage) return false;
+	memcpy(owner->storage, source, size);
+	// Only the initialized prefix belongs to the new storage until every allocation succeeds.
+	for (size_t i = 0; i < count; ++i) {
+		wvrt_array *old = wvrt_exchange_field(source, fields[i]);
+		wvrt_array *empty = old ? wvrt_array_try_new(0, old->wvrt_element_size, old->wvrt_element_alignment) : NULL;
+		// The outstanding suffix is still owned by the original caller.
+		if (!empty) {
+			wvrt_exchange_drop(owner, fields, i);
+			return false;
+		}
+		empty->wvrt_drop_element = old->wvrt_drop_element;
+		memcpy((unsigned char *)owner->storage + fields[i], &empty, sizeof empty);
+	}
+	return true;
+}
+
 // Release each owned element before its containing storage and descriptor.
 void wvrt_array_drop(wvrt_array *wvrtbuffer) {
 	if (wvrtbuffer == NULL) { return; }
