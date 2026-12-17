@@ -166,13 +166,95 @@ static inline uint32_t wove_receipt_key(WoveReceipt *receipt) {
 	return receipt->key;
 }
 
-/* Drain every borrowed group pointer before releasing the group storage. */
+/* Wait until no service can touch a borrowed collection or its frames. */
+static inline void wove_task_drain(WoveCompletions *group) {
+	while (group->count) wove_task_join(wove_task_take(group), NULL);
+}
+
+/* Release the owning collection only after all borrowed frames have retired. */
 static inline void wove_completions_drop(WoveCompletions *group) {
 	int previous = wove_pool_protect();
-	while (group->count) wove_task_join(wove_task_take(group), NULL);
+	wove_task_drain(group);
 	wove_pool_release(group->pool);
 	free(group);
 	wove_pool_check(pthread_setcancelstate(previous, NULL));
+}
+
+/* Each input index is exclusive until completion. The enclosing call owns the shared context. */
+typedef struct {
+	WoveTask task;
+	void (*apply)(void *, uint32_t);
+	void *context;
+	uint32_t index;
+} WoveBatchItem;
+
+/* The adapter writes directly to the result slot corresponding to the input. */
+static inline void wove_batch_invoke(WoveTask *task) {
+	WoveBatchItem *item = (WoveBatchItem *)task;
+	item->apply(item->context, item->index);
+}
+
+/* The batch owns the storage for every slot and every partial result. */
+static inline void wove_batch_finish(WoveTask *task, void *output) {
+	(void)task;
+	(void)output;
+}
+
+/* Return the admitted prefix only after retiring every outstanding context loan. */
+static inline uint32_t wove_pool_dispatch(WovePool *pool, uint32_t width, uint32_t count,
+		void (*apply)(void *, uint32_t), void *context) {
+	if (width > count) width = count;
+	if (width > pool->limit) width = pool->limit;
+	if (!width) return 0;
+	int previous = wove_pool_protect();
+	uint32_t next = 0;
+	WoveBatchItem single;
+	WoveBatchItem *items = width == 1 ? &single : calloc(width, sizeof *items);
+	WoveCompletions group = {.pool = pool};
+	/* Acquire every resource needed for collection before lending the context. */
+	if (items) {
+		static const WoveTaskOps ops = {wove_batch_invoke, wove_batch_finish};
+		/* Reuse the first available slot without waiting for earlier indices. */
+		while (next < count) {
+			WoveBatchItem *item;
+			/* The first window fills fresh slots. Later windows consume a completed one. */
+			if (next < width) {
+				item = &items[next];
+			} else {
+				item = (WoveBatchItem *)wove_task_take(&group);
+				wove_task_join(&item->task, NULL);
+			}
+			WovePool *permit = wove_pool_reserve(pool, true);
+			if (!permit) break;
+			*item = (WoveBatchItem){.task = {.ops = &ops}, .apply = apply, .context = context, .index = next};
+			if (!wove_task_submit(permit, &group, &item->task)) break;
+			++next;
+		}
+		wove_task_drain(&group);
+	}
+	if (items != &single) free(items);
+	wove_pool_check(pthread_setcancelstate(previous, NULL));
+	return next;
+}
+
+/* Call-scoped arrays have separate storage and the same checked extent. */
+typedef struct {
+	int32_t (*run)(int32_t);
+	const int32_t *inputs;
+	int32_t *results;
+} WoveScalarBatch;
+
+/* Only the index assigned by the coordinator may be written by this invocation. */
+static inline void wove_scalar_apply(void *context, uint32_t index) {
+	WoveScalarBatch *batch = context;
+	batch->results[index] = batch->run(batch->inputs[index]);
+}
+
+/* The Wove caller exposes only complete results. */
+static inline bool wove_pool_map(WovePool *pool, int32_t (*run)(int32_t), const int32_t *inputs,
+		int32_t *results, uint32_t count, uint32_t width) {
+	WoveScalarBatch batch = {run, inputs, results};
+	return wove_pool_dispatch(pool, width, count, wove_scalar_apply, &batch) == count;
 }
 
 #endif

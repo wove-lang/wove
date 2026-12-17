@@ -68,6 +68,12 @@ static int32_t gated(int32_t value) {
 	return value;
 }
 
+/* Only the third input can release the first, so a finished slot must be reused out of order. */
+static int32_t release_later(int32_t value) {
+	if (value == 3) atomic_store(&released, true);
+	return gated(value) * 2;
+}
+
 /* Exercise the native publication predicate without adding effects to Wove callbacks. */
 int32_t check_completion_order(void) {
 	alarm(15);
@@ -85,6 +91,13 @@ int32_t check_completion_order(void) {
 	if (!wove_completions_ready(a) || wove_receipt_join(wove_completions_take(a)) != 1) abort();
 	wove_completions_drop(a);
 	wove_completions_drop(b);
+	pool = wove_pool_open(2, 1, true);
+	if (!pool) abort();
+	atomic_store(&released, false);
+	int32_t inputs[] = {1, 2, 3}, outputs[] = {0, 0, 0};
+	if (!wove_pool_map(pool, release_later, inputs, outputs, 3, 2)) abort();
+	if (outputs[0] != 2 || outputs[1] != 4 || outputs[2] != 6) abort();
+	wove_pool_drop(pool);
 	alarm(0);
 	return started == joined && !refuse && remaining == -1 ? 42 : 1;
 }
@@ -144,4 +157,32 @@ int32_t check_owned_frames(void) {
 	if (job.value || drops != 1) abort();
 	wove_pool_drop(pool);
 	return started == joined ? 42 : 1;
+}
+
+/* Each service owns one output index. Only the first service takes the last available permit. */
+typedef struct {
+	WovePool *pool;
+	WovePool *held;
+	uint32_t outputs[3];
+} PartialBatch;
+
+/* Force the next admission to fail without racing a close against the caller's pool loan. */
+static void hold_capacity(void *context, uint32_t index) {
+	PartialBatch *batch = context;
+	if (!index) batch->held = wove_pool_reserve(batch->pool, false);
+	batch->outputs[index] = index + 42;
+}
+
+/* Return the exact completed prefix and keep the pool reusable after refusal. */
+int32_t check_batch_refusal(void) {
+	WovePool *pool = wove_pool_open(1, 1, true);
+	if (!pool) abort();
+	PartialBatch batch = {.pool = pool};
+	if (wove_pool_dispatch(pool, 1, 3, hold_capacity, &batch) != 1) abort();
+	if (!batch.held || batch.outputs[0] != 42 || batch.outputs[1] || batch.outputs[2]) abort();
+	wove_permit_drop(batch.held);
+	int32_t inputs[] = {2, 3}, outputs[] = {0, 0};
+	if (!wove_pool_map(pool, gated, inputs, outputs, 2, UINT32_MAX)) abort();
+	wove_pool_drop(pool);
+	return outputs[0] == 2 && outputs[1] == 3 ? 42 : 1;
 }
