@@ -39,3 +39,6 @@ static inline int finish(sink *value) {
 
 // Count both explicit and automatic close attempts.
 static inline int closed_count(void) { return closes; }
+
+// An ordinary consuming drop cannot report whether the outputs are valid.
+static inline void discard(sink *value) { free(value); }

@@ -22,7 +22,7 @@
 	(use wove-file "../source/c_arguments.wove" (only read_c_arguments mark_c_argument_type (type CArgument)))
 	(use wove-file "../source/c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal))
-	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_named_type read_c_result_type read_c_array_constants read_c_function))
+	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_named_type read_c_result_type read_c_array_constants read_c_function find_c_declaration_exact))
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
 	(use wove-file "../source/c_markers.wove" (only read_fresh_owner (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
@@ -1388,6 +1388,64 @@
 	(let required_field_marker "c-ext-require-field")
 	(let positive_output_marker "c-ext-positive-output")
 	(let positive_reader_marker "c-ext-positive-reader")
+
+	(fn deferred_close_status (params (arena &[]u8) (nodes &[]SourceNode) (owner i32) (drop SourceNode) (context SelectionContext) (flags &[]u8)) (returns bool)
+		(@doc "Automatic publication requires a declared status even when the caller never imports the close operation.")
+		(body
+			(let bridge (call declaring_c_bridge &arena &nodes nodes[owner.to-u32]))
+			(let found
+				(call find_c_declaration_exact
+					&arena &nodes bridge &arena drop/start drop/end DeclarationNamespace:Function
+					context &flags CRecordScope:Prepared &no_c_record_cache 0i32))
+
+			(if
+				(:or?
+					found/error.nez?
+					found/declaration.ltz?
+					(:not?
+						(call bytes_equal_span
+							&arena found/native_start found/native_end &arena drop/start drop/end)))
+				(@doc "Resolve the actual native drop name in the owner's defining bridge.")
+				(then (return false)))
+
+			(let definition nodes[found/declaration.to-u32])
+			(let parts (call form_parts &arena &nodes definition))
+			(let signature (call c_function_opening &arena &nodes parts))
+			(let first
+				(:get (call form_parts &arena &nodes nodes[signature/params.to-u32]) operands))
+			(let result
+				(:get (call form_parts &arena &nodes nodes[signature/result.to-u32]) operands))
+
+			(if
+				(:or?
+					first.ltz?
+					nodes[first.to-u32]/next_sibling.not-ltz?
+					(:ne? (call scalar_type &arena &nodes result) 5u32)
+					(:not-ltz? (call function_generic_list &arena &nodes definition)))
+				(@doc "A close consumes exactly one handle and returns a concrete i32 status.")
+				(then (return false)))
+
+			(let formal (call form_parts &arena &nodes nodes[first.to-u32]))
+			(let input nodes[formal/operands.to-u32])
+
+			(if (:ne? input/kind SourceNodeKind:Atom)
+				(@doc "A borrowed handle cannot retire the original owner.")
+				(then (return false)))
+
+			(let target
+				(call read_c_named_type
+					&arena &nodes input bridge context &flags CRecordScope:Prepared
+					&no_c_record_cache 0i32))
+			(let-mut args ([]CArgument:alloc 1u32))
+			(call mark_c_argument_type (&mut args) 0i32 false 0u32 false false CArgumentMode:Value)
+			(let contracts (call read_c_arguments &arena &nodes parts first 5u32 (&mut args)))
+			(return
+				(:and?
+					target/error.eqz?
+					(:eq? target/declaration owner)
+					contracts/error.eqz?
+					contracts/macro.not?
+					contracts/variadic.eqz?))))
 
 	(fn register_bridge_signature (params (arena &[]u8) (nodes &[]SourceNode) (declaration i32) (resource i32) (copy_result bool) (scope FunctionScope) (context SelectionContext) (functions (mut []ScalarFunction)) (index i32) (parameters (mut []ScalarParameter)) (next_param i32) (records &[]ScalarRecord) (bindings (mut BindingView)) (flags &[]u8)) (returns EntryRead)
 		(@doc "Register a checked C bridge signature using the same parameter rows as Wove functions.")
@@ -2972,7 +3030,13 @@
 							contracts/macro
 							contracts/variadic.nez?
 							(call has_storage result_owner)
-							result_owner/drop.ltz?)
+							result_owner/drop.ltz?
+							(:and?
+								deferred_output.not-ltz?
+								(:not?
+									(call deferred_close_status
+										&arena &nodes (call native_owner_declaration result_type)
+										nodes[result_owner/drop.to-u32] context &flags))))
 						(@doc "The result must carry a real pointer with a declared destructor.")
 						(then (return (call entry_at result_node -1i32 23u32))))))
 

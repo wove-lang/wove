@@ -1720,6 +1720,8 @@ For output streams, `(c-ext-defer-elements result count)` pairs an empty
 `size_t`. Both slots must be whole locals. The native call receives both
 original addresses. A failed setup retains no handle. On success the two
 loans last until the declared destructor runs, even across a flush.
+Declare the destructor in the handle’s bridge with one consuming handle
+parameter and an `i32` return, including for automatic cleanup.
 
 * Bind an explicit closing status in the same block, or let the owner close
   at block exit. A zero status transfers the final allocation to the slot,
