@@ -225,6 +225,12 @@ function address after it returns. No caller storage is captured. This
 permission is specific to the retained callback argument and does not
 create a general function value or extend a borrowed callback's lifetime.
 
+A direct retained or threaded callback can also name an explicit specialization,
+such as `(fn-ref (specialize adapt Job Result Run))`. The concrete function
+must match the callback signature and its complete call graph is subject to
+the same thread checks as a named entry. A specialized reference cannot be
+stored as an ordinary function value.
+
 Every typed operation is checked against its supplied concrete Wove function
 when the enclosing function is specialized, including operations its body does
 not call. Ordered parameter types, arity, nominal identity, ownership, access,
