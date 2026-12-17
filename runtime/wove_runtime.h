@@ -640,10 +640,22 @@ void wvrt_region_release(wvrt_c_storage *, int);
 void wvrt_region_limit(wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);
 void wvrt_region_exact(wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);
 void wvrt_region_flags(unsigned int, unsigned int, int32_t, uint32_t, uint32_t);
+void wvrt_region_allowed(unsigned int, unsigned int, int32_t, uint32_t, uint32_t);
 #define WVRT_REGION_NEW(length, file, start, end, call) \
 	__extension__ ({ \
 		wvrt_c_storage *wvrt_slot = wvrt_region_reserve((length), (file), (start), (end)); \
 		wvrt_region_publish(wvrt_slot, (call)); \
+	})
+
+// Reserve the replacement before entry and retire the original only on native success.
+#define WVRT_REGION_REPLACE(previous, length, file, start, end, call) \
+	__extension__ ({ \
+		wvrt_c_storage *wvrt_old = (previous); \
+		size_t wvrt_new_size = (length); \
+		if (!wvrt_region_size(wvrt_old) || !wvrt_new_size) wvrt_record_capacity_trap((file), (start), (end)); \
+		wvrt_c_storage *wvrt_next = WVRT_REGION_NEW(wvrt_new_size, file, start, end, call); \
+		if (wvrt_c_storage_active(wvrt_next)) wvrt_region_release(wvrt_old, 0); \
+		wvrt_next; \
 	})
 
 // These two arguments are used together only for automatic whole-region cleanup.
