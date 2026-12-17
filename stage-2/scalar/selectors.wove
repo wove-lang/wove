@@ -52,6 +52,16 @@
 					(return (call native_row_type &records id)))
 				(case _ (return 0u32)))))
 
+	(fn fixed_record_choice (params (operand NativeOperand)) (returns bool)
+		(@doc "Keep explicit fixed record operands distinct from reverse record specialization.")
+		(body
+			(match operand
+				(@doc "Only reference and explicit null arms describe a fixed reference.")
+				(case Null (return true))
+				(case Input (let _) (return true))
+				(case InOut (let _) (return true))
+				(case _ (return false)))))
+
 	(fn attach_native_selectors (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (records &[]ScalarRecord) (parameters (mut []ScalarParameter)) (start i32) (limit i32) (variadic i32) (bindings (mut BindingView)) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns i32)
 		(@doc "Resolve selector clauses after ordinary native argument modes have been attached.")
 		(body
@@ -98,6 +108,64 @@
 						(@doc "The selector must be an unadapted integer.")
 						(then (return first)))
 
+					(if (:and? variadic.eqz? (call fixed_record_choice rows[i]/operand))
+						(@doc "Fixed selectors refine a later nullable native reference without changing its declared ABI.")
+						(then
+							(let object
+								(call find_parameter
+									&source &nodes nodes[second.to-u32] &parameters start limit))
+
+							(if (:not-gt? object selector)
+								(@doc "Check the selector before its dependent argument and reject nonexistent formals.")
+								(then (return second)))
+
+							(let storage parameters[object.to-u32])
+
+							(match storage/c_mode
+								(@doc "Only an explicitly nullable reference may admit a null arm.")
+								(case NullableNativeReference)
+								(case _ (return second)))
+
+							(if
+								(:or?
+									(:not? (call is_place_reference storage/type))
+									(:not?
+										(call is_plain_native_record
+											&records
+											(call place_reference_target &records storage/type))))
+								(@doc "Even a null-only selector must identify an ordinary native record reference.")
+								(then (return second)))
+
+							(let-mut command control)
+							(set command/c_mode
+								(CArgumentMode:SelectedRecord (:sub object selector)))
+							(:set parameters selector.to-u32 command)
+
+							(while (:and? (:lt? i rows.len) (:eq? rows[i]/selector first))
+								(@doc "Each present arm must match the declared nominal type and borrow permission.")
+								(body
+									(let-mut row rows[i])
+
+									(match row/operand
+										(@doc "Never mix a selected fixed pointer with an omitted tail or by-value argument.")
+										(case Null)
+										(case _
+											(if
+												(:or?
+													(:not? (call fixed_record_choice row/operand))
+													(:ne?
+														(call selected_tail_type
+															&records row/operand)
+														storage/type))
+												(@doc "A selected pointer cannot silently change record identity or mutability.")
+												(then (return second)))))
+
+									(set row/selector control/name)
+									(:push bindings/tails row)
+									(set i i.inc)))
+
+							(continue)))
+
 					(match rows[i]/operand
 						(@doc "Resolve a variadic relation once for all calls, independently of record specialization.")
 						(case Record (let _))
@@ -134,6 +202,7 @@
 										(case Input (let _))
 										(case InOut (let _))
 										(case Empty)
+										(case Null (return second))
 										(case Record (let _) (return second)))
 
 									(set row/selector control/name)

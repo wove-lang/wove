@@ -1532,6 +1532,20 @@ specialized record loan also supports `c-ext-record-storage` for an
 explicit native storage pointer type. The concrete pointee must be a
 complete native record.
 
+A fixed function can instead select the presence of a later nullable
+record reference. Write the precise loan or `null` in each arm.
+
+```wove
+(@pragma (c-ext-nullable status)
+         (c-ext-selects command status
+           (IPC_STAT (mut QueueStatus)) (IPC_SET (mut QueueStatus))
+           (IPC_RMID null)))
+```
+
+The reference arms must agree with the declared parameter type and
+permission. A null arm still takes an explicit argument. The same
+canonical constant rules apply to the selector.
+
 A named variadic tail can be optional as a unit. For example,
 `(c-ext-variadic mode (required-if flags O_CREAT))` allows omission
 starting at `mode` when the captured integer `flags` does not contain
