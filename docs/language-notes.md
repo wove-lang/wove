@@ -1588,6 +1588,23 @@ The reference arms must agree with the declared parameter type and
 permission. A null arm still takes an explicit argument. The same
 canonical constant rules apply to the selector.
 
+An open native prototype can require scalar output pointers by combining
+`(c-ext-variadic ...)` with `(c-ext-scalar-outputs)`. Each tail operand must
+lend a distinct initialized mutable local, such as
+`(call sscanf "42" "%d" (&mut number))` with `(let-mut number 0i32)`.
+The native arguments are pointers to the original scalar objects. This
+supports built-in integers up to 64 bits, native integer aliases, `f32` and
+`f64`. It grants synchronous write access for the duration of the call only.
+
+For the narrow and wide scanning functions, match the exact number and
+native type of all destination pointers to the conversions, including
+length modifiers and assignment suppression. Inputs must be representable
+in the corresponding destination. Use no buffer, allocation or pointer
+conversions. Wove does not interpret formats. Clang diagnostics cannot
+establish the safety of a dynamic format. Check the original signed result
+for EOF, zero or a partial assignment count before interpreting the values.
+A later mismatch leaves earlier assignments visible.
+
 A named variadic tail can be optional as a unit. For example,
 `(c-ext-variadic mode (required-if flags O_CREAT))` allows omission
 starting at `mode` when the captured integer `flags` does not contain

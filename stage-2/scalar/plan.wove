@@ -89,7 +89,7 @@
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
 	(use wove-file "../source/c_gather.wove" (only is_authored_native_vector_formal))
 	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_scoped_type lends_as read_c_native_parameter))
-	(use wove-file "../source/c_markers.wove" (only (value ambient_marker) (value preserving_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
+	(use wove-file "../source/c_markers.wove" (only (value ambient_marker) (value preserving_marker) (value scalar_outputs_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
 	(use wove-file "../source/c_owners.wove" (only owns_elements owns_bytes owns_region has_prefix has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_c_record))
 	(use wove-file "../source/c_tokens.wove" (only c_macro_token_mode c_macro_token_operand))
@@ -120,7 +120,7 @@
 	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "../source/type_uses.wove" (only (type TypeUseContext) type_use_context set_type_use_context))
-	(use wove-file "../source/types.wove" (only void_type is_builtin_integer_value is_builtin_float is_builtin_scalar builtin_type_keyword (value f128_type) (value worker_receipt_type) (value worker_queue_type) (value worker_pool_type) (value worker_permit_type)))
+	(use wove-file "../source/types.wove" (only void_type is_builtin_integer_value is_builtin_float is_builtin_scalar builtin_type_keyword (value f32_type) (value f64_type) (value f128_type) (value worker_receipt_type) (value worker_queue_type) (value worker_pool_type) (value worker_permit_type)))
 	(use wove-file "../text/boolean.wove" (only read_boolean_word))
 	(use wove-file "../text/character.wove" (only decode_character))
 	(use wove-file "./array/allocation_types.wove" (only array_allocation_count_type_context))
@@ -4218,6 +4218,21 @@
 
 			(return -1i32)))
 
+	(fn scalar_output_tail (params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction)) (returns bool)
+		(@doc "Use only the resolved original native declaration, including through a renamed import.")
+		(body
+			(return
+				(:and?
+					(:eq? callee/c_variadic c_open_variadic_tail)
+					callee/body.ltz?
+					callee/declaration.not-ltz?
+					(:get
+						(call read_c_marker
+							&source &nodes
+							(call form_parts &source &nodes nodes[callee/declaration.to-u32])
+							&scalar_outputs_marker)
+						present)))))
+
 	(fn plan_call (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (written i32) (expected u32) (index i32) (caller ScalarFunction) (kind u32) (statement i32) (local_assignment i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Resolve the callee and seed each argument from its formal type.
 
@@ -5231,9 +5246,50 @@
 						(@doc "No additional native arguments may follow the complete tail.")
 						(then (return (call entry_at nodes[argument.to-u32] -1i32 35u32))))))
 
+			(let outputs (call scalar_output_tail &source &nodes callee))
+
 			(while argument.not-ltz?
 				(@doc "Infer each tail value's own type before checking whether it can cross the C ABI.")
 				(body
+					(if outputs
+						(@doc "Infer the native pointer type from a direct mutable local, then use the same loan planner as fixed arguments.")
+						(then
+							(let operand nodes[argument.to-u32])
+							(let loan
+								(call read_argument_borrow_source &source &nodes operand 39u32))
+
+							(if loan/error.nez?
+								(@doc "Reject ordinary values and shared or missing references at the authored operand.")
+								(then (return (call entry_at operand -1i32 24u32))))
+
+							(let place nodes[loan/operand.to-u32])
+							(let checked
+								(call plan_local
+									&bindings/local_index storage_value_lookup &source &nodes place
+									42u32 loan/operand caller statement &parameters &records
+									&statements (&mut expressions) (&mut loan_context)))
+
+							(if checked/error.nez?
+								(@doc "An unresolved destination has no initialized scalar type.")
+								(then (return checked)))
+
+							(let slot expressions[loan/operand.to-u32])
+
+							(if
+								(:or?
+									(:ne? slot/kind local_reference_kind)
+									(:or?.not?
+										(call is_native_integer slot/type)
+										(:and?
+											(call is_builtin_integer_value slot/type)
+											(:not-gt? (call integer_byte_width slot/type) 8i32))
+										(:eq? slot/type f32_type)
+										(:eq? slot/type f64_type)))
+								(@doc "No array, aggregate, retained handle or pointer-valued slot may enter a scalar output list.")
+								(then (return (call entry_at operand -1i32 24u32))))
+
+							(set tail_type (call place_reference_type slot/type true))))
+
 					(:set expressions
 						argument.to-u32
 						(call expression_row
@@ -13821,7 +13877,7 @@
 
 					(return nodes[argument.to-u32]/next_sibling)))))
 
-	(fn check_open_c_tail (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (first i32) (fixed i32) (caller ScalarFunction)) (returns BodyPlan)
+	(fn check_open_c_tail (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (first i32) (fixed i32) (caller ScalarFunction) (outputs bool)) (returns BodyPlan)
 		(@doc "Allow only built-in scalars and native integer aliases after the declared C formals.")
 		(body
 			(let-mut argument first)
@@ -13839,7 +13895,11 @@
 					(let site nodes[argument.to-u32])
 					(let type expressions[argument.to-u32]/type)
 
-					(if (:or?.not? (call is_builtin_scalar type) (call is_native_integer type))
+					(if (if outputs
+						(@doc "Only the explicit output contract admits mutable scalar places.")
+						(then (:not? (call is_mutable_place_reference type)))
+						(else
+							(:or?.not? (call is_builtin_scalar type) (call is_native_integer type))))
 						(@doc "Keep the exact type for Clang to apply native default argument promotions.")
 						(then (return (call body_error caller site/start site/end 24u32))))
 
@@ -14326,7 +14386,8 @@
 											(let checked
 												(call check_open_c_tail
 													&nodes &expressions invocation/first
-													callee/arity caller))
+													callee/arity caller
+													(call scalar_output_tail &source &nodes callee)))
 
 											(if checked/error.gtz?
 												(@doc "Preserve the checked result's original failure before using its payload.")
