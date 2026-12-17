@@ -2861,6 +2861,27 @@ the owner is present, `(for (let item) &head (body ...))` lends each entry as
 The sentinel is never an item. A shared walk has no index or consuming form.
 A `continue` advances once and a `break` stops before the next access.
 
+For an allocated table of individually allocated records, declare
+`(c-ext-owned allocated-records Entry)` on the native double-pointer
+alias. Pass a fresh `native:alloc` slot to a mutable parameter marked
+`(c-ext-allocate-records)`. The callee writes through the original triple
+pointer and returns an `i32` count. A negative result leaves the slot empty
+and retryable. Its output bits are never read. Zero is a successful result
+even if the table pointer is null. A successful slot cannot be filled again.
+A shared walk visits exactly the returned rows. Replacement and scope exit
+free each row before the outer allocation. All allocations must support
+`free`. The table may declare `(c-ext-cstr-field name length)` for inline
+text. An explicit `(native:copy-cstr item name)` uses that record's byte
+length and field offset and requires a terminator inside the remaining extent.
+
+A synchronous callback signature may take a scoped native alias by value
+when the actual argument is a direct `fn-ref` to a fixed native function
+with identical input and result types. This passes the original address.
+The callback cannot be saved as a Wove function value. For example,
+`alphasort` takes two opaque slots of type `const struct dirent **`.
+The selection callback to `scandir` can instead be a Wove function borrowing
+one readonly directory entry. Either callback may be explicitly null.
+
 Two optional owner declarations describe readable fields of a live walk item.
 
 * `(c-ext-terminated-field Entry name)` promises a nullable pointer to a
