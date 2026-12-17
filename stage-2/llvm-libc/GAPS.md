@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-85 spellings in 17 headers have no same-name Wove
+83 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -144,6 +144,16 @@ its global key state.
 Neither tested profile declared `free_aligned_sized`, `free_sized`,
 `memalignment`, `strfromd128`, `strfromd32`, `strfromd64`, `strfromf16`,
 `strtod128`, `strtod32` or `strtod64`. Other targets and modes may differ.
+
+### Signal dispositions
+
+On profiles exposing `sig_t`, `signal` and `sigset` admit only `SIG_DFL`
+and `SIG_IGN`, plus `SIG_HOLD` for `sigset`. Their return can be compared
+with `SIG_ERR` and other native values. Unknown prior handlers cannot be
+invoked or installed. Asynchronous registration and `sigaction` require
+callback lifetimes and action union support. `sigaltstack` needs usable
+query outputs and stable storage until deactivation. Neither tested C17
+extension profile declared `sig2str` or `str2sig`.
 
 ### POSIX timers
 

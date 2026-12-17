@@ -2482,6 +2482,17 @@ An expression supplies no addressable global storage. Lossless numeric macro
 conversion, writable globals, integral `const` and handle contracts remain separate. Clang owns
 native completeness and the actual declaration. A record is never an integer extent.
 
+A fieldless native record with `(@pragma (c-ext-equatable))` promises
+that its native representation supports equality. Use `(:eq? left right)`
+or `(:ne? left right)` with the same nominal type. This grants no ordering,
+numeric conversion, dereference or invocation. On a fixed native call,
+`(c-ext-accepts action SIG_DFL SIG_IGN)` limits the by-value formal
+`action` to those direct header macros or their resolved import aliases.
+A local copy or returned value cannot satisfy the list, even after an
+equality test. A declaration can expose other values of the type for
+comparison alone. For example, `SIG_ERR` is a possible result of
+`signal` and `sigset`, while only `sigset` also accepts `SIG_HOLD`.
+
 A pointer-valued header macro such as
 `(let FE_DFL_ENV (@pragma (c-ext-macro)) &Environment)` can denote a
 sentinel without accessible storage. A native parameter such as
