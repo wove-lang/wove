@@ -295,6 +295,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | Concurrent native access | [`(c-ext-thread-safe)` on a fixed function and `(c-ext-thread-local)` on a scalar lvalue](docs/language-notes.md#concurrent-native-callbacks). |
 | Concurrent callback | `(c-ext-callback-thread run)` accepts a direct `(fn-ref work)` whose reachable Wove helpers pass the thread entry check. |
+| Intrusive list | Declare opaque `(c-ext-link-slot)` storage. Pair `(c-ext-request link)` with `(c-ext-request predecessor)` and remove each member with `(c-ext-request unlink)`. |
 | Native allocation root | Declare an opaque `(c-ext-root-slot)` record. Mark the slot formal with `(c-ext-request root-insert)`, `root-observe`, `root-remove` or `root-destroy`. |
 | Unusable native result | A fixed native scoped pointer function with `(c-ext-discard-result)` can only be called as a direct statement. |
 | Explicit handle | `(c-ext-obligation)` on an opaque record. Use `(c-ext-request acquire 0)`, `(c-ext-request discharge 0)` or `(c-ext-request discharge-output OK)` on the first formal and test the call directly. |

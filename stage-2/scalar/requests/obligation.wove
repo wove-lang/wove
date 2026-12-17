@@ -14,6 +14,70 @@
 	(use wove-file "./calls.wove" (only (type RequestCall)))
 	(use wove-file "./state.wove" (only (type RequestPhase) request_phase set_request_phase retains_request))
 
+	(fn transition_link (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
+		(@doc "Keep every linked node independently pinned until explicit removal. Link fields cannot distinguish an isolated node from a singleton.")
+		(body
+			(let actual expressions[request/argument.to-u32])
+
+			(if (:or? actual/target.ltz? (:ne? actual/kind (call place_borrow_kind)))
+				(@doc "Only the original stable local can become linked.")
+				(then (return false)))
+
+			(let declaration nodes[actual/target.to-u32]/parent)
+
+			(if (:or? declaration.ltz? (:ne? statements[declaration.to-u32]/kind 16u32))
+				(@doc "Caller loans cannot become retained list nodes.")
+				(then (return false)))
+
+			(let prior (call request_phase &context/flow/requests/rows actual/target))
+
+			(match request/effect
+				(@doc "The successor and predecessor stay pinned independently, so removal need not inspect stale native links.")
+				(case Link
+					(if (call retains_request prior)
+						(@doc "Insertion requires a definitely detached node.")
+						(then (return false)))
+
+					(let other nodes[request/argument.to-u32]/next_sibling)
+
+					(if other.ltz?
+						(@doc "A predecessor is always explicit, even when null.")
+						(then (return false)))
+
+					(let pred expressions[other.to-u32])
+
+					(if (:ne? pred/kind c_null_argument_kind)
+						(@doc "A present predecessor must be a distinct member that cannot leave scope while linked.")
+						(then
+							(if
+								(:or?
+									(:ne? pred/kind (call place_borrow_kind))
+									pred/target.ltz?
+									(:eq? pred/target actual/target))
+								(@doc "A node cannot follow itself or a computed address.")
+								(then (return false)))
+
+							(match (call request_phase &context/flow/requests/rows pred/target)
+								(@doc "Membership must hold on every incoming edge.")
+								(case Linked)
+								(case _ (return false)))))
+
+					(call set_request_phase
+						(&mut context/flow/requests) actual/target nodes[declaration.to-u32]/parent
+						RequestPhase:Linked))
+				(case Unlink
+					(match prior
+						(@doc "Only removal of a current member releases its own address.")
+						(case Linked)
+						(case _ (return false)))
+
+					(call set_request_phase
+						(&mut context/flow/requests) actual/target nodes[declaration.to-u32]/parent
+						RequestPhase:Idle))
+				(case _ (return false)))
+
+			(return true)))
+
 	(fn transition_root (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
 		(@doc "Only the original local can hold the native root. Failure or duplicate insertion may preserve an existing allocation.")
 		(body
