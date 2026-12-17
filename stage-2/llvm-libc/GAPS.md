@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-124 spellings in 19 headers have no same-name Wove
+120 spellings in 19 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -865,8 +865,16 @@ and zero-prefix calls. It preserves the original pointer/count/width and
 base-only opaque result lifetime. Width equality also applies at count zero;
 there is no zero-access promise. See the [native lsearch contract](https://man7.org/linux/man-pages/man3/lsearch.3.html).
 
-`hsearch` key/data retention and returned-entry lifetimes, and native tree/list
-callback and returned-alias transports, remain disabled.
+Linux `hsearch` accepts an explicit by-value `ENTRY` with static writable
+literal backing and nullable data. Synchronize process-global access from
+creation through destruction. The result supports immediate presence only.
+The GNU reentrant operations own zeroed `struct hsearch_data` storage.
+A successful `hsearch_r` result borrows that table until the slot scope ends.
+General retained payloads, dereferencing returned entries and tree/list
+callbacks and aliases remain open. On the tested Darwin SDK, `hdestroy`
+attempts to free an inserted static key even with null data. Darwin
+`hsearch` needs a separate transfer contract that distinguishes insertion
+from finding an existing entry, and remains gated.
 
 <a id="archived-disabled-material"></a>
 

@@ -5,8 +5,10 @@
 
 	(use wove-file "../../ir/expression/kinds.wove" (only (value parameter_reference_kind) (value c_null_argument_kind)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../descriptor/origin.wove" (only native_handle_operation_origin (type DescriptorSource)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../owners.wove" (only native_storage_mut_borrow_kind))
 	(use wove-file "../places.wove" (only (type PlaceOrigin) same_binding))
 	(use wove-file "../provenance/call.wove" (only completed_readonly_lender))
 	(use wove-file "../provenance/capture.wove" (only capture_value_loans))
@@ -15,10 +17,10 @@
 	(use wove-file "../provenance/evaluation.wove" (only evaluated_provenance incoming_slot_provenance))
 	(use wove-file "../provenance/flow.wove" (only (type ProvenanceBinding) put_binding_fact provenance_binding))
 	(use wove-file "../provenance/lifetime.wove" (only loans_outlive_local))
-	(use wove-file "../provenance/loans.wove" (only provenance_loan_count provenance_loan))
+	(use wove-file "../provenance/loans.wove" (only register_provenance_loan provenance_loan_count provenance_loan))
 	(use wove-file "../provenance/results.wove" (only checked_source_loans))
 	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
-	(use wove-file "../provenance/values.wove" (only (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
+	(use wove-file "../provenance/values.wove" (only loan_leaf_value retain_checked_shape (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_value is_native_maybe_output_slot_reference place_reference_target required_output_slot_reference is_optional_output_slot_reference))
 	(use wove-file "../scoped_native/mutable.wove" (only acquire_mutable_native_cursor))
 	(use wove-file "../scoped_native/values.wove" (only completed_scoped_native_lender))
@@ -434,6 +436,66 @@
 
 					(match effect/lender
 						(@doc "Start and resume publish pending state independently of the pointer bits written by the native function.")
+						(case NonzeroStorage
+							(let input)
+							(let slot destinations[0u32])
+							(let owner expressions[input.to-u32])
+							(let origin
+								(call native_handle_operation_origin
+									&expressions &records input owner/type
+									(call native_storage_mut_borrow_kind)))
+
+							(if
+								(:or?
+									slot/local.not?
+									(:ne? destinations.len 1u32)
+									(:ne? slot/target expressions[effect/argument.to-u32]/target)
+									(:ne? origin/status DescriptorSource:Owner)
+									origin/local.not?
+									origin/place.not-ltz?)
+								(@doc "Require one original local pointer destination and a whole named owner.")
+								(then (return false)))
+
+							(let identity site.to-u32.inc)
+
+							(if
+								(:not?
+									(call register_provenance_loan
+										(&mut context/loans) identity site
+										(PlaceOrigin:new
+											(target origin/target) (local true) (path origin/place))
+										false))
+								(@doc "The returned address retains the table independently of the call's temporary exclusive access.")
+								(then (return false)))
+
+							(let leaf (call loan_leaf_value (&mut context/values) payload identity))
+							(let checked
+								(call retain_checked_shape (&mut context/values) leaf true))
+							(let-mut pending
+								(call provenance_binding &context/flow slot/target.to-u32.inc))
+							(let captured
+								(call capture_value_loans
+									(&mut context/values) &context/flow checked
+									(LoanOrigins:new (identity 0u32))))
+							(let lifetime
+								(call loans_outlive_local
+									&source_bytes &context &nodes &statements context/function_body
+									slot/target captured))
+
+							(if (:or? lifetime/known.not? lifetime/valid.not?)
+								(@doc "Check the candidate's lifetime without publishing its contents or loan on failure.")
+								(then (return false)))
+
+							(set pending/history
+								(call freeze_binding_provenance (&mut context) pending/identity))
+							(set pending/has_value false)
+							(set pending/value checked)
+
+							(if (:not? (call put_binding_fact (&mut context/flow) pending))
+								(@doc "Until a success edge is selected even a formerly initialized slot is unreadable.")
+								(then (return false)))
+
+							(continue))
 						(case Start
 							(let input)
 							(let slot destinations[0u32])
