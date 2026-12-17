@@ -85,20 +85,24 @@ and the partial member contracts below still limit coverage.
 
 ## Native values still replaced by snapshots
 
-Across the supported profiles, 25 function results and three globals still
+Across the supported profiles, 10 function results and three globals still
 use `c-ext-snapshot`. Each symbol is counted once. A copied value does not
 provide the native pointer, its identity or its lifetime.
 
 | Family | Remaining | Symbols | Required support |
 | --- | ---: | --- | --- |
-| Caller destinations | 2 | `getcwd`, `if_indextoname` | Preserve the destination loan and bounds. Null-buffer allocation for `getcwd` needs separate ownership. |
-| Mixed origins | 4 | `basename`, `dirname`, `ctermid`, `realpath` | Preserve interior, ambient or allocated results as allowed by the arguments and target. |
-| Ambient text | 12 | `dlerror`, `gai_strerror`, `hstrerror`, `strerror`, `strsignal`, `getlogin`, `ttyname`, `group_from_gid`, `inet_ntoa`, `getenv`, `getprogname`, `l64a` | Model native invalidation and allow explicit caller copies before another call. |
+| Mixed origins | 3 | `basename`, `dirname`, `realpath` | Preserve interior, ambient or allocated results as allowed by the arguments and target. |
 | Allocated text | 2 | `strdup`, `strndup` | Transfer the nullable native allocation and release it exactly once. |
 | Database records | 4 | `getgrgid`, `getgrnam`, `getgruuid`, `getgrent` | Protect recycled records and nested member vectors through use. |
 | State array | 1 | `seed48` | Bound the returned array and respect replacement on later calls. |
 | Environment global | 1 | `environ` | Preserve the vector and its entries across environment mutation only with proven loans. |
 | GNU program-name globals in `errno.h` | 2 | `program_invocation_name`, `program_invocation_short_name` | Track global pointer replacement and the lifetime of assigned storage. |
+
+`getcwd` and `if_indextoname` now lend the original destination. The allocating
+null-buffer extension of `getcwd` still needs conditional ownership.
+`ctermid` permits immediate consumption of either caller or static text.
+The remaining immediate text providers preserve the native result too.
+Callers must copy before reuse if they need independent bytes.
 
 ## Removed specializations
 

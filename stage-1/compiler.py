@@ -1584,7 +1584,7 @@ class FunctionEmitter:
 		return self.temporary(kind, f"&({value.c})")
 
 	# Evaluate trusted native-checked arguments left to right before adapting the call.
-	def call(self, node: Form, copy_field: str | None = None) -> Value:
+	def call(self, node: Form, copy_request: NativeStringResult | None = None) -> Value:
 		# A call needs a named callee before its arguments.
 		if not node.operands:
 			raise SourceError(node.line)
@@ -1597,12 +1597,12 @@ class FunctionEmitter:
 		# Neither an unavailable selection nor the host entry can be called.
 		if callee is None or (isinstance(callee, Function) and callee.is_entry):
 			raise SourceError(node.line)
-		# The seed needs only an immediate explicit copy of a trusted borrowed record result.
+		# The seed needs only an immediate explicit copy of a trusted borrowed result.
 		if isinstance(callee, NativeFunction) and callee.text_field is not None:
-			if copy_field != callee.text_field.field:
+			if copy_request is None or copy_request.field != callee.text_field.field:
 				raise SourceError(node.line)
 			callee = replace(callee, result=OptionalOwner(_OWNED_BYTE_ROW), snapshot=callee.text_field)
-		elif copy_field is not None:
+		elif copy_request is not None:
 			raise SourceError(node.line)
 		parameters = tuple(kind for _, kind in callee.params)
 		native = callee if isinstance(callee, NativeFunction) else None
@@ -2536,11 +2536,15 @@ class FunctionEmitter:
 				U64, f"wvrt_u64_rotr_at_span({word.c}, {count.c}, -1, {node.line}, {node.line})"
 			)
 
-		# Lower the already checked call and its native argument adaptations.
 		# An explicit text copy evaluates its direct native producer exactly once.
 		if expr.tag == "native:copy-cstr":
-			producer, member = form(expr, arity=2).operands
-			return self.call(checked_form(producer, "call"), identifier(member))
+			# Only record copies have a member operand.
+			if len(expr.operands) not in (1, 2):
+				raise SourceError(expr.line)
+			producer, *members = expr.operands
+			request = NativeStringResult(field=identifier(members[0]) if members else None)
+			return self.call(checked_form(producer, "call"), request)
+		# Lower the already checked call and its native argument adaptations.
 		if expr.tag == "call":
 			return self.call(expr)
 
@@ -3698,6 +3702,7 @@ class NativeDeclarations:
 		initializers = set()
 		snapshot = None
 		text_field = None
+		immediate = False
 		macro = False
 		variadic_start = None
 		selected_tail = None
@@ -3791,6 +3796,18 @@ class NativeDeclarations:
 					raise SourceError(pragma.line)
 				vectors.update(names)
 				continue
+			# The seed consumes ambient text only through an immediate copy.
+			if pragma.tag == "c-ext-immediate-result":
+				form(pragma, arity=0)
+				immediate = True
+				continue
+			# A native pointer alone grants no permission to scan for a terminator.
+			if pragma.tag == "c-ext-cstr-result":
+				form(pragma, arity=0)
+				if text_field is not None:
+					raise SourceError(pragma.line)
+				text_field = NativeStringResult()
+				continue
 			# Retain the native field and extent names without copying an ordinary result.
 			if pragma.tag == "c-ext-cstr-field":
 				member, bound = map(identifier, form(pragma, arity=2).operands)
@@ -3871,7 +3888,12 @@ class NativeDeclarations:
 			for kind in parameters.values())):
 			raise SourceError(node.line)
 		# Resolve the borrowed native record separately from an implicit string snapshot.
-		if text_field is not None:
+		if immediate:
+			result = self.call_value_type(key, result_node)
+			# Reject a bare ambient pointer or a borrowed record carrying contradictory lifetime markers.
+			if text_field != NativeStringResult() or snapshot or macro or variadic_start is not None or not isinstance(result, NativeType) or not result.scoped_pointer:
+				raise SourceError(node.line)
+		elif text_field is not None:
 			payload, = checked_form(result_node, "optional", 1).operands
 			result = self.reference(key, checked_form(type_prefix_form(payload), "&", 1))
 			# Only the shared native record pointer used by direct bounded copies is needed here.

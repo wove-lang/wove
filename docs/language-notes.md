@@ -2158,8 +2158,19 @@ the native offset of FIELD. The search stops at that count even for records
 shorter than the declared struct. Invalid bounds, a missing terminator
 or allocation failure trap at the copy.
 
+On a fixed function returning a scoped native pointer,
+`(@pragma (c-ext-cstr-result))` promises that a present pointer addresses
+readable NUL-terminated text. `(native:copy-cstr (call getenv &key))` copies
+the bytes before the terminator into an optional owner, preserving native
+null, a present empty string and the call's `errno`. The operand must be
+the original call. A pointer type or immediate-use restriction alone gives
+no permission to scan for text. For example, `nl_langinfo` may return binary
+data. A destination-backed result keeps its lender through copying, and the
+owned copy remains usable after the destination changes.
+
 For ambient storage, `(@pragma (c-ext-immediate-result))` restricts the
-original nullable pointer to a direct `.is-null` test or one argument
+original nullable pointer to a direct `.is-null` test, an explicitly granted
+text copy or one argument
 of a fixed native function marked `(@pragma (c-ext-immediate-reader))`.
 The reader promises to accept null and to read a present pointer without
 writing, invalidating, retaining or returning it. The reader takes one
