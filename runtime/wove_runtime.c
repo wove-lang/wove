@@ -490,6 +490,16 @@ void wvrt_check_c_null_array(bool wvrtzero, int32_t wvrtfile, uint32_t wvrtstart
 	}
 }
 
+// A present array with a positive-count contract must expose at least one requested element.
+void wvrt_check_c_array_positive(wvrt_slice view, size_t element_size, int64_t count,
+	int32_t file, uint32_t start, uint32_t end) {
+	// Leave negative counts and capacity failures to the ordinary extent diagnostics.
+	if (count == 0) {
+		wvrt_trap_at_span(file, start, end, "zero C array extent");
+	}
+	wvrt_check_c_array(view, element_size, count, file, start, end);
+}
+
 // Validate a native array's element count using the original borrowed descriptor.
 void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wvrtcount,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {

@@ -211,6 +211,9 @@ void wvrt_check_c_nonnull_byte_pointer(const void *wvrt_pointer, int32_t wvrt_fi
 void wvrt_check_c_array(wvrt_slice wvrt_view, size_t wvrt_element_size, int64_t wvrt_count,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
+void wvrt_check_c_array_positive(wvrt_slice wvrt_view, size_t wvrt_element_size, int64_t wvrt_count,
+	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+
 void wvrt_check_c_cstr_view(wvrt_slice wvrt_view,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_check_c_cstr_end(wvrt_slice wvrt_view, const void *wvrt_endpoint,
@@ -354,6 +357,10 @@ _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t 
 		const int64_t wvrt_extent = WVRT_INTEGER_EXTENT(count); \
 		wvrt_check_c_array((view), (element_size), wvrt_extent, (file), (start), (end)); \
 	})
+
+// Reduce the named count once, retaining the native signedness and width checks.
+#define wvrt_check_c_array_positive_native(view, element_size, count, file, start, end) \
+	wvrt_check_c_array_positive((view), (element_size), WVRT_INTEGER_EXTENT(count), (file), (start), (end))
 
 // Reduce the original count once before computing a scaled element requirement.
 #define wvrt_check_c_array_scaled_native(view, element_size, count, factor, bias, divisor, file, start, end) \
