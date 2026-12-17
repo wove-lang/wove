@@ -1251,6 +1251,13 @@ size_t wvrt_slice_offset_at_span(uint32_t wvrt_length, uint32_t wvrt_index,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 size_t wvrt_array_index_at_span(uint32_t wvrt_length, uint32_t wvrt_index,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+// Keep inline element resolution inside the adapter with the original checked view.
+static inline void *wvrt_indexed_element(wvrt_mut_slice view, uint32_t index,
+		int32_t file, uint32_t start, uint32_t end) {
+	size_t position = wvrt_array_index_at_span(view.wvrt_length, index, file, start, end);
+	return (unsigned char *)view.wvrt_items + position * view.wvrt_element_size;
+}
+
 uint8_t wvrt_slice_load_u8(const void *wvrt_items, uint32_t wvrt_length, uint32_t wvrt_index,
 	wvrt_location wvrt_site);
 uint8_t wvrt_slice_load_u8_at_span(wvrt_slice wvrt_view, uint32_t wvrt_index,
