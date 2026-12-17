@@ -991,7 +991,7 @@ typedef enum { WVRT_VECTOR_PLAIN, WVRT_VECTOR_PREFIXED } wvrt_vector_layout;
 // This local protocol permits one outstanding acquisition, independently of initialization.
 typedef enum { WVRT_IDLE, WVRT_HELD } wvrt_hold_state;
 
-typedef enum { WVRT_NO_TAIL, WVRT_MEMBER_TAIL, WVRT_PREFIX_TAIL } wvrt_tail_layout;
+typedef enum { WVRT_NO_TAIL, WVRT_MEMBER_TAIL, WVRT_PREFIX_TAIL, WVRT_ALLOCATED_TAIL } wvrt_tail_layout;
 
 struct wvrt_c_storage {
 	wvrt_tail_layout tail_layout;
@@ -1045,6 +1045,41 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	wvrt_storage->tail_layout = WVRT_NO_TAIL;
 	wvrt_storage->wvrt_count_offset = 0;
 	return wvrt_storage;
+}
+
+// A retained allocation after failure is present but does not publish any readable bytes.
+_Bool wvrt_slot_present(const wvrt_c_storage *slot) {
+	if (slot && slot->tail_layout == WVRT_ALLOCATED_TAIL) return *(char **)slot->wvrt_data != NULL;
+	return wvrt_c_storage_active(slot);
+}
+
+// An allocating writer requires an empty slot. A resizing writer must reuse the last actual capacity.
+void wvrt_allocated_prepare(wvrt_c_storage *slot, const size_t *capacity,
+	int32_t file, uint32_t start, uint32_t end) {
+	// Initialize a fresh slot explicitly before its first native use.
+	if (slot->tail_layout != WVRT_ALLOCATED_TAIL) {
+		*(char **)slot->wvrt_data = NULL;
+		slot->tail_layout = WVRT_ALLOCATED_TAIL;
+	}
+	// A count supplied by the caller cannot enlarge an existing allocation or detach it from its owner.
+	if (*(char **)slot->wvrt_data && (!capacity || !*capacity || *capacity != slot->wvrt_tail_capacity)) {
+		wvrt_trap_at_span(file, start, end, "native allocation already occupied or capacity changed");
+	}
+	slot->wvrt_active = 0;
+}
+
+// A failed resize can leave an allocation to free. A failed fresh output is unspecified and must not be read.
+void wvrt_allocated_finish(wvrt_c_storage *slot, const size_t *capacity, intmax_t result) {
+	// Never inspect the pointer left by an unsuccessful allocation-only call.
+	if (!capacity && result < 0) {
+		*(char **)slot->wvrt_data = NULL;
+		return;
+	}
+	slot->wvrt_tail_capacity = capacity ? *capacity : (size_t)result + 1;
+	if (result < 0 || !*(char **)slot->wvrt_data || (uintmax_t)result >= slot->wvrt_tail_capacity) return;
+	if ((uintmax_t)result > UINT32_MAX) return;
+	slot->payload_limit = (uint32_t)result;
+	slot->wvrt_active = 1;
 }
 
 // Fail before narrowing a supplied integer into the declared native prefix.
@@ -1166,6 +1201,11 @@ uint32_t wvrt_c_storage_tail_report(const wvrt_c_storage *wvrt_storage,
 	// An initializer can report a required size even when the object is inactive.
 	if (wvrt_storage == NULL || wvrt_storage->tail_layout == WVRT_NO_TAIL) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing C byte-tail storage");
+	}
+	// Allocation ownership can survive a failed writer, but the previous contents cannot.
+	if (wvrt_storage->tail_layout == WVRT_ALLOCATED_TAIL) {
+		if (!wvrt_storage->wvrt_active) wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "unreadable native allocation");
+		return wvrt_storage->payload_limit;
 	}
 	// Prefix records have no count field. Only a completed transfer supplies a readable length.
 	if (wvrt_storage->tail_layout == WVRT_PREFIX_TAIL) {
@@ -1364,6 +1404,10 @@ uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *wvrt_storage, uint32_t wvrt_index
 	if (wvrt_index >= wvrt_count) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C byte-tail index out of bounds");
 	}
+	// Only the readable prefix of the current native allocation is exposed, never the capacity or trailing NUL.
+	if (wvrt_storage->tail_layout == WVRT_ALLOCATED_TAIL) {
+		return ((const unsigned char *)*(char **)wvrt_storage->wvrt_data)[wvrt_index];
+	}
 	return ((const unsigned char *)wvrt_storage->wvrt_data)[wvrt_storage->wvrt_tail_offset + (size_t)wvrt_index];
 }
 
@@ -1463,6 +1507,8 @@ void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage) {
 	wvrt_c_storage_require_idle(wvrt_storage);
 	if (wvrt_storage == NULL) { return; }
 	int wvrt_error = errno;
+	// Even a failed line read may have allocated or replaced this pointer.
+	if (wvrt_storage->tail_layout == WVRT_ALLOCATED_TAIL) free(*(char **)wvrt_storage->wvrt_data);
 	free(wvrt_storage->wvrt_data);
 	free(wvrt_storage);
 	errno = wvrt_error;

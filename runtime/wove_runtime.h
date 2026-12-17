@@ -499,6 +499,11 @@ void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_fi
 
 typedef struct wvrt_c_storage wvrt_c_storage;
 
+// A reusable native byte allocation tracks its original capacity separately from readable bytes.
+_Bool wvrt_slot_present(const wvrt_c_storage *);
+void wvrt_allocated_prepare(wvrt_c_storage *, const size_t *, int32_t, uint32_t, uint32_t);
+void wvrt_allocated_finish(wvrt_c_storage *, const size_t *, intmax_t);
+
 // A native integer prefix precedes exactly the caller's payload. Both operands are captured.
 wvrt_c_storage *wvrt_prefix_new(size_t, size_t, uint32_t, int32_t, uint32_t, uint32_t);
 _Noreturn void wvrt_prefix_range(int32_t, uint32_t, uint32_t);
