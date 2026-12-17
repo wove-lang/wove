@@ -1193,6 +1193,9 @@ const void *wvrt_native_byte_cursor(wvrt_slice source, uint32_t index,
 // Construct a readonly original element boundary after checking stride, alignment and extent.
 const void *wvrt_native_array_cursor(wvrt_slice source, uint32_t index, size_t width, size_t alignment,
 	int32_t file, uint32_t start, uint32_t end);
+// Reject negative and excessive native counts before subtracting the original checked offset.
+uint32_t wvrt_native_span(uintmax_t count, uint32_t length, uint32_t offset,
+	int32_t file, uint32_t start, uint32_t end);
 // Preserve writable byte storage only for a separately checked mutable source acquisition.
 void *wvrt_native_mut_byte_cursor(wvrt_mut_slice source, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end);

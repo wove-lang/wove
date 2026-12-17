@@ -3450,6 +3450,16 @@ const void *wvrt_native_byte_cursor(wvrt_slice source, uint32_t index,
 	return (const unsigned char *)source.wvrt_items + index;
 }
 
+// Reject negative and excessive native counts before subtracting the original checked offset.
+uint32_t wvrt_native_span(uintmax_t count, uint32_t length, uint32_t offset,
+	int32_t file, uint32_t start, uint32_t end) {
+	// Negative counts convert above every representable descriptor length.
+	if (offset > length || count > length - offset) {
+		wvrt_trap_at_span(file, start, end, "native field count exceeds original backing");
+	}
+	return (uint32_t)count;
+}
+
 // Construct a readonly element boundary without changing original storage, alignment or lender identity.
 const void *wvrt_native_array_cursor(wvrt_slice source, uint32_t index, size_t width, size_t alignment,
 	int32_t file, uint32_t start, uint32_t end) {

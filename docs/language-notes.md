@@ -3425,6 +3425,41 @@ this contract infers no relation between an arbitrary native length member and
 a cursor's source extent. Native counts, offsets, results and errors remain
 unchanged, with no sidecar or replacement record.
 
+### Nested native message buffers
+
+A native record can declare `(c-ext-span pointer count)` for a scoped
+pointer field and its integer length. A direct byte cursor checks the
+count against the original byte view after the initial offset. A scoped
+pointer declared with `(c-ext-vector-address Row)` takes the address of a
+complete fixed array of initialized native descriptors. Its extent counts
+rows. Both checks use the evaluated operands once and reject negative or
+excessive lengths before entering C. An indirectly supplied byte cursor
+retains its ordinary borrowing restrictions but supplies no extent proof.
+
+Use `(c-ext-checked-gather header)` for a shared header or
+`(c-ext-checked-scatter header)` for a mutable header. Both require
+a complete local header with a checked vector and checked payloads.
+On a batch, apply the same directive to a mutable array with an explicit
+`c-ext-array` count. The native operation may write per-row results in either
+case. The containing vector and payloads stay borrowed through the operation.
+Every receive buffer must be writable and disjoint across the whole batch.
+The bridge promises synchronous access and preservation of the original
+descriptor pointers and input bounds.
+
+For connected socket messages, supply `(MessagePointer:null)` in both
+`msg_name` and `msg_control`. Fields marked `(c-ext-zero)` take a literal
+zero or a checked conversion such as `(int:convert SockLen 0u32)`.
+Pass the original flags. Linux sends check the evaluated flags for
+`MSG_ZEROCOPY` before making the call. For `recvmmsg`, supply null or a
+mutable timeout that can receive the remaining time.
+
+Check the signed result before interpreting any output. Zero bytes can be
+a complete datagram. The batch result counts completed rows, and only those
+rows have fresh lengths and flags. With `MSG_TRUNC`, a reported length can
+exceed the total capacity. Consume each vector in order, taking at most the
+smaller of its capacity and the remaining reported length. Reading previously
+initialized storage outside that prefix gives no evidence of delivery.
+
 ### Asynchronous native requests
 
 A fixed direct native call can declare one request parameter. Its role

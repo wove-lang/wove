@@ -322,6 +322,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native count domain | Pair `(c-ext-count-domain count 0 IOV_MAX)` with explicit array relations using that original by-value count. Outside the inclusive authored interval, the bridge promises no array access; original native arguments and results are preserved. Bounds are bare unsigned literals or selected native constants. |
 | Native readonly gather | Add `(c-ext-readonly-gather vectors)` to an explicit shared native record array relation. Actual initialized scoped pointer components retain all shared lenders; count-domain and null promises remain independent. |
 | Native exclusive scatter | Add `(c-ext-exclusive-scatter vectors)` to an explicit shared native record array relation. Actual mutable cursor occurrences must be current and mutually compatible across the complete call; count and null promises remain independent. |
+| Nested native buffers | Pair a cursor with its count using `(c-ext-span pointer count)`. Construct a `(c-ext-vector-address Row)` cursor with `(Vector:at (&mut rows))`. Use `(c-ext-checked-gather header)` or `(c-ext-checked-scatter header)` on a fixed native call. |
 | Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
 | Shared handle result | `(returns &File (from source))` borrows an exact shared `source` formal; retain immutably or forward with the original lender loan. |
 | Macro call | `(@pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |

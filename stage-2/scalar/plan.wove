@@ -188,7 +188,7 @@
 	(use wove-file "./enums/coverage.wove" (only missing_enum_case_context))
 	(use wove-file "./enums/payload_types.wove" (only enum_payload_type_context))
 	(use wove-file "./enums/variants.wove" (only unknown_enum_variant_at unknown_enum_variant_context))
-	(use wove-file "./expression_rows.wove" (only trait_call_head is_trait_call_head binding_initializer (type NativeCompletion) (type AmbientEffect) (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row reference_element_value_row is_reference_element_value expression_with_payload unsigned_constant_row signed_constant_row receiver_fact receiver_fact_type is_static_array_view))
+	(use wove-file "./expression_rows.wove" (only (type FieldSpan) (type BoundSites) trait_call_head is_trait_call_head binding_initializer (type NativeCompletion) (type AmbientEffect) (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row reference_element_value_row is_reference_element_value expression_with_payload unsigned_constant_row signed_constant_row receiver_fact receiver_fact_type is_static_array_view))
 	(use wove-file "./fields.wove" (only read_field_projection resolve_field_member plan_field_read check_owned_record_path))
 	(use wove-file "./fields/calls.wove" (only direct_call_field_initializer_mismatch call_field_initializer_mismatch pending_call_field_initializer_context))
 	(use wove-file "./fields/duplicate.wove" (only duplicate_initializer_at))
@@ -201,7 +201,7 @@
 	(use wove-file "./fields/required.wove" (only required_fields_at))
 	(use wove-file "./fields/storage.wove" (only plan_native_storage_field))
 	(use wove-file "./fields/store_types.wove" (only struct_field_store_value_type_context))
-	(use wove-file "./fixed.wove" (only static_array_view_type plan_static_array_view plan_fixed_slice_loan plan_fixed_initializer seed_fixed_initializer finish_heap_fixed_access finish_owned_fixed_access finish_fixed_access))
+	(use wove-file "./fixed.wove" (only static_array_view_type plan_static_array_view vector_storage plan_fixed_slice_loan plan_fixed_initializer seed_fixed_initializer finish_heap_fixed_access finish_owned_fixed_access finish_fixed_access))
 	(use wove-file "./flow.wove" (only (value c_constant_binding) block_statement pending_statement statement_exit_state moved_owner after_block is_loop is_loop_exit is_c_value_binding is_iteration_binding is_writable_local (type ScalarStatement) (value c_writable_binding) (value c_lossless_macro_binding) (value c_macro_binding) (value c_null_value_binding) (value c_value_assignment) (value c_handle_reference) (value field_assignment) (value parameter_assignment) (value owner_assignment) (value owner_field_assignment) (value case_payload_binding) (value next_path) (value break_path) (value continue_path) (value break_statement) (value for_statement) (value for_source_owner) (value for_mut_binding) (value for_element_assignment)))
 	(use wove-file "./frames/check.wove" (only check_frames))
 	(use wove-file "./frames/role.wove" (only read_frame_role))
@@ -999,7 +999,6 @@
 
 									(if
 										(:or?
-											(call is_writable_slice type)
 											(:not? (call is_record_type element))
 											(:not?
 												(call is_scoped_native_record_layout
@@ -1009,7 +1008,7 @@
 													&source &nodes
 													(call form_parts
 														&source &nodes nodes[declaration.to-u32])
-													spelling)))
+													spelling (call is_writable_slice type))))
 										(@doc "Only the exact shared nonowning native element and explicit original selector may proceed to full contract normalization.")
 										(then (return (call entry_at type_node -1i32 23u32))))))))
 
@@ -4774,6 +4773,7 @@
 
 					(match mode
 						(@doc "The exact original gather mode requires mandatory ordered actual initialization and lender checks even when the native result is scalar.")
+						(case NativeVectorReference (let _) (set loan_context/requires_flow true))
 						(case NativeVectorArray (let _) (set loan_context/requires_flow true))
 						(case _))
 
@@ -5095,6 +5095,15 @@
 												(call expression_row
 													pending argument_type native_formal -1i32 0u32
 													0u32 false))))))))
+
+					(match mode
+						(@doc "Limit mutable descriptor-array planning to the selected original argument.")
+						(case NativeVectorArray
+							(let _)
+							(let-mut seed expressions[argument.to-u32])
+							(set seed/argument_mode mode)
+							(:set expressions argument.to-u32 seed))
+						(case _))
 
 					(:set argument operand/next_sibling)
 					(:set formal formal.inc)))
@@ -5717,6 +5726,18 @@
 						(@doc "Resolve an inferred mutable view through writable storage lookup.")
 						(then (:set lookup 56u32)))))
 
+			(let requested expressions[index.to-u32]/argument_mode)
+
+			(match requested
+				(@doc "Look up the original mutable binding before matching its exact descriptor element.")
+				(case NativeVectorArray
+					(let _)
+
+					(if (call is_writable_slice expectation)
+						(@doc "Leave ordinary shared gathers under their original lookup rules.")
+						(then (set lookup 56u32))))
+				(case _))
+
 			(let checked
 				(call plan_local
 					&locals storage_value_lookup &source &nodes reference lookup index caller
@@ -5727,7 +5748,9 @@
 				(@doc "A use-after-move diagnostic identifies the attempted operation.")
 				(then (return (call at_owner_use checked use))))
 
-			(let resolved expressions[index.to-u32])
+			(let-mut resolved expressions[index.to-u32])
+			(set resolved/argument_mode requested)
+			(:set expressions index.to-u32 resolved)
 
 			(if (:eq? resolved/kind 62u32)
 				(@doc "A static shared descriptor needs no local or parameter loan.")
@@ -5771,6 +5794,27 @@
 									reference index resolved request &records (&mut expressions)))))
 
 					(return checked)))
+
+			(if
+				(:and?
+					(:or? infer_mut (call is_writable_slice expectation))
+					(:eq? resolved/kind 6u32)
+					(call vector_storage &records &expressions use/parent index resolved/type))
+				(@doc "Only a direct native vector address can lend retaining inline descriptors exclusively.")
+				(then
+					(let layout records[(:to-u32 (call record_index resolved/type))])
+					(let view
+						(if infer_mut
+							(@doc "Constructors infer their record type while calls require the declared row type.")
+							(then
+								(call typed_slice_type
+									(call fixed_array_element &records layout) true))
+							(else expectation)))
+					(return
+						(call plan_fixed_slice_loan
+							&nodes reference index statement view range_source resolved/type
+							resolved resolved/projection &records &statements (&mut expressions)
+							&parameters (&mut loan_context)))))
 
 			(let-mut expected expectation)
 
@@ -8230,6 +8274,36 @@
 						initializer.to-u32
 						(call expression_row
 							record_initializer_kind 0u32 target value 0u32 0u32 false))
+
+					(if native
+						(@doc "A restricted native count must be an explicit checked zero in a complete constructor.")
+						(then
+							(let zero
+								(call read_c_marker
+									&source &nodes
+									(call form_parts &source &nodes nodes[row.to-u32])
+									&zero_marker))
+
+							(if zero/error.nez?
+								(@doc "Malformed zero markers retain their declaration spans.")
+								(then
+									(return (call entry_span zero/start zero/end -1i32 zero/error))))
+
+							(if zero/present
+								(@doc "Keep the original count operand for evaluation and final literal checking.")
+								(then
+									(if
+										(:or?.not?
+											(call is_native_integer member_type)
+											(call is_builtin_integer_value member_type))
+										(@doc "Only an integer field can carry a zero count.")
+										(then
+											(return (call entry_at nodes[row.to-u32] -1i32 23u32))))
+
+									(let-mut wrapper expressions[initializer.to-u32])
+									(set wrapper/argument_mode CArgumentMode:ZeroValue)
+									(:set expressions initializer.to-u32 wrapper)))))
+
 					(let-mut operand_kind 0u32)
 
 					(if
@@ -8286,9 +8360,82 @@
 				(@doc "Wove layouts require every field. C aggregate initialization supplies zero for omitted native members.")
 				(then (return (call required_fields_at node layout/count count))))
 
-			(:set expressions
-				index.to-u32
+			(let-mut made
 				(call expression_row record_constructor_kind type type_row first 0u32 0u32 false))
+
+			(if native
+				(@doc "Associate only the two actual field initializer operands. Omission supplies no bounds evidence.")
+				(then
+					(match
+						(call field_span
+							&source &nodes nodes[nodes[layout/name.to-u32]/parent.to-u32])
+						(@doc "The selected native record may declare a pointer and its element count.")
+						(case Invalid
+							(let site)
+							(return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+						(case Absent)
+						(case Pair
+							(let site)
+							(let pointer nodes[site.to-u32])
+							(let extent nodes[pointer/next_sibling.to-u32])
+							(let address
+								(call find_member &source &nodes layout/first layout/count pointer))
+							(let length
+								(call find_member &source &nodes layout/first layout/count extent))
+
+							(if
+								(:or?
+									address/ordinal.ltz?
+									length/ordinal.ltz?
+									(:eq? address/ordinal length/ordinal))
+								(@doc "Each member must be declared once with an independent identity.")
+								(then (return (call entry_at pointer -1i32 23u32))))
+
+							(let count_type
+								(call native_field_type &source &nodes &records layout length/row))
+
+							(if
+								(:or?
+									(:not?
+										(call is_scoped_native_pointer
+											&records
+											(call native_field_type
+												&source &nodes &records layout address/row)))
+									(:or?.not?
+										(call is_native_integer count_type)
+										(call is_builtin_integer_value count_type)))
+								(@doc "A span requires a scoped native pointer and an integer extent.")
+								(then (return (call entry_at pointer -1i32 23u32))))
+
+							(let-mut cursor first)
+							(let-mut data -1i32)
+							(let-mut size -1i32)
+
+							(while cursor.not-ltz?
+								(@doc "Original operand sites are independent of initializer order.")
+								(body
+									(let item expressions[cursor.to-u32])
+
+									(if (:eq? item/target address/ordinal)
+										(@doc "Remember the pointer expression without evaluating it.")
+										(then (set data item/first)))
+
+									(if (:eq? item/target length/ordinal)
+										(@doc "The paired count must be supplied by this same construction.")
+										(then (set size item/first)))
+
+									(set cursor nodes[cursor.to-u32]/next_sibling)))
+
+							(if (:and? data.not-ltz? size.not-ltz?)
+								(@doc "Only a complete pair can be checked against its captured descriptor.")
+								(then
+									(set made/span
+										(FieldSpan:Pair
+											(BoundSites:new
+												(member address/ordinal) (pointer data)
+												(extent size))))))))))
+
+			(:set expressions index.to-u32 made)
 			(return (call entry_at node index 0u32))))
 
 	(fn plan_record_get (params (source &[]u8) (nodes &[]SourceNode) (index i32) (expected u32) (caller ScalarFunction) (statement i32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (view_start u32) (borrowing bool) (indexed_shared bool) (loan_context (mut ProvenanceContext))) (returns EntryRead)
@@ -9492,7 +9639,7 @@
 			(return (call receiver_step_error &source &nodes node checked))))
 
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only bounded_field walk_text_field native_walk borrowed_text_field))
+	(use wove-file "../source/c_snapshots.wove" (only field_span bounded_field walk_text_field native_walk borrowed_text_field))
 
 	(fn plan_expression_value (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (index i32) (expected u32) (statement i32) (local_assignment i32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (view_start u32) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Check the scalar expression at a source row and keep its actual type.")
@@ -13152,8 +13299,17 @@
 							(:eq? expression/kind native_copy_cstr_kind)
 							(:eq? expression/kind native_copy_record_kind)
 							(:and?
+								(:eq? expression/kind record_initializer_kind)
+
+								(match expression/argument_mode
+									(@doc "Check restricted fields even in constructors with no calls.")
+									(case ZeroValue true)
+									(case _ false)))
+							(:and?
 								(:eq? expression/kind record_constructor_kind)
-								(call union_input &source &nodes &records expression/type)))
+								(:or?
+									(call is_scoped_native_record_type &records expression/type)
+									(call union_input &source &nodes &records expression/type))))
 						(@doc "Check input unions and native copies even when a missing call site is itself the error.")
 						(then (set check_operand true)))
 
@@ -13908,6 +14064,36 @@
 				(body
 					(let invocation expressions[call_index.to-u32])
 
+					(if
+						(:and?
+							(:eq? invocation/kind record_initializer_kind)
+
+							(match invocation/argument_mode
+								(@doc "Only explicitly restricted count fields need a literal proof.")
+								(case ZeroValue true)
+								(case _ false)))
+						(@doc "A direct checked conversion preserves an explicit zero without guessing the value of an arbitrary expression.")
+						(then
+							(let-mut value expressions[invocation/first.to-u32])
+
+							(if
+								(:and?
+									(:eq? value/kind checked_conversion_kind)
+									value/first.not-ltz?)
+								(@doc "Inspect only the original operand of the checked integer conversion.")
+								(then (set value expressions[value/first.to-u32])))
+
+							(let extent (call checked_literal_extent &source value))
+
+							(if
+								(:or?.not?
+									(call checked_i32_zero &source value)
+									(:and? extent/known extent/value.eqz?))
+								(@doc "The absent storage has no capacity for a positive or unknown count.")
+								(then
+									(let site nodes[invocation/first.to-u32])
+									(return (call body_error caller site/start site/end 24u32))))))
+
 					(if (call union_input &source &nodes &records invocation/type)
 						(@doc "The sole initializer selects the active member for this direct native call. No union value or overlapping loan survives it.")
 						(then
@@ -14421,6 +14607,12 @@
 															(call native_selection_context
 																24u32
 																DiagnosticReason:NativeSelectedConstantRequired))))))
+										(case NativeVectorReference
+											(let access)
+											(let-mut captured expressions[argument.to-u32])
+											(set captured/argument_mode
+												(CArgumentMode:NativeVectorReference access))
+											(:set expressions argument.to-u32 captured))
 										(case NativeVectorArray
 											(let requirement)
 											(let-mut captured expressions[argument.to-u32])

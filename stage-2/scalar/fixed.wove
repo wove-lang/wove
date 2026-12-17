@@ -3,7 +3,8 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check fixed-array initializers, loans, and indexed access to inline storage.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only (value array_length_kind) (value array_replace_kind) (value fixed_index_kind) (value fixed_mut_loan) (value fixed_owned_replace_kind) (value fixed_owner_borrow) (value fixed_owner_store) (value fixed_owner_take) (value fixed_replace_kind) (value fixed_shared_loan) (value fixed_store_kind) (value fixed_subarray_place) (value pending_exact_move) (value unvisited_expression_kind)))
+	(use wove-file "../c/gather.wove" (only checked_vector_access))
+	(use wove-file "../ir/expression/kinds.wove" (only (value pending_native_byte_cursor) (value array_length_kind) (value array_replace_kind) (value fixed_index_kind) (value fixed_mut_loan) (value fixed_owned_replace_kind) (value fixed_owner_borrow) (value fixed_owner_store) (value fixed_owner_take) (value fixed_replace_kind) (value fixed_shared_loan) (value fixed_store_kind) (value fixed_subarray_place) (value pending_exact_move) (value unvisited_expression_kind)))
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/module.wove" (only form_parts))
@@ -18,7 +19,7 @@
 	(use wove-file "./optional/types.wove" (only optional_record_payload))
 	(use wove-file "./places.wove" (only loan_place_origin loan_place_operand))
 	(use wove-file "./provenance/context.wove" (only (type ProvenanceContext)))
-	(use wove-file "./records.wove" (only is_fixed_slice_storage fixed_array_element is_scoped_storage_value is_shared_wove_reference (type ScalarRecord) fixed_array_type invalid_array_type record_index is_fixed_array is_record_type record_receiver_type is_place_reference shared_record_reference_type is_shared_record_reference_to is_independent_place_reference_to is_mutable_place_reference place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type encode_place_type owner_view_type))
+	(use wove-file "./records.wove" (only native_cursor_construction is_fixed_slice_storage fixed_array_element is_scoped_storage_value is_shared_wove_reference (type ScalarRecord) fixed_array_type invalid_array_type record_index is_fixed_array is_record_type record_receiver_type is_place_reference shared_record_reference_type is_shared_record_reference_to is_independent_place_reference_to is_mutable_place_reference place_reference_type place_reference_target is_readable_slice is_writable_slice slice_element_type encode_place_type owner_view_type))
 	(use wove-file "./results/types.wove" (only result_mismatch_at))
 	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at entry_keyword is_reborrow_keyword (value fixed_take_request)))
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value)))
@@ -82,6 +83,38 @@
 				(call static_array_view_row type binding/target binding/type layout/fixed_extent))
 			(return (call entry_at reference index 0u32))))
 
+	(fn vector_storage (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (parent i32) (site i32) (array_type u32)) (returns bool)
+		(@doc "Only a typed vector constructor or a checked batch argument can borrow initialized retaining storage without exposing a mutable Wove slice.")
+		(body
+			(if
+				(:or?
+					parent.ltz?
+					(:not? (call is_scoped_storage_value &records array_type))
+					(:not? (call is_fixed_slice_storage &records array_type false)))
+				(@doc "An ordinary view keeps its existing borrowing rules.")
+				(then (return false)))
+
+			(match expressions[site.to-u32]/argument_mode
+				(@doc "A nested vector call can only borrow its explicit mutable row operand.")
+				(case NativeVectorArray
+					(let role)
+					(return (call checked_vector_access role/access)))
+				(case _))
+
+			(if (:ne? expressions[parent.to-u32]/kind pending_native_byte_cursor)
+				(@doc "Never create a freely escaping mutable slice of retaining elements.")
+				(then (return false)))
+
+			(match (call native_cursor_construction &records expressions[parent.to-u32]/type)
+				(@doc "The selected pointer must name this exact native record layout.")
+				(case Vector
+					(let target)
+					(let layout records[(:to-u32 (call record_index array_type))])
+					(let child (call fixed_array_element &records layout))
+					(return
+						(:and? (call is_record_type child) (:eq? (call record_index child) target))))
+				(case _ (return false)))))
+
 	(fn plan_fixed_slice_loan (params (nodes &[]SourceNode) (reference SourceNode) (index i32) (statement i32) (expected u32) (range_source bool) (array_type u32) (binding ScalarExpression) (place i32) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (parameters &[]ScalarParameter) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Lend a fixed array in its original local or projected storage.")
 		(body
@@ -100,7 +133,10 @@
 
 			(if
 				(:or?
-					(:not? (call is_fixed_slice_storage &records array_type writable))
+					(:or?.not?
+						(call is_fixed_slice_storage &records array_type writable)
+						(call vector_storage
+							&records &expressions nodes[index.to-u32]/parent index array_type))
 					layout/owns_arrays
 					(:ne?
 						(call fixed_array_element &records layout)
