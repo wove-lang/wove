@@ -291,6 +291,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
+| Copy a thread-local native record | `(native:copy-record (call getgrnam &name))` uses the declared `c-ext-thread-local-record` layout and outcome. |
 | Copy terminated native text | `(@pragma (c-ext-cstr-result))` permits `(native:copy-cstr (call getenv &key))`. |
 | Copy inline text from a borrowed record | `(@pragma (c-ext-cstr-field d_name d_reclen))` grants `(native:copy-cstr (call readdir (&mut directory)) d_name)`. |
 | Terminated original view | `(@pragma (c-ext-cstr-view text))`; shared or exclusive `u8`/authored native `char` view contains NUL within its extent. A separate `c-ext-bytes` bound on `u8` is independent of termination. Unbounded views may declare explicit nullability. |

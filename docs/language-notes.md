@@ -2158,6 +2158,20 @@ the native offset of FIELD. The search stops at that count even for records
 shorter than the declared struct. Invalid bounds, a missing terminator
 or allocation failure trap at the copy.
 
+For a fixed immediate pointer result, `(c-ext-thread-local-record Layout Outcome)`
+promises that the record and its nested data remain readable on this thread
+until the next lookup. `Layout` names a bridge snapshot schema and `Outcome`
+names its owned two-variant enum. On Darwin, for example,
+`(native:copy-record (call getgrnam &name))` evaluates the direct call once.
+Null selects the empty variant. A present result copies the fields, including
+optional text and each string in a terminated vector, before the next call.
+A failed copy traps. The original call still returns a native pointer.
+
+Pair `(c-ext-presence-only)` with `(c-ext-immediate-result)` for a pointer
+whose contents may change concurrently. Only a direct null test is permitted,
+even when the consumer declares `c-ext-immediate-reader`. This prevents
+copying or reading shared storage without proven exclusion.
+
 On a fixed function returning a scoped native pointer or nullable pointer owner,
 `(@pragma (c-ext-cstr-result))` promises that a present pointer addresses
 readable NUL-terminated text. `(native:copy-cstr (call getenv &key))` copies

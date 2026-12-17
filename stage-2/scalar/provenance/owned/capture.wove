@@ -7,10 +7,10 @@
 	(use wove-file "../../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../array/types.wove" (only is_array_owner))
 	(use wove-file "../../flow.wove" (only (type ScalarStatement) (value owned_parameter_binding)))
-	(use wove-file "../../records.wove" (only (type ScalarRecord) is_record_type record_index is_payload_enum is_generic_template member_value_type read_enum_variant array_owner_element))
+	(use wove-file "../../records.wove" (only (type ScalarRecord) is_record_type record_index is_payload_enum is_generic_template member_value_type read_enum_variant byte_rows_owner_type array_owner_element))
 	(use wove-file "../shape.wove" (only (type OwnedShape)))
 	(use wove-file "../types.wove" (only origin_free_value_type))
-	(use wove-file "./schema.wove" (only (type OwnedValues) (type OwnedSource) owned_node_count owned_node pending_owned_node owned_source_is_call))
+	(use wove-file "./schema.wove" (only (type OwnedValues) (type OwnedSource) owned_node_count owned_node pending_owned_node same_owned_source))
 
 	(fn owning_aggregate_candidate (params (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Only ordinary finite Wove aggregates with owned arrays can request this additional schema. Native, borrowed and exclusive payloads retain their existing roles.")
@@ -36,27 +36,25 @@
 					(:or? row/native.eqz? (call is_payload_enum row))
 					(:not? (call is_generic_template row))))))
 
-	(fn capture_owned_call_candidate (params (values (mut OwnedValues)) (site i32) (producer i32) (type u32)) (returns bool)
-		(@doc "The selected ordinary-call planner supplies this exact producer and canonical result; this pending capture alone grants no complete schema or received value.")
+	(fn capture_owned_call_candidate (params (values (mut OwnedValues)) (role OwnedSource) (site i32) (producer i32) (type u32)) (returns bool)
+		(@doc "The selected call or explicit copy planner supplies this exact producer and canonical result; this pending capture alone grants no complete schema or received value.")
 		(body
 			(if (:or? values/complete site.ltz? producer.ltz?)
-				(@doc "Published registries and nonordinary producers cannot be amended.")
+				(@doc "Published registries and missing producer identities cannot be amended.")
 				(then (return false)))
 
 			(for (let row) &values/rows
 				(@doc "A repeated canonical visit must retain the identical actual producer and result.")
 				(body
-					(if (:and? (call owned_source_is_call row/source) (:eq? row/site site))
+					(if (:and? (call same_owned_source role row/source) (:eq? row/site site))
 						(@doc "Another producer at the same site is inconsistent, never a cache hit.")
 						(then (return (:and? (:eq? row/producer producer) (:eq? row/type type)))))))
 
-			(:push
-				values/rows
-				(call pending_owned_node OwnedSource:Call site producer type 0u32 -1i32))
+			(:push values/rows (call pending_owned_node role site producer type 0u32 -1i32))
 			(return true)))
 
 	(fn capture_owned_node (params (values (mut OwnedValues)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (index u32) (remaining u32)) (returns bool)
-		(@doc "Resolve one exact finite canonical shape. Arrays stop at complete origin-free elements; enum variants retain unit versus payload explicitly, with no borrowed or native-owner widening.")
+		(@doc "Resolve one exact finite canonical shape. Only a validated record copy supplies nested byte rows, enum variants retain unit versus payload explicitly, with no borrowed or native-owner widening.")
 		(body
 			(if (:not-lt? index (call owned_node_count &values))
 				(@doc "Exhausted or malformed recursion cannot publish a partially complete root.")
@@ -83,8 +81,43 @@
 					(let element (call array_owner_element &records row/type))
 
 					(if (:not? (call origin_free_value_type &records element))
-						(@doc "Retaining or nested owned elements remain outside this bounded independent aggregate producer.")
-						(then (return false)))
+						(@doc "Only an explicit deep copy constructs independent member strings inside an owned vector.")
+						(then
+							(if (:ne? row/type (call byte_rows_owner_type))
+								(@doc "Other nested element types have no independent producer.")
+								(then (return false)))
+
+							(let-mut root row)
+							(let-mut cursor index)
+
+							(while root/parent.nez?
+								(@doc "Each canonical parent was captured before its descendants.")
+								(body
+									(if (:gt? root/parent cursor)
+										(@doc "Reject cyclic or forward schema edges.")
+										(then (return false)))
+
+									(set cursor root/parent.dec)
+									(set root (call owned_node &values cursor))))
+
+							(if (:not? (call same_owned_source root/source OwnedSource:RecordCopy))
+								(@doc "A matching type alone cannot authorize nested storage.")
+								(then (return false)))
+
+							(set row/first (call owned_node_count &values))
+							(set row/count 1u32)
+							(:push
+								values/rows
+								(call pending_owned_node
+									OwnedSource:Nested -1i32 -1i32 element index.inc 0i32))
+
+							(if
+								(:not?
+									(call capture_owned_node
+										(&mut values) &source &nodes &records (&mut bindings)
+										row/first remaining.dec))
+								(@doc "The nested byte owner requires its own complete association.")
+								(then (return false)))))
 
 					(set row/shape (OwnedShape:Array element))
 					(:set values/rows index row)
@@ -136,8 +169,7 @@
 					(if unit.not?
 						(@doc "Resolve every real field or payload through the original exact defining namespace and specialization.")
 						(then
-							(set
-								type
+							(set type
 								(call member_value_type
 									&source &nodes &records (&mut bindings) layout original))
 
@@ -179,8 +211,7 @@
 
 			(set row/first first)
 			(set row/count count)
-			(set
-				row/shape
+			(set row/shape
 				(if enumeration
 					(@doc "The exact declared nominal layout selects its record or enum component domain.")
 					(then (OwnedShape:Enum count))

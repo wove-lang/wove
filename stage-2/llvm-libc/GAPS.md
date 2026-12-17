@@ -85,16 +85,22 @@ and the partial member contracts below still limit coverage.
 
 ## Native values still replaced by snapshots
 
-Across the supported profiles, five function results and three globals still
-use `c-ext-snapshot`. Each symbol is counted once. A copied value does not
-provide the native pointer, its identity or its lifetime.
+No bundled function result uses `c-ext-snapshot`. Three globals still do.
+Each symbol is counted once across supported profiles.
 
 | Family | Remaining | Symbols | Required support |
 | --- | ---: | --- | --- |
-| Database records | 4 | `getgrgid`, `getgrnam`, `getgruuid`, `getgrent` | Protect recycled records and nested member vectors through use. |
-| State array | 1 | `seed48` | Bound the returned array and respect replacement on later calls. |
 | Environment global | 1 | `environ` | Preserve the vector and its entries across environment mutation only with proven loans. |
 | GNU program-name globals in `errno.h` | 2 | `program_invocation_name`, `program_invocation_short_name` | Track global pointer replacement and the lifetime of assigned storage. |
+
+Darwin `getgrgid`, `getgrnam`, `getgruuid` and `getgrent` return the native
+pointer. Callers can copy the thread-local record and its nested strings
+with `native:copy-record` before another lookup. On Linux, `getgrgid`,
+`getgrnam` and `getgrent` allow only an immediate null test. The same
+restriction applies to the three previous state words returned by `seed48`
+on both platforms. Reads and copies still require proven exclusion across
+all callers that can replace process-wide storage. Returning a pointer
+alone gives no such proof.
 
 `getcwd` and `if_indextoname` now lend the original destination. The allocating
 null-buffer extension of `getcwd` still needs conditional ownership.
