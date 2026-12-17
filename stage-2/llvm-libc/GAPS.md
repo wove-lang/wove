@@ -28,8 +28,8 @@ and the partial member contracts below still limit coverage.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. After the POSIX timer
-bindings, 165 spellings in 24 headers have no same-name Wove
+The 82-header checklist contains 1,124 function rows. After the System V message
+bindings, 163 spellings in 23 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -44,7 +44,7 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 | --- | --- |
 | `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
 | `pthread.h`, `threads.h`, `semaphore.h` | Thread callbacks, retained arguments, identity and concurrent or repeated lock ownership. |
-| `sys/mman.h`, `sys/shm.h`, `sys/msg.h`, `sys/uio.h`, `sys/socket.h` | Mapping lifetimes, command-specific records, remote address spaces and nested message graphs. |
+| `sys/mman.h`, `sys/shm.h`, `sys/uio.h`, `sys/socket.h` | Mapping lifetimes, command-specific records, remote address spaces and nested message graphs. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. The explicit `_l` calls leave ambient descriptor functions outstanding. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
 | `time.h`, `locale.h`, `mqueue.h` | Retained timer notification payloads, `mq_notify`, retained `uselocale` handles and previous-handle provenance. |
@@ -62,8 +62,13 @@ The `msgctl` and `shmctl` bindings cover `IPC_STAT` and `IPC_SET` with
 mutable native records and `IPC_RMID` with explicit null. Inspect status
 only after successful retrieval. Supply initialized permissions and queue
 limits for updates. Other commands need their own declared operand shapes.
-Message transfers still need a native long followed by bounded payload
-storage. Attachments need failure-sentinel and mapping lifetime support.
+Shared memory attachments need failure-sentinel and mapping lifetime support.
+
+`msgsnd` and `msgrcv` use a native `long` followed immediately by the payload.
+Supply a positive message type for sends. The byte count excludes the type.
+A successful zero-length receive still publishes the type. Failure invalidates
+the destination, including any previous message. The queue identifier and
+`IPC_RMID` remain the caller's responsibility.
 
 Linux `sigwaitinfo` and `sigtimedwait` write optional opaque `WaitInfo`
 storage. Only a proven positive result permits `psiginfo` on that local.

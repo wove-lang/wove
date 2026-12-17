@@ -991,7 +991,10 @@ typedef enum { WVRT_VECTOR_PLAIN, WVRT_VECTOR_PREFIXED } wvrt_vector_layout;
 // This local protocol permits one outstanding acquisition, independently of initialization.
 typedef enum { WVRT_IDLE, WVRT_HELD } wvrt_hold_state;
 
+typedef enum { WVRT_NO_TAIL, WVRT_MEMBER_TAIL, WVRT_PREFIX_TAIL } wvrt_tail_layout;
+
 struct wvrt_c_storage {
+	wvrt_tail_layout tail_layout;
 	wvrt_hold_state hold;
 	int32_t hold_file;
 	uint32_t hold_start, hold_end;
@@ -1005,6 +1008,7 @@ struct wvrt_c_storage {
  wvrt_init_bit_evidence wvrt_init_bit;
  const unsigned char *wvrt_init_bit_key;
 	size_t wvrt_tail_capacity;
+	uint32_t payload_limit;
 	size_t wvrt_tail_offset;
 	size_t wvrt_count_offset;
 };
@@ -1034,9 +1038,59 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
  wvrt_storage->wvrt_init_bit = WVRT_INIT_BIT_UNAVAILABLE;
  wvrt_storage->wvrt_init_bit_key = NULL;
 	wvrt_storage->wvrt_tail_capacity = 0;
+	wvrt_storage->payload_limit = 0;
 	wvrt_storage->wvrt_tail_offset = 0;
-	wvrt_storage->wvrt_count_offset = SIZE_MAX;
+	wvrt_storage->tail_layout = WVRT_NO_TAIL;
+	wvrt_storage->wvrt_count_offset = 0;
 	return wvrt_storage;
+}
+
+// Fail before narrowing a supplied integer into the declared native prefix.
+_Noreturn void wvrt_prefix_range(int32_t file, uint32_t start, uint32_t end) {
+	wvrt_trap_at_span(file, start, end, "native prefix out of range");
+}
+
+// Allocate one aligned integer and exactly the requested payload capacity.
+wvrt_c_storage *wvrt_prefix_new(size_t width, size_t alignment, uint32_t capacity,
+	int32_t file, uint32_t start, uint32_t end) {
+	size_t extent;
+	if (__builtin_add_overflow(width, capacity, &extent)) wvrt_record_capacity_trap(file, start, end);
+	wvrt_c_storage *owner = wvrt_c_storage_new(extent, alignment, file, start, end);
+	owner->tail_layout = WVRT_PREFIX_TAIL;
+	owner->wvrt_tail_offset = width;
+	owner->wvrt_tail_capacity = capacity;
+	return owner;
+}
+
+// Initialize the whole native prefix and just the bytes supplied by the caller.
+void wvrt_prefix_fill(wvrt_c_storage *owner, const void *prefix, wvrt_slice bytes) {
+	memcpy(owner->wvrt_data, prefix, owner->wvrt_tail_offset);
+	// Empty payloads do not require a source pointer.
+	if (bytes.wvrt_length) {
+		memcpy((unsigned char *)owner->wvrt_data + owner->wvrt_tail_offset, bytes.wvrt_items, bytes.wvrt_length);
+	}
+	owner->payload_limit = bytes.wvrt_length;
+	owner->wvrt_active = 1;
+}
+
+// Do not lend unused capacity to a reader, even when the previous receive was short.
+void wvrt_prefix_check(wvrt_c_storage *owner, uint32_t count, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(owner, 0, file, start, end);
+	if (count > owner->payload_limit) wvrt_record_capacity_trap(file, start, end);
+}
+
+// Revoke any previous extent before the native writer receives the original storage.
+void wvrt_prefix_receive(wvrt_c_storage *owner, uint32_t count, int32_t file, uint32_t start, uint32_t end) {
+	if (!owner || count > owner->wvrt_tail_capacity) wvrt_record_capacity_trap(file, start, end);
+	owner->wvrt_active = 0;
+	owner->payload_limit = count;
+}
+
+// A nonnegative native count publishes the prefix and exactly that many bytes.
+void wvrt_prefix_finish(wvrt_c_storage *owner, uint32_t result) {
+	if (result > owner->payload_limit) return;
+	owner->payload_limit = result;
+	owner->wvrt_active = 1;
 }
 
 // Allocate the full header and the requested byte tail at the native alignment.
@@ -1055,6 +1109,7 @@ wvrt_c_storage *wvrt_c_storage_new_tail(size_t wvrt_size, size_t wvrt_alignment,
 	wvrt_c_storage *wvrt_storage = wvrt_c_storage_new(wvrt_extent, wvrt_alignment,
 		wvrt_file, wvrt_start, wvrt_end);
 	wvrt_storage->wvrt_tail_capacity = (size_t)wvrt_capacity;
+	wvrt_storage->tail_layout = WVRT_MEMBER_TAIL;
 	wvrt_storage->wvrt_tail_offset = wvrt_tail;
 	wvrt_storage->wvrt_count_offset = wvrt_count;
 	return wvrt_storage;
@@ -1064,8 +1119,13 @@ wvrt_c_storage *wvrt_c_storage_new_tail(size_t wvrt_size, size_t wvrt_alignment,
 uint32_t wvrt_c_storage_tail_report(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
 	// An initializer can report a required size even when the object is inactive.
-	if (wvrt_storage == NULL || wvrt_storage->wvrt_count_offset == SIZE_MAX) {
+	if (wvrt_storage == NULL || wvrt_storage->tail_layout == WVRT_NO_TAIL) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "missing C byte-tail storage");
+	}
+	// Prefix records have no count field. Only a completed transfer supplies a readable length.
+	if (wvrt_storage->tail_layout == WVRT_PREFIX_TAIL) {
+		if (!wvrt_storage->wvrt_active) wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "inactive native prefix");
+		return wvrt_storage->payload_limit;
 	}
 	uint32_t wvrt_count;
 	memcpy(&wvrt_count, (const unsigned char *)wvrt_storage->wvrt_data +
@@ -1141,7 +1201,7 @@ void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage) {
  // An unmarked or retried initializer cannot inherit any previous predicate evidence.
  wvrt_c_storage_invalidate_init_bit(wvrt_storage);
 	// Restore only the declared byte-tail count, including after a failed sizing attempt.
-	if (wvrt_storage->wvrt_count_offset != SIZE_MAX) {
+	if (wvrt_storage->tail_layout == WVRT_MEMBER_TAIL) {
 		uint32_t wvrt_count = (uint32_t)wvrt_storage->wvrt_tail_capacity;
 		memcpy((unsigned char *)wvrt_storage->wvrt_data + wvrt_storage->wvrt_count_offset,
 			&wvrt_count, sizeof wvrt_count);
@@ -1152,7 +1212,7 @@ void wvrt_c_storage_init_prepare(wvrt_c_storage *wvrt_storage) {
 static void wvrt_c_storage_validate(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
 	wvrt_c_storage_require_state(owner, 0, file, start, end);
 	// A byte-tail owner still needs a report that fits its allocation.
-	if (owner->wvrt_count_offset != SIZE_MAX) {
+	if (owner->tail_layout == WVRT_MEMBER_TAIL) {
 		(void)wvrt_c_storage_checked_tail_count(owner, file, start, end);
 	}
 }
@@ -1202,7 +1262,7 @@ void wvrt_c_storage_access(wvrt_c_storage *owner, _Bool initializing,
 	// A fresh initializer may retry an inactive result without reading its previous contents.
 	if (initializing) {
 		wvrt_c_storage_init_check(owner, file, start, end);
-		if (owner->wvrt_count_offset != SIZE_MAX) wvrt_c_storage_init_prepare(owner);
+		if (owner->tail_layout == WVRT_MEMBER_TAIL) wvrt_c_storage_init_prepare(owner);
 		return;
 	}
 	wvrt_c_storage_validate(owner, file, start, end);

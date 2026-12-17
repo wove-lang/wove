@@ -84,7 +84,7 @@
 	(use wove-file "../source/c_gather.wove" (only is_authored_native_vector_formal))
 	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) lends_as read_c_native_parameter))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker read_c_macro_integer_literal))
-	(use wove-file "../source/c_owners.wove" (only has_storage is_c_storage_type read_c_owner))
+	(use wove-file "../source/c_owners.wove" (only has_prefix has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_c_record))
 	(use wove-file "../source/c_tokens.wove" (only c_macro_token_mode c_macro_token_operand))
 	(use wove-file "../source/enum_compare.wove" (only enum_comparison_keyword is_enum_comparison))
@@ -8462,7 +8462,7 @@
 
 			(let capacity name/next_sibling)
 			(let has_capacity capacity.not-ltz?)
-			(let tail_storage contract/tail.not-ltz?)
+			(let tail_storage (:or? contract/tail.not-ltz? (call has_prefix contract)))
 			(let vector_storage contract/vector.not-ltz?)
 
 			(if
@@ -8475,14 +8475,32 @@
 			(if has_capacity
 				(@doc "Evaluate the exact i64 capacity or prefix once before allocating storage.")
 				(then
-					(if nodes[capacity.to-u32]/next_sibling.not-ltz?
-						(@doc "A storage constructor accepts at most one allocation operand.")
-						(then (return (call entry_at node -1i32 24u32))))
+					(let bytes nodes[capacity.to-u32]/next_sibling)
 
-					(:set expressions
-						capacity.to-u32
-						(call expression_row
-							unvisited_expression_kind 11u32 -1i32 -1i32 0u32 0u32 false))))
+					(if bytes.not-ltz?
+						(@doc "A caller may instead supply an initial integer prefix and a complete shared byte view.")
+						(then
+							(if
+								(:or?
+									(:not? (call has_prefix contract))
+									nodes[bytes.to-u32]/next_sibling.not-ltz?)
+								(@doc "Only prefixed storage can copy a supplied payload at construction.")
+								(then (return (call entry_at node -1i32 24u32))))
+
+							(:set expressions
+								capacity.to-u32
+								(call expression_row
+									unvisited_expression_kind 18u32 -1i32 -1i32 0u32 0u32 false))
+							(:set expressions
+								bytes.to-u32
+								(call expression_row
+									unvisited_expression_kind 35u32 -1i32 -1i32 0u32 0u32 false)))
+						(else
+							(:set expressions
+								capacity.to-u32
+								(call expression_row
+									unvisited_expression_kind 11u32 -1i32 -1i32 0u32 0u32
+									false))))))
 
 			(let-mut constructed
 				(call runtime_expression kind type node capacity caller view_start))
@@ -8879,21 +8897,16 @@
 		(@doc "Borrow the original byte-tail owner for a count read or a bounded byte load.")
 		(body
 			(let load (:eq? kind native_tail_load_kind))
-			(let-mut result 11u32)
 
-			(if load
-				(@doc "A native byte-tail load yields a byte rather than a count.")
-				(then (:set result 10u32)))
-
-			(if (:or? operand.ltz? (:not? (call value_matches_type expected result)))
-				(@doc "A native count is u32 and a byte load produces u8.")
+			(if operand.ltz?
+				(@doc "All tail operations borrow one original storage local.")
 				(then (return (call entry_at node -1i32 24u32))))
 
 			(let borrow nodes[operand.to-u32])
 			(let subscript borrow/next_sibling)
 
-			(if (:or? (:and? load subscript.ltz?) (:and? load.not? subscript.not-ltz?))
-				(@doc "Only a byte load takes one unsigned index after the shared borrow.")
+			(if (:and? load.not? subscript.not-ltz?)
+				(@doc "A count report never accepts an index.")
 				(then (return (call entry_at node -1i32 24u32))))
 
 			(let named (call entry_form &source &nodes borrow 35u32 24u32))
@@ -8928,25 +8941,39 @@
 			(let place expressions[owner.to-u32])
 			(let type place/type)
 
-			(if
-				(:and?.not?
-					(:eq? place/kind 6u32)
-					(call is_native_owner type)
-					(:get.not-ltz?
-						(call read_c_owner
-							&source &nodes nodes[(:to-u32 (call native_owner_declaration type))])
-						tail))
-				(@doc "A tail operation needs a live lexical owner with a declared byte tail.")
+			(if (:or? (:ne? place/kind 6u32) (:not? (call is_native_owner type)))
+				(@doc "Only a lexical native owner has a stable checked payload.")
 				(then (return (call entry_at borrow -1i32 24u32))))
 
-			(if load
-				(@doc "A byte load holds the existing shared storage loan while evaluating its index.")
-				(then
-					(let position nodes[subscript.to-u32])
+			(let contract
+				(call read_c_owner
+					&source &nodes nodes[(:to-u32 (call native_owner_declaration type))]))
 
-					(if position/next_sibling.not-ltz?
-						(@doc "A byte load has one index operand.")
-						(then (return (call entry_at position -1i32 24u32))))
+			(if (:and? contract/tail.ltz? (:not? (call has_prefix contract)))
+				(@doc "An ordinary owner cannot expose any trailing bytes.")
+				(then (return (call entry_at borrow -1i32 24u32))))
+
+			(let-mut result 11u32)
+
+			(if load
+				(@doc "An indexed read returns one byte. Only a prefixed allocation supports a leading integer read.")
+				(then
+					(if subscript.not-ltz?
+						(@doc "An unsigned byte index is the only permitted trailing operand.")
+						(then
+							(let position nodes[subscript.to-u32])
+
+							(if position/next_sibling.not-ltz?
+								(@doc "Refuse any extra indices.")
+								(then (return (call entry_at position -1i32 24u32))))
+
+							(set result 10u32))
+						(else
+							(if (:not? (call has_prefix contract))
+								(@doc "An in-record count does not imply a native integer prefix.")
+								(then (return (call entry_at node -1i32 24u32))))
+
+							(set result 18u32)))
 
 					(let loan
 						(call plan_handle_borrow
@@ -8958,10 +8985,13 @@
 						(@doc "Keep the original loan-checking failure before publishing a successful borrow.")
 						(then (return loan)))
 
-					(:set expressions
-						subscript.to-u32
-						(call expression_row
-							unvisited_expression_kind 11u32 -1i32 -1i32 0u32 0u32 false)))
+					(if subscript.not-ltz?
+						(@doc "Hold the checked loan while evaluating the byte index.")
+						(then
+							(:set expressions
+								subscript.to-u32
+								(call expression_row
+									unvisited_expression_kind 11u32 -1i32 -1i32 0u32 0u32 false)))))
 				(else
 					(let conflict
 						(call find_conflicting_loan
@@ -8976,6 +9006,10 @@
 						operand.to-u32
 						(call runtime_expression
 							native_tail_report_borrow_kind type borrow owner caller view_start))))
+
+			(if (:not? (call value_matches_type expected result))
+				(@doc "Do not silently narrow a count, prefix or byte to the requested result type.")
+				(then (return (call entry_at node -1i32 24u32))))
 
 			(:set expressions
 				index.to-u32
@@ -9221,8 +9255,10 @@
 				(:and?
 					(:eq? node/kind SourceNodeKind:String)
 					(:eq? expected shared_view_loan_kind)
-					(:eq? expressions[node/parent.to-u32]/kind direct_call_kind))
-				(@doc "Only a shared byte parameter can borrow a literal directly. Other values still require explicit storage.")
+					(:or?
+						(:eq? expressions[node/parent.to-u32]/kind direct_call_kind)
+						(:eq? expressions[node/parent.to-u32]/kind (call native_alloc_kind))))
+				(@doc "A shared byte parameter or initial payload can borrow a literal directly.")
 				(then
 					(return
 						(call plan_string_view
