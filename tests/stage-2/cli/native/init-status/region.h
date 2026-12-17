@@ -1,0 +1,22 @@
+// Copyright (c) 2026 wove contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define REPLACES 4
+static int attempts;
+
+// Model a valid zero address and a distinct failure without creating real mappings.
+static inline void *obtain(size_t length, int flags) {
+	return length == 7 && flags == 2 ? NULL : (void *)(intptr_t)-1;
+}
+
+// Fail the first explicit release, then check every retained address and byte count.
+static inline int retire(void *address, size_t length) {
+	if (address || length != 7) return -1;
+	return ++attempts == 1 ? 17 : 0;
+}
+
+// Count both explicit attempts and the final automatic release.
+static inline int releases(void) { return attempts; }

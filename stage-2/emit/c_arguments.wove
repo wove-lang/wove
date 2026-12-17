@@ -13,10 +13,12 @@
 	(use wove-file "../ir/expression/kinds.wove" (only (value c_null_argument_kind) (value c_adapted_callback_argument) (value c_macro_integer_argument) (value c_macro_type_argument)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only is_record_out_status is_record_input is_record_input_hidden (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../scalar/native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../scalar/records.wove" (only (type ScalarRecord) is_writable_slice))
 	(use wove-file "../scalar/syntax.wove" (only is_byte_view_type))
 	(use wove-file "../source/c_formals.wove" (only is_c_fixed_formal))
 	(use wove-file "../source/c_markers.wove" (only read_c_macro_discard))
+	(use wove-file "../source/c_owners.wove" (only owns_region))
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/scan.wove" (only (type SourceNode) (type Token)))
 	(use wove-file "../source/strings.wove" (only decode_string))
@@ -42,7 +44,7 @@
 	(use wove-file "./integers.wove" (only write_c_macro_integer_token))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./owned_fields.wove" (only write_native_handle_slot))
-	(use wove-file "./owners.wove" (only write_native_type handle_failure open_handle_presence close_handle_presence))
+	(use wove-file "./owners.wove" (only native_owner_contract write_native_type handle_failure open_handle_presence close_handle_presence))
 	(use wove-file "./prepared/members.wove" (only (type PreparedMemberTypes)))
 	(use wove-file "./prepared_reads.wove" (only write_prepared_consumer_checks))
 	(use wove-file "./records.wove" (only write_value_type))
@@ -558,6 +560,7 @@
 
 	(let record_out_address "&wvrt_record_out")
 	(let discarded_macro_operand "(void)(")
+	(let region_open "WVRT_REGION_NEW(")
 
 	(fn write_c_native_invocation (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (expression ScalarExpression) (callee ScalarFunction) (caller ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Invoke the defining C function or macro with previously evaluated operands.")
@@ -630,6 +633,43 @@
 								(call write_temporary_name
 									&nodes index (&mut output) cursor &name_plan writing))
 							(:set cursor (call c_byte (&mut output) cursor 61u8 writing))))))
+
+			(let region
+				(:and?
+					(call is_native_owner result)
+					(call owns_region (call native_owner_contract &source &nodes result))))
+
+			(if region
+				(@doc "Reserve storage before the native call and capture its single returned address with the original size.")
+				(then
+					(set cursor (call c_literal_text &region_open (&mut output) cursor writing))
+					(let-mut argument first)
+					(let-mut extent -1i32)
+
+					(for (let formal) (range callee/params (:add callee/params callee/arity))
+						(@doc "The selected length refers to the same evaluated temporary passed to native code.")
+						(body
+							(match parameters[formal.to-u32]/c_mode
+								(@doc "An unsized attachment never authorizes a range.")
+								(case RegionLength (set extent argument))
+								(case _))
+
+							(set argument nodes[argument.to-u32]/next_sibling)))
+
+					(if extent.not-ltz?
+						(@doc "Store an extent only when the bridge supplies a length.")
+						(then
+							(set cursor
+								(call write_temporary_name
+									&nodes extent (&mut output) cursor &name_plan writing)))
+						(else (set cursor (call c_byte (&mut output) cursor 48u8 writing))))
+
+					(let site nodes[index.to-u32])
+					(set cursor
+						(call write_runtime_site
+							(&mut output) cursor caller/file (:sub site/start caller/source_base)
+							(:sub site/end caller/source_base) writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))))
 
 			(if record_out
 				(@doc "An adapted record-out call declares its typed nullable slot before entering C.")
@@ -1027,8 +1067,8 @@
 							&nodes argument (&mut output) cursor &name_plan writing))
 					(:set argument nodes[argument.to-u32]/next_sibling)))
 
-			(if macro_value
-				(@doc "Close the extra parentheses around a value macro expansion.")
+			(if (:or? region macro_value)
+				(@doc "Close the extra region capture or value macro expression.")
 				(then (:set cursor (call c_byte (&mut output) cursor 41u8 writing))))
 
 			(if record_out
