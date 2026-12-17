@@ -2681,6 +2681,7 @@ $(STAGE1)/native_imports/same_header.c: $(addprefix $(OWNERSHIP_TESTS)/native_im
 # This extension fixture needs the same explicit feature settings during emission and compilation.
 $(addprefix $(STAGE1)/native_imports/spawn_directory,.c .fixture.o): override CFLAGS := $(CFLAGS) -D_GNU_SOURCE -D_DARWIN_C_SOURCE
 $(STAGE1)/native_integer/predicates.c: $(OWNERSHIP_TESTS)/native_integer/fixture.h
+$(STAGE1)/native_callback/main.c: $(OWNERSHIP_TESTS)/native_callback/resource.h
 C_HEADER_PROJECT_HEADERS := $(addprefix $(OWNERSHIP_TESTS)/imports/c_headers/,project.h link lookup.h tree/lookup.h tree/leaf/value.h)
 $(STAGE1)/imports.c_headers.c: $(C_HEADER_PROJECT_HEADERS)
 
