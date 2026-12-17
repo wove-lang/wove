@@ -3725,8 +3725,8 @@ class NativeDeclarations:
 			# Selection was applied before the declaration was resolved.
 			if pragma.tag == "cfg":
 				continue
-			# The trusted bridge supplies the binding; Clang owns availability and native prototypes.
-			if pragma.tag in ("c-ext-optional", "c-ext-prototype"):
+			# These declarations do not change the seed call ABI. The seed has no retained configuration calls.
+			if pragma.tag in ("c-ext-optional", "c-ext-prototype", "c-ext-fresh"):
 				form(pragma, arity=0)
 				continue
 			# Model only the original-byte descriptor contract consumed by compiler source.
