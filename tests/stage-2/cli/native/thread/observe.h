@@ -8,6 +8,8 @@
 #include <pthread.h>
 #include <stdint.h>
 
+void refuse_after(int32_t count);
+int32_t take_peak(void);
 void begin_observation(void);
 void release_worker(void);
 int32_t finished(void);
