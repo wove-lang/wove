@@ -31,7 +31,13 @@ The callback receives a copy of the input and can finish before or after
 launch returns one move-only `Thread`. Joining consumes it and returns the
 callback result. Scope exit joins any remaining thread and discards its
 result. An unjoinable thread or a callback that exits without returning a
-result aborts the process. Callbacks must use thread-safe native operations.
+result aborts the process.
+
+The compiler checks the entry function and every direct Wove helper it
+calls through the `c-ext-callback-thread` contract. Use local scalar
+operations and direct calls. Native calls, shared globals, indirect calls,
+worker launches and implicit owner cleanup produce `thread.entry_effect`
+at the operation that prevents safe execution.
 
 The adjacent `wove_thread.h` owns the native frame, adapts the retained
 function address to the POSIX entry signature and waits before freeing the
