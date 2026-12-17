@@ -1053,6 +1053,25 @@ _Bool wvrt_slot_present(const wvrt_c_storage *slot) {
 	return wvrt_c_storage_active(slot);
 }
 
+// Only a successful native writer establishes a table. Failed output is unspecified.
+void wvrt_records_finish(wvrt_c_storage *slot, int32_t result) {
+	if (result < 0) return;
+	slot->payload_limit = (uint32_t)result;
+	slot->wvrt_active = 1;
+}
+
+// Do not load the output pointer of a failed or unused slot.
+uint32_t wvrt_records_count(const wvrt_c_storage *slot) {
+	return wvrt_c_storage_active(slot) ? slot->payload_limit : 0;
+}
+
+// Keep automatic cleanup invisible to native error reporting.
+void wvrt_record_free(void *allocation) {
+	int saved = errno;
+	free(allocation);
+	errno = saved;
+}
+
 // An allocating writer requires an empty slot. A resizing writer must reuse the last actual capacity.
 void wvrt_allocated_prepare(wvrt_c_storage *slot, const size_t *capacity,
 	int32_t file, uint32_t start, uint32_t end) {

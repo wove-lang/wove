@@ -499,6 +499,26 @@ void wvrt_check_c_handle_empty(const volatile void *wvrt_handle, int32_t wvrt_fi
 
 typedef struct wvrt_c_storage wvrt_c_storage;
 
+// A successful writer owns the outer table even when there are no rows.
+void wvrt_records_finish(wvrt_c_storage *, int32_t);
+uint32_t wvrt_records_count(const wvrt_c_storage *);
+void wvrt_record_free(void *);
+
+// An inactive slot has no readable table. Capture a successful count once per loop.
+#define WVRT_COUNTED_RECORDS(slot) \
+	for (uint32_t slot##_row = 0, slot##_count = wvrt_records_count(slot); slot##_row < slot##_count; ++slot##_row)
+#define WVRT_RECORD_AT(type, slot) ((*(type *)wvrt_c_storage_data(slot))[slot##_row])
+// Read the actual table through its declared pointer type only after successful publication.
+#define WVRT_RECORDS_DROP(type, slot) do { \
+	wvrt_c_storage *wvrt_owner = (slot); \
+	if (wvrt_c_storage_active(wvrt_owner)) { \
+		type wvrt_rows = *(type *)wvrt_c_storage_data(wvrt_owner); \
+		WVRT_COUNTED_RECORDS(wvrt_owner) wvrt_record_free(wvrt_rows[wvrt_owner_row]); \
+		wvrt_record_free(wvrt_rows); \
+	} \
+	wvrt_c_storage_free(wvrt_owner); \
+} while (0)
+
 // A reusable native byte allocation tracks its original capacity separately from readable bytes.
 _Bool wvrt_slot_present(const wvrt_c_storage *);
 void wvrt_allocated_prepare(wvrt_c_storage *, const size_t *, int32_t, uint32_t, uint32_t);

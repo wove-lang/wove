@@ -26,7 +26,7 @@
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
 	(use wove-file "../source/c_markers.wove" (only (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
-	(use wove-file "../source/c_owners.wove" (only owns_bytes owns_region has_storage is_c_storage_type read_c_owner))
+	(use wove-file "../source/c_owners.wove" (only owns_records owns_bytes owns_region has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
 	(use wove-file "../source/c_record_out.wove" (only read_c_record_out (type CRecordOut)))
 	(use wove-file "../source/c_records.wove" (only))
@@ -1364,6 +1364,7 @@
 						(element (call native_value_type &records row)) (extent count/extent))))))
 
 	(let resize_bytes_marker "c-ext-resize-bytes")
+	(let allocate_records_marker "c-ext-allocate-records")
 	(let allocate_bytes_marker "c-ext-allocate-bytes")
 	(let prefix_bytes_marker "c-ext-prefix-bytes")
 	(let region_length_marker "c-ext-region-length")
@@ -1935,12 +1936,13 @@
 					(let item nodes[formal/name.to-u32])
 					(let part (call form_parts &arena &nodes nodes[item/parent.to-u32]))
 					(let fresh (call read_c_marker &arena &nodes part &allocate_bytes_marker))
+					(let table (call read_c_marker &arena &nodes part &allocate_records_marker))
 
-					(if fresh/error.nez?
+					(if (:or? table/error.nez? fresh/error.nez? (:and? table/present fresh/present))
 						(@doc "One empty-slot marker takes no operands.")
 						(then (return (call entry_at item -1i32 23u32))))
 
-					(if fresh/present
+					(if (:or? table/present fresh/present)
 						(@doc "A fresh allocation can accompany a raw variadic tail, but its output must be fixed.")
 						(then
 							(if
@@ -1952,16 +1954,29 @@
 										(:ne? contracts/variadic c_open_variadic_tail))
 									(:not? (call is_native_owner formal/type))
 									(:not?
-										(call owns_bytes
-											(call read_c_owner
-												&arena &nodes
-												nodes[(:to-u32 (call native_owner_declaration formal/type))]))))
+										(if table/present
+											(@doc "A record output needs a counted table rather than a byte extent.")
+											(then
+												(call owns_records
+													(call read_c_owner
+														&arena &nodes
+														nodes[(:to-u32 (call native_owner_declaration formal/type))])))
+											(else
+												(call owns_bytes
+													(call read_c_owner
+														&arena &nodes
+														nodes[(:to-u32 (call native_owner_declaration formal/type))]))))))
 								(@doc "Require the unique original pointer slot for this result.")
 								(then (return (call entry_at item -1i32 23u32))))
 
 							(match formal/c_mode
 								(@doc "A fresh output is exclusive and always present.")
-								(case StorageMut (set formal/c_mode CArgumentMode:AllocateBytes))
+								(case StorageMut
+									(set formal/c_mode
+										(if table/present
+											(@doc "The count controls row disposal only for pointer tables.")
+											(then CArgumentMode:AllocateRecords)
+											(else CArgumentMode:AllocateBytes))))
 								(case _ (return (call entry_at item -1i32 23u32))))
 
 							(:set parameters index.to-u32 formal)
@@ -2080,6 +2095,13 @@
 
 							(match owner/storage
 								(@doc "Only an explicitly bounded argument can expose a prefix and its tail.")
+								(case AllocatedRecords
+									(let _)
+
+									(match formal/c_mode
+										(@doc "Only the allocation operation may write the actual pointer slot.")
+										(case AllocateRecords)
+										(case _ (return (call entry_at item -1i32 23u32)))))
 								(case AllocatedBytes
 									(if (:ne? buffer_output index)
 										(@doc "A bare loan cannot expose a replaceable native allocation.")
@@ -2792,6 +2814,17 @@
 					(:not? (call is_native_integer result_type)))
 				(@doc "The native result is a signed byte count or a negative failure.")
 				(then (return (call entry_at result_node -1i32 23u32))))
+
+			(if buffer_output.not-ltz?
+				(@doc "The signed table count must fit the native runtime iteration bound.")
+				(then
+					(match parameters[buffer_output.to-u32]/c_mode
+						(@doc "Byte outputs retain their independent native count contract.")
+						(case AllocateRecords
+							(if (:ne? result_type 5u32)
+								(@doc "The supported table count has the exact signed i32 representation.")
+								(then (return (call entry_at result_node -1i32 23u32)))))
+						(case _))))
 
 			(if prefix.not-ltz?
 				(@doc "Validate a writer only after resolving its nominal return type.")

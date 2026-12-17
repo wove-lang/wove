@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-120 spellings in 19 headers have no same-name Wove
+118 spellings in 19 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -294,7 +294,7 @@ Callers must copy before reuse if they need independent bytes.
 | Header | Removed surface and remaining requirement |
 | --- | --- |
 | `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_neta` and `inet_net_ntop` lend the destination. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. |
-| `dirent.h` | `readdir` and Linux `readdir64` now return nullable stream-backed records. Callers explicitly copy `d_name` within `d_reclen`. Remaining gaps include `readdir_r` caller storage and output provenance, `alphasort` and `scandir` indirect record pointers, callbacks and allocated lists. `posix_getdents` needs a target exposing the native interface. |
+| `dirent.h` | `readdir` and Linux `readdir64` now return nullable stream-backed records. Callers explicitly copy `d_name` within `d_reclen`. `scandir` and `scandirat` own counted rows and accept a synchronous filter and native `alphasort`. Linux extensions also include `versionsort` and the corresponding `64` forms. Comparator slots stay opaque and custom Wove comparators over indirect records are unsupported. `readdir_r` still needs caller capacity and output provenance. `posix_getdents` needs a target exposing the native interface. |
 | `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` still needs retained storage. `getopt` needs argv reordering, retention and optarg loans. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
 | `stdlib.h` | `malloc`, `calloc`, `aligned_alloc` and `posix_memalign` produce opaque native allocations released by `free`. `realloc` and Linux `reallocarray` require proven nonzero dimensions. Zero and unknown resize sizes need an unambiguous ownership transition. Interior access and sized release need allocation extent and alignment evidence. |
 | `semaphore.h` | Named semaphores use the target failure sentinel, explicit or automatic close and independent unlink. Private storage uses sem_init and sem_destroy with a distinct exclusive loan for operations, including Linux sem_clockwait. Process-shared initialization still requires proven shared storage. Darwin exposes deprecated initialization without a portable success guarantee. |
