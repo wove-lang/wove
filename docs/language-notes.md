@@ -1540,6 +1540,16 @@ both mode and initial value with `O_CREAT`. For `mq_open`, pass the mode
 and either a borrowed attribute record or explicit null. Close an open
 handle independently of unlinking its name.
 
+A terminated string list starts at the last fixed shared byte view.
+Declare `(c-ext-variadic ... (cstr first null))` to prepare `first` and
+zero or more following strings. The caller must pass literal `null` for
+the native `char *` terminator. Each string rejects embedded NUL bytes.
+With `(c-ext-variadic ... (cstr first null cstrs))`, one shared vector of
+owned byte rows must follow the terminator. For example,
+`(call execle &path &name "argument" null &environment)` uses the caller's
+environment. The call releases its temporary copies if it returns.
+A command selector cannot also control the same tail.
+
 For an open variadic call, use `...` as the destination to select the
 entire tail by command.
 
