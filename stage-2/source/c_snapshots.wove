@@ -214,8 +214,15 @@
 		(body
 			(return (call native_name_pair &source &nodes declaration &allocation_keyword))))
 
-	(fn native_name_pair (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts) (keyword &[]u8)) (returns NativeNamePair)
-		(@doc "Require one pair of bare names and retain the first node for canonical lookup.")
+	(enum NativeOperand
+		(@doc "Locate the leading native operand or retain the invalid directive for diagnostics.")
+		(variants
+			(Absent)
+			(Invalid i32)
+			(Name i32)))
+
+	(fn native_operand (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts) (keyword &[]u8)) (returns NativeOperand)
+		(@doc "Share directive lookup and duplicate detection across one-name and two-name contracts.")
 		(body
 			(let-mut field -1i32)
 			(let-mut index declaration/metadata)
@@ -241,7 +248,7 @@
 											form/head.not-ltz?
 											(call matches_pragma
 												&source nodes[form/head.to-u32] &keyword))
-										(@doc "Require two bare names and no metadata.")
+										(@doc "Require one occurrence with a leading name and no metadata.")
 										(then
 											(if
 												(:or?
@@ -249,27 +256,14 @@
 													form/operands.ltz?
 													form/metadata.not-ltz?)
 												(@doc "A duplicate or incomplete contract cannot grant access.")
-												(then (return (NativeNamePair:Invalid cursor))))
+												(then (return (NativeOperand:Invalid cursor))))
 
 											(set field form/operands)
 											(let name nodes[field.to-u32])
-											(let extent name/next_sibling)
 
-											(if
-												(:or?
-													(:not? (call is_native_name &source name))
-													extent.ltz?)
-												(@doc "Both operands must be present.")
-												(then (return (NativeNamePair:Invalid cursor))))
-
-											(let bound nodes[extent.to-u32])
-
-											(if
-												(:or?
-													(:not? (call is_native_name &source bound))
-													bound/next_sibling.not-ltz?)
-												(@doc "Require exactly two bare names.")
-												(then (return (NativeNamePair:Invalid cursor))))))
+											(if (:not? (call is_native_name &source name))
+												(@doc "Require the first bare name before checking role-specific arity.")
+												(then (return (NativeOperand:Invalid cursor))))))
 
 									(set cursor item/next_sibling)))))
 
@@ -277,9 +271,51 @@
 
 			(if field.ltz?
 				(@doc "Leave unmarked calls unchanged.")
-				(then (return NativeNamePair:Absent)))
+				(then (return NativeOperand:Absent)))
 
-			(return (NativeNamePair:Pair field))))
+			(return (NativeOperand:Name field))))
+
+	(let terminated_result_keyword "c-ext-terminated-result")
+
+	(fn terminated_result (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts)) (returns NativeOperand)
+		(@doc "A typed text result names exactly the retained input view.")
+		(body
+			(let operand
+				(call native_operand &source &nodes declaration &terminated_result_keyword))
+
+			(match operand
+				(@doc "Only a single bare name can identify the original backing.")
+				(case Name
+					(let site)
+
+					(if nodes[site.to-u32]/next_sibling.not-ltz?
+						(@doc "Reject an extra operand at its directive.")
+						(then (return (NativeOperand:Invalid nodes[site.to-u32]/parent)))))
+				(case _))
+
+			(return operand)))
+
+	(fn native_name_pair (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts) (keyword &[]u8)) (returns NativeNamePair)
+		(@doc "Require one pair of bare names and retain the first node for canonical lookup.")
+		(body
+			(match (call native_operand &source &nodes declaration &keyword)
+				(@doc "A two-name relationship also requires a final bare name.")
+				(case Absent (return NativeNamePair:Absent))
+				(case Invalid (let site) (return (NativeNamePair:Invalid site)))
+				(case Name
+					(let field)
+					(let name nodes[field.to-u32])
+					(let extent name/next_sibling)
+
+					(if
+						(:or?
+							extent.ltz?
+							(:not? (call is_native_name &source nodes[extent.to-u32]))
+							nodes[extent.to-u32]/next_sibling.not-ltz?)
+						(@doc "Diagnose a missing or malformed second name at the original directive.")
+						(then (return (NativeNamePair:Invalid name/parent))))
+
+					(return (NativeNamePair:Pair field))))))
 
 	(struct CSnapshot
 		(@doc "Collect the owner, source field, and extent needed to copy borrowed native storage into Wove.")

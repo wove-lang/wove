@@ -449,9 +449,10 @@ void wvrt_check_c_byte_destination(wvrt_slice view, uint32_t prefix,
  int32_t file, uint32_t start, uint32_t end);
 
 // Search typed elements within an already validated window; zero bytes inside wide values do not terminate it.
-#define WVRT_C_ZERO_SEARCH(type, view, limit) \
+#define WVRT_C_ZERO_SEARCH(type, view, limit) WVRT_C_ZERO_ELEMENTS(type, (view).wvrt_items, limit)
+#define WVRT_C_ZERO_ELEMENTS(type, items, limit) \
  __extension__ ({ \
-  const type *wvrt_search_items = (const type *)(view).wvrt_items; \
+  const type *wvrt_search_items = (const type *)(items); \
   const uint32_t wvrt_search_limit = (limit); \
   uint32_t wvrt_search_count = 0; \
   /* The short circuit also guarantees that a zero limit performs no element load. */ \
@@ -989,6 +990,26 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *sl
 		slot wvrt_removed; \
 		wvrt_array_remove_owned_at_span((owner), (index), &wvrt_removed, (file), (start), (end)); \
 		wvrt_removed.wvrt_value; \
+	})
+
+// Measure whole integer elements while the original continuation grant is live.
+wvrt_array *wvrt_snapshot_elements_at_span(const void *source, uint32_t length,
+	size_t size, size_t alignment, int32_t file, uint32_t start, uint32_t end);
+#define WVRT_COPY_TERMINATED(type, pointer, file, start, end) \
+	__extension__ ({ \
+		const type *wvrt_text = (pointer); \
+		wvrt_array *wvrt_copy = NULL; \
+		/* Preserve native absence independently of a present zero-length token. */ \
+		if (wvrt_text != NULL) { \
+			/* The original view includes a terminator and fits both the descriptor and address space. */ \
+			const size_t wvrt_max = SIZE_MAX / sizeof(type); \
+			const uint32_t wvrt_limit = wvrt_max < UINT32_MAX ? (uint32_t)wvrt_max : UINT32_MAX; \
+			const uint32_t wvrt_length = WVRT_C_ZERO_ELEMENTS(type, wvrt_text, wvrt_limit); \
+			(void)wvrt_c_zero_prefix(wvrt_length, wvrt_limit, (file), (start), (end)); \
+			wvrt_copy = wvrt_snapshot_elements_at_span(wvrt_text, wvrt_length, sizeof(type), \
+				_Alignof(type), (file), (start), (end)); \
+		} \
+		wvrt_copy; \
 	})
 
 wvrt_array *wvrt_snapshot_borrowed_cstr_at_span(const char *wvrt_text,
