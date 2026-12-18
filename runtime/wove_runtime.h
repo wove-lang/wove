@@ -170,30 +170,44 @@ typedef struct {
 	const char *wvrt_value;
 } wvrt_cstr_argument;
 
+// Keep earlier call-scoped copies reachable if a later input cannot be prepared.
+typedef struct wvrt_c_terminated_link {
+	void *copy;
+	const struct wvrt_c_terminated_link *prior;
+} wvrt_c_terminated_link;
+
+#define WVRT_C_TERMINATED_GROUP(group, bytes) \
+	const wvrt_c_terminated_link group##_base = { (bytes), NULL }; \
+	const wvrt_c_terminated_link *group = &group##_base
+
 // Copy a checked native-integer view into storage with one extra element.
-void *wvrt_c_terminated_array_copy(wvrt_slice wvrt_view, size_t wvrt_element_size, size_t wvrt_alignment,
+void *wvrt_c_terminated_array_copy(const wvrt_c_terminated_link *prior,
+	wvrt_slice wvrt_view, size_t wvrt_element_size, size_t wvrt_alignment,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
-_Noreturn void wvrt_c_terminated_array_embedded_zero(void *wvrt_copy,
+_Noreturn void wvrt_c_terminated_array_embedded_zero(const wvrt_c_terminated_link *prior, void *wvrt_copy,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 uint32_t wvrt_c_terminated_array_offset(const void *wvrt_input, const void *wvrt_end_pointer,
 	uint32_t wvrt_length, size_t wvrt_element_size, int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
 // Compare and write zero using the element's native integer type.
-#define WVRT_C_TERMINATED_ARRAY(type, view, file, start, end) \
+#define WVRT_C_TERMINATED_ARRAY(name, group, type, view, file, start, end) \
+	type *name = \
 	__extension__ ({ \
 		const wvrt_slice wvrt_array_view = (view); \
-		type *wvrt_array_copy = wvrt_c_terminated_array_copy(wvrt_array_view, sizeof(type), _Alignof(type), \
+		type *wvrt_array_copy = wvrt_c_terminated_array_copy((group), wvrt_array_view, sizeof(type), _Alignof(type), \
 			(file), (start), (end)); \
 		/* An embedded zero would silently truncate the native argument. */ \
 		for (uint32_t wvrt_i = 0; wvrt_i < wvrt_array_view.wvrt_length; ++wvrt_i) { \
 			/* Reject the entire prepared copy before entering C. */ \
 			if (wvrt_array_copy[wvrt_i] == 0) { \
-				wvrt_c_terminated_array_embedded_zero(wvrt_array_copy, (file), (start), (end)); \
+				wvrt_c_terminated_array_embedded_zero((group), wvrt_array_copy, (file), (start), (end)); \
 			} \
 		} \
 		wvrt_array_copy[wvrt_array_view.wvrt_length] = 0; \
 		wvrt_array_copy; \
-	})
+	}); \
+	const wvrt_c_terminated_link name##_link = { (name), (group) }; \
+	(group) = &name##_link
 
 char *wvrt_cstr_prepare(wvrt_cstr_argument *wvrt_arguments, size_t wvrt_count);
 uint32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrt_input, const char *wvrt_end);

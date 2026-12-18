@@ -14,11 +14,16 @@
 	(use wove-file "./runtime.wove" (only write_runtime_site))
 	(use wove-file "./text.wove" (only c_byte c_literal_text write_temporary_name))
 
-	(let prepare_terminated_arrays 0u8)
-	(let project_terminated_offsets 1u8)
-	(let release_terminated_arrays 2u8)
+	(enum CopyPhase
+		(@doc "Prepare typed storage before invocation and project offsets before releasing any copies.")
+		(variants
+			(Prepare)
+			(Project)
+			(Release)))
+
+	(let group_suffix "_copies")
 	(let terminated_suffix "_terminated")
-	(let prepare_call "=WVRT_C_TERMINATED_ARRAY(")
+	(let prepare_call "WVRT_C_TERMINATED_ARRAY(")
 	(let offset_call "=wvrt_c_terminated_array_offset(")
 	(let drop_call "wvrt_cstr_drop((char*)")
 	(let null_end "=0;")
@@ -55,14 +60,24 @@
 				(call write_terminated_name
 					&nodes argument (&mut output) pointer &name_plan writing))))
 
-	(fn write_terminated_copy (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (caller ScalarFunction) (element u32) (argument i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
-		(@doc "Append a typed zero to a checked copy of the captured view.")
+	(fn write_copy_group (params (nodes &[]SourceNode) (first i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "The first captured operand gives this invocation a unique scratch chain.")
 		(body
 			(let name
-				(call write_terminated_pointer
-					&source &nodes &records element argument (&mut output) offset &name_plan
-					writing))
-			(let begin (call c_literal_text &prepare_call (&mut output) name writing))
+				(call write_temporary_name &nodes first (&mut output) offset &name_plan writing))
+			(return (call c_literal_text &group_suffix (&mut output) name writing))))
+
+	(fn write_terminated_copy (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (caller ScalarFunction) (first i32) (element u32) (argument i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Append a typed zero to a checked copy of the captured view.")
+		(body
+			(let call_start (call c_literal_text &prepare_call (&mut output) offset writing))
+			(let name
+				(call write_terminated_name
+					&nodes argument (&mut output) call_start &name_plan writing))
+			(let separator (call c_byte (&mut output) name 44u8 writing))
+			(let group
+				(call write_copy_group &nodes first (&mut output) separator &name_plan writing))
+			(let begin (call c_byte (&mut output) group 44u8 writing))
 			(let type
 				(call write_value_type
 					&source &nodes &records element (&mut output) begin &name_plan writing))
@@ -106,7 +121,7 @@
 
 			(return argument)))
 
-	(fn write_terminated_array_phase (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (first i32) (caller ScalarFunction) (callee ScalarFunction) (phase u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_terminated_array_phase (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (first i32) (caller ScalarFunction) (callee ScalarFunction) (phase CopyPhase) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Prepare all copies and end slots, project the present slots, then release the copies.")
 		(body
 			(let start callee/params)
@@ -115,77 +130,73 @@
 			(let-mut argument first)
 			(let-mut row start)
 
-			(while (:lt? row limit)
+			(while argument.not-ltz?
 				(@doc "Each present offset owns a typed slot and each input owns one prepared copy.")
 				(body
-					(let parameter parameters[row.to-u32])
-					(let mode parameter/c_mode)
+					(let fixed (:lt? row limit))
+					(let actual expressions[argument.to-u32])
+					(let mode
+						(if fixed
+							(@doc "Only the fixed prefix has formal rows. Tail modes belong to the inferred operand.")
+							(then parameters[row.to-u32]/c_mode)
+							(else actual/argument_mode)))
 
-					(if (match mode
-						(@doc "Only the actual TerminatedArray contract selects this native argument policy.")
-						(case TerminatedArray true)
-						(case _ false))
-						(@doc "Keep array storage live until every associated end slot has been checked.")
-						(then
-							(if (:eq? phase prepare_terminated_arrays)
-								(@doc "The prepared pointer takes the declared native element type.")
-								(then
-									(let element (call slice_element_type &records parameter/type))
-									(:set
-										cursor
+					(match mode
+						(@doc "Input copies may occur in either part of a call. End slots always belong to fixed formals.")
+						(case TerminatedArray
+							(match phase
+								(@doc "Keep the exact typed copy alive through every end projection.")
+								(case Prepare
+									(let type
+										(if fixed
+											(@doc "Use the declared element in the prefix and the exact inferred native type in the tail.")
+											(then parameters[row.to-u32]/type)
+											(else actual/type)))
+									(set cursor
 										(call write_terminated_copy
-											&source &nodes &records caller element argument
-											(&mut output) cursor &name_plan writing))))
-
-							(if (:eq? phase release_terminated_arrays)
-								(@doc "Free scratch only after all offsets have been projected.")
-								(then
+											&source &nodes &records caller first
+											(call slice_element_type &records type) argument
+											(&mut output) cursor &name_plan writing)))
+								(case Project)
+								(case Release
 									(let drop
 										(call c_literal_text
 											&drop_call (&mut output) cursor writing))
 									(let name
 										(call write_terminated_name
 											&nodes argument (&mut output) drop &name_plan writing))
-									(:set
-										cursor
+									(set cursor
 										(call c_literal_text
-											&close_statement (&mut output) name writing))))))
-
-					(if
-						(:and?
-							(match mode
-								(@doc "Only the actual TerminatedArrayOffset contract selects this native argument policy.")
-								(case TerminatedArrayOffset true)
-								(case _ false))
-
-							(:ne? expressions[argument.to-u32]/kind c_null_argument_kind))
-						(@doc "An explicit null needs neither a local pointer slot nor a Wove copy-out.")
-						(then
-							(let position parameter/c_count)
-
-							(if (:eq? phase prepare_terminated_arrays)
-								(@doc "Initialize a real native pointer slot so an unwritten end remains detectable.")
+											&close_statement (&mut output) name writing)))))
+						(case TerminatedArrayOffset
+							(if (:and? fixed (:ne? actual/kind c_null_argument_kind))
+								(@doc "An explicit null needs neither a local pointer slot nor a Wove copy-out.")
 								(then
-									(let input parameters[(:add.to-u32 start position)])
-									(let element (call slice_element_type &records input/type))
-									(let name
-										(call write_terminated_pointer
-											&source &nodes &records element argument (&mut output)
-											cursor &name_plan writing))
-									(:set
-										cursor
-										(call c_literal_text &null_end (&mut output) name writing))))
+									(let position parameters[row.to-u32]/c_count)
 
-							(if (:eq? phase project_terminated_offsets)
-								(@doc "The linked input's storage is still live when the end pointer is projected.")
-								(then
-									(let input
-										(call terminated_input_argument &nodes first position))
-									(:set
-										cursor
-										(call write_terminated_projection
-											&nodes caller input argument (&mut output) cursor
-											&name_plan writing))))))
+									(match phase
+										(@doc "Initialize an unwritten end to null and finish its projection while the input is live.")
+										(case Prepare
+											(let input parameters[(:add.to-u32 start position)])
+											(let element
+												(call slice_element_type &records input/type))
+											(let name
+												(call write_terminated_pointer
+													&source &nodes &records element argument
+													(&mut output) cursor &name_plan writing))
+											(set cursor
+												(call c_literal_text
+													&null_end (&mut output) name writing)))
+										(case Project
+											(let input
+												(call terminated_input_argument
+													&nodes first position))
+											(set cursor
+												(call write_terminated_projection
+													&nodes caller input argument (&mut output)
+													cursor &name_plan writing)))
+										(case Release)))))
+						(case _))
 
 					(:set argument nodes[argument.to-u32]/next_sibling)
 					(:set row row.inc)))

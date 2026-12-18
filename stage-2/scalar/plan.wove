@@ -90,7 +90,7 @@
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
 	(use wove-file "../source/c_gather.wove" (only is_authored_native_vector_formal))
 	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_scoped_type lends_as read_c_native_parameter))
-	(use wove-file "../source/c_markers.wove" (only (value ambient_marker) (value preserving_marker) (value scalar_outputs_marker) (value discard_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
+	(use wove-file "../source/c_markers.wove" (only (value ambient_marker) (value preserving_marker) (value terminated_tail_marker) (value scalar_outputs_marker) (value discard_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "../source/c_owners.wove" (only owns_elements owns_bytes owns_region has_prefix has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_c_record))
@@ -3611,20 +3611,35 @@
 
 			(return -1i32)))
 
-	(fn scalar_output_tail (params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction)) (returns bool)
+	(enum NativeTail
+		(@doc "These disjoint open argument contracts govern inference and final validation.")
+		(variants
+			(Scalars)
+			(TerminatedInputs)
+			(ScalarOutputs)))
+
+	(fn native_tail (params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction)) (returns NativeTail)
 		(@doc "Use only the resolved original native declaration, including through a renamed import.")
 		(body
-			(return
-				(:and?
-					(:eq? callee/c_variadic c_open_variadic_tail)
-					callee/body.ltz?
-					callee/declaration.not-ltz?
-					(:get
-						(call read_c_marker
-							&source &nodes
-							(call form_parts &source &nodes nodes[callee/declaration.to-u32])
-							&scalar_outputs_marker)
-						present)))))
+			(if
+				(:or?
+					(:ne? callee/c_variadic c_open_variadic_tail)
+					callee/body.not-ltz?
+					callee/declaration.ltz?)
+				(@doc "Fixed or nonnative calls cannot opt into variadic pointer preparation.")
+				(then (return NativeTail:Scalars)))
+
+			(let parts (call form_parts &source &nodes nodes[callee/declaration.to-u32]))
+
+			(if (:get (call read_c_marker &source &nodes parts &scalar_outputs_marker) present)
+				(@doc "Output tails carry exclusive pointers to initialized scalar places.")
+				(then (return NativeTail:ScalarOutputs)))
+
+			(if (:get (call read_c_marker &source &nodes parts &terminated_tail_marker) present)
+				(@doc "Only the input contract admits synchronous typed copies.")
+				(then (return NativeTail:TerminatedInputs)))
+
+			(return NativeTail:Scalars)))
 
 	(fn plan_call (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (written i32) (expected u32) (index i32) (caller ScalarFunction) (statement i32) (local_assignment i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Resolve the callee and seed each argument from its formal type.
@@ -4637,14 +4652,29 @@
 						(@doc "No additional native arguments may follow the complete tail.")
 						(then (return (call entry_at nodes[argument.to-u32] -1i32 35u32))))))
 
-			(let outputs (call scalar_output_tail &source &nodes callee))
+			(let tail (call native_tail &source &nodes callee))
 
 			(while argument.not-ltz?
 				(@doc "Infer each tail value's own type before checking whether it can cross the C ABI.")
 				(body
-					(if outputs
-						(@doc "Infer the native pointer type from a direct mutable local, then use the same loan planner as fixed arguments.")
-						(then
+					(match tail
+						(@doc "Use the argument contract to choose the inference worker without changing scalar promotion.")
+						(case Scalars)
+						(case TerminatedInputs
+							(let operand nodes[argument.to-u32])
+
+							(if
+								(:and?
+									(:eq? operand/kind SourceNodeKind:Form)
+									operand/first_child.not-ltz?
+									(:eq?
+										(call entry_keyword
+											&source &nodes
+											(:get (call form_parts &source &nodes operand) head))
+										35u32))
+								(@doc "Infer the element without assigning any particular integer width.")
+								(then (set tail_type infer_shared_array))))
+						(case ScalarOutputs
 							(let operand nodes[argument.to-u32])
 							(let loan
 								(call read_argument_borrow_source &source &nodes operand 39u32))
@@ -9342,9 +9372,10 @@
 						(:eq? expected infer_shared_array)
 						node/parent.not-ltz?
 						(:or?
+							(:eq? expressions[node/parent.to-u32]/kind direct_call_kind)
 							(:eq? expressions[node/parent.to-u32]/kind pending_native_position)
 							(:eq? expressions[node/parent.to-u32]/kind pending_native_byte_cursor))))
-				(@doc "An inferred explicit payload constructor or original-window operand reuses the ordinary exact array-loan inference worker. The private expectation carries no current provenance or permission.")
+				(@doc "An inferred input tail, explicit payload constructor or original-window operand reuses the ordinary exact array-loan inference worker. The private expectation carries no current provenance or permission.")
 				(then
 					(let-mut checked
 						(call plan_view
@@ -13158,8 +13189,8 @@
 
 					(return nodes[argument.to-u32]/next_sibling)))))
 
-	(fn check_open_c_tail (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (first i32) (fixed i32) (caller ScalarFunction) (outputs bool)) (returns BodyPlan)
-		(@doc "Allow only built-in scalars and native integer aliases after the declared C formals.")
+	(fn check_open_c_tail (params (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions (mut []ScalarExpression)) (first i32) (fixed i32) (caller ScalarFunction) (tail NativeTail)) (returns BodyPlan)
+		(@doc "Keep scalar promotions and admit only explicitly authorized pointer roles in open tails.")
 		(body
 			(let-mut argument first)
 			(let-mut remaining fixed)
@@ -13171,16 +13202,36 @@
 					(:set remaining remaining.dec)))
 
 			(while argument.not-ltz?
-				(@doc "Reject the original tail operand if its inferred value has no supported scalar C ABI.")
+				(@doc "Admit only the original inferred ABI under the declared tail contract.")
 				(body
 					(let site nodes[argument.to-u32])
 					(let type expressions[argument.to-u32]/type)
 
-					(if (if outputs
+					(match tail
 						(@doc "Only the explicit output contract admits mutable scalar places.")
-						(then (:not? (call is_mutable_place_reference type)))
-						(else
-							(:or?.not? (call is_builtin_scalar type) (call is_native_integer type))))
+						(case ScalarOutputs
+							(if (:not? (call is_mutable_place_reference type))
+								(@doc "Recheck the original operand after type inference.")
+								(then (return (call body_error caller site/start site/end 24u32))))
+
+							(set argument site/next_sibling)
+							(continue))
+						(case Scalars)
+						(case TerminatedInputs
+							(if
+								(:and?
+									(call is_readable_slice type)
+									(:not? (call is_writable_slice type))
+									(call is_native_integer (call slice_element_type &records type)))
+								(@doc "Capture the exact nominal integer element for a synchronous, nonretaining input copy.")
+								(then
+									(let-mut actual expressions[argument.to-u32])
+									(set actual/argument_mode CArgumentMode:TerminatedArray)
+									(:set expressions argument.to-u32 actual)
+									(set argument site/next_sibling)
+									(continue)))))
+
+					(if (:or?.not? (call is_builtin_scalar type) (call is_native_integer type))
 						(@doc "Keep the exact type for Clang to apply native default argument promotions.")
 						(then (return (call body_error caller site/start site/end 24u32))))
 
@@ -13906,9 +13957,9 @@
 										(then
 											(let checked
 												(call check_open_c_tail
-													&nodes &expressions invocation/first
-													callee/arity caller
-													(call scalar_output_tail &source &nodes callee)))
+													&nodes &records (&mut expressions)
+													invocation/first callee/arity caller
+													(call native_tail &source &nodes callee)))
 
 											(if checked/error.gtz?
 												(@doc "Preserve the checked result's original failure before using its payload.")

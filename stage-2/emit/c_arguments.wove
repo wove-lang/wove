@@ -37,7 +37,7 @@
 	(use wove-file "./c_storage.wove" (only storage_parameter write_storage_argument write_storage_after_call write_storage_pointer_type))
 	(use wove-file "./c_string_names.wove" (only write_c_string_scratch write_c_string_descriptor))
 	(use wove-file "./c_symbols.wove" (only c_symbol_text c_invocation_symbol))
-	(use wove-file "./c_terminated.wove" (only write_terminated_name write_terminated_array_phase (value prepare_terminated_arrays) (value project_terminated_offsets) (value release_terminated_arrays)))
+	(use wove-file "./c_terminated.wove" (only write_terminated_name write_terminated_array_phase (type CopyPhase) write_copy_group))
 	(use wove-file "./c_vectors.wove" (only write_c_vector_name write_c_vector_scratch))
 	(use wove-file "./function_names.wove" (only native_site_uses_slot write_native_slot_name))
 	(use wove-file "./init_bits.wove" (only write_init_bit_frontier))
@@ -1117,12 +1117,21 @@
 							(set argument nodes[argument.to-u32]/next_sibling)))))
 
 			(while argument.not-ltz?
-				(@doc "Only an open call has actuals left after its fixed prefix. Clang promotes the captured scalar types.")
+				(@doc "A checked text view supplies its prepared pointer. Clang promotes other captured operands.")
 				(body
 					(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
-					(:set cursor
-						(call write_temporary_name
-							&nodes argument (&mut output) cursor &name_plan writing))
+
+					(match expressions[argument.to-u32]/argument_mode
+						(@doc "Only explicitly checked tail operands own a typed copy.")
+						(case TerminatedArray
+							(set cursor
+								(call write_terminated_name
+									&nodes argument (&mut output) cursor &name_plan writing)))
+						(case _
+							(set cursor
+								(call write_temporary_name
+									&nodes argument (&mut output) cursor &name_plan writing))))
+
 					(:set argument nodes[argument.to-u32]/next_sibling)))
 
 			(if (:or? region macro_value)
@@ -1358,6 +1367,35 @@
 
 			(return offset)))
 
+	(let group_start "WVRT_C_TERMINATED_GROUP(")
+	(let group_end ");")
+
+	(fn has_terminated_tail (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (first i32) (callee ScalarFunction)) (returns bool)
+		(@doc "A scalar-only invocation needs no additional scratch even for an opted-in declaration.")
+		(body
+			(if (:ne? callee/c_variadic c_open_variadic_tail)
+				(@doc "Only an open list can supply additional typed inputs.")
+				(then (return false)))
+
+			(let-mut argument first)
+			(let-mut remaining callee/arity)
+
+			(while argument.not-ltz?
+				(@doc "Ignore the fixed prefix, whose copies are already known from its formal modes.")
+				(body
+					(if remaining.eqz?
+						(@doc "Each tail operand carries its own checked preparation mode.")
+						(then
+							(match expressions[argument.to-u32]/argument_mode
+								(@doc "One copy is sufficient to activate the shared preparation phases.")
+								(case TerminatedArray (return true))
+								(case _)))
+						(else (set remaining remaining.dec)))
+
+					(set argument nodes[argument.to-u32]/next_sibling)))
+
+			(return false)))
+
 	(let tail_guard "wvrt_check_c_omitted_tail(")
 
 	(fn write_c_argument_call (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (members &PreparedMemberTypes) (expressions &[]ScalarExpression) (expression ScalarExpression) (caller ScalarFunction) (signature ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
@@ -1488,16 +1526,34 @@
 							&source &nodes &parameters &expressions expression caller callee index
 							true (&mut output) cursor &name_plan writing))))
 
-			(let terminated (call native_terminated_arrays &parameters callee))
+			(let terminated
+				(:or?
+					(call native_terminated_arrays &parameters callee)
+					(call has_terminated_tail &nodes &expressions expression/first callee)))
 
 			(if terminated
 				(@doc "Construct all typed copies and present end slots before entering native code.")
 				(then
+					(set cursor (call c_literal_text &group_start (&mut output) cursor writing))
+					(set cursor
+						(call write_copy_group
+							&nodes expression/first (&mut output) cursor &name_plan writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+
+					(if strings
+						(@doc "A failure preparing typed inputs must also release earlier narrow string storage.")
+						(then
+							(set cursor
+								(call write_c_string_scratch
+									&source index tree_base 98u8 (&mut output) cursor &name_plan
+									writing)))
+						(else (set cursor (call c_byte (&mut output) cursor 48u8 writing))))
+
+					(set cursor (call c_literal_text &group_end (&mut output) cursor writing))
 					(:set cursor
 						(call write_terminated_array_phase
 							&source &nodes &records &parameters &expressions expression/first caller
-							callee prepare_terminated_arrays (&mut output) cursor &name_plan
-							writing))))
+							callee CopyPhase:Prepare (&mut output) cursor &name_plan writing))))
 
 			(set cursor
 				(call write_storage_initializers
@@ -1538,13 +1594,11 @@
 					(:set cursor
 						(call write_terminated_array_phase
 							&source &nodes &records &parameters &expressions expression/first caller
-							callee project_terminated_offsets (&mut output) cursor &name_plan
-							writing))
+							callee CopyPhase:Project (&mut output) cursor &name_plan writing))
 					(:set cursor
 						(call write_terminated_array_phase
 							&source &nodes &records &parameters &expressions expression/first caller
-							callee release_terminated_arrays (&mut output) cursor &name_plan
-							writing))))
+							callee CopyPhase:Release (&mut output) cursor &name_plan writing))))
 
 			(if callee/c_nulls.gtz?
 				(@doc "A nullable replacement may invalidate its original owner before any later result use.")

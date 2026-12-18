@@ -518,6 +518,11 @@ void wvrt_check_c_array_positive(wvrt_slice view, size_t element_size, int64_t c
 	wvrt_check_c_array(view, element_size, count, file, start, end);
 }
 
+// Empty views need no backing address. Other views must have the declared element width.
+static bool wvrt_valid_c_array(wvrt_slice view, size_t width) {
+	return !view.wvrt_length || (view.wvrt_items != NULL && view.wvrt_element_size == width);
+}
+
 // Validate a native array's element count using the original borrowed descriptor.
 void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wvrtcount,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
@@ -525,9 +530,8 @@ void wvrt_check_c_array(wvrt_slice wvrtview, size_t wvrtelement_size, int64_t wv
 	if (wvrtcount < 0) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "negative C array extent");
 	}
-	// Empty views need no backing address. Other views must have the declared element width.
-	if (wvrtview.wvrt_length > 0 &&
-		(wvrtview.wvrt_items == NULL || wvrtview.wvrt_element_size != wvrtelement_size)) {
+	// Reject an invalid descriptor before checking the count.
+	if (!wvrt_valid_c_array(wvrtview, wvrtelement_size)) {
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "invalid C array slice");
 	}
 	// Compare in elements before C receives the backing address.
@@ -971,20 +975,33 @@ static void *wvrt_calloc(size_t wvrtcount, size_t wvrtsize, size_t wvrtalignment
 	return wvrt_storage;
 }
 
+// Unwind earlier typed inputs and the shared byte scratch before a preparation trap.
+static void wvrt_drop_prior_c_inputs(const wvrt_c_terminated_link *prior) {
+	// Each link lives in the generated caller through the native call.
+	for (; prior != NULL; prior = prior->prior) { free(prior->copy); }
+}
+
 // Copy the validated view and reserve a correctly aligned native terminator.
-void *wvrt_c_terminated_array_copy(wvrt_slice wvrtview, size_t wvrtelement_size, size_t wvrtalignment,
+void *wvrt_c_terminated_array_copy(const wvrt_c_terminated_link *prior,
+	wvrt_slice wvrtview, size_t wvrtelement_size, size_t wvrtalignment,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
-	wvrt_check_c_array(wvrtview, wvrtelement_size, wvrtview.wvrt_length, wvrtfile, wvrtstart, wvrtend);
+	// Release preceding copies before reporting a malformed input span.
+	if (!wvrt_valid_c_array(wvrtview, wvrtelement_size)) {
+		wvrt_drop_prior_c_inputs(prior);
+		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "invalid C array slice");
+	}
 	const size_t wvrt_length = (size_t)wvrtview.wvrt_length;
 	// Prove space for the terminator before addition or byte-size multiplication.
 	if (wvrtelement_size == 0 || wvrt_length == SIZE_MAX ||
 		wvrt_length + 1 > SIZE_MAX / wvrtelement_size) {
+		wvrt_drop_prior_c_inputs(prior);
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "C terminated array size overflow");
 	}
 	const int wvrt_saved_errno = errno;
 	void *wvrt_storage = wvrt_calloc(wvrt_length + 1, wvrtelement_size, wvrtalignment);
 	// Allocation belongs to the original argument's source span.
 	if (wvrt_storage == NULL) {
+		wvrt_drop_prior_c_inputs(prior);
 		wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "could not allocate C terminated array");
 	}
 	if (wvrt_length != 0) { memcpy(wvrt_storage, wvrtview.wvrt_items, wvrt_length * wvrtelement_size); }
@@ -993,9 +1010,10 @@ void *wvrt_c_terminated_array_copy(wvrt_slice wvrtview, size_t wvrtelement_size,
 }
 
 // Release an invalid copy before reporting the embedded zero.
-_Noreturn void wvrt_c_terminated_array_embedded_zero(void *wvrtcopy,
+_Noreturn void wvrt_c_terminated_array_embedded_zero(const wvrt_c_terminated_link *prior, void *wvrtcopy,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
 	free(wvrtcopy);
+	wvrt_drop_prior_c_inputs(prior);
 	wvrt_trap_at_span(wvrtfile, wvrtstart, wvrtend, "embedded zero in C terminated array");
 }
 
