@@ -3122,7 +3122,8 @@ present-empty and null-backed empty remain distinct without null arithmetic.
 Both operands are evaluated once in written order. The authored native pointer
 must accept the canonical const element pointer; Clang owns native compatibility.
 
-The cursor retains the source's lenders, exact window and conservative history.
+The constructor checks the exact source window and retains the source's
+lenders and conservative history.
 It grants no writable acquisition, byte-construction witness, Wove pointee view
 or new native-position/prepared-object authority. Existing range, ambiguous and
 unsupported fixed-storage window boundaries remain in force. Copies and ordinary
