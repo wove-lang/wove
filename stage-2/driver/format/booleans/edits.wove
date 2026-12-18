@@ -1,0 +1,164 @@
+(module format_template_boolean_edits
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "../../../scalar/plan.wove" (only boolean_literal_row))
+	(use wove-file "../../../scalar/trees.wove" (only (type ScalarTree)))
+	(use wove-file "../../../source/edits.wove" (only (type SourceEdit) record_source_edit))
+	(use wove-file "../../../source/format/literals.wove" (only write_canonical_literal))
+	(use wove-file "../../../text/bytes.wove" (only write_fragment))
+	(use wove-file "../../../text/write_result.wove" (only (type WriteResult) (type WriteFailure) written_offset))
+	(use wove-file "../../inspect/plan.wove" (only (type FunctionPlan)))
+	(use wove-file "./facts.wove" (only template_boolean_declaration checked_template_boolean))
+
+	(struct PreparedBooleanEdits
+		(@doc "Own the selected caller payloads and proved canonical Boolean replacements without changing the checked plan or publishing a partial prefix.")
+		(fields
+			(edits []SourceEdit)
+			(output []u8)
+			(count i32)
+			(result WriteResult)))
+
+	(fn prepared_boolean_edits (params (edits []SourceEdit) (output []u8) (count i32) (result WriteResult)) (returns PreparedBooleanEdits)
+		(@doc "Move one completed preparation or its actual writer failure into the caller's private staging owner.")
+		(body
+			(return
+				(PreparedBooleanEdits:new
+					(edits (move edits)) (output (move output)) (count count) (result result)))))
+
+	(fn unavailable_boolean_edits (params (failure WriteFailure)) (returns PreparedBooleanEdits)
+		(@doc "Represent an unavailable staging extent before allocating or exposing any partial edits.")
+		(body
+			(return
+				(call prepared_boolean_edits
+					([]SourceEdit:alloc 0u32) ([]u8:alloc 0u32) 0i32
+					(WriteResult:Failed failure)))))
+
+	(fn prepare_boolean_edits (params (source &[]u8) (plan &FunctionPlan) (tree ScalarTree) (file i32) (base u32) (length u32) (metadata &[]SourceEdit) (metadata_count i32) (replacement &[]u8)) (returns PreparedBooleanEdits)
+		(@doc "Combine exact caller replacements with unanimous checked template literals, using the existing canonical literal writer and original source coordinates.")
+		(body
+			(if (:or? metadata_count.ltz? (:gt? metadata_count.to-u32 metadata.len))
+				(@doc "Only the selected caller prefix can contribute replacement spans.")
+				(then (return (call unavailable_boolean_edits WriteFailure:Unavailable))))
+
+			(let-mut payload_bound (:mul length.to-u64 3u64))
+
+			(for (let index) (range 0i32 metadata_count)
+				(@doc "Known metadata slice lengths require no source measurement; twelve canonical bytes per Boolean fit within three times its original minimum four bytes.")
+				(body
+					(let edit metadata[index.to-u32])
+
+					(if
+						(:or?
+							(:lt? edit/replacement_end edit/replacement_start)
+							(:gt? edit/replacement_end replacement.len))
+						(@doc "A malformed retained payload cannot become a source replacement.")
+						(then (return (call unavailable_boolean_edits WriteFailure:Unavailable))))
+
+					(set payload_bound
+						(:add
+							payload_bound
+							(:sub.to-u64 edit/replacement_end edit/replacement_start)))))
+
+			(let edit_bound (:add metadata_count.to-u64 tree/rows.to-u64))
+
+			(if (:or? (:gt? payload_bound u64:MAX-U32) (:gt? edit_bound u64:MAX-I32))
+				(@doc "Neither the byte cursor nor the edit count may overflow its existing writer representation.")
+				(then (return (call unavailable_boolean_edits WriteFailure:OutputCapacity))))
+
+			(let-mut edits ([]SourceEdit:alloc edit_bound.to-u32))
+			(let-mut output ([]u8:alloc payload_bound.to-u32))
+			(let-mut written (call written_offset 0u32))
+			(let-mut count 0i32)
+
+			(for (let index) (range 0i32 metadata_count)
+				(@doc "Rebase only this file's selected caller payload slices; never copy the whole project's generated caller buffer per file.")
+				(body
+					(let edit metadata[index.to-u32])
+
+					(match written
+						(@doc "Each copied caller edit receives its new complete replacement interval.")
+						(case Written
+							(let first)
+							(set written
+								(call write_fragment
+									(&mut output) written
+									&replacement[edit/replacement_start..edit/replacement_end]))
+
+							(match written
+								(@doc "A failed payload write retires all preparation before canonical rendering begins.")
+								(case Written
+									(let last)
+									(:set edits
+										count.to-u32
+										(SourceEdit:new
+											(file edit/file) (start edit/start) (end edit/end)
+											(replacement_start first) (replacement_end last)))
+									(set count count.inc))
+								(case Failed
+									(let failure)
+									(return
+										(call prepared_boolean_edits
+											(move edits) (move output) count written)))))
+						(case Failed
+							(let failure)
+							(return
+								(call prepared_boolean_edits
+									(move edits) (move output) count written))))))
+
+			(let nodes &plan/nodes)
+
+			(for (let index) (range tree/base (:add tree/base tree/rows))
+				(@doc "Original file rows alone supply publication positions; clone rows only contribute validated semantic evidence.")
+				(body
+					(let declaration (call template_boolean_declaration &source &plan index))
+
+					(if declaration.none?
+						(@doc "Ordinary source values and opaque positions retain their existing canonical path.")
+						(then (continue)))
+
+					(match (call checked_template_boolean &source &plan index declaration.unwrap)
+						(@doc "Missing or conflicting evidence emits no override, preserving the original unavailable-fact diagnostic.")
+						(case Unavailable (continue))
+						(case Literal
+							(let value)
+							(let node nodes[index.to-u32])
+
+							(match written
+								(@doc "Render the proved value through the same canonical primitive writer used for ordinary checked literals.")
+								(case Written
+									(let first)
+									(set written
+										(call write_canonical_literal
+											&source node (call boolean_literal_row value)
+											(&mut output) written))
+
+									(match written
+										(@doc "Only a complete canonical token gains an exact original-coordinate edit.")
+										(case Written
+											(let last)
+											(set count
+												(call record_source_edit
+													file base node/start node/end first last
+													(&mut edits) count))
+
+											(if count.ltz?
+												(@doc "A complete literal cannot publish without its bounded edit slot.")
+												(then
+													(return
+														(call prepared_boolean_edits
+															(move edits) (move output) 0i32
+															(WriteResult:Failed
+																WriteFailure:OutputCapacity))))))
+										(case Failed
+											(let failure)
+											(return
+												(call prepared_boolean_edits
+													(move edits) (move output) count written)))))
+								(case Failed
+									(let failure)
+									(return
+										(call prepared_boolean_edits
+											(move edits) (move output) count written))))))))
+
+			(return (call prepared_boolean_edits (move edits) (move output) count written)))))
