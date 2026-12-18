@@ -90,6 +90,14 @@ need a separate proof for pending cancellation, re-enabling delivery,
 native cancellation points and cleanup handlers. Asynchronous cancellation
 also needs safety at every interruptible instruction.
 
+The socket providers expose caller-owned generic, IPv4, IPv6 and Unix
+addresses, linger settings, Linux credentials, packet information, IPv4
+options and fixed multicast requests. Fill family, network-order values
+and any Darwin length fields explicitly. These records do not yet replace
+a resolver address and its paired count at a socket call. The storage in
+group requests stays opaque. Variable-length source filters, control
+message tails and interpretation of truncated output remain unsupported.
+
 Socket messages use `sendmsg` and `recvmsg` on both targets and
 `sendmmsg` and `recvmmsg` under Linux extensions. Supply initialized fixed
 vectors and an aligned initialized byte window for the optional address.
