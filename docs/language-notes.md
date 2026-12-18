@@ -3185,7 +3185,11 @@ or `(@pragma (c-ext-interior-output output input))` for a native cursor output.
 The ordinary `(from input)` and output `(writes always|maybe)` declarations
 remain required and independent. The input must be an original readonly byte
 or native `char` window passed directly through a bounded byte or string-view
-transport; copied or terminated adapters do not qualify.
+transport. A direct interior result also accepts an original shared integer
+view checked by `(c-ext-array input (through-zero))`. The caller must pass
+the exact same window to `native:position`. For example, a match at the
+second `WChar` of the searched text has position 1 regardless of its byte
+width. Mutable views and adapters that copy input remain excluded.
 
 This is a trusted native promise: every non-null returned or written cursor is
 an element boundary in that actual input window, or one-past, with the same
@@ -3208,7 +3212,7 @@ it only when every possible nonnull value has the same exact relation. A
 certified constructed null alternative has no nonnull value and does not erase
 the other alternative's relation. Null joined with null remains certified null;
 unknown or different nonnull relations remain unknown. A pure certified null
-can yield None for any admitted readonly byte/character source, after both
+can yield None for any admitted readonly integer source, after both
 operands undergo their ordinary evaluation, availability and borrowing checks.
 A maybe-write preserves both old and new
 possibilities, so unknown or different prior relations remain unavailable even

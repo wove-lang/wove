@@ -1467,8 +1467,9 @@ input loans after its scalar result. Native headers own extension availability.
 
 `wcschr`, `wcsrchr`, `wcspbrk` and `wcsstr` require original views containing
 a wide zero and return nullable native cursors borrowing the searched text.
-An immediate explicit copy preserves the matching suffix. General cursor
-dereference and native wide position queries remain unsupported.
+An immediate explicit copy preserves the matching suffix. `native:position`
+on the original shared window reports a wide element index, including a
+matched terminator. General cursor dereference remains unsupported.
 `wcstok` supports immediate typed copies under the continuation rules above.
 `wcsdup` preserves its nullable native allocation. An explicit direct
 `native:copy-cstr` consumes the owner and returns independent WChar elements.

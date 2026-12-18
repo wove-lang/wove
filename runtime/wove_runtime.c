@@ -779,60 +779,36 @@ static bool wvrt_c_end_position(const void *wvrtinput, const void *wvrtend, size
 	return true;
 }
 
-// Trust the bridge's original same-array/window promise; never dereference the cursor.
-uint32_t wvrt_native_byte_position(const void *cursor, wvrt_slice source, bool *present) {
+// Require a representable window before any typed subtraction.
+bool wvrt_position_ready(const void *cursor, wvrt_slice source, bool *present) {
 	*present = false;
-	// Prove every valid distance representable before any pointer subtraction.
-	if (cursor == NULL || (uintmax_t)source.wvrt_length > (uintmax_t)PTRDIFF_MAX) {
-		return 0;
+	// Null cursors and missing backing cannot provide an element position.
+	if (cursor == NULL || source.wvrt_items == NULL ||
+		(uintmax_t)source.wvrt_length > (uintmax_t)PTRDIFF_MAX) {
+		return false;
 	}
-	const unsigned char *base = (const unsigned char *)source.wvrt_items;
-	const unsigned char *end = (const unsigned char *)cursor;
-	// Empty non-null windows use equality only; never perform arithmetic on NULL.
+	// A non-null empty boundary uses equality alone and returns position zero.
 	if (source.wvrt_length == 0) {
-		*present = base != NULL && end == base;
-		return 0;
+		*present = cursor == source.wvrt_items;
+		return false;
 	}
-	// A null original descriptor supplies no valid subtraction premise.
-	if (base == NULL) {
-		return 0;
-	}
-	const ptrdiff_t distance = end - base;
-	// The trusted contract permits one-past; retain signed bounds before conversion.
-	if (distance < 0 || (uintmax_t)distance > (uintmax_t)source.wvrt_length ||
-		(uintmax_t)distance > (uintmax_t)UINT32_MAX) {
-		return 0;
-	}
-	*present = true;
-	return (uint32_t)distance;
+	return true;
 }
 
-// Trust the bridge's original same-array/window promise; never dereference the cursor.
+// Keep one-past valid and reject negative or oversized distances before narrowing.
+uint32_t wvrt_position_distance(ptrdiff_t distance, uint32_t length, bool *present) {
+	*present = distance >= 0 && (uintmax_t)distance <= length;
+	return *present ? (uint32_t)distance : 0;
+}
+
+// Project a byte cursor using the same guards as typed bridge calls.
+uint32_t wvrt_native_byte_position(const void *cursor, wvrt_slice source, bool *present) {
+	return wvrt_native_position(unsigned char, cursor, source, present);
+}
+
+// Preserve the native char projection for existing runtime callers.
 uint32_t wvrt_native_char_position(const void *cursor, wvrt_slice source, bool *present) {
-	*present = false;
-	// Prove every valid distance representable before any pointer subtraction.
-	if (cursor == NULL || (uintmax_t)source.wvrt_length > (uintmax_t)PTRDIFF_MAX) {
-		return 0;
-	}
-	const char *base = (const char *)source.wvrt_items;
-	const char *end = (const char *)cursor;
-	// Empty non-null windows use equality only; never perform arithmetic on NULL.
-	if (source.wvrt_length == 0) {
-		*present = base != NULL && end == base;
-		return 0;
-	}
-	// A null original descriptor supplies no valid subtraction premise.
-	if (base == NULL) {
-		return 0;
-	}
-	const ptrdiff_t distance = end - base;
-	// The trusted contract permits one-past; retain signed bounds before conversion.
-	if (distance < 0 || (uintmax_t)distance > (uintmax_t)source.wvrt_length ||
-		(uintmax_t)distance > (uintmax_t)UINT32_MAX) {
-		return 0;
-	}
-	*present = true;
-	return (uint32_t)distance;
+	return wvrt_native_position(char, cursor, source, present);
 }
 
 // Return the distance into the prepared input, including its terminating byte's position.
