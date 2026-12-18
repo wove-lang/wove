@@ -35,7 +35,7 @@
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 	(use wove-file "./type_forms.wove" (only reference_mode read_type_structure))
-	(use wove-file "./types.wove" (only source_builtin_type))
+	(use wove-file "./types.wove" (only (type TypeAccess) source_builtin_type))
 
 	(struct CArgument
 		(@doc "Describe one native argument. init_statuses is the first finite activation-status atom or -1; nullable_count is a conditional policy formal ordinal or -1; spare_from is a declared spare relation COUNT ordinal plus one, or zero when absent; other payloads stay unchanged.")
@@ -48,7 +48,7 @@
 			(spare_from u32)
 			(init_statuses i32)
 			(integer bool)
-			(scalar_ref u32)
+			(scalar_ref TypeAccess)
 			(record_reference bool)
 			(nullable_reference bool)
 			(owner_mode CArgumentMode)
@@ -94,7 +94,7 @@
 	(struct CViewType
 		(@doc "Pair a C-facing array view's access mode with its element type node.")
 		(fields
-			(access u32)
+			(access TypeAccess)
 			(element i32)))
 
 	(let init_bit_capture_word "c-ext-capture-init-bit")
@@ -154,29 +154,19 @@
 		(@doc "Retain the original element node and permission of an ordinary or exact compositional view.")
 		(body
 			(let shape (call read_type_structure &source &nodes node))
-			(let-mut mode 0u32)
-
-			(if (:and? shape/error.eqz? shape/array)
-				(@doc "Native contract classification leaves metadata diagnostics to the signature reader.")
-				(then
-					(if (:eq? shape/access 1u32)
-						(@doc "Readonly native view access retains its distinct argument contract mode.")
-						(then (:set mode 34u32)))
-
-					(if (:eq? shape/access 2u32)
-						(@doc "Writable native view access retains its exclusive argument contract mode.")
-						(then (:set mode 38u32)))))
 
 			(if
 				(:and?
-					mode.gtz?
+					shape/error.eqz?
+					shape/array
+					(:ne? shape/access TypeAccess:None)
 					(:or? (:and? exact shape/extent.not-ltz?) (:and? exact.not? shape/extent.ltz?)))
-				(@doc "Extent presence must agree with the requested native descriptor contract.")
-				(then (return (CViewType:new (access mode) (element shape/element)))))
+				(@doc "Require the requested extent shape before exposing the original view permission and element.")
+				(then (return (CViewType:new (access shape/access) (element shape/element)))))
 
-			(return (CViewType:new (access 0u32) (element -1i32)))))
+			(return (CViewType:new (access TypeAccess:None) (element -1i32)))))
 
-	(fn c_byte_slice_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (exact bool)) (returns u32)
+	(fn c_byte_slice_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (exact bool)) (returns TypeAccess)
 		(@doc "Return the access mode of a byte view with the requested extent shape.")
 		(body
 			(let view (call read_c_view_type &source &nodes node exact))
@@ -189,9 +179,9 @@
 				(@doc "Byte contracts accept only the built-in u8 element.")
 				(then (return view/access)))
 
-			(return 0u32)))
+			(return TypeAccess:None)))
 
-	(fn c_row_slice_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns u32)
+	(fn c_row_slice_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns TypeAccess)
 		(@doc "Return the access mode of a view whose elements own bytes.")
 		(body
 			(let view (call read_c_view_type &source &nodes node false))
@@ -204,7 +194,7 @@
 				(@doc "Only owned byte rows can be marshalled into a C string table.")
 				(then (return view/access)))
 
-			(return 0u32)))
+			(return TypeAccess:None)))
 
 	(fn is_c_callback_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Recognize an inline callable shape for the later signature and native contract checks.")
@@ -414,7 +404,7 @@
 					(parameter_start 0u32) (parameter_end 0u32) (row row) (position position)
 					(type_node type_node) (start site/start) (end site/end)))))
 
-	(fn mark_c_argument_type (params (contracts (mut []CArgument)) (index i32) (integer bool) (scalar_ref u32) (record_reference bool) (nullable_reference bool) (owner_mode CArgumentMode)) (returns void)
+	(fn mark_c_argument_type (params (contracts (mut []CArgument)) (index i32) (integer bool) (scalar_ref TypeAccess) (record_reference bool) (nullable_reference bool) (owner_mode CArgumentMode)) (returns void)
 		(@doc "Record the native formal shape before applying argument contracts.")
 		(body
 			(:set contracts
@@ -433,8 +423,8 @@
 				(:and?
 					formal/integer
 					(:or?
-						formal/scalar_ref.eqz?
-						(:and? (:eq? formal/scalar_ref 2u32) mutable_reference))))))
+						(:eq? formal/scalar_ref TypeAccess:None)
+						(:and? (:eq? formal/scalar_ref TypeAccess:Mutable) mutable_reference))))))
 
 	(fn accepts_c_formal (params (source &[]u8) (nodes &[]SourceNode) (type SourceNode) (mode CArgumentMode) (formal CArgument)) (returns bool)
 		(@doc "Check a resolved formal against the requested native argument role.")
@@ -450,22 +440,26 @@
 					(@doc "A variable byte view is accepted here so its extent directive can appear in either order.")
 					(return
 						(:or?
-							formal/scalar_ref.gtz?
+							(:ne? formal/scalar_ref TypeAccess:None)
 							formal/record_reference
 							(match formal/owner_mode
 								(@doc "Only the actual SharedHandleSlot contract selects this native argument policy.")
 								(case SharedHandleSlot true)
 								(case _ false))
 
-							(:gtz? (call c_byte_slice_type &source &nodes type true))
-							(:gtz? (call c_byte_slice_type &source &nodes type false)))))
+							(:ne? (call c_byte_slice_type &source &nodes type true) TypeAccess:None)
+							(:ne?
+								(call c_byte_slice_type &source &nodes type false)
+								TypeAccess:None))))
 
 				(case RecordStorage
 					(let parts (call form_parts &source &nodes type))
 					(return
 						(:and?
 							formal/record_reference
-							(:eq? (call reference_mode &source &nodes parts/head) 2u32))))
+							(:eq?
+								(call reference_mode &source &nodes parts/head)
+								TypeAccess:Mutable))))
 				(case SyncCallback (return (call is_c_callback_type &source &nodes type)))
 				(case ExchangeCallback (return (call is_c_callback_type &source &nodes type)))
 				(case ThreadCallback (return (call is_c_callback_type &source &nodes type)))
@@ -476,11 +470,15 @@
 
 			(if (call is_c_vector_mode mode)
 				(@doc "C string vectors borrow the rows through a shared projection.")
-				(then (return (:eq? rows 34u32))))
+				(then (return (:eq? rows TypeAccess:Shared))))
 
 			(if (call is_c_string_view_mode mode)
 				(@doc "An original terminated view retains its declared shared or exclusive permission; resolved byte/char identity is checked later.")
-				(then (return (:get.gtz? (call read_c_view_type &source &nodes type false) access))))
+				(then
+					(return
+						(:ne?
+							(:get (call read_c_view_type &source &nodes type false) access)
+							TypeAccess:None))))
 
 			(if (match mode
 				(@doc "Only the actual TerminatedArray contract selects this native argument policy.")
@@ -489,7 +487,9 @@
 				(@doc "A detached terminated-array copy keeps its existing shared input contract.")
 				(then
 					(return
-						(:eq? (:get (call read_c_view_type &source &nodes type false) access) 34u32))))
+						(:eq?
+							(:get (call read_c_view_type &source &nodes type false) access)
+							TypeAccess:Shared))))
 
 			(if (match mode
 				(@doc "Only the implicitly related original typed source requires shared view access.")
@@ -501,15 +501,19 @@
 				(@doc "The source preserves its shared original storage rather than acquiring mutable or copied transport.")
 				(then
 					(return
-						(:eq? (:get (call read_c_view_type &source &nodes type false) access) 34u32))))
+						(:eq?
+							(:get (call read_c_view_type &source &nodes type false) access)
+							TypeAccess:Shared))))
 
 			(if (call is_c_array_mode mode)
 				(@doc "A native array exposes copyable elements through either view access mode.")
 				(then
 					(return
 						(:and?
-							rows.eqz?
-							(:get.gtz? (call read_c_view_type &source &nodes type false) access)))))
+							(:eq? rows TypeAccess:None)
+							(:ne?
+								(:get (call read_c_view_type &source &nodes type false) access)
+								TypeAccess:None)))))
 
 			(if (call is_c_storage_init_read_mode mode)
 				(@doc "Only an exact shared managed-storage formal can acquire diagnostic access.")
@@ -549,7 +553,10 @@
 			(if (call is_c_nullable_mode mode)
 				(@doc "Nullable annotations name a checked native pointer shape.")
 				(then
-					(if (:and? (:eq? formal/scalar_ref 1u32) formal/nullable_reference.not?)
+					(if
+						(:and?
+							(:eq? formal/scalar_ref TypeAccess:Shared)
+							formal/nullable_reference.not?)
 						(@doc "Shared built-in scalar loans do not opt into typed nullable native references.")
 						(then (return false)))
 
@@ -560,8 +567,10 @@
 					(let parts (call form_parts &source &nodes type))
 					(return
 						(:or?
-							(:gtz? (call reference_mode &source &nodes parts/head))
-							(:get.gtz? (call read_c_view_type &source &nodes type false) access)))))
+							(:ne? (call reference_mode &source &nodes parts/head) TypeAccess:None)
+							(:ne?
+								(:get (call read_c_view_type &source &nodes type false) access)
+								TypeAccess:None)))))
 
 			(if
 				(:and?
@@ -580,14 +589,14 @@
 			(let view (call c_byte_slice_type &source &nodes type false))
 			(return
 				(:or?
-					(:eq? view 34u32)
+					(:eq? view TypeAccess:Shared)
 					(:and?
 						(:or?
 							(call is_c_bytes_mode mode)
 							(call is_c_string_mode mode)
 							(call is_c_null_mode mode)
 							(call is_c_null_mode formal/mode))
-						(:eq? view 38u32))))))
+						(:eq? view TypeAccess:Mutable))))))
 
 	(fn find_named_c_formal (params (source &[]u8) (nodes &[]SourceNode) (first i32) (name SourceNode)) (returns CFormal)
 		(@doc "Resolve a bare formal name to its ordinal and declared type node.")
@@ -1124,7 +1133,7 @@
 			(if required
 				(@doc "A search must prove a match before an unbounded native read.")
 				(then
-					(if (:or? (:ne? access 34u32) selected/next_sibling.not-ltz?)
+					(if (:or? (:ne? access TypeAccess:Shared) selected/next_sibling.not-ltz?)
 						(@doc "A required match has one selector and a shared byte view.")
 						(then (return (call c_argument_error_at extent))))
 
@@ -1134,7 +1143,7 @@
 							(CArgumentMode:RequiredByteArray character/position) -1i32 -1i32
 							0u32))))
 
-			(if (:or? (:ne? access 38u32) selected/next_sibling.ltz?)
+			(if (:or? (:ne? access TypeAccess:Mutable) selected/next_sibling.ltz?)
 				(@doc "A copy needs exclusive byte storage and a bound for the no-match path.")
 				(then (return (call c_argument_error_at extent))))
 
@@ -1165,7 +1174,7 @@
 
 			(let origin nodes[input/type_node.to-u32])
 
-			(if (:ne? (call c_byte_slice_type &source &nodes origin false) 34u32)
+			(if (:ne? (call c_byte_slice_type &source &nodes origin false) TypeAccess:Shared)
 				(@doc "The scan and the native operation use identical byte units.")
 				(then (return (call c_argument_error_at origin))))
 
@@ -1231,7 +1240,7 @@
 					(:get
 						(call read_c_view_type &source &nodes nodes[view/type_node.to-u32] false)
 						access)
-					38u32)
+					TypeAccess:Mutable)
 				(@doc "Appending requires exclusive original destination elements.")
 				(then (return (call c_argument_error_at nodes[view/type_node.to-u32]))))
 
@@ -1346,7 +1355,7 @@
 					(:get
 						(call read_c_view_type &source &nodes nodes[view/type_node.to-u32] false)
 						access)
-					38u32)
+					TypeAccess:Mutable)
 				(@doc "The related destination must expose original writable elements.")
 				(then (return (call c_argument_error_at nodes[view/type_node.to-u32]))))
 
@@ -1457,7 +1466,7 @@
 					(:get
 						(call read_c_view_type &source &nodes nodes[view/type_node.to-u32] false)
 						access)
-					38u32))
+					TypeAccess:Mutable))
 
 			(if (:not? (call accepts_c_integer_count slot true))
 				(@doc "An original mutable integer count is independent of DATA access. Preserve the existing integer/reference eligibility and capture the actual formal and DATA mode for any rejection.")
@@ -1686,11 +1695,13 @@
 								(:eq?
 									(call c_byte_slice_type
 										&source &nodes nodes[formal/type_node.to-u32] false)
-									34u32)
-								(:get.gtz?
-									(call read_c_view_type
-										&source &nodes nodes[formal/type_node.to-u32] false)
-									access)))
+									TypeAccess:Shared)
+								(:ne?
+									(:get
+										(call read_c_view_type
+											&source &nodes nodes[formal/type_node.to-u32] false)
+										access)
+									TypeAccess:None)))
 						(@doc "Keep nullability on typed views until their bound and other conversions have been read.")
 						(then
 							(if (call is_c_init_mode slot/mode)
@@ -1713,7 +1724,7 @@
 					(if
 						(:or?
 							(:not? (call is_c_nullable_mode bound_mode))
-							(:eq? slot/scalar_ref 2u32))
+							(:eq? slot/scalar_ref TypeAccess:Mutable))
 						(@doc "Other nullable pointer shapes keep their existing lowering until their contracts are implemented.")
 						(then
 							(let bound
@@ -1756,7 +1767,7 @@
 
 					(let type nodes[formal/type_node.to-u32])
 
-					(if (:eq? (call c_byte_slice_type &source &nodes type false) 0u32)
+					(if (:eq? (call c_byte_slice_type &source &nodes type false) TypeAccess:None)
 						(@doc "Only existing shared or exclusive variable u8 descriptors enter this bounded slice.")
 						(then (return (call c_argument_error_at type))))
 
@@ -1810,7 +1821,7 @@
 
 			(let count contracts[bound/position.to-u32])
 
-			(if (:and?.not? count/integer count/scalar_ref.eqz?)
+			(if (:and?.not? count/integer (:eq? count/scalar_ref TypeAccess:None))
 				(@doc "Only an original by-value integer count is captured for this policy.")
 				(then (return (call c_argument_error_at nodes[bound/type_node.to-u32]))))
 
@@ -1956,7 +1967,7 @@
 					nodes[formal/row.to-u32]/next_sibling.not-ltz?
 					(:ne?
 						(call c_byte_slice_type &source &nodes nodes[formal/type_node.to-u32] false)
-						34u32)
+						TypeAccess:Shared)
 					name/next_sibling.ltz?)
 				(@doc "The repeated shape cannot absorb another fixed argument or mutate caller storage.")
 				(then (return (call c_argument_error_at name))))
@@ -2153,7 +2164,7 @@
 			(if
 				(:or?
 					contracts[flag_position.to-u32]/nullable
-					(:ne? (call reference_mode &source &nodes flag_parts/head) 2u32)
+					(:ne? (call reference_mode &source &nodes flag_parts/head) TypeAccess:Mutable)
 					flag_operand.ltz?
 					(:ne? (call source_builtin_type &source nodes[flag_operand.to-u32]) 12u32))
 				(@doc "The separate result must be an exclusive bool place and cannot accept null.")
@@ -2209,7 +2220,7 @@
 
 			(if
 				(:or?
-					(:ne? (call reference_mode &source &nodes parts/head) 2u32)
+					(:ne? (call reference_mode &source &nodes parts/head) TypeAccess:Mutable)
 					target.ltz?
 					(:ne? (call source_builtin_type &source nodes[target.to-u32]) 11u32))
 				(@doc "The output lends an exclusive, exact u32 place for a Wove slice offset.")
@@ -2234,7 +2245,7 @@
 					(:set access
 						(:get (call read_c_view_type &source &nodes input_type false) access))))
 
-			(if (:ne? access 34u32)
+			(if (:ne? access TypeAccess:Shared)
 				(@doc "An end pointer can only refer to a prepared shared copy.")
 				(then (return (call c_argument_error_at input_type))))
 
@@ -2650,7 +2661,7 @@
 			(if
 				(:or?
 					control/integer.not?
-					control/scalar_ref.nez?
+					(:ne? control/scalar_ref TypeAccess:None)
 					(:not? (call is_c_value_mode control/mode)))
 				(@doc "The captured selector retains its ordinary by-value native integer representation.")
 				(then (return (call c_argument_error_at selector_name))))
@@ -2661,7 +2672,7 @@
 
 			(let view (call read_c_view_type &source &nodes nodes[input/type_node.to-u32] false))
 
-			(if (:ne? view/access 34u32)
+			(if (:ne? view/access TypeAccess:Shared)
 				(@doc "Mutable, exact-array and absent source transports remain outside the readonly whole-window slice.")
 				(then (return (call c_argument_error_at input_name))))
 
@@ -2704,7 +2715,7 @@
 					(if
 						(:or?
 							control/integer.not?
-							control/scalar_ref.nez?
+							(:ne? control/scalar_ref TypeAccess:None)
 							(:not? (call is_c_value_mode control/mode)))
 						(@doc "The native bit test retains an ordinary captured by-value integer selector.")
 						(then (return (call c_argument_error_at nodes[operands/selector.to-u32]))))
@@ -2725,7 +2736,7 @@
 					(if
 						(:or?
 							count/integer.not?
-							count/scalar_ref.nez?
+							(:ne? count/scalar_ref TypeAccess:None)
 							(:not? (call is_c_value_mode count/mode)))
 						(@doc "No mutable count reference is read ahead of its original extent frontier.")
 						(then (return (call c_argument_error_at nodes[operands/array.to-u32]))))
@@ -2746,7 +2757,7 @@
 					(let view
 						(call read_c_view_type &source &nodes nodes[input/type_node.to-u32] false))
 
-					(if (:ne? view/access 34u32)
+					(if (:ne? view/access TypeAccess:Shared)
 						(@doc "The source remains a complete readonly variable byte view.")
 						(then (return (call c_argument_error_at nodes[operands/input.to-u32]))))
 
@@ -2826,7 +2837,7 @@
 			(if
 				(:or?
 					control/integer.not?
-					control/scalar_ref.nez?
+					(:ne? control/scalar_ref TypeAccess:None)
 					(:not? (call is_c_value_mode control/mode)))
 				(@doc "No mutable reference, converted selector or computed native slot supplies captured evidence.")
 				(then (return (call c_argument_error_at nodes[selector.to-u32]))))
@@ -2918,7 +2929,7 @@
 			(if
 				(:or?
 					counter/integer.not?
-					counter/scalar_ref.nez?
+					(:ne? counter/scalar_ref TypeAccess:None)
 					(:not? (call is_c_value_mode counter/mode)))
 				(@doc "Suppression precedes any narrowing of the original by-value native count; reference-count frontiers remain unchanged.")
 				(then (return (call c_argument_error_at nodes[count.to-u32]))))
@@ -3413,9 +3424,9 @@
 							(if
 								(:or?
 									(:ne? arguments/variadic parameter)
-									selector/scalar_ref.nez?
+									(:ne? selector/scalar_ref TypeAccess:None)
 									(:not? (call is_c_value_mode selector/mode))
-									slot/scalar_ref.nez?)
+									(:ne? slot/scalar_ref TypeAccess:None))
 								(@doc "A fixed value supplies the flag word. Neither integer may be a reference.")
 								(then (return (call c_argument_error_at type))))
 
@@ -3534,7 +3545,7 @@
 								(:or?
 									(:not? (call is_c_array_mode mode))
 									(:ne? count slot/spare_from.dec.to-i32)
-									(:ne? view/access 38u32)
+									(:ne? view/access TypeAccess:Mutable)
 									slot/nullable
 									slot/nullable_count.not-ltz?
 									arguments/macro
@@ -3627,7 +3638,7 @@
 
 							(if
 								(:and?
-									(:eq? bound/scalar_ref 2u32)
+									(:eq? bound/scalar_ref TypeAccess:Mutable)
 									(:not? (call is_c_value_mode bound/mode)))
 								(@doc "Null and void-pointer adaptations cannot replace the checked count loan.")
 								(then (return (call c_argument_error_at type))))))
@@ -3642,7 +3653,7 @@
 									(:not? (call is_c_array_mode mode))
 									(:ne? count slot/nullable_count)
 									bound/integer.not?
-									bound/scalar_ref.nez?
+									(:ne? bound/scalar_ref TypeAccess:None)
 									(:not? (call is_c_value_mode bound/mode)))
 								(@doc "Literal bounds, different formals and count adaptations remain separate contracts.")
 								(then (return (call c_argument_error_at type))))))
@@ -3662,7 +3673,9 @@
 							(if
 								(:or?
 									bounded.not?
-									(:eq? (call c_byte_slice_type &source &nodes type false) 0u32)
+									(:eq?
+										(call c_byte_slice_type &source &nodes type false)
+										TypeAccess:None)
 									slot/nullable
 									slot/nullable_count.not-ltz?
 									arguments/macro
@@ -3729,7 +3742,9 @@
 										(case CheckedString true)
 										(case _ false))
 
-									(:eq? (call c_byte_slice_type &source &nodes type false) 34u32))
+									(:eq?
+										(call c_byte_slice_type &source &nodes type false)
+										TypeAccess:Shared))
 								(@doc "Only the existing shared byte-string shape gains the nullable string mode.")
 								(then (:set mode CArgumentMode:NullableString)))
 
@@ -3843,7 +3858,7 @@
 											(call reference_mode
 												&source &nodes
 												(:get (call form_parts &source &nodes type) head))
-											1u32)))
+											TypeAccess:Shared)))
 								(case _ false))))
 
 					(if
@@ -3852,7 +3867,8 @@
 							tail_reference.not?
 							(:or?
 								slot/integer.not?
-								slot/scalar_ref.nez?
+								(:ne? slot/scalar_ref TypeAccess:None)
+
 								(match mode
 									(@doc "The suffix cannot introduce a hidden cleanup, count or output effect.")
 									(case OptionalTail (let _) false)
@@ -3887,7 +3903,9 @@
 								(case VoidPointer true)
 								(case _ false))
 
-							(:gtz? (call c_byte_slice_type &source &nodes type false)))
+							(:ne?
+								(call c_byte_slice_type &source &nodes type false)
+								TypeAccess:None))
 						(@doc "A variable-length void pointer loan needs a c-ext-bytes bound after all directives have been read.")
 						(then (return (call c_argument_error_at type))))
 
@@ -3928,7 +3946,10 @@
 						(@doc "Only already typed nullable native references can enter an explicit macro through existing once-evaluated exact pointer captures. Other checked pointer, storage, array, callback and variadic contracts still require their fixed native prototype.")
 						(then (return (call c_argument_error_at type))))
 
-					(if (:and? (:eq? slot/scalar_ref 1u32) (:or?.not? typed_nullable void_formal))
+					(if
+						(:and?
+							(:eq? slot/scalar_ref TypeAccess:Shared)
+							(:or?.not? typed_nullable void_formal))
 						(@doc "Ordinary shared scalar loans and explicit macro arguments retain their exact readonly pointer type and original place through the existing evaluated capture.")
 						(then
 							(if (:or? (:not? (call is_c_value_mode mode)) arguments/variadic.nez?)
@@ -3942,8 +3963,12 @@
 						(:and?
 							(call is_c_value_mode mode)
 							(:or?
-								(:get.gtz? (call read_c_view_type &source &nodes type false) access)
-								(:gtz? (call c_byte_slice_type &source &nodes type true))))
+								(:ne?
+									(:get (call read_c_view_type &source &nodes type false) access)
+									TypeAccess:None)
+								(:ne?
+									(call c_byte_slice_type &source &nodes type true)
+									TypeAccess:None)))
 						(@doc "An unannotated view is unavailable in a native signature.")
 						(then (return (call c_argument_error_at type))))
 
