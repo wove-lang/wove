@@ -506,7 +506,7 @@
 						record_count)
 					node))))
 
-	(use wove-file "./c_markers.wove" (only (value ambient_marker) (value preserving_marker) (value discard_marker) (value thread_safe_marker) (value thread_local_marker) (value process_exit_marker) read_c_marker_qualified read_c_marker read_c_scoped read_c_static_result read_c_immediate_result read_c_immediate_reader))
+	(use wove-file "./c_markers.wove" (only (value ambient_marker) (value preserving_marker) (value discard_marker) (value thread_safe_marker) (value thread_local_marker) (value thread_exit_marker) (value thread_root_marker) (value process_exit_marker) read_c_marker_qualified read_c_marker read_c_scoped read_c_static_result read_c_immediate_result read_c_immediate_reader))
 
 	(fn read_c_scoped_type (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32)) (returns CMemberRead)
 		(@doc "Resolve a marked nominal value only for direct scoped roles, independently of native fields, raw references, globals or array elements.")
@@ -2153,6 +2153,65 @@
 				(then (return (call c_member_error discards/start discards/end discards/error))))
 
 			(let tail contracts/variadic)
+			(let exit
+				(call read_c_marker_qualified &source &nodes parts &thread_exit_marker false true))
+			(let root
+				(call read_c_marker_qualified &source &nodes parts &thread_root_marker false true))
+
+			(if (:or? exit/error.nez? exit/present)
+				(@doc "Thread termination has a single explicit result operand and cannot also claim process exit or ordinary concurrency.")
+				(then
+					(if
+						(:or?
+							exit/error.nez?
+							termination/present
+							safe/present
+							root/present
+							generic.not-ltz?
+							contracts/macro
+							tail.nez?
+							(:ne? count 1i32)
+							(:ne? (call source_builtin_type &source result_node) (call void_type))
+							(:not-ltz? (call find_c_fixed_formal &source &nodes first_parameter)))
+						(@doc "Exclude hidden arguments, a returning signature and conflicts before inspecting the sole argument.")
+						(then (return (call c_member_error exit/start exit/end 23u32))))
+
+					(let formal (call form_parts &source &nodes nodes[first_parameter.to-u32]))
+
+					(if (match arguments[0u32]/mode
+						(@doc "An exit passes the original integer result or an explicit null pointer without any value transport.")
+						(case Null false)
+						(case Value
+							(:ne?
+								(call source_builtin_type &source nodes[formal/operands.to-u32])
+								5u32))
+						(case _ true))
+						(@doc "Reject any adaptation that could retain storage or introduce cleanup.")
+						(then (return (call c_member_error exit/start exit/end 23u32))))))
+
+			(if (:or? root/error.nez? root/present)
+				(@doc "Only one direct thread callback may serve as a raw termination boundary.")
+				(then
+					(let-mut roots 0u32)
+
+					(for (let arg) &arguments
+						(@doc "Trampolines and retained callbacks can have pending work after the user function.")
+						(body
+							(match arg/mode
+								(@doc "Count only direct native thread entries.")
+								(case ThreadCallback (set roots roots.inc))
+								(case _))))
+
+					(if
+						(:or?
+							root/error.nez?
+							termination/present
+							generic.not-ltz?
+							contracts/macro
+							tail.nez?
+							(:ne? roots 1u32))
+						(@doc "The selected launch must have a fixed signature with a unique thread entry.")
+						(then (return (call c_member_error root/start root/end 23u32))))))
 
 			(if (:and? safe/present (:or? termination/present tail.nez?))
 				(@doc "Only fixed returning native calls can execute inside a concurrent entry.")
