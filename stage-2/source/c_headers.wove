@@ -49,7 +49,7 @@
 	(use wove-file "./target.wove" (only (type SelectionContext)))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 	(use wove-file "./type_forms.wove" (only reference_mode read_type_shape))
-	(use wove-file "./types.wove" (only source_builtin_type void_type is_builtin_integer is_builtin_integer_value is_builtin_float is_builtin_scalar is_256bit_integer))
+	(use wove-file "./types.wove" (only (type TypeAccess) source_builtin_type void_type is_builtin_integer is_builtin_integer_value is_builtin_float is_builtin_scalar is_256bit_integer))
 	(use wove-file "./use_kind.wove" (only (type UseKind)))
 
 	(struct HeaderMatch
@@ -573,7 +573,7 @@
 
 			(if
 				(:or?
-					(:ne? (call reference_mode &source &nodes parts/head) 2u32)
+					(:ne? (call reference_mode &source &nodes parts/head) TypeAccess:Mutable)
 					payload.ltz?
 					nodes[payload.to-u32]/next_sibling.not-ltz?)
 				(@doc "The native output role has one mutable by-value alias slot, without an ordinary optional wrapper or computed target.")
@@ -734,7 +734,11 @@
 			(let mode (call reference_mode &source &nodes parts/head))
 			(let target parts/operands)
 
-			(if (:or? mode.eqz? target.ltz? nodes[target.to-u32]/next_sibling.not-ltz?)
+			(if
+				(:or?
+					(:eq? mode TypeAccess:None)
+					target.ltz?
+					nodes[target.to-u32]/next_sibling.not-ltz?)
 				(@doc "A reference parameter needs a known access mode and exactly one type operand.")
 				(then (return (call c_member_error node/start node/end 23u32))))
 
@@ -859,7 +863,7 @@
 
 					(if
 						(:or?
-							(:ne? (call reference_mode &source &nodes parts/head) 1u32)
+							(:ne? (call reference_mode &source &nodes parts/head) TypeAccess:Shared)
 							parts/operands.ltz?
 							nodes[parts/operands.to-u32]/next_sibling.not-ltz?)
 						(@doc "Unsupported callback forms cannot acquire a new type or borrowing contract here.")
@@ -984,7 +988,7 @@
 
 			(let view (call read_c_view_type &source &nodes node false))
 
-			(if view/access.gtz?
+			(if (:ne? view/access TypeAccess:None)
 				(@doc "Bounded slice formals keep the defining native element type.")
 				(then
 					(let candidate
@@ -1025,7 +1029,7 @@
 			(let reference nodes[operand.to-u32])
 			(let parts (call form_parts &source &nodes reference))
 
-			(if (:ne? (call reference_mode &source &nodes parts/head) 1u32)
+			(if (:ne? (call reference_mode &source &nodes parts/head) TypeAccess:Shared)
 				(@doc "This result contract exposes the borrowed record through a read-only reference.")
 				(then (return (call c_member_error reference/start reference/end 23u32))))
 
@@ -1156,7 +1160,7 @@
 							(let type (call form_parts &source &nodes type_node))
 							(let mode (call reference_mode &source &nodes type/head))
 
-							(if (:and?.not? macro (:eq? mode 1u32))
+							(if (:and?.not? macro (:eq? mode TypeAccess:Shared))
 								(@doc "Address mutation and owning transfers require their original native arguments.")
 								(then
 									(return
@@ -1443,7 +1447,7 @@
 																	&source &nodes value)
 																head)))
 
-													(if (:eq? access 1u32)
+													(if (:eq? access TypeAccess:Shared)
 														(@doc "A shared loan promises input only.")
 														(then
 															(set operand
@@ -1990,7 +1994,7 @@
 							(let-mut integer
 								(call is_builtin_integer
 									(call source_builtin_type &source type_node)))
-							(let-mut scalar_ref 0u32)
+							(let-mut scalar_ref TypeAccess:None)
 							(let-mut record_reference false)
 							(let-mut nullable_reference false)
 							(let-mut owner_mode CArgumentMode:Value)
@@ -2005,8 +2009,12 @@
 										(case _ true))
 
 									(call is_c_scalar &source type_node)
-									(:gtz? (call c_byte_slice_type &source &nodes type_node false))
-									(:gtz? (call c_byte_slice_type &source &nodes type_node true)))
+									(:ne?
+										(call c_byte_slice_type &source &nodes type_node false)
+										TypeAccess:None)
+									(:ne?
+										(call c_byte_slice_type &source &nodes type_node true)
+										TypeAccess:None))
 								(@doc "Resolve native aliases and resource types in their defining bridge.")
 								(then
 									(let handle
@@ -2034,7 +2042,7 @@
 									(let type_form (call form_parts &source &nodes type_node))
 									(let mode (call reference_mode &source &nodes type_form/head))
 
-									(if mode.gtz?
+									(if (:ne? mode TypeAccess:None)
 										(@doc "A reference identifies its scalar access or the initialization contracts of a mutable owner.")
 										(then
 											(let declaration handle/declaration)
@@ -2044,9 +2052,9 @@
 												(:and?
 													owned.not?
 													declaration.not-ltz?
-													(:or? record (:eq? mode 1u32))))
+													(:or? record (:eq? mode TypeAccess:Shared))))
 
-											(if (:and? owned (:eq? mode 1u32))
+											(if (:and? owned (:eq? mode TypeAccess:Shared))
 												(@doc "Shared native owners keep the same exact storage or opaque-handle classification as resolved signatures.")
 												(then
 													(:set owner_mode
@@ -2057,7 +2065,7 @@
 															(then CArgumentMode:StorageShared)
 															(else CArgumentMode:SharedHandleSlot)))))
 
-											(if (:and? owned (:eq? mode 2u32))
+											(if (:and? owned (:eq? mode TypeAccess:Mutable))
 												(@doc "The owner representation determines which initialization ABI is available.")
 												(then
 													(:set owner_mode CArgumentMode:HandleInit)
@@ -2096,11 +2104,11 @@
 									(let shape (call form_parts &source &nodes type_node))
 									(let access (call reference_mode &source &nodes shape/head))
 
-									(if (:ne? access 1u32)
+									(if (:ne? access TypeAccess:Shared)
 										(@doc "A shared type parameter may be a native owner or record; enforce scalar-only prototype restrictions after its exact type is known.")
 										(then (:set scalar_ref access)))
 
-									(:set record_reference (:eq? access 2u32))
+									(:set record_reference (:eq? access TypeAccess:Mutable))
 									(:set nullable_reference true)))
 
 							(call mark_c_argument_type
@@ -2445,7 +2453,7 @@
 			(let parts (call form_parts &source &nodes node))
 			(let mode (call reference_mode &source &nodes parts/head))
 
-			(if (:and? (:eq? tag ImportKeyword:Let) (:eq? mode 1u32))
+			(if (:and? (:eq? tag ImportKeyword:Let) (:eq? mode TypeAccess:Shared))
 				(@doc "Only read-only let can expose a shared reference to library-owned storage.")
 				(then
 					(let reference
@@ -2636,7 +2644,7 @@
 			(let string_macro
 				(:and?
 					(:eq? tag ImportKeyword:Constant)
-					(:eq? (call c_byte_slice_type &source &nodes type_node false) 34u32)))
+					(:eq? (call c_byte_slice_type &source &nodes type_node false) TypeAccess:Shared)))
 			(let-mut expression false)
 
 			(if readonly
@@ -2667,7 +2675,7 @@
 									(call reference_mode
 										&source &nodes
 										(:get (call form_parts &source &nodes type_node) head))
-									1u32)))
+									TypeAccess:Shared)))
 						(@doc "The failure expression requires one shared owner type and no additional macro adaptation.")
 						(then (return (call c_member_error failure/start failure/end 23u32))))
 
@@ -2684,7 +2692,7 @@
 									(call reference_mode
 										&source &nodes
 										(:get (call form_parts &source &nodes type_node) head))
-									1u32)))
+									TypeAccess:Shared)))
 						(@doc "Only an exact shared pointer macro may use a non-atomic type.")
 						(then (return (call c_member_error type_node/start type_node/end 23u32))))))
 
