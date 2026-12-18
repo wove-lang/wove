@@ -2871,6 +2871,15 @@ resume take their exact element type from the input formal. The copy
 preserves native null, present empty text and `errno`. Stored pointers
 cannot be copied by this contract.
 
+For a fixed nullable native owner, `(c-ext-terminated-result source)`
+names a `(c-ext-terminated-array source)` formal. Its integer element type
+also describes the independently owned result. The bridge promises a null
+pointer or a separate allocation terminated by a whole zero element.
+`(call wcsdup &text)` returns the native owner. An explicit
+`(native:copy-cstr (call wcsdup &text))` consumes it, returning an optional
+`[]WChar`. A present allocation is released once even when copying fails.
+Null requires no release. A copy failure traps after cleanup.
+
 For an immediate pointer whose representation depends on a selector,
 mark one by-value native formal `(item (@pragma (c-ext-text-selector)) Item)`.
 The bridge defining that nominal type marks each suitable constant, for
