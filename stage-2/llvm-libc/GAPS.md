@@ -35,13 +35,13 @@ only in the glibc extension profiles.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-47 spellings in 16 headers have no same-name Wove
+46 spellings in 15 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 47, the Darwin SDK and x86-64 glibc extension profiles declare
-13 on at least one target and 34 on neither. Availability alone establishes
+Of these 46, the Darwin SDK and x86-64 glibc extension profiles declare
+12 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `fopencookie` accepts a static or null cookie and an explicit
@@ -154,7 +154,7 @@ copying remain open.
 
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
-| `sched.h` | Linux fixed CPU sets support the nine `CPU_*_S` macros with an explicit full-record byte count. The affinity calls also accept bounded prefixes. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
+| `sched.h` | Linux fixed CPU sets support the nine `CPU_*_S` macros with an explicit full-record byte count. The affinity calls also accept bounded prefixes. Dynamic masks need allocation provenance. Linux x86-64 and AArch64 support the four-argument glibc `clone` with `SIGCHLD`, a checked asynchronous entry, an aligned allocation end and null payload. The caller sizes the stack and reaps the child. Shared resources, other flags and optional tails remain unsupported. |
 | `pthread.h`, `threads.h`, `semaphore.h` | Nonliteral payloads, caller-supplied stacks, detached creation, identity and concurrent or repeated lock ownership. |
 | `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, remote address spaces and ancillary data. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |

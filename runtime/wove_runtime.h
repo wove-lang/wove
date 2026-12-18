@@ -675,6 +675,7 @@ wvrt_c_storage *wvrt_region_publish(wvrt_c_storage *, void *);
 void *wvrt_region_address(const wvrt_c_storage *);
 size_t wvrt_region_size(const wvrt_c_storage *);
 void wvrt_region_release(wvrt_c_storage *, int);
+void *wvrt_allocation_end(void *, uintmax_t, int32_t, int32_t, uint32_t, uint32_t);
 void wvrt_allocation_alignment(const void *, size_t, int32_t, int32_t, uint32_t, uint32_t);
 void wvrt_region_limit(wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);
 void wvrt_region_exact(wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);

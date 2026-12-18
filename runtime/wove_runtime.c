@@ -1327,6 +1327,16 @@ void wvrt_allocation_alignment(const void *base, size_t count, int32_t alignment
 	}
 }
 
+// The caller proved the allocation identity. Check representability before computing its endpoint.
+void *wvrt_allocation_end(void *base, uintmax_t count, int32_t alignment, int32_t file, uint32_t start, uint32_t end) {
+	// Test the remaining address space before narrowing or adding the byte count.
+	if (base == NULL || count > SIZE_MAX || count > UINTPTR_MAX - (uintptr_t)base) {
+		wvrt_record_capacity_trap(file, start, end);
+	}
+	wvrt_allocation_alignment(base, (size_t)count, alignment, file, start, end);
+	return (unsigned char *)base + (size_t)count;
+}
+
 // A base-address operation may cover only a prefix of the original range.
 void wvrt_region_limit(wvrt_c_storage *slot, size_t count, int32_t file, uint32_t start, uint32_t end) {
 	wvrt_c_storage_access(slot, 0, file, start, end);
