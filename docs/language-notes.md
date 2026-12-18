@@ -2037,6 +2037,13 @@ of a native record with `c-ext-complete-case` below. Reading or borrowing
 that field, independent union storage, returns and pointer arms remain
 unsupported.
 
+A bridge can also mark a single-arm input union with
+`(c-ext-callback-payload)`. This promises that every invocation of a
+retained callback field receives that exact initialized arm. Declare a
+`void` receiver with one parameter of the union type. It may read the
+integer directly, including on another thread. The union itself crosses
+the ABI by value. References, C exports and other arms are excluded.
+
 ### Asynchronous native callbacks
 
 Use `(c-ext-callback-async action)` for a retained `void(void)` address
