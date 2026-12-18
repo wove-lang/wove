@@ -21,3 +21,8 @@ static inline int finish(handle id, int *out) {
         *out = saved;
     return OK;
 }
+
+// Compare identities without consuming either handle.
+static inline int same(handle left, handle right) {
+    return left == right;
+}

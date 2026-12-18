@@ -67,9 +67,11 @@ POSIX and Linux C11 create, join and detach require explicit discharge of
 each successful launch. Use default joinable attributes and either null or a direct
 static string literal. An entry reached exclusively through checked payload
 edges can copy its nullable input with `native:copy-cstr`. POSIX entries return null and joins take a null result pointer.
-C11 joins can write an integer result on success. Dynamic payloads, raw
-pointer results, cancellation and interchange with thread identity values
-still need separate lifetime and ownership proofs.
+C11 joins can write an integer result on success. Both operands of
+`pthread_equal` and `thrd_equal` accept a live joinable slot directly.
+Successful join or detach ends this permission. Dynamic payloads, raw
+pointer results, cancellation and escaping identity conversions still
+need separate lifetime and ownership proofs.
 
 Socket messages use `sendmsg` and `recvmsg` on both targets and
 `sendmmsg` and `recvmmsg` under Linux extensions. Supply initialized fixed

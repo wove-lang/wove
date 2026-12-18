@@ -1875,6 +1875,13 @@ a fixed native function returning `i32` carries a request marker.
 | `(slot (@pragma (c-ext-request discharge 0)) Handle)` | Empty | Still live |
 | `(slot (@pragma (c-ext-request discharge-output OK)) Handle)` | Empty, result readable | Still live, result unreadable |
 
+A fixed native observer returning `i32` can accept either its ordinary
+native identity or a live slot at an explicitly marked position, as in
+`(left (@pragma (c-ext-request observe Joinable)) Thread)`. The bridge
+promises that the same native value can be passed by value without
+consuming, changing or retaining the handle. Each slot argument must be a
+direct live local. Observation gives no conversion for storage or return.
+
 For the output form, supply an additional mutable `i32` local by exclusive
 reference, or explicit null if the bridge permits it. Use a fresh result
 slot for a retry. Test the original call directly against zero or the
@@ -1886,6 +1893,7 @@ cannot leave its scope on a returning path. There is no implicit release.
 (let-mut slot (struct:alloc Joinable))
 (if (call pthread_create (&mut slot) null (fn-ref start) null).nez?
     (then (return 1i32)))
+(if (call pthread_equal slot (call pthread_self)).nez? (then (call _Exit 3i32)))
 (if (call pthread_join slot null).nez? (then (call _Exit 2i32)))
 ```
 
