@@ -28,7 +28,7 @@ function with one `i32` input and an `i32` result.
 ```
 
 From the repository root, build a consumer with
-`build/wovec build main.wove --cflag=-Iworker/thread --cflag=-pthread`.
+`build/wovec build main.wove --cflag=-pthread`.
 Run the integration tests with `make test-native/thread/cases.tsv`.
 
 The callback receives a copy of the input and can finish before or after
@@ -44,11 +44,11 @@ need explicit thread-safe contracts. Unsafe shared state, indirect calls,
 and unproven native cleanup produce `thread.entry_effect`
 at the operation that prevents safe execution.
 
-The adjacent `wove_thread.h` owns the native frame, adapts the retained
-function address to the POSIX entry signature and waits before freeing the
-frame. For a caller-defined
-`Send` record, `try_run` lends the entire frame exclusively until join. A
-failed launch leaves the record unchanged.
+The asynchronous scalar handle still uses `wove_thread.h`. For a caller-defined
+`Send` record, `try_run` calls the pthread bindings directly in Wove. It lends
+the record exclusively until join. The caller and entry each disable deferred
+cancellation and restore their own previous state. A failed launch leaves
+the record unchanged.
 
 ### Owned calls
 

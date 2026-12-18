@@ -13,16 +13,11 @@
 		(fn wove_thread_start (params (run (fn-type (params i32) (returns i32))) (input i32)) (returns Handle)
 			(@pragma (c-ext-callback-thread run)))
 
-		(fn wove_thread_invoke (generic (type T)) (params (run (fn-type (params (mut
-								(@pragma (c-ext-void-ptr))
-								T)) (returns void))) (frame (mut
-						(@pragma (c-ext-void-ptr))
-						T))) (returns bool)
-			(@pragma (c-ext-callback-thread run) (c-ext-callback-source run (object frame))))
-
 		(fn wove_thread_join (params (thread Handle)) (returns i32)))
 
-	(use c-header "./wove_thread.h" (only (type Handle) wove_thread_start wove_thread_join wove_thread_invoke))
+	(use c-header "./wove_thread.h" (only (type Handle) wove_thread_start wove_thread_join))
+	(use c-header "<pthread.h>" (only (type Joinable) PTHREAD_CANCEL_DISABLE pthread_create pthread_join pthread_setcancelstate))
+	(use c-header "<stdlib.h>" (only abort))
 
 	(struct Thread
 		(@doc "Hold the unique join right until collection or scope exit.")
@@ -57,10 +52,38 @@
 
 			(return (optional:some (call join (move (optional:unwrap pending)))))))
 
-	(fn try_run (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns bool)
-		(@doc "Lend the record to one worker until completion. A failed launch leaves it untouched.")
+	(fn protected_entry (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns void)
+		(@doc "New threads start with cancellation enabled. Protect the operation independently of the caller.")
 		(body
-			(return (call (specialize wove_thread_invoke T) (fn-ref Run) (&mut frame)))))
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(then (call abort)))
+			(call Run (&mut frame))
+			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(then (call abort)))))
+
+	(fn try_run (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns bool)
+		(@doc "Lend the record until a successful join. Restore the caller's state after refusal or synchronization.")
+		(body
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(then (call abort)))
+			(let-mut slot (struct:alloc Joinable))
+			(if
+				(i32:not-eqz?
+					(call pthread_create
+						(&mut slot) null (fn-ref (specialize protected_entry T Run)) (&mut frame)))
+				(then
+					(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+						(then (call abort)))
+					(return false)))
+			(if (i32:not-eqz? (call pthread_join slot null))
+				(then (call abort)))
+			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(then (call abort)))
+			(return true)))
 
 	(struct Invocation
 		(@doc "Hold one job until launch succeeds, then one result until collection.")
@@ -85,8 +108,12 @@
 				(struct:new (specialize Invocation T R)
 					(jobs (move jobs)) (results ([]:alloc R 0u32))))
 			(let started
-				(call (specialize wove_thread_invoke (specialize Invocation T R))
-					(fn-ref (specialize deliver T R Run)) (&mut frame)))
+				(call
+					(specialize
+						try_run
+						(specialize Invocation T R)
+						(fn-ref (specialize deliver T R Run)))
+					(&mut frame)))
 			(return (move frame))))
 
 	(fn completed (generic (type T Send) (type R Send)) (params (frame &(specialize Invocation T R))) (returns bool)

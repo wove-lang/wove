@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support.source_probe.providers import provider_files
 from support.source_probe.expectations import expand_provider_expectations, native_trap_bounds
 
 
@@ -53,6 +54,10 @@ def read_cases(manifest):
 		elif kind == "file" and label is not None:
 			identity, virtual_path, source = fields
 			arguments.extend((identity, virtual_path, source))
+		# Keep the fixture's original graph IDs while sharing complete provider lists.
+		elif kind == "providers" and label is not None:
+			first, paths = fields
+			arguments.extend(str(value) for row in provider_files(int(first), paths) for value in row)
 		# Asset payloads are fixture data kept separate from the probe’s source rows.
 		elif kind == "asset" and label is not None:
 			path, contents = fields

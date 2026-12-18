@@ -26,9 +26,10 @@ _Noreturn void fixture_transfer_abort(void);
 #undef abort
 #include "wove_thread.h"
 #include "wove_pool.h"
-#endif
+#else
 #undef pthread_join
 #undef pthread_create
+#endif
 #undef free
 #undef calloc
 #undef malloc

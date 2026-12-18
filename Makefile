@@ -1306,7 +1306,7 @@ test-native-debug:
 	sh "$(NATIVE_CLI_FIXTURES)/debug/check.sh" "$(PYTHON)" "$(abspath $(TEST_COMPILER))" "$(NATIVE_CLI_FIXTURES)/debug/cases.tsv"
 
 # Project checked names through the existing supplied-graph transport, independently of generated C.
-$(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
+$(NAMING_FACTS): tests/stage-2/emit/naming/supplied.wove tests/stage-2/emit/naming/writer.wove $(TEST_COMPILER) $(COMPILER_BUILD_INPUTS) Makefile
 	@mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" build "$<" --jobs 1 -o "$@"
 
