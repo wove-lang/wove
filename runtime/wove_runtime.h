@@ -771,9 +771,9 @@ void wvrt_c_storage_finish_init(wvrt_c_storage *wvrt_storage, int32_t wvrt_statu
 void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage);
 
 // A moved storage descriptor keeps its native address and its original destruction obligation.
-#define wvrt_drop_storage_member(member, destroy) do { \
+#define wvrt_drop_storage_member(member, destroy, argument) do { \
 	wvrt_c_storage *slot = (member); \
-	if (wvrt_c_storage_active(slot)) (void)destroy(wvrt_c_storage_data(slot)); \
+	if (wvrt_c_storage_active(slot)) (void)destroy(argument); \
 	wvrt_c_storage_free(slot); \
 } while (0)
 
