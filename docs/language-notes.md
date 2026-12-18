@@ -2425,6 +2425,11 @@ values unchanged to the fixed native function. An explicit interior
 result may retain the search input. A copy result can retain the
 destination without promising an in-view position.
 
+Use `(c-ext-array input (through-zero))` on a shared or mutable integer
+view to require a zero element within the original storage. The check
+preserves the original pointer and examines whole elements. Explicit null
+skips the search only with `(c-ext-nullable input)`. Present empty views fail.
+
 A fixed native function can derive a writable element requirement from an
 original typed source with
 `(@pragma (c-ext-array destination (through-zero source)))`.
@@ -3371,9 +3376,12 @@ the same slot. Other arguments such as delimiters may change. The null edge
 retires the slot and releases the exclusive loan even if the native position
 still points into the input. Without a result proof the loan remains and
 resume is unavailable. Leaving the slot's scope abandons the sequence.
-Consuming a token with `native:copy-cstr` does not itself prove a non-null
-native result. As with other native arrays, callers must supply the required
-terminator within the original storage for `wcstok`. The `strsep` cursor
+For a declared C string result, the same test on an immutable
+`(let token (native:copy-cstr (call ...)))` selects the same edges.
+Only the latest result for the unchanged slot qualifies. Empty text is
+present and copy failure traps. A field copy or mutable binding supplies
+no proof. `wcstok` checks the original writable input for a whole zero
+element before starting. The `strsep` cursor
 checks termination at construction.
 
 Defaults, uninitialized slots, independent native factories, aggregates, arrays,
