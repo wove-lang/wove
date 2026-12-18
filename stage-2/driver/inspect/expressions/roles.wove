@@ -3,11 +3,11 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Describe selected committed operation roles without an executed-path, loan-duration or alias timeline.")
 
-	(use wove-file "../../../ir/expression/kinds.wove" (only is_unknown_operation (type Operation) is_operation))
+	(use wove-file "../../../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../../scalar/owners.wove" (only is_owner_take))
 	(use wove-file "../../../scalar/records.wove" (only is_writable_slice))
-	(use wove-file "../../../scalar/syntax.wove" (only entry_keyword is_direct_call))
+	(use wove-file "../../../scalar/syntax.wove" (only entry_keyword))
 	(use wove-file "../../../source/module.wove" (only form_parts))
 	(use wove-file "../../../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../bindings/uses.wove" (only checked_transfer_role (value move_role) (value shared_role) (value mutable_role)))
@@ -42,47 +42,30 @@
 			(let expression expressions[row.to-u32])
 			(let node nodes[row.to-u32])
 
-			(if (call is_unknown_operation expression/kind)
-				(@doc "An unvisited expression row supplies no checked role.")
-				(then (return ExpressionRole:None)))
+			(match expression/kind
+				(@doc "Check operation-specific transfers before consulting the source spelling or assignment destination.")
+				(case Simple
+					(let operation)
 
-			(if (call is_operation expression/kind Operation:BorrowedCarrierMove)
-				(@doc "A checked borrowed-carrier transfer retains its move role.")
-				(then (return ExpressionRole:Move)))
-
-			(if (call is_operation expression/kind Operation:BorrowedFieldView)
-				(@doc "A stored mutable descriptor lends the checked field's effective access mode instead of copying its exclusive capability.")
-				(then
-					(return
-						(if (call is_writable_slice expression/type)
-							(@doc "The exact retained slice permission distinguishes mutable and shared loans.")
-							(then ExpressionRole:MutableLoan)
-							(else ExpressionRole:SharedLoan)))))
-
-			(if (call is_operation expression/kind Operation:OwnedFieldView)
-				(@doc "A checked owned-field view retains its mutable-loan role.")
-				(then (return ExpressionRole:MutableLoan)))
-
-			(if
-				(:or?
-					(call is_operation expression/kind Operation:SharedViewLoan)
-					(call is_operation expression/kind Operation:FixedSharedLoan))
-				(@doc "Established shared-view and fixed shared loans retain their shared role.")
-				(then (return ExpressionRole:SharedLoan)))
-
-			(if
-				(:or?
-					(call is_operation expression/kind Operation:MutableViewLoan)
-					(call is_operation expression/kind Operation:FixedMutLoan))
-				(@doc "Established mutable-view and fixed mutable loans retain their mutable role.")
-				(then (return ExpressionRole:MutableLoan)))
-
-			(if
-				(:or?
-					(call is_operation expression/kind Operation:FixedOwnerTake)
-					(call is_operation expression/kind Operation:FixedOwnerTransfer))
-				(@doc "Fixed owner take and transfer operations retain their move role.")
-				(then (return ExpressionRole:Move)))
+					(match operation
+						(@doc "Borrowed fields take their access from the checked slice type. Other transfer operations already determine the role.")
+						(case UnvisitedExpression (return ExpressionRole:None))
+						(case BorrowedCarrierMove (return ExpressionRole:Move))
+						(case BorrowedFieldView
+							(return
+								(if (call is_writable_slice expression/type)
+									(@doc "The retained slice permission distinguishes mutable and shared loans.")
+									(then ExpressionRole:MutableLoan)
+									(else ExpressionRole:SharedLoan))))
+						(case OwnedFieldView (return ExpressionRole:MutableLoan))
+						(case SharedViewLoan (return ExpressionRole:SharedLoan))
+						(case FixedSharedLoan (return ExpressionRole:SharedLoan))
+						(case MutableViewLoan (return ExpressionRole:MutableLoan))
+						(case FixedMutLoan (return ExpressionRole:MutableLoan))
+						(case FixedOwnerTake (return ExpressionRole:Move))
+						(case FixedOwnerTransfer (return ExpressionRole:Move))
+						(case _)))
+				(case _))
 
 			(if (call is_owner_take expression/kind)
 				(@doc "Other established owner takes retain their move role.")
@@ -128,61 +111,52 @@
 						(@doc "An exact checked mutation destination retains its write role.")
 						(then (return ExpressionRole:Write)))))
 
-			(if (call is_direct_call expression/kind)
-				(@doc "A checked direct call retains its direct-call role.")
-				(then (return ExpressionRole:DirectCall)))
+			(match expression/kind
+				(@doc "Only after the transfer and destination checks can a reference be classified as an ordinary read.")
+				(case Simple
+					(let operation)
 
-			(if (call is_operation expression/kind Operation:IndirectCall)
-				(@doc "A checked indirect call retains its indirect-call role.")
-				(then (return ExpressionRole:IndirectCall)))
+					(match operation
+						(@doc "Retained function values remain distinct from invocations and field selections.")
+						(case DirectCall (return ExpressionRole:DirectCall))
+						(case IndirectCall (return ExpressionRole:IndirectCall))
+						(case FnRef (return ExpressionRole:FunctionValue))
+						(case RecordClaim (return ExpressionRole:FunctionValue))
+						(case RecordVisit (return ExpressionRole:FunctionValue))
+						(case RecordScope (return ExpressionRole:FunctionValue))
+						(case RecordBind (return ExpressionRole:FunctionValue))
+						(case FieldProjection
+							(let-mut parent node/parent)
 
-			(if
-				(:or?
-					(call is_operation expression/kind Operation:FnRef)
-					(call is_operation expression/kind Operation:RecordClaim)
-					(call is_operation expression/kind Operation:RecordVisit)
-					(call is_operation expression/kind Operation:RecordScope)
-					(call is_operation expression/kind Operation:RecordBind))
-				(@doc "A checked function value retains its role separately from a call.")
-				(then (return ExpressionRole:FunctionValue)))
+							(while parent.not-ltz?
+								(@doc "Walk source ancestors of this selected operation only, never scan another body or infer a matching target by spelling.")
+								(body
+									(let statement statements[parent.to-u32])
 
-			(if (call is_operation expression/kind Operation:FieldProjection)
-				(@doc "Only the retained final field destination denotes a whole-field write; an indexed field receiver is not relabeled as an assignment.")
-				(then
-					(let-mut parent node/parent)
+									(if
+										(:or?
+											(:eq? statement/kind StatementKind:FieldAssignment)
+											(:eq? statement/kind StatementKind:OwnerFieldAssignment))
+										(@doc "The normal assignment row carries both its precise selected destination and the established write category.")
+										(then
+											(match statement/field_destination
+												(@doc "Only Ordinary carries the exact selected place-expression row of a Wove field write.")
+												(case Ordinary
+													(let place)
 
-					(while parent.not-ltz?
-						(@doc "Walk source ancestors of this selected operation only, never scan another body or infer a matching target by spelling.")
-						(body
-							(let statement statements[parent.to-u32])
+													(if (:eq? place row)
+														(@doc "A different projection in the same assignment remains an ordinary field selection.")
+														(then (return ExpressionRole:FieldWrite))))
+												(case NativePreparation (let _)))))
 
-							(if
-								(:or?
-									(:eq? statement/kind StatementKind:FieldAssignment)
-									(:eq? statement/kind StatementKind:OwnerFieldAssignment))
-								(@doc "The normal assignment row carries both its precise selected destination and the established write category.")
-								(then
-									(match statement/field_destination
-										(@doc "Only Ordinary carries the exact selected place-expression row of a Wove field write.")
-										(case Ordinary
-											(let place)
+									(set parent nodes[parent.to-u32]/parent)))
 
-											(if (:eq? place row)
-												(@doc "A different projection in the same assignment remains an ordinary field selection.")
-												(then (return ExpressionRole:FieldWrite))))
-										(case NativePreparation (let _)))))
-
-							(set parent nodes[parent.to-u32]/parent)))
-
-					(return ExpressionRole:FieldSelection)))
-
-			(if
-				(:or?
-					(call is_operation expression/kind Operation:ParameterReference)
-					(call is_operation expression/kind Operation:LocalReference)
-					(call is_operation expression/kind Operation:LocalSliceView)
-					(call is_operation expression/kind Operation:LocalSliceProjection))
-				(@doc "Ordinary local/formal and named-view operations establish value reads without claiming whether the containing path executes.")
-				(then (return ExpressionRole:Read)))
+							(return ExpressionRole:FieldSelection))
+						(case ParameterReference (return ExpressionRole:Read))
+						(case LocalReference (return ExpressionRole:Read))
+						(case LocalSliceView (return ExpressionRole:Read))
+						(case LocalSliceProjection (return ExpressionRole:Read))
+						(case _)))
+				(case _))
 
 			(return ExpressionRole:Value))))
