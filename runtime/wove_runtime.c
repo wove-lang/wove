@@ -1425,6 +1425,18 @@ void wvrt_bit_index(const wvrt_c_storage *slot, int32_t bit, int32_t file, uint3
 		wvrt_trap_at_span(file, start, end, "C bit index out of bounds");
 }
 
+// Full-byte native queries may set every bit, so a partial last word is invalid.
+void wvrt_bit_query(wvrt_c_storage *slot, int32_t file, uint32_t start, uint32_t end) {
+	if (slot->bit_count / CHAR_BIT != slot->region_length)
+		wvrt_trap_at_span(file, start, end, "C bit output requires whole words");
+	slot->bits_state = WVRT_BITS_UNWRITTEN;
+}
+
+// Retain the native ownership even when the query did not initialize any data.
+void wvrt_bit_report(wvrt_c_storage *slot, int status) {
+	if (!status) wvrt_bit_written(slot);
+}
+
 // Only a full, unconditional writer establishes the initialized state.
 void wvrt_bit_written(wvrt_c_storage *slot) {
 	slot->bits_state = WVRT_BITS_INITIALIZED;

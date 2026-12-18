@@ -8,7 +8,7 @@
 	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_named_type))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner owns_bits))
-	(use wove-file "../source/c_snapshots.wove" (only native_name_pair))
+	(use wove-file "../source/c_snapshots.wove" (only bit_sets))
 	(use wove-file "../source/module.wove" (only (type FormParts)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/target.wove" (only (type SelectionContext)))
@@ -18,25 +18,26 @@
 	(use wove-file "./records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target))
 	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at))
 
-	(let sets_marker "c-ext-bit-sets")
+	(let query_marker "c-ext-bit-write-zero")
 	(let write_marker "c-ext-bit-write")
 
 	(fn register_bit_tables (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (parameters (mut []ScalarParameter)) (first i32) (limit i32) (index i32) (result u32) (records &[]ScalarRecord)) (returns EntryRead)
 		(@doc "Require one complete native record domain. An index and a full-write promise each have a single role.")
 		(body
+			(let query (call read_c_marker &source &nodes parts &query_marker))
 			(let write (call read_c_marker &source &nodes parts &write_marker))
 			(let head nodes[parts/head.to-u32])
 
-			(if write/error.nez?
-				(@doc "The unconditional write promise takes no attributes.")
+			(if (:or? write/error.nez? query/error.nez? (:and? write/present query/present))
+				(@doc "Only one complete initialization policy can apply.")
 				(then (return (call entry_at head -1i32 23u32))))
 
 			(let-mut site -1i32)
 
-			(match (call native_name_pair &source &nodes parts &sets_marker)
+			(match (call bit_sets &source &nodes parts)
 				(@doc "Only an explicit storage relationship may change how a record loan is accepted.")
 				(case Absent
-					(if (:or? write/present index.not-ltz?)
+					(if (:or? query/present write/present index.not-ltz?)
 						(@doc "Reject an orphaned index or write guarantee.")
 						(then (return (call entry_at head -1i32 23u32))))
 
@@ -69,11 +70,38 @@
 
 			(match formal/c_mode
 				(@doc "The existing exact-size relationship also proves the pointer is an opaque record and the count is a native integer.")
+				(case RecordBytes
+					(let count)
+					(let exclusive (call is_mutable_place_reference formal/type))
+
+					(if
+						(:or?
+							write/present
+							index.not-ltz?
+							(:ne? result 5u32)
+							(:and? query/present exclusive.not?)
+							(:and? query/present.not? exclusive))
+						(@doc "A bounded exclusive destination requires the explicit full-write-on-zero contract. Other parameters retain their independent roles.")
+						(then (return (call entry_at slot -1i32 23u32))))
+
+					(let-mut updated formal)
+					(let access (if query/present
+						(@doc "Shared input has no output guarantee.")
+						(then BitAccess:Query)
+						(else BitAccess:Supply)))
+					(set updated/c_mode
+						(CArgumentMode:BitTableLoan
+							(BitTable:new
+								(owner owner) (bytes count) (domain (:sub primary first))
+								(index -1i32) (access access))))
+					(:set parameters primary.to-u32 updated)
+					(return (call entry_at slot primary 0u32)))
 				(case ExactRecordBytes (let count) (set bytes count))
 				(case _ (return (call entry_at slot -1i32 23u32))))
 
 			(if
 				(:or?
+					query/present
 					(:and?
 						write/present
 						(:or?
@@ -81,7 +109,7 @@
 							(:ne? result (call void_type))
 							(:not? (call is_mutable_place_reference formal/type))))
 					(:and? (:ne? result (call void_type)) (:ne? result 5u32)))
-				(@doc "Only unconditional whole-object writes can initialize storage. Status-dependent outputs require a separate proof.")
+				(@doc "Exact-size macro operations use unconditional whole-object writes.")
 				(then (return (call entry_at slot -1i32 23u32))))
 
 			(let layout (call place_reference_target &records formal/type))

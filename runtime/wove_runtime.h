@@ -689,6 +689,8 @@ wvrt_c_storage *wvrt_bit_publish(wvrt_c_storage *, _Bool);
 void wvrt_bit_check(wvrt_c_storage *, size_t, const wvrt_c_storage *, int32_t, uint32_t, uint32_t);
 void wvrt_bit_read(const wvrt_c_storage *, int32_t, uint32_t, uint32_t);
 void wvrt_bit_index(const wvrt_c_storage *, int32_t, int32_t, uint32_t, uint32_t);
+void wvrt_bit_query(wvrt_c_storage *, int32_t, uint32_t, uint32_t);
+void wvrt_bit_report(wvrt_c_storage *, int);
 void wvrt_bit_written(wvrt_c_storage *);
 
 #define WVRT_BIT_NEW(type, unit, bits, file, start, end, call) \
