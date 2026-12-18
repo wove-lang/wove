@@ -6,12 +6,12 @@
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only buffered_output_formal (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/output/source.wove" (only buffered_lender))
-	(use wove-file "../scalar/records.wove" (only record_index place_reference_target (type ScalarRecord) is_optional_readonly_view))
-	(use wove-file "../scalar/syntax.wove" (only (value buffered_cstrs_type)))
-	(use wove-file "../source/c_records.wove" (only c_pointer_field_kind (value cstrs_field_kind) (value nullable_cstr_field_kind)))
+	(use wove-file "../scalar/records.wove" (only record_index place_reference_type buffered_record_layout place_reference_target (type ScalarRecord) is_optional_readonly_view))
+	(use wove-file "../scalar/syntax.wove" (only (value buffered_cstrs_type) (value buffered_rows_type)))
+	(use wove-file "../source/c_records.wove" (only c_pointer_field_kind))
 	(use wove-file "../source/module.wove" (only form_parts))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
 	(use wove-file "./c_actuals.wove" (only map_c_actuals (type CActual)))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./records.wove" (only write_value_type))
@@ -78,6 +78,9 @@
 
 	(let buffered_string_call "wvrt_c_buffered_string(")
 	(let buffered_nullable_string_call "wvrt_c_buffered_nullable_string(")
+	(let buffered_rows_call "wvrt_c_buffered_row_table(")
+	(let width_open ".wvrt_bytes,((")
+	(let width_field ".wvrt_record)->")
 	(let buffered_table_call "wvrt_c_buffered_string_table(")
 	(let record_byte_argument ".wvrt_bytes,")
 
@@ -85,6 +88,49 @@
 		(@doc "Read pointer fields against the captured caller range, including when the vector table is unaligned.")
 		(body
 			(let-mut cursor offset)
+
+			(if (:eq? field/type buffered_rows_type)
+				(@doc "Read the checked width member and pointer table from the same immutable buffered local.")
+				(then
+					(let member
+						(call form_parts
+							&source &nodes nodes[nodes[field/target.to-u32]/parent.to-u32]))
+					(let-mut width nodes[member/operands.to-u32])
+
+					(match (call c_pointer_field_kind &source &nodes width)
+						(@doc "Use the declared width carried by the row contract even when the field syntax is nested.")
+						(case Rows
+							(let index)
+
+							(if index.ltz?
+								(@doc "An incomplete declaration cannot supply the width identifier.")
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
+
+							(set width nodes[index.to-u32]))
+						(case _ (return (WriteResult:Failed WriteFailure:Unavailable))))
+
+					(set cursor
+						(call c_literal_text &buffered_rows_call (&mut output) cursor writing))
+					(set cursor
+						(call write_local_name
+							&source &nodes receiver/target tree_base (&mut output) cursor &name_plan
+							writing))
+					(set cursor (call c_literal_text &width_open (&mut output) cursor writing))
+					(set cursor
+						(call write_value_type
+							&source &nodes &records
+							(call place_reference_type
+								(call buffered_record_layout receiver/type) false)
+							(&mut output) cursor &name_plan writing))
+					(set cursor (call c_byte (&mut output) cursor 41u8 writing))
+					(set cursor
+						(call write_local_name
+							&source &nodes receiver/target tree_base (&mut output) cursor &name_plan
+							writing))
+					(set cursor (call c_literal_text &width_field (&mut output) cursor writing))
+					(set cursor
+						(call c_span &source width/start width/end (&mut output) cursor writing))
+					(return (call c_byte (&mut output) cursor 44u8 writing))))
 
 			(if (call is_optional_readonly_view &records field/type)
 				(@doc "The nullable field helper evaluates its pointer once and validates every present interval before publishing an ordinary option.")
@@ -147,29 +193,31 @@
 					(let parts (call form_parts &source &nodes node))
 					(let mode
 						(call c_pointer_field_kind &source &nodes nodes[parts/operands.to-u32]))
+					(let check
+						(match mode
+							(@doc "Only string views support raw readers. Binary row tables are rejected during argument planning.")
+							(case Plain false)
+							(case Rows (let _) false)
+							(case _ true)))
 
-					(if mode.gtz?
-						(@doc "Nonpointer fields require only their existing exact layout check.")
+					(if check
+						(@doc "Validate each permitted pointer before lending the complete native record.")
 						(then
-							(if (:eq? mode cstrs_field_kind)
-								(@doc "A raw C consumer needs an aligned table. Wove reads already handle unaligned slots.")
-								(then
-									(:set cursor
+							(match mode
+								(@doc "Raw tables additionally need native slot alignment.")
+								(case Strings
+									(set cursor
 										(call c_literal_text
 											&verify_table_open (&mut output) cursor writing)))
-								(else
-									(if (:eq? mode nullable_cstr_field_kind)
-										(@doc "A nullable member still validates every present interval before lending the complete native record.")
-										(then
-											(:set cursor
-												(call c_literal_text
-													&verify_nullable_string_open (&mut output)
-													cursor writing)))
-										(else
-											(:set cursor
-												(call c_literal_text
-													&verify_string_open (&mut output) cursor
-													writing))))))
+								(case OptionalText
+									(set cursor
+										(call c_literal_text
+											&verify_nullable_string_open (&mut output) cursor
+											writing)))
+								(case _
+									(set cursor
+										(call c_literal_text
+											&verify_string_open (&mut output) cursor writing))))
 
 							(:set cursor
 								(call write_temporary_name

@@ -776,6 +776,18 @@ typedef struct {
 	wvrt_slice wvrt_bytes;
 } wvrt_c_buffered_strings;
 
+typedef struct {
+	const unsigned char *wvrt_table;
+	uint32_t wvrt_length;
+	wvrt_slice wvrt_bytes;
+	uint32_t wvrt_width;
+} wvrt_c_buffered_rows;
+
+wvrt_c_buffered_rows wvrt_c_buffered_row_table(wvrt_slice bytes, int32_t width, char *const *table,
+	int32_t file, uint32_t start, uint32_t end);
+wvrt_slice wvrt_c_buffered_row_load(wvrt_c_buffered_rows rows, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end);
+
 // Keep the real pointer slot untouched on failure, even when the callee left it indeterminate.
 #define WVRT_RECORD_OUT(call, slot, view, record, buffer, count, file, start, end) \
     __extension__ ({ \
