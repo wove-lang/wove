@@ -3537,3 +3537,19 @@ retain messages, reasons, source intervals and related labels.
 Equivalent release products and repeated early, late and fallback CLI cases
 provide byte-identity and code-size evidence. No speedup is assumed. This is only
 the DiagnosticReason slice of #2672; the other closed domains remain open.
+
+
+## Output completion at normal returns (#3943)
+
+The existing ordered implicit/explicit return guards capture
+`OutputInitializationRequired` / `output.initialization_required` only after
+`outputs_written` rejects their current flow. Required outputs must retain
+complete exact payloads; optional outputs owe the same obligation when present.
+Unreachable exits retain their vacuous success. Earlier checked, evaluation,
+lender, type and ownership failures retain their original ordering.
+
+Fresh cause-only transport preserves Source24 and the existing body/return span.
+Owned normalization clears unrelated names, counts, types and declaration
+evidence. The repair explains complete assignments before returning and optional
+presence. No particular missing output, lender, type or declaration is inferred;
+no syntax, flow rule, resolver search or native compatibility proof is added.
