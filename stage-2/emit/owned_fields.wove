@@ -6,13 +6,15 @@
 	(use wove-file "../ir/expression/kinds.wove" (only (value native_handle_slot_borrow_kind)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) is_indexed_record_place))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
-	(use wove-file "../scalar/records.wove" (only is_writable_slice (type ScalarRecord)))
+	(use wove-file "../scalar/records.wove" (only is_record_type record_index is_writable_slice (type ScalarRecord)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
+	(use wove-file "./drop.wove" (only (value drop_template) (value drop_take) (value drop_local) (value drop_result) (value drop_done) write_drop_hook))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
 	(use wove-file "./owners.wove" (only handle_failure open_handle_presence close_handle_presence write_bridge_result_type write_native_handle_check (value c_handle_check)))
 	(use wove-file "./records.wove" (only write_field_place write_parameter_name))
 	(use wove-file "./runtime.wove" (only close_runtime_call open_array_borrow))
+	(use wove-file "./template_parts.wove" (only write_template_part))
 	(use wove-file "./text.wove" (only c_byte c_literal_text write_local_name write_temporary_name))
 
 	(let array_take_open "wvrt_array_take(&")
@@ -37,12 +39,56 @@
 	(fn write_array_take (params (source &[]u8) (nodes &[]SourceNode) (row ScalarExpression) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Read the original array pointer and clear its slot in a single evaluation.")
 		(body
-			(let open (call c_literal_text &array_take_open (&mut output) offset writing))
+			(let-mut cursor offset)
+			(let-mut collect false)
+
+			(if row/projection.not-ltz?
+				(@doc "A retained storage move synchronizes through the same hook as lexical destruction.")
+				(then
+					(let base expressions[row/projection.to-u32]/first)
+
+					(if (:and? base.not-ltz? (call is_record_type expressions[base.to-u32]/type))
+						(@doc "Only the direct nominal owner can authorize a retaining field move.")
+						(then
+							(let layout
+								records[(:to-u32 (call record_index expressions[base.to-u32]/type))])
+
+							(if layout/retained_slot.not-ltz?
+								(@doc "Clear the live bit before joining. Later aggregate cleanup sees an empty, already released slot.")
+								(then
+									(set collect true)
+									(set cursor
+										(call write_template_part
+											&drop_template &drop_take &drop_local (&mut output)
+											cursor writing))
+									(set cursor
+										(call write_local_name
+											&source &nodes row/target tree_base (&mut output) cursor
+											&name_plan writing))
+									(set cursor
+										(call write_template_part
+											&drop_template &drop_local &drop_result (&mut output)
+											cursor writing))
+									(set cursor
+										(call write_drop_hook
+											&source &nodes layout (&mut output) cursor &name_plan
+											writing))))))))
+
+			(let open (call c_literal_text &array_take_open (&mut output) cursor writing))
 			(let slot
 				(call write_owner_slot
 					&source &nodes row &parameters &expressions &records tree_base (&mut output)
 					open &name_plan writing))
-			(return (call c_byte (&mut output) slot 41u8 writing))))
+			(set cursor (call c_byte (&mut output) slot 41u8 writing))
+
+			(if collect
+				(@doc "Yield the synchronized array as the value of the move expression.")
+				(then
+					(return
+						(call write_template_part
+							&drop_template &drop_result &drop_done (&mut output) cursor writing))))
+
+			(return cursor)))
 
 	(let native_take_open "__extension__({__auto_type wvrt_slot=&")
 	(let native_take_result ";__auto_type wvrt_handle=*wvrt_slot;*wvrt_slot=0;wvrt_handle;})")

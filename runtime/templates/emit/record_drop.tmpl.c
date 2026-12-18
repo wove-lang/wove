@@ -8,3 +8,4 @@ if (wvrt_value->wvrt_drop_live) {
 	@hook@(wvrt_value);
 }
 @end@
+@take@__extension__({__auto_type wvrt_value=&@local@;@result@;})@done@
