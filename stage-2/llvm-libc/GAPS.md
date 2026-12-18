@@ -98,9 +98,9 @@ failed create or successful join. Such a launch cannot detach.
 A successful launch into a local heap array can also transfer the right and its
 array into a checked retained record. Its cleanup must join before freeing storage. An entry reached exclusively through checked payload
 edges can copy its nullable input with `native:copy-cstr`. POSIX entries return null and joins take a null result pointer.
-C11 joins can write an integer result on success. The `thrd_start_t` and
-`tss_dtor_t` signatures are inline. Named callable types still need to
-preserve entry borrowing and the null-only destructor restriction. Both operands of
+C11 joins can write an integer result on success. The native `thrd_start_t` and
+`tss_dtor_t` types select checked thread callbacks. The destructor may
+also be null. Neither type grants indirect invocation or storage. Both operands of
 `pthread_equal` and `thrd_equal` accept a live joinable slot directly.
 Successful join or detach ends this permission. Escaping payloads, raw
 pointer results, cancellation and escaping identity conversions still
