@@ -220,6 +220,12 @@ initializer context. `CMSG_DATA`, `CMSG_FIRSTHDR`, `CMSG_NXTHDR`,
 `CMSG_LEN` and `CMSG_SPACE` need an aligned ancillary buffer and checked
 message extents. Identifiers alone do not enable descriptor transfer.
 
+### File status timestamps
+
+`<sys/stat.h>` exposes `Stat.st_atime`, `st_mtime` and `st_ctime` as read-only
+seconds. Set the corresponding timestamp record or its `tv_sec` member to
+update the value. The aliases provide no separate initialization or address.
+
 ### Signal dispositions
 
 On profiles exposing `sig_t`, `signal` and `sigset` admit only `SIG_DFL`
