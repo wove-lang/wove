@@ -3430,3 +3430,19 @@ receiving function type or selects a matching function, with both paths checked
 and executed. Malformed/unresolved/unsupported references, signature capability,
 capacity, native callback adaptation and later call arity remain separate. No
 new callable syntax, type admission, native proof or renderer lookup is added.
+
+
+## Completed value-if function types (#3861)
+
+The existing completed right-arm mismatch captures
+`ControlBranchFunctionTypeMismatch` / `control.branch_function_type_mismatch`
+only for two unequal already-known callable keys, after original left-arm
+admission. Source24 and the right-arm primary remain unchanged. The cause does
+not assert an enclosing expected signature, parameter counts or target/provider
+provenance. Builtin, mixed, native, nominal and ownership joins retain their
+existing paths; malformed or unresolved operands and later calls keep priority.
+
+Fresh cause-only body transport and owned normalization clear stale semantic
+facts. Both selected repair paths use matching function parameters/results and
+retain distinct native results. No branch syntax, value admission, type feature,
+resolver search or native compatibility proof is added.
