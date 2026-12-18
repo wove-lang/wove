@@ -3,6 +3,9 @@
  */
 
 #include "observe.h"
+/* The observer delegates to the original native calls. */
+#undef pthread_join
+#undef pthread_create
 #include <errno.h>
 #include <sched.h>
 #include <stdatomic.h>

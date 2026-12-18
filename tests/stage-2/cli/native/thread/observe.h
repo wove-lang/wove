@@ -21,10 +21,11 @@ int observe_join(pthread_t, void **);
 #define pthread_join observe_join
 #ifdef OBSERVE_TRANSFER
 #include "transfer/wove_transfer.h"
-#else
-#include "thread/wove_thread.h"
-#endif
 #undef pthread_join
 #undef pthread_create
+#else
+/* Include both scalar handle calls and the Wove coordinator in the observation. */
+#include "thread/wove_thread.h"
+#endif
 
 #endif
