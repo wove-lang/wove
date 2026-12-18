@@ -29,13 +29,13 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-55 spellings in 16 headers have no same-name Wove
+53 spellings in 16 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 55, the Darwin SDK and x86-64 glibc extension profiles declare
-21 on at least one target and 34 on neither. Availability alone establishes
+Of these 53, the Darwin SDK and x86-64 glibc extension profiles declare
+19 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
@@ -139,7 +139,8 @@ WChar element identity and distinguish empty text from null.
 `strsep` retains its mutable cursor loan and distinguishes empty fields from
 null. Cursor construction checks for a NUL in the remaining bytes.
 Ambient `strtok` still needs exclusion of other users of its saved
-position. Select exactly one `strerror_r` contract with `--define strerror_r_posix`
+position and a stable input loan across calls. Exhausting the tokens does
+not prove that native state has dropped the last pointer. Select exactly one `strerror_r` contract with `--define strerror_r_posix`
 or `--define strerror_r_gnu` and matching native feature flags. POSIX returns
 status. GNU requires positive capacity and the actual pointer keeps the buffer
 borrowed even when the message uses static storage. Automatic signature
@@ -190,7 +191,10 @@ aliases before advancing again. An unknown option on glibc returns the
 whole token through the value slot. Darwin can retain a pointer in
 `suboptarg` and needs a loan for that global beyond the call. The state pair
 requires retained writable storage and provenance for returned state
-addresses. Darwin `setkey` requires a readable array of at least 64 native
+addresses. Neither the origin nor the lifetime of an arbitrary previous
+state is known. A failed switch must keep the active storage pinned and a
+successful switch must exclude competing users until restoration.
+Darwin `setkey` requires a readable array of at least 64 native
 characters containing individual zero or one values. Serialize access to
 its global key state.
 
@@ -408,7 +412,7 @@ Callers must copy before reuse if they need independent bytes.
 | --- | --- |
 | `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_neta` and `inet_net_ntop` lend the destination. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. |
 | `dirent.h` | `readdir` and Linux `readdir64` now return nullable stream-backed records. Callers explicitly copy `d_name` within `d_reclen`. `scandir` and `scandirat` own counted rows and accept a synchronous filter and native `alphasort`. Linux extensions also include `versionsort` and the corresponding `64` forms. Comparator slots stay opaque and custom Wove comparators over indirect records are unsupported. `readdir_r` still needs caller capacity and output provenance. `posix_getdents` needs a target exposing the native interface. |
-| `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` requires a writable static literal and synchronization covering all retained aliases until removal or replacement. Locals and computed strings remain unsupported. `getopt` needs argv reordering, retention and optarg loans. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
+| `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` requires a writable static literal and synchronization covering all retained aliases until removal or replacement. Locals and computed strings remain unsupported. `getopt` needs a stable permutable argv table and exclusive scanner state, including the hidden position within a word and loans for `optarg`. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
 | `stdlib.h` | `malloc`, `calloc`, `aligned_alloc` and `posix_memalign` produce opaque native allocations released by `free`. `realloc` and Linux `reallocarray` check each dynamic dimension for zero before entry. Zero-size replacement remains unavailable because failure does not establish ownership. Interior access and sized release need allocation extent and alignment evidence. |
 | `semaphore.h` | Named semaphores use the target failure sentinel, explicit or automatic close and independent unlink. Private storage uses sem_init and sem_destroy with a distinct exclusive loan for operations, including Linux sem_clockwait. Process-shared initialization still requires proven shared storage. Darwin exposes deprecated initialization without a portable success guarantee. |
 | `mqueue.h` | Linux `mq_open` accepts the entire mode and nullable attribute pair or neither. Queue descriptors remain caller-managed. `mq_notify` accepts `SIGEV_NONE`, `SIGEV_SIGNAL` with an explicit number and integer payload, or null for removal. Pointer payloads and callbacks need retained-value contracts. |
@@ -417,7 +421,7 @@ Callers must copy before reuse if they need independent bytes.
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |
 | `langinfo.h`, `xlocale.h` | `nl_langinfo` and `nl_langinfo_l` accept caller-supplied items and return opaque immediate-use pointers. Direct marked text choices allow an immediate owned copy under caller synchronization. Binary, composite and dynamic items have no inferred text or extent. Raw storage across calls remains unsupported. |
 | `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record. Computed selectors and unrelated process APIs remain outside this provider. |
-| `locale.h`, `xlocale.h` | Linux `newlocale` replaces a live owning local only on success. Darwin `freelocale` preserves its integer result for live owners, null and the global sentinel. `uselocale` still requires retained loans and previous-handle provenance. |
+| `locale.h`, `xlocale.h` | Linux `newlocale` replaces a live owning local only on success. Darwin `freelocale` preserves its integer result for live owners, null and the global sentinel. Only the null query of `uselocale` is supported. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. The native classification and comparison macros infer independent scalar input widths, including native long double. Optional macros still require a providing target. Type-dependent results require explicit specialization. |
 | `sys/sem.h` | `semctl` supports the four single-semaphore queries and `IPC_RMID` with no variadic operand. Linux `semtimedop` accepts a counted operation prefix and nullable timeout. Other commands need native union arguments and member-specific storage bounds. The caller must remove private sets. |
 | `ulimit.h` | `ulimit` takes the original command, no tail for `UL_GETFSIZE` and one native long for `UL_SETFSIZE`. Computed commands cannot establish the tail signature. |
@@ -1127,8 +1131,11 @@ unsupported. Darwin `freelocale` accepts a moved live owner, null or the
 borrowed global sentinel. The latter two preserve the native error return
 without a transfer.
 
-`uselocale` needs provenance for the previous ambient handle and a retained
-loan lasting until restoration or uninstall. The [lifecycle audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7715132380)
+`uselocale(null)` queries the calling thread through Darwin `xlocale.h` or
+Linux `locale.h`. Its opaque result supports an immediate null test and
+comparison with `LC_GLOBAL_LOCALE`. Installation requires previous-handle
+provenance and an exclusive loan through successful same-thread restoration.
+A failed restore must preserve that obligation. The [lifecycle audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7715132380)
 records the original acquisition and release constraints.
 
 [Native member coverage tracker](https://github.com/wove-lang/wove/issues/318)

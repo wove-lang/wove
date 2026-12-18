@@ -2946,9 +2946,18 @@ optional text and each string in a terminated vector, before the next call.
 A failed copy traps. The original call still returns a native pointer.
 
 Pair `(c-ext-presence-only)` with `(c-ext-immediate-result)` for a pointer
-whose contents may change concurrently. Only a direct null test is permitted,
+whose contents may change concurrently. By default only a direct null test is permitted,
 even when the consumer declares `c-ext-immediate-reader`. This prevents
 copying or reading shared storage without proven exclusion.
+
+A fixed native function with both markers may add `(c-ext-handle-query)`.
+Its sole parameter must be a shared native handle with `(c-ext-null name)`.
+The bridge promises that the scoped pointer result and read-only native
+`let` values of that handle family have comparable identities and that
+observing those values cannot invalidate the result. Use the direct call
+on the left of `:eq?` or `:ne?` and a matching native binding on the right,
+as in `(:eq? (call uselocale null) LC_GLOBAL_LOCALE)`. This grants no
+ownership, storage, forwarding or dereference rights.
 
 A native `let-mut` with `(c-ext-static-mut-cstr)` and a scoped pointer type
 exposes a replaceable nullable pointer to NUL-terminated text. Use
