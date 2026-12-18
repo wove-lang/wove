@@ -46,8 +46,10 @@ neither linkability nor a safe lifetime.
 
 Linux `fopencookie` accepts a static or null cookie and an explicit
 `cookie_io_functions_t` table. The seek callback reads and updates the
-original `off64_t` through an exclusive reference. Read and write callbacks
-still need bounded access to their buffers.
+original `off64_t` through an exclusive reference. The read callback may initialize a
+contiguous output prefix and the write callback may inspect the original
+input bytes within its declared size. A mutable caller-owned cookie with
+retained state still needs a lifetime and synchronization proof.
 
 `pthread_atfork` accepts three independently nullable handlers. All three
 roles currently require the same restricted async-signal-safe call graph,

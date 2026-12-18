@@ -4,6 +4,7 @@
 	(@doc "Resolve explicit native field access roles without interpreting C member spellings.")
 
 	(use wove-file "./c_markers.wove" (only (value thread_callback_directive) read_c_marker_qualified (value static_mut_cstr_pragma)))
+	(use wove-file "./c_snapshots.wove" (only native_name_pair))
 	(use wove-file "./module.wove" (only (type FormParts) form_parts))
 	(use wove-file "./scan.wove" (only (type SourceNode)))
 
@@ -21,6 +22,60 @@
 			(ReadOnly)
 			(NullableCallback)
 			(Invalid CFieldScopeError)))
+
+	(let input_bytes "c-ext-callback-input")
+	(let output_bytes "c-ext-callback-output")
+	(let output_count "c-ext-output-count")
+
+	(fn invalid_access (params (site SourceNode)) (returns CFieldScope)
+		(@doc "Point to the contradictory callback contract before resolving the field type.")
+		(body
+			(return (CFieldScope:Invalid (CFieldScopeError:new (start site/start) (end site/end))))))
+
+	(fn read_byte_roles (params (source &[]u8) (nodes &[]SourceNode) (field FormParts) (callback bool)) (returns CFieldScope)
+		(@doc "An output buffer requires its signed result count. Input and output modes are mutually exclusive.")
+		(body
+			(let reported
+				(call read_c_marker_qualified &source &nodes field &output_count false true))
+
+			(if reported/error.nez?
+				(@doc "Reject repeated count promises and count markers with operands.")
+				(then
+					(return
+						(CFieldScope:Invalid
+							(CFieldScopeError:new (start reported/start) (end reported/end))))))
+
+			(match (call native_name_pair &source &nodes field &input_bytes)
+				(@doc "A named source grants no output initialization rights.")
+				(case Invalid (let site) (return (call invalid_access nodes[site.to-u32])))
+				(case Pair
+					(let name)
+
+					(if (:or? callback.not? reported/present)
+						(@doc "Input must be an uncounted read-only callback buffer.")
+						(then
+							(return (call invalid_access nodes[nodes[name.to-u32]/parent.to-u32])))))
+				(case Absent))
+
+			(match (call native_name_pair &source &nodes field &output_bytes)
+				(@doc "The count promise and the output role must occur together.")
+				(case Invalid (let site) (return (call invalid_access nodes[site.to-u32])))
+				(case Pair
+					(let name)
+
+					(if (:or? callback.not? reported/present.not?)
+						(@doc "An output receiver must prove the initialized length on return.")
+						(then
+							(return (call invalid_access nodes[nodes[name.to-u32]/parent.to-u32])))))
+				(case Absent
+					(if reported/present
+						(@doc "A result count cannot grant access without a specific destination and extent.")
+						(then
+							(return
+								(CFieldScope:Invalid
+									(CFieldScopeError:new (start reported/start) (end reported/end))))))))
+
+			(return CFieldScope:Plain)))
 
 	(let nullable_field "c-ext-nullable")
 	(let readonly_field_pragma "c-ext-readonly")
@@ -78,6 +133,16 @@
 					(return
 						(CFieldScope:Invalid
 							(CFieldScopeError:new (start callback/start) (end callback/end))))))
+
+			(if field/metadata.not-ltz?
+				(@doc "Check direction and output-count combinations even for ordinary fields.")
+				(then
+					(let access (call read_byte_roles &source &nodes field callback/present))
+
+					(match access
+						(@doc "Retain a malformed directive's exact site.")
+						(case Invalid (let _) (return access))
+						(case _))))
 
 			(if (:and? callback/present nullable/error.eqz?)
 				(@doc "A retained function address has no independently readable field value.")

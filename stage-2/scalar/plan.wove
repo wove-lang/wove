@@ -170,6 +170,8 @@
 	(use wove-file "./borrowed_places.wove" (only (value named_carrier_borrow) (value temporary_carrier_borrow)))
 	(use wove-file "./borrowed_results.wove" (only is_provenance_return invalid_return_origin carrier_result_source readonly_inline_result_source))
 	(use wove-file "./c_generics.wove" (only inferred_native_parameter checked_c_parameter read_instantiated_c_parameter))
+	(use wove-file "./callable_types.wove" (only read_callable_syntax))
+	(use wove-file "./callables/buffers.wove" (only buffer_access))
 	(use wove-file "./callback_borrows.wove" (only callback_borrow_signature))
 	(use wove-file "./callback_types.wove" (only read_callback_shape is_adapted_callback))
 	(use wove-file "./calls/argument_results.wove" (only indirect_call_argument_mismatch pending_indirect_argument_context))
@@ -7616,6 +7618,61 @@
 				(case Selected (let operation_kind) (:set tag operation_kind)))
 
 			(let projected (call is_operation tag Operation:FieldProjection))
+
+			(if
+				(:and?
+					(call is_operation tag Operation:BindingReference)
+					(:or?
+						(call is_operation kind Operation:ArrayIndex)
+						(call is_operation kind Operation:ArrayStore))
+					caller/body.not-ltz?)
+				(@doc "A bare scoped formal may be an invocation buffer. Defer direction and extent proof until every use of its receiver is known.")
+				(then
+					(let param
+						(call find_function_parameter &source &nodes caller &parameters reference))
+
+					(if
+						(:and?
+							param.not-ltz?
+							(call is_scoped_native_pointer &records parameters[param.to-u32]/type)
+							(:ltz?
+								(call find_match_binding
+									&source &nodes &statements &expressions receiver statement
+									reference))
+							(:ltz?
+								(call find_local
+									&bindings/local_index &source &nodes &statements
+									caller/first_statement statement reference)))
+						(@doc "A lexical local or match binding shadows the receiver. No derived pointer can request access.")
+						(then
+							(if store
+								(@doc "Only one initialized byte can be stored at a checked index.")
+								(then
+									(:set expressions
+										stored.to-u32
+										(call expression_row
+											(ExpressionKind:Simple Operation:UnvisitedExpression)
+											10u32 -1i32 -1i32 0u32 0u32 false)))
+								(else
+									(if (:not? (call value_matches_type expected 10u32))
+										(@doc "A bounded input yields a byte, never a borrow of the native element.")
+										(then
+											(return
+												(call result_mismatch_at node index expected 10u32))))
+
+									(set result 10u32)))
+
+							(:set expressions
+								receiver.to-u32
+								(call expression_row
+									(ExpressionKind:Simple Operation:ParameterReference)
+									parameters[param.to-u32]/type param -1i32 0u32 0u32 false))
+							(:set expressions
+								index.to-u32
+								(call runtime_expression
+									kind result node receiver caller view_start))
+							(return (call entry_at node index 0u32))))))
+
 			(let checked
 				(call plan_array_receiver
 					&source &nodes reference receiver tag receiver_type writable caller statement
@@ -8808,11 +8865,18 @@
 								(@doc "Module constants cannot retain a callback without a checked entry body.")
 								(then (return (call entry_at field_name -1i32 24u32))))
 
-							(:set expressions
-								initializer.to-u32
+							(let-mut slot
 								(call expression_row
 									(ExpressionKind:Simple Operation:RecordInitializer) 0u32 target
 									value 0u32 0u32 false))
+							(let written
+								(call read_callable_syntax
+									&source &nodes nodes[field_parts/operands.to-u32]))
+							(set slot/argument_mode
+								(CArgumentMode:CallbackBytes
+									(call buffer_access
+										&source &nodes nodes[row.to-u32] written/first)))
+							(:set expressions initializer.to-u32 slot)
 							(let-mut request
 								(call expression_row
 									(ExpressionKind:Simple Operation:UnvisitedExpression) signature
@@ -18533,7 +18597,7 @@
 			(let failure
 				(call check_thread_entries
 					&source (&mut bindings) &records &nodes &functions count &parameters &statements
-					&expressions))
+					(&mut expressions)))
 
 			(if failure/site.not-ltz?
 				(@doc "Report the original operation in its concrete defining body, even through several helpers.")

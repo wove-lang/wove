@@ -1288,6 +1288,20 @@ wvrt_mut_slice wvrt_mut_slice_range_u8_at_span(wvrt_mut_slice wvrt_view, uint32_
 void wvrt_check_slice_extent_at_span(uint32_t wvrt_length, uint32_t wvrt_expected,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 size_t wvrt_slice_offset(uint32_t wvrt_length, uint32_t wvrt_index, wvrt_location wvrt_site);
+// Access native callback bytes using only original arguments or captured temporaries.
+#define WVRT_CALLBACK_PREFIX uintmax_t wvrt_callback_prefix = 0
+#define WVRT_CALLBACK_POSITIVE(n) ((n) > 0 ? (uintmax_t)(n) : 0)
+#define WVRT_CALLBACK_LOAD(p,n,i,f,s,e) \
+	wvrt_callback_load((p), WVRT_CALLBACK_POSITIVE(n), (i), (f), (s), (e))
+#define WVRT_CALLBACK_STORE(p,n,i,b,f,s,e) \
+	wvrt_callback_store((p), WVRT_CALLBACK_POSITIVE(n), (i), (b), &wvrt_callback_prefix, (f), (s), (e))
+#define WVRT_CALLBACK_REPORT(n,f,s,e) \
+	wvrt_callback_report(WVRT_CALLBACK_POSITIVE(n), wvrt_callback_prefix, (f), (s), (e))
+
+uint8_t wvrt_callback_load(const void *, uintmax_t, uint32_t, int32_t, uint32_t, uint32_t);
+void wvrt_callback_store(void *, uintmax_t, uint32_t, uint8_t, uintmax_t *, int32_t, uint32_t, uint32_t);
+void wvrt_callback_report(uintmax_t, uintmax_t, int32_t, uint32_t, uint32_t);
+
 size_t wvrt_slice_offset_at_span(uint32_t wvrt_length, uint32_t wvrt_index,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 size_t wvrt_array_index_at_span(uint32_t wvrt_length, uint32_t wvrt_index,
