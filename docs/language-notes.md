@@ -1956,7 +1956,9 @@ outlive the call. A generic Wove wrapper can require `(type T Send)`.
 To transfer independent storage across calls, use
 `(c-ext-callback-exchange run)` with the same exclusive object source.
 The only callback input is a mutable erased `Send` record with one or more
-direct owned dynamic arrays and no other fields. The callback returns void.
+direct owned dynamic arrays and no other fields. The adapter releases each
+array directly, so the record must have exclusive ownership and no drop
+hook. The callback returns void.
 Native code receives a `wvrt_exchange_adapter` from `wove_runtime.h`.
 Initialize a `wvrt_exchange` to zero and call the adapter with the exchange,
 the caller's frame and `WVRT_EXCHANGE_PREPARE`. Failure leaves the caller
