@@ -154,13 +154,17 @@ def diagnostic_expectation(diagnostic, root, compiler, values):
 		return {"count": records["count"], "checks": diagnostic_checks(records["checks"], root, compiler, values)}
 	# Every unanchored packet field remains an exact part of the existing comparison.
 	for record in records if isinstance(records, list) else [records]:
-		location = record.get("location", {})
-		# Only the primary source bounds opt into the existing byte-anchor vocabulary.
-		for bound in ("start", "end"):
-			value = location.get(bound)
-			if not isinstance(value, dict) or set(value) != {"offset"}:
+		sites = [record, record.get("binding"), *record.get("related", [])]
+		# Primary and declaration spans may refer to different staged files.
+		for site in sites:
+			if not isinstance(site, dict):
 				continue
-			location[bound] = source_offset(value, root, compiler, values)
+			location = site.get("location", {})
+			# Preserve every literal field while resolving explicit byte anchors.
+			for bound in ("start", "end"):
+				value = location.get(bound)
+				if isinstance(value, dict) and set(value) == {"offset"}:
+					location[bound] = source_offset(value, root, compiler, values)
 	return records
 
 
