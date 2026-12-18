@@ -1,0 +1,223 @@
+(module module_render_schedule
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Admit a bounded pair of blocking maps before serial assembly and publication.")
+
+	(use wove-file "../../../worker/pool" (only open_lazy_pool try_map_owned_on (type Pool)))
+	(use wove-file "../../text/write_result.wove" (only (type WriteResult) (type WriteFailure)))
+	(use wove-file "./batch.wove" (only (type RenderContext) (type ArtifactTarget) (type RenderJob) (type Reservation) (type Endpoints) (type Rendered) measure write))
+	(use wove-file "./set.wove" (only (type ArtifactPreparation) (type ModuleArtifact) (type ModuleArtifacts) empty_module_artifacts primary_module_header_index))
+	(use wove-file "./types.wove" (only (value module_support) (value structural_support)))
+
+	(let output_limit 1073741824u64)
+
+	(fn reserve_outputs (params (sizes &[]Endpoints) (jobs (mut []Reservation)) (limit u64)) (returns ArtifactPreparation)
+		(@doc "Admit content and native prefixes together in canonical order before allocating any output buffer.")
+		(body
+			(if (:ne? sizes.len jobs.len)
+				(@doc "Every admitted endpoint must have exactly one reservation slot.")
+				(then (return (ArtifactPreparation:Failed WriteFailure:Unavailable))))
+
+			(let-mut total 0u64)
+
+			(for (let i) (range 0u32 sizes.len)
+				(@doc "Keep the first actual writer failure or over-budget endpoint, regardless of worker completion order.")
+				(body
+					(let row sizes[i])
+					(let-mut name 0u32)
+					(let-mut content 0u32)
+					(let-mut prefix 0u32)
+
+					(match row/name
+						(@doc "Filename widths remain outside the content budget.")
+						(case Written (let n) (set name n))
+						(case Failed (let why) (return (ArtifactPreparation:Failed why))))
+
+					(match row/content
+						(@doc "Charge the measured content bound even when the final writer uses fewer bytes.")
+						(case Written (let n) (set content n))
+						(case Failed (let why) (return (ArtifactPreparation:Failed why))))
+
+					(set total (:add total content.to-u64))
+
+					(if (:gt? total limit)
+						(@doc "Retain the content failure boundary before inspecting the prefix.")
+						(then (return (ArtifactPreparation:Failed WriteFailure:OutputCapacity))))
+
+					(match row/prefix
+						(@doc "Auxiliary headers contribute an empty prefix.")
+						(case Written (let n) (set prefix n))
+						(case Failed (let why) (return (ArtifactPreparation:Failed why))))
+
+					(set total (:add total prefix.to-u64))
+
+					(if (:gt? total limit)
+						(@doc "A native prefix can exceed the remaining aggregate capacity.")
+						(then (return (ArtifactPreparation:Failed WriteFailure:OutputCapacity))))
+
+					(:set jobs
+						i
+						(Reservation:new
+							(target row/target) (name name) (content content) (prefix prefix)))))
+
+			(return ArtifactPreparation:Ready)))
+
+	(fn verified_content (params (row &Rendered)) (returns WriteResult)
+		(@doc "Require exact native prefixes and filenames and a bounded content endpoint before assembly.")
+		(body
+			(let prefix &row/prefix)
+			(let name &row/name)
+			(let content &row/content)
+
+			(match row/ends/prefix
+				(@doc "Preserve the native context writer's failure before checking names.")
+				(case Failed (let why) (return (WriteResult:Failed why)))
+				(case Written
+					(let n)
+
+					(if (:ne? n prefix.len)
+						(@doc "The aggregation prefix must be fully initialized.")
+						(then (return (WriteResult:Failed WriteFailure:Unavailable))))))
+
+			(match row/ends/name
+				(@doc "The filename cannot include unused capacity.")
+				(case Failed (let why) (return (WriteResult:Failed why)))
+				(case Written
+					(let n)
+
+					(if (:ne? n name.len)
+						(@doc "Names must reproduce the measured length.")
+						(then (return (WriteResult:Failed WriteFailure:Unavailable))))))
+
+			(match row/ends/content
+				(@doc "Content may finish before the measured upper bound.")
+				(case Failed (let why) (return (WriteResult:Failed why)))
+				(case Written
+					(let n)
+
+					(if (:gt? n content.len)
+						(@doc "A successful endpoint must fit its private allocation.")
+						(then (return (WriteResult:Failed WriteFailure:Unavailable))))))
+
+			(return row/ends/content)))
+
+	(fn assemble (params (ctx &RenderContext) (results []Rendered)) (returns ModuleArtifacts)
+		(@doc "Transfer each result from the tail without shifting owners. Earlier failures supersede later ones.")
+		(body
+			(let-mut rows (move results))
+			(let count rows.len)
+			(let-mut files ([]ModuleArtifact:alloc count))
+			(let-mut status ArtifactPreparation:Ready)
+			(let owners &ctx/plan/types/owners/nodes)
+
+			(for (let i) (range 0u32 count)
+				(@doc "Restore the original position independently of which service completed it.")
+				(body
+					(let index (:sub count.dec i))
+					(let row (:remove rows index))
+					(let-mut unit -1i32)
+					(let-mut input false)
+
+					(match row/ends/target
+						(@doc "A type header retains the module of its physical type owner.")
+						(case Header (let id) (set unit id.to-i32))
+						(case Body (let id) (set unit id.to-i32) (set input true))
+						(case Auxiliary (let id) (set unit owners[id]/module)))
+
+					(if (:eq? unit ctx/sections/structural)
+						(@doc "Structural support has no authored module identity.")
+						(then (set unit -1i32)))
+
+					(match (call verified_content &row)
+						(@doc "Partial results are private and will be released if any writer fails.")
+						(case Failed (let why) (set status (ArtifactPreparation:Failed why)))
+						(case Written
+							(let n)
+							(let-mut content (move row/content))
+							(:truncate content n)
+							(:set files
+								index
+								(ModuleArtifact:new
+									(module unit)
+									(support (if unit.ltz?
+										(@doc "Keep the existing structural support provenance.")
+										(then structural_support)
+										(else module_support)))
+									(input input) (name (move row/name)) (bytes (move content))
+									(native_prefix (move row/prefix))))))))
+
+			(match status
+				(@doc "Only the complete canonical set can pass to aggregation.")
+				(case Failed (let why) (return (call empty_module_artifacts why)))
+				(case Ready
+					(return (ModuleArtifacts:new (files (move files)) (preparation status)))))))
+
+	(fn render_on (params (pool &Pool) (ctx &RenderContext) (width u32)) (returns ModuleArtifacts)
+		(@doc "Use the same blocking and draining worker path for one or many services.")
+		(body
+			(let-mut jobs ([]RenderJob:alloc (:mul ctx/sections/count 2u32)))
+
+			(for (let unit) (range 0u32 ctx/sections/count)
+				(@doc "Primary pairs always precede auxiliary type headers.")
+				(body
+					(let position (call primary_module_header_index unit))
+					(:set jobs position (RenderJob:new (target (ArtifactTarget:Header unit))))
+					(:set jobs position.inc (RenderJob:new (target (ArtifactTarget:Body unit))))))
+
+			(let active &ctx/plan/types/graph/context/active)
+
+			(for (let owner) (range 0u32 ctx/plan/types/owners/count)
+				(@doc "Only nonempty physical owners contribute an auxiliary file.")
+				(body
+					(if active[owner].nez?
+						(@doc "Retain the physical owner order fixed by the serial plan.")
+						(then
+							(:push jobs (RenderJob:new (target (ArtifactTarget:Auxiliary owner))))))))
+
+			(let batch
+				(call (specialize try_map_owned_on RenderContext RenderJob Endpoints measure)
+					&pool &ctx (move jobs) width))
+
+			(if batch.none?
+				(@doc "A refused measurement has drained every admitted range.")
+				(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
+
+			(let sizes (move batch.unwrap))
+			(let-mut reservations ([]Reservation:alloc sizes.len))
+
+			(match (call reserve_outputs &sizes (&mut reservations) output_limit)
+				(@doc "No writing job starts until every measured file fits.")
+				(case Failed (let why) (return (call empty_module_artifacts why)))
+				(case Ready))
+
+			(let written
+				(call (specialize try_map_owned_on RenderContext Reservation Rendered write)
+					&pool &ctx (move reservations) width))
+
+			(if written.none?
+				(@doc "The map drops all partial buffers and returns only after retirement.")
+				(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
+
+			(return (call assemble &ctx (move written.unwrap)))))
+
+	(fn prepare_module_artifacts (params (ctx &RenderContext) (budget u32)) (returns ModuleArtifacts)
+		(@doc "Bind the service window to the job budget and the number of reached module sections.")
+		(body
+			(match ctx/plan/preparation
+				(@doc "An invalid plan never admits any work.")
+				(case Failed (let why) (return (call empty_module_artifacts why)))
+				(case Ready))
+
+			(let width
+				(if (:lt? budget ctx/sections/count)
+					(@doc "Large job requests cannot create more lanes than modules.")
+					(then budget)
+					(else ctx/sections/count)))
+			(let owner (call open_lazy_pool width width))
+
+			(if owner.none?
+				(@doc "An unavailable service pool cannot supply a complete artifact inventory.")
+				(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
+
+			(let pool (move owner.unwrap))
+			(return (call render_on &pool &ctx width)))))

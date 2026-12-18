@@ -36,7 +36,7 @@ state or address contract. Runtime and entry, test or library support have
 explicit logical roles.
 
 Installed native generation consumes this catalog through [module artifact
-rendering](set.wove) and [driver staging](../../driver/generation/emit.wove).
+rendering](schedule.wove) and [driver staging](../../driver/generation/emit.wove).
 It emits module C/header fragments and support files, then prepares
 [aggregation include units](../aggregation/plan.wove) for native compilation.
 The shared checked graph also supports the live [combined-C writer](../graph.wove)
@@ -65,6 +65,17 @@ interfaces they actually use. Native context follows the physical declaration
 site using the prepared bridge include facts; Clang evaluates native source.
 Preparation finishes before the two pure measurement/writing passes. Temporary
 per-interface coverage is discarded after selecting body additions.
+
+The driver moves the source arena, checked tables and prepared names and helpers
+into one [render context](batch.wove). Only path offsets are needed from the
+borrowed file inventory. Layout scratch stays with the serial planner. The
+[scheduler](schedule.wove) lends the frozen context to two blocking maps on
+the same pool, including at one job. Each map uses at most one lane per
+module section and respects the command job budget. The first map measures
+primary pairs and auxiliary headers in canonical order. The coordinator admits
+at most one GiB of content and native prefixes together before any second-pass
+output allocation. The second map fills private buffers. Only a complete
+ordered result can reach aggregation and serial staging.
 
 The native compilation boundary is an aggregation `unit-N.c`. The
 [native driver](../../driver/native/prepare.wove) prepares an object compile for
