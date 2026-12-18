@@ -35,14 +35,19 @@ only in the glibc extension profiles.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-53 spellings in 16 headers have no same-name Wove
+52 spellings in 16 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 53, the Darwin SDK and x86-64 glibc extension profiles declare
-19 on at least one target and 34 on neither. Availability alone establishes
+Of these 52, the Darwin SDK and x86-64 glibc extension profiles declare
+18 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
+
+Linux `fopencookie` accepts a static or null cookie and an explicit
+`cookie_io_functions_t` table. Read and write callbacks still need
+bounded access to their buffers and the seek callback needs access to
+the in-out offset. Those pointers currently remain opaque.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
 integer obligation. Rights apply to the calling thread. `pkey_mprotect`

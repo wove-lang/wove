@@ -2004,6 +2004,16 @@ unsupported.
 
 ### Concurrent native callbacks
 
+A native value record may store retained callbacks in named fields such as
+`(close (@pragma (c-ext-callback-thread) (c-ext-nullable)) (fn-type (params Context) (returns i32)))`.
+Supply every field explicitly. For a callback use `null` or a direct
+`(fn-ref receiver)` matching the declared ABI. The compiler checks the
+receiver and its callees for thread entry even when the native library
+invokes it during cleanup. Opaque pointer parameters grant no access to
+the memory behind them. Pass the table by value directly or from an
+immutable local. Individual addresses cannot be read, replaced or called
+through the table.
+
 Use `(@pragma (c-ext-callback-thread run))` on a fixed C function when
 `run` may execute on another thread. Supply a direct `fn-ref` with the exact
 declared signature. The native caller can retain the code address.

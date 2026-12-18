@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Resolve explicit native field access roles without interpreting C member spellings.")
 
-	(use wove-file "./c_markers.wove" (only read_c_marker_qualified (value static_mut_cstr_pragma)))
+	(use wove-file "./c_markers.wove" (only (value thread_callback_directive) read_c_marker_qualified (value static_mut_cstr_pragma)))
 	(use wove-file "./module.wove" (only (type FormParts) form_parts))
 	(use wove-file "./scan.wove" (only (type SourceNode)))
 
@@ -19,6 +19,7 @@
 			(Plain)
 			(ScopedPointer)
 			(ReadOnly)
+			(NullableCallback)
 			(Invalid CFieldScopeError)))
 
 	(let nullable_field "c-ext-nullable")
@@ -62,6 +63,26 @@
 						(CFieldScope:Invalid
 							(CFieldScopeError:new (start retained/start) (end retained/end))))))
 
+			(let callback
+				(call read_c_marker_qualified
+					&source &nodes field &thread_callback_directive false true))
+
+			(if
+				(:or?
+					callback/error.nez?
+					(:and?
+						callback/present
+						(:or? projection/present marker/present nullable/present.not?)))
+				(@doc "Callback slots require explicit nullability and cannot also be pointer or scalar projections.")
+				(then
+					(return
+						(CFieldScope:Invalid
+							(CFieldScopeError:new (start callback/start) (end callback/end))))))
+
+			(if (:and? callback/present nullable/error.eqz?)
+				(@doc "A retained function address has no independently readable field value.")
+				(then (return CFieldScope:NullableCallback)))
+
 			(if (:or? nullable/error.nez? (:and? nullable/present retained/present.not?))
 				(@doc "Only static text fields accept an explicit typed null in lieu of a literal.")
 				(then
@@ -78,6 +99,20 @@
 				(then (return CFieldScope:ReadOnly)))
 
 			(return CFieldScope:Plain)))
+
+	(fn is_callback_field (params (source &[]u8) (nodes &[]SourceNode) (member SourceNode)) (returns bool)
+		(@doc "Recognize the checked address role only at the declared member.")
+		(body
+			(let parts (call form_parts &source &nodes member))
+
+			(if parts/metadata.ltz?
+				(@doc "An unmarked field cannot contain a retained callback.")
+				(then (return false)))
+
+			(match (call read_c_field_scope &source &nodes parts)
+				(@doc "Other scoped fields carry data, not callable addresses.")
+				(case NullableCallback (return true))
+				(case _ (return false)))))
 
 	(fn is_readonly_c_field (params (source &[]u8) (nodes &[]SourceNode) (member SourceNode)) (returns bool)
 		(@doc "Consult the validated native declaration when a place or constructor requests storage.")
@@ -101,6 +136,7 @@
 							&source &nodes (call form_parts &source &nodes nodes[field.to-u32]))
 						(@doc "Every malformed marker outranks an earlier valid scoped member.")
 						(case Invalid (let error) (return (CFieldScope:Invalid error)))
+						(case NullableCallback)
 						(case ScopedPointer (set scope CFieldScope:ScopedPointer))
 						(case ReadOnly)
 						(case Plain))
