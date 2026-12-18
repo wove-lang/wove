@@ -128,6 +128,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Read / count | `data[i]` = `([]:get data i)`; `data.len`. |
 | Write | `(data.set i value)` = `([]:set data i value)`. |
 | Clone a shared owner | `(struct:clone Handle &owner)` retains the read-only array of a single-field `(@pragma (shared))` record. |
+| Shared identity | `(struct:same? Handle &left &right)` tests whether two handles share one allocation. |
 | Take an array-owning record | `(struct:try-take T (&mut frame))` returns an optional owner and installs empty arrays on success. |
 | Restore or replace a record | `(struct:replace T (move value) (&mut frame))` returns the displaced owner. |
 | Replace / return old | `(data.replace i value)` = `([]:replace data i value)`; keeps the same live slot. |
