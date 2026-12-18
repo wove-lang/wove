@@ -150,7 +150,14 @@ selection remains unavailable.
 The `msgctl` and `shmctl` bindings cover `IPC_STAT` and `IPC_SET` with
 mutable native records and `IPC_RMID` with explicit null. Inspect status
 only after successful retrieval. Supply initialized permissions and queue
-limits for updates. Other commands need their own declared operand shapes.
+limits for updates. On Linux, pass a table index and writable status to
+`shmctl` with `SHM_STAT` or `SHM_STAT_ANY`. Success returns a segment
+identifier. `SHM_LOCK` and `SHM_UNLOCK` take a segment identifier and
+explicit null. The `SHM_INFO` payload requires a different native record.
+Semaphore command constants do not supply a `union semun` operand.
+The tested SDKs do not expose the `SHM_HUGE_*` size selectors through
+`sys/shm.h`. `SHMLBA` needs a target-dependent expression, and `MAP_FAILED`
+is recognized as a mapping failure and is unavailable as a standalone value.
 The `shmat` and `shmdt` bindings keep attachment cleanup separate from
 segment removal. Explicit null selects a system-chosen address. Linux
 `SHM_REMAP` is refused before entry.
