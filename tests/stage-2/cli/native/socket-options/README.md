@@ -14,7 +14,11 @@ filesystem socket names, C wrapper functions or extra probe are involved.
 native macro operation. Its `memcpy` aliases discard the native pointer result;
 they do not define native functions. Every scalar copy uses the actual complete
 object size, and a getter result is decoded only at that exact returned length.
-All option transport remains checked `u8` views with canonical `SockLen`.
+This consumer exercises checked `u8` views with canonical `SockLen`.
+
+The separate `record.wove` caller lends native storage directly. On a
+private socket pair it checks the returned length before reading each
+value, including an imported alias of the native integer option type.
 
 The consumer compares complete guarded reference bytes and the original native
 value-result length, including empty, short and full capacities. It verifies

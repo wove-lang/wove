@@ -1872,13 +1872,15 @@ joint table of two earlier integer arguments, in signature order.
 (@pragma
   (c-ext-array value length)
   (c-ext-array-selects level name value
+    (SOL_SOCKET SO_REUSEADDR OptionInt)
     (SOL_SOCKET SO_LINGER Linger)
     (SOL_SOCKET SO_RCVTIMEO Timeval)
     (SOL_SOCKET SO_SNDTIMEO Timeval)))
 ```
 
-For a direct record loan, both constants and the nominal native record
-must match the same row. Import aliases preserve identity. The original
+For a direct loan, both constants and the nominal native record or
+integer alias must match the same row. A different alias with the same
+size cannot substitute for the declared object. Import aliases preserve identity. The original
 byte view determines whether the loan is shared or exclusive. Supply
 initialized storage and an exact byte size, for example
 `(int:convert SockLen (native:sizeof &setting))`. The call checks the
@@ -4099,8 +4101,8 @@ Two optional owner declarations describe readable fields of a live walk item.
   `(native:copy-cstr item name)` copies it before advancing. Null stays absent,
   an empty string produces a present empty array, and allocation failure
   follows the checked copy operation's failure path.
-* `(native:sizeof &record)` measures a named local native record through a
-  shared borrow. It returns a `u64` byte count including native padding.
+* `(native:sizeof &record)` measures a named local native record or native integer
+  alias through a shared borrow. It returns a `u64` byte count including native padding.
   The record must have independent storage. Its fields are never read.
   Use an explicit checked integer conversion for a narrower native count.
   The size excludes any separately allocated storage and variable tail.
