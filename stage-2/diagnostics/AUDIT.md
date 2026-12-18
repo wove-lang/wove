@@ -3499,3 +3499,20 @@ signatures, counts, type spellings and declaration evidence. Help offers a
 value-returning call or a statement call. No receiving type, target/provider
 provenance, resolver lookup, syntax, type/value admission, ownership rule or native
 compatibility proof is added. Both repair alternatives preserve native results.
+
+
+## Remaining void call value contexts (#3901)
+
+The existing failed direct/indirect call-result fallback captures
+`CallValueRequired` / `call.value_required` only for canonical `void_type`
+against a known nonzero, nonvoid expectation, with no earlier explanation and
+an unchanged nonempty call primary. Existing result adapters and the owned
+value-if arm and local-initializer causes retain priority. A receiving type,
+argument ordinal, signature, target and declaration are not inferred.
+
+Source24, original intervals and result-before-argument ordering are unchanged.
+Unresolved targets, enclosing arity failures and standalone void calls retain
+their existing paths. Fresh cause-only transport and owned normalization discard
+stale facts. Help offers a value-returning call or a statement call when only its
+effect is needed. No syntax, type/value admission, ownership, resolver search or
+native bridge compatibility validation is added.
