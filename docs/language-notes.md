@@ -3413,6 +3413,22 @@ after the presence check and unwrap. An explicit owner pairs only with
 itself. Neither origin can substitute for an ambient lookup. Leave the
 owner nonnullable when null selects changing state.
 
+Use `(c-ext-ambient-resume)` on a fixed native function with one nullable
+`c-ext-static-mut-cstr` operand and an immediate `c-ext-cstr-result`. A
+literal starts a sequence. Each literal site owns one private writable
+copy initialized once. Revisiting the same site sees the previous edits,
+even after exhaustion. The original literal stays unchanged.
+
+For example, after `(if (call strtok "a,b" ",").is-null (then (return 1i32)))`,
+`(native:copy-cstr (call strtok null ";"))` copies the next token.
+A direct null test or a test of the latest immutable copy establishes
+permission on its present branch. Each continuation consumes that proof.
+Only the same resolved declaration can continue. Another start replaces
+the sequence. Other calls, possible native cleanup and inconsistent
+branch or loop paths revoke the proof. Only direct testing and copying
+are supported. The caller must exclude concurrent and reentrant access
+to the native state and retained input across the entire sequence.
+
 For ambient storage, `(@pragma (c-ext-immediate-result))` restricts the
 original nullable pointer to a direct `.is-null` test, an explicitly granted
 text copy or one argument
