@@ -29,13 +29,13 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-59 spellings in 17 headers have no same-name Wove
+58 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 59, the Darwin SDK and x86-64 glibc extension profiles declare
-25 on at least one target and 34 on neither. Availability alone establishes
+Of these 58, the Darwin SDK and x86-64 glibc extension profiles declare
+24 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
@@ -46,8 +46,12 @@ Reassociation and multiple mappings per key remain unsupported. For `mincore`, b
 of `getpagesize` in an immutable local before the call. The original mapping
 bounds the byte range. The output requires one native `Residency` element
 per complete or partial page (Darwin `char`, Linux `unsigned char`).
-`mremap` and `remap_file_pages` remain deferred until a mapping can track
-backing changes, aliases and invalidated views across remapping.
+Linux `mremap` accepts a complete live mapping, nonzero sizes and either
+zero flags or `MREMAP_MAYMOVE`. Fixed destinations, copying with an old
+size of zero and keeping the old range need additional ownership rules
+for replacement, aliasing and possible partial completion.
+`remap_file_pages` still needs proof of shared file backing, page offsets
+and invalidation of the old page associations within a retained mapping.
 
 Five rows share callable declarations. `sys/time.h` re-exports `select`
 from `sys/select.h`. `netinet/in.h` re-exports `htonl`, `htons`, `ntohl`
@@ -97,7 +101,7 @@ copying remain open.
 | --- | --- |
 | `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
 | `pthread.h`, `threads.h`, `semaphore.h` | Non-null payloads, custom creation attributes, identity and concurrent or repeated lock ownership. |
-| `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, residency vectors, remote address spaces, message addresses and ancillary data. |
+| `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, remote address spaces and ancillary data. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
 | `time.h`, `locale.h`, `mqueue.h` | Retained timer and message queue notification payloads, retained `uselocale` handles and previous-handle provenance. |

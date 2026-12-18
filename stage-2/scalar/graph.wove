@@ -1419,6 +1419,8 @@
 	(let allocate_bytes_marker "c-ext-allocate-bytes")
 	(let prefix_bytes_marker "c-ext-prefix-bytes")
 	(let region_length_marker "c-ext-region-length")
+	(let region_replace_marker "c-ext-replace-region")
+	(let region_allow_marker "c-ext-allow-bits")
 	(let region_end_marker "c-ext-end-region")
 	(let region_mask_marker "c-ext-forbid-bits")
 	(let region_bytes_marker "c-ext-region-bytes")
@@ -2028,8 +2030,20 @@
 			(let-mut region_length -1i32)
 			(let-mut region_owner -1i32)
 			(let-mut region_count -1i32)
+			(let allowed (call native_name_pair &arena &nodes parts &region_allow_marker))
+			(let forbidden (call native_name_pair &arena &nodes parts &region_mask_marker))
+			(let mask
+				(match allowed
+					(@doc "A native operand has only one mask policy.")
+					(case Absent forbidden)
+					(case _
+						(match forbidden
+							(@doc "Do not silently ignore malformed or competing directives.")
+							(case Absent allowed)
+							(case Pair (let conflict) (NativeNamePair:Invalid conflict))
+							(case Invalid (let conflict) (NativeNamePair:Invalid conflict))))))
 
-			(match (call native_name_pair &arena &nodes parts &region_mask_marker)
+			(match mask
 				(@doc "A named integer mask excludes operations which would replace unrelated native storage.")
 				(case Absent)
 				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
@@ -2049,7 +2063,11 @@
 						(@doc "A mask guards one unmodified i32 value.")
 						(then (return (call entry_at name -1i32 23u32))))
 
-					(set flags/c_mode (CArgumentMode:RegionMask name/next_sibling))
+					(set flags/c_mode
+						(match allowed
+							(@doc "Keep the declared direction of the bit restriction through emission.")
+							(case Pair (let _) (CArgumentMode:RegionAllow name/next_sibling))
+							(case _ (CArgumentMode:RegionMask name/next_sibling))))
 					(:set parameters position.to-u32 flags)
 					(set extents extents.inc)))
 
@@ -2282,8 +2300,14 @@
 					(let length_marker
 						(call read_c_marker &arena &nodes part &region_length_marker))
 					(let end_marker (call read_c_marker &arena &nodes part &region_end_marker))
+					(let replacement (call read_c_marker &arena &nodes part &region_replace_marker))
 
-					(if (:or? length_marker/error.nez? end_marker/error.nez?)
+					(if
+						(:or?
+							length_marker/error.nez?
+							end_marker/error.nez?
+							replacement/error.nez?
+							(:and? replacement/present end_marker/present))
 						(@doc "Reject malformed or repeated region markers at the formal.")
 						(then (return (call entry_at item -1i32 23u32))))
 
@@ -2305,6 +2329,20 @@
 								(case _ (return (call entry_at item -1i32 23u32))))
 
 							(set region_length index)
+							(:set parameters index.to-u32 formal)))
+
+					(if replacement/present
+						(@doc "A replacement takes one exclusive sized region and returns a fresh owner of the same nominal type.")
+						(then
+							(if (:ne? index region_owner)
+								(@doc "A bounded old count and the original cleanup contract are mandatory.")
+								(then (return (call entry_at item -1i32 23u32))))
+
+							(match formal/c_mode
+								(@doc "A shared loan cannot invalidate the previous address.")
+								(case StorageMut (set formal/c_mode CArgumentMode:RegionReplace))
+								(case _ (return (call entry_at item -1i32 23u32))))
+
 							(:set parameters index.to-u32 formal)))
 
 					(if end_marker/present
@@ -2377,6 +2415,9 @@
 												(case StorageMut
 													(set size/c_mode
 														(CArgumentMode:RegionLimit ordinal)))
+												(case RegionReplace
+													(set size/c_mode
+														(CArgumentMode:RegionExact ordinal)))
 												(case RegionRelease
 													(set size/c_mode
 														(CArgumentMode:RegionExact ordinal)))
@@ -3281,6 +3322,14 @@
 								(then (return (call entry_at nodes[site.to-u32] -1i32 23u32))))
 
 							(set has_text_selector true)))
+
+					(match item/c_mode
+						(@doc "Require matching nominal ownership after resolving the native result declaration.")
+						(case RegionReplace
+							(if (:ne? item/type result_type)
+								(@doc "A replacement must preserve its release contract and failure sentinel.")
+								(then (return (call entry_at result_node -1i32 23u32)))))
+						(case _))
 
 					(match item/request
 						(@doc "Validate roles against the resolved native modes before any call can capture them.")

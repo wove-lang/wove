@@ -1249,6 +1249,11 @@ void wvrt_region_flags(unsigned int flags, unsigned int mask, int32_t file, uint
 	if (flags & mask) wvrt_trap_at_span(file, start, end, "forbidden native flags");
 }
 
+// Reject unknown modes before an operation can invalidate more than the original range.
+void wvrt_region_allowed(unsigned int flags, unsigned int mask, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_region_flags(flags, ~mask, file, start, end);
+}
+
 // Allocate the full header and the requested byte tail at the native alignment.
 wvrt_c_storage *wvrt_c_storage_new_tail(size_t wvrt_size, size_t wvrt_alignment,
 	size_t wvrt_tail, size_t wvrt_count, uint32_t wvrt_capacity,

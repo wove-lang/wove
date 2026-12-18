@@ -2038,6 +2038,15 @@ sentinel means failure. A successful zero address remains live.
   Zero retires the owner. Failure preserves it for retry or scope cleanup.
 * `(c-ext-owned (drop shmdt) (region -1))` models an address without a
   known extent. Only the matching exclusive release can borrow it.
+* Mark the exclusive original with `(@pragma (c-ext-replace-region))`
+  and pair it with the original length using `c-ext-region-bytes`.
+  The function must return the same sized owner type and mark its new
+  length with `c-ext-region-length`. Both counts must be nonzero and the
+  old count must match exactly. The bridge promises the old range stays
+  live on failure. Success retires the original even at the same address.
+  Only the returned owner then carries the new cleanup extent.
+* `(c-ext-allow-bits flags MREMAP_MAYMOVE)` permits zero or any subset
+  of the named mask. It rejects all other bits before the native call.
 * `(c-ext-forbid-bits flags MAP_FIXED)` rejects a captured `i32` flag word
   with any of the specified bits set. The caller still supplies the flags
   and the explicit null address hint.
