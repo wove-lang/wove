@@ -244,7 +244,7 @@ contract with `(only (type Counter))` and write the `impl` where you use it.
 (let result s.finish)
 ```
 
-Trait methods can end in `?`. Bind `(fn eq? foo_equals)` in the `impl` and call `(a.eq? b)`.
+Trait and inherent methods allow hyphens and a final `?`. Bind `(fn is-open? is_open)` in the `impl` and call `state.is-open?`.
 
 ## Workers
 
