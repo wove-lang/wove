@@ -842,27 +842,18 @@ def handle_record(kind: Type) -> bool:
 		and len(kind.fields) == 1 and isinstance(next(iter(kind.fields.values())).kind, NativePointerOwner))
 
 
-# Resolve only compiler-used optional copyable Wove enum payloads through the normal canonical type table.
-def read_optional_enum(payload: Node, records: dict[str, NamedType]) -> OptionalRecord | None:
-	kind = records.get(payload.text) if isinstance(payload, Atom) and not payload.quoted else None
-	# Arrays and views retain their existing separate optional readers.
-	if not isinstance(kind, Record) or (kind.tag_variants is None and kind.payload_variants is None):
-		return None
-	# An owning or native enum needs a different cleanup or ABI contract, outside this seed slice.
-	if kind.native or not copyable(kind):
-		raise SourceError(payload.line)
-	return OptionalRecord(kind)
+# Resolve record identity before specialization has necessarily completed every field layout.
+def optional_record(kind: Type) -> bool:
+	return isinstance(kind, Record) and not kind.native and (
+		kind.payload_variants is None or copyable(kind))
 
 
-# Admit the signed and unsigned 32-bit scalar options beside existing canonical enum options.
+# A present optional retains its canonical Wove payload and transfers any owned fields.
 def read_optional_value(payload: Node, records: dict[str, NamedType]) -> OptionalRecord | OptionalScalar | None:
-	kind = read_optional_enum(payload, records)
-	# Nominal enum lookup retains its existing defining identity and ownership checks.
-	if kind is not None:
-		return kind
-	# Permit a nominal wrapper around a single native owner.
-	if isinstance(payload, Atom) and handle_record(records.get(payload.text)):
-		return OptionalRecord(records[payload.text])
+	kind = records.get(payload.text) if isinstance(payload, Atom) and not payload.quoted else None
+	# Ordinary records and copyable enums share the existing presence wrapper.
+	if optional_record(kind):
+		return OptionalRecord(kind)
 	# Other scalar, native and aggregate option payloads retain the seed's existing refusal.
 	if isinstance(payload, Atom) and not payload.quoted and payload.text in (U32, I32) and payload.text not in records:
 		return OptionalScalar(payload.text)
@@ -902,12 +893,10 @@ def read_optional_view(payload: Node, records: dict[str, NamedType]) -> Optional
 # Read a value input or a shared or mutable view of a supported element.
 def parameter_type(node: Node, records: dict[str, NamedType]) -> Type:
 	node = type_prefix_form(node)
-	# Copyable options and borrowed formals carry no ownership of their payload.
+	# Optional values transfer their active payload. Borrowed options retain their view.
 	if isinstance(node, Form) and node.tag == "optional":
 		payload, = checked_form(node, "optional", 1).operands
 		kind = read_optional_value(payload, records)
-		if kind is not None and not copyable(kind):
-			raise SourceError(node.line)
 		return kind if kind is not None else read_optional_view(payload, records)
 	# Copyable types are written as bare symbols.
 	if isinstance(node, Atom) and not node.quoted:
@@ -979,6 +968,11 @@ def read_signature(params_node: Form, returns_node: Form, records: dict[str, Nam
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in ("true", "false") or field.tag in params:
 			raise SourceError(param.line)
 		params[field.tag] = parameter_type(field.operands[0], records)
+	return params, result_type(returns_node, records)
+
+
+# Operation contracts and concrete functions use identical return rules, including void.
+def result_type(returns_node: Form, records: dict[str, NamedType]) -> Type:
 	result_node, = checked_form(returns_node, "returns", 1).operands
 	# Array results retain their exact inline value or transferred owner representation.
 	if isinstance(result_node, Form) and result_node.tag == "[]":
@@ -999,7 +993,7 @@ def read_signature(params_node: Form, returns_node: Form, records: dict[str, Nam
 		# Borrowed results have no seed return representation.
 		if result != VOID and not isinstance(result, Record) and not copyable(result):
 			raise SourceError(result_node.line)
-	return params, result
+	return result
 
 
 # Read the signature before lowering calls, including forward calls.
@@ -2256,9 +2250,8 @@ class FunctionEmitter:
 			if isinstance(value.kind, BufferType) and value.kind.access == MUT:
 				kind = OptionalView(value.kind)
 				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
-			# The payload is either a transferred handle wrapper or a copyable canonical enum.
-			if handle_record(value.kind) or (isinstance(value.kind, Record) and copyable(value.kind)
-				and (value.kind.tag_variants is not None or value.kind.payload_variants is not None)):
+			# Preserve the original record identity when constructing a present value.
+			if optional_record(value.kind):
 				kind = OptionalRecord(value.kind)
 				return self.temporary(kind, f"({c_type(kind)}){{true, {value.c}}}")
 			# Keep the payload signedness and preserve zero as a present value.
@@ -4445,9 +4438,8 @@ class SeedInstances:
 				params, result = checked_form(signature, "fn-type", 2).operands
 				records = self.modules[owner].type_bindings
 				expected = tuple(parameter_type(t, records) for t in checked_form(params, "params").operands)
-				payload, = checked_form(result, "returns", 1).operands
 				# Only exact signatures can supply a typed compile-time operation.
-				if expected != tuple(t for _, t in target.params) or parameter_type(payload, records) != target.result:
+				if expected != tuple(t for _, t in target.params) or result_type(result, records) != target.result:
 					raise SourceError(site.line)
 			self.modules[owner].bindings[local] = target
 
