@@ -202,6 +202,17 @@ Neither tested profile declared `free_aligned_sized`, `free_sized`,
 `memalignment`, `strfromd128`, `strfromd32`, `strfromd64`, `strfromf16`,
 `strtod128`, `strtod32` or `strtod64`. Other targets and modes may differ.
 
+### Socket and IP selectors
+
+`netinet/in.h` and `sys/socket.h` expose optional integer constants for
+IP and IPv6 options, multicast, socket options and message flags. Each
+name depends on the selected header profile. Neither tested SDK exposes
+`IPV6_FLOWINFO`, `IP_LOCAL_PORT_RANGE`, `MSG_CMSG_CLOFORK` or `SOCK_CLOFORK`.
+IPv6 aggregate initializer macros still need a native
+initializer context. `CMSG_DATA`, `CMSG_FIRSTHDR`, `CMSG_NXTHDR`,
+`CMSG_LEN` and `CMSG_SPACE` need an aligned ancillary buffer and checked
+message extents. Identifiers alone do not enable descriptor transfer.
+
 ### Signal dispositions
 
 On profiles exposing `sig_t`, `signal` and `sigset` admit only `SIG_DFL`

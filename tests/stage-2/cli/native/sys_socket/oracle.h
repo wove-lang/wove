@@ -25,8 +25,9 @@ static inline int32_t fixture_constants(const int32_t *values)
 		SOCK_STREAM, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET, SOCK_RDM,
 		SOL_SOCKET, SO_REUSEADDR, SO_REUSEPORT, SO_KEEPALIVE, SO_BROADCAST, SO_ERROR, SO_TYPE,
 		SHUT_RD, SHUT_WR, SHUT_RDWR, MSG_PEEK, MSG_WAITALL, MSG_DONTWAIT,
+		MSG_CTRUNC, MSG_DONTROUTE, SCM_RIGHTS, SOMAXCONN, SO_RCVBUF, SO_SNDTIMEO,
 	};
-	_Static_assert(sizeof native / sizeof *native == 28, "match the Wove array extent");
+	_Static_assert(sizeof native / sizeof *native == 34, "match the Wove array extent");
 	// Keep target-specific encodings and aliases in the native header.
 	for (size_t i = 0; i < sizeof native / sizeof *native; ++i) {
 		if (values[i] != native[i])
