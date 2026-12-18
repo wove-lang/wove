@@ -1656,6 +1656,20 @@ tail. Its temporary terminator lasts through the call. For example,
 result before treating the destination as a terminated string. Callers
 must match the format to the promoted arguments.
 
+For synchronous input, pair `(c-ext-variadic ...)` with
+`(c-ext-terminated-tail)`. This admits shared views of nominal native
+integer elements alongside ordinary promoted scalars. Each view is
+copied once in its exact native element type, including a final zero
+even for an empty view. Embedded zeros are rejected. The callee must
+only read the copies during the call and must neither retain nor return
+their addresses. This excludes output conversions and scanning.
+
+For example, `(call printf "%s%d%ls" &label 2u8 &wide)` requires a
+`Char` view for `label` and a `WChar` view for `wide`. Supply the exact
+native types, order and number of operands required by the format,
+including precision and width arguments. Wove does not parse formats.
+Clang cannot verify the contents of a dynamic format.
+
 For an open variadic call, use `...` as the destination to select the
 entire tail by command.
 

@@ -86,9 +86,10 @@ static literal payloads. The getters allow immediate presence tests only.
 Thread-exit destructors, dynamic payload lifetimes and typed access through
 the returned pointer still require additional contracts.
 
-Wide output through `fwprintf`, `wprintf` and `swprintf` uses the ordinary
-variadic tail. Callers match formats to supported operands and check signed
-results before using output. `openlog` accepts null or a static identifier.
+Narrow and wide formatted output, including `asprintf`, `dprintf` and
+`syslog`, accepts promoted scalars and synchronous terminated copies
+of shared native integer views such as `Char` and `WChar`. Callers match formats to
+supported operands and check signed results before using output. `openlog` accepts null or a static identifier.
 `syslog` takes the raw narrow format. The six narrow and wide
 scanning functions support initialized scalar outputs only. Buffer,
 allocation and pointer conversions and other variadic arguments remain
