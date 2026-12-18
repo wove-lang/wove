@@ -1037,20 +1037,27 @@ struct wvrt_c_storage {
 	size_t wvrt_count_offset;
 };
 
-// Allocate an inactive owner and zeroed storage at the actual C type's alignment.
+// Keep the trapping allocation contract for callers requiring a slot.
 wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
+	wvrt_c_storage *storage = wvrt_c_storage_try_new(wvrt_size, wvrt_alignment);
+	if (!storage) wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "could not allocate C storage");
+	return storage;
+}
+
+// Release a partial allocation before reporting an absent native owner.
+wvrt_c_storage *wvrt_c_storage_try_new(size_t wvrt_size, size_t wvrt_alignment) {
 	wvrt_c_storage *wvrt_storage = malloc(sizeof *wvrt_storage);
 	// A complete native object has a nonzero size and alignment.
 	if (wvrt_storage == NULL || wvrt_size == 0 || wvrt_alignment == 0) {
 		free(wvrt_storage);
-		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "could not allocate C storage");
+		return NULL;
 	}
 	wvrt_storage->wvrt_data = wvrt_calloc(1, wvrt_size, wvrt_alignment);
 	// Nothing owns the raw allocation if the constructor cannot finish.
 	if (wvrt_storage->wvrt_data == NULL) {
 		free(wvrt_storage);
-		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "could not allocate C storage");
+		return NULL;
 	}
 	wvrt_storage->wvrt_result = WVRT_VECTOR_UNTRACKED;
 	wvrt_storage->region_length = 0;

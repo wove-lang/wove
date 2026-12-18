@@ -2240,6 +2240,17 @@ its old links remain in storage. Each linked node must stay in its original
 slot until removed. All incoming paths must agree on membership before
 either operation. No automatic unlink occurs.
 
+### Recoverable native storage
+
+Use `(let-mut lock (native:try-alloc Mutex))` for a fixed, address-based
+native owner. Test `(owner:is-null lock)` before passing the slot to its
+initializer. A failed allocation releases partial storage and returns a
+missing owner. An allocated slot is still inactive until initialization
+succeeds. The ordinary lifetime checks apply on both paths.
+
+`native:alloc` retains its allocation trap. Variable layouts, scoped slots
+and pointer handles keep their existing construction rules.
+
 ### Native allocation roots
 
 A fieldless native record with `(@pragma (c-ext-root-slot))` represents a
