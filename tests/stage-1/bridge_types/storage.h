@@ -63,4 +63,23 @@ static inline int32_t fixture_close(fixture_handle handle) {
 	return marker;
 }
 
+static int32_t fixture_releases;
+
+// A zero identifier is live only when its initializer succeeds.
+static inline int32_t fixture_issue(int32_t *id, int32_t status) {
+	*id = 0;
+	return status;
+}
+
+// An immutable loan supplies the identifier by value.
+static inline int32_t fixture_lookup(int32_t id) {
+	return id == 0 ? 42 : -1;
+}
+
+// Detect premature release, double release, and passing an address instead of the identifier.
+static inline int32_t fixture_release(int32_t id) {
+	fixture_releases += id == 0 ? 1 : 100;
+	return 0;
+}
+
 #endif

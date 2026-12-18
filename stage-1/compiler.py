@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 
 from bridge_types import (
-	NativeType, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
+	NativeType, StorageMode, c_bridges, declarations, native_pragmas, read_native_function, read_native_type,
 )
 from boolean_aliases import boolean_alias, requires_boolean_marker
 from syntax import INDEX_BASE, INDEX_SUFFIX, IDENTIFIER, QUALIFIED_PART, OPERATION_PART, WORD, Atom, Form, IndexedReceiver, Node, SourceError, form, identifier, parse, type_prefix_form
@@ -764,7 +764,11 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 		native = kind.owner.c_name
 		drop = kind.owner.storage_drop
 		yield f"if (wvrt_c_storage_active({expression})) {{"
-		yield f"    (void)({drop})(({native} *)wvrt_c_storage_data({expression}));"
+		argument = f"({native} *)wvrt_c_storage_data({expression})"
+		# Value storage releases the initialized identifier, including a zero identifier.
+		if kind.owner.storage_mode is StorageMode.VALUE:
+			argument = f"*({argument})"
+		yield f"    (void)({drop})({argument});"
 		yield "}"
 		yield f"wvrt_c_storage_free({expression});"
 	# Moved or absent array owners carry a null descriptor.
@@ -1718,6 +1722,9 @@ class FunctionEmitter:
 		for index, kind in enumerate(parameters):
 			if isinstance(kind, NativePlaceRef) and isinstance(kind.kind, NativeStorage) and values[index] != "NULL":
 				actuals[index] = f"({c_type(kind)})wvrt_c_storage_data({values[index]})"
+				# Read loans pass the identifier itself; initialization still needs its address.
+				if not kind.writable and kind.kind.owner.storage_mode is StorageMode.VALUE:
+					actuals[index] = f"*({actuals[index]})"
 		# Verify every byte view against its captured operands before entering C.
 		for buffer, size, count in callee.byte_extents:
 			mutable = parameters[buffer] == _MUT_BYTE_VIEW
@@ -3398,6 +3405,8 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 					# Preserve the destructor selected by the native pointer declaration.
 					if isinstance(kind, NativeType) and kind.pointer_drop and len(record.fields) == 1 and record.payload_variants is None:
 						kind = NativePointerOwner(kind)
+					elif isinstance(kind, NativeType) and kind.storage_drop:
+						kind = NativeStorage(kind)
 					elif not isinstance(kind, Record):
 						raise SourceError(member.line)
 				record.fields[name] = RecordField(kind, member.c_name, member.line)
@@ -3599,6 +3608,7 @@ class NativeDeclarations:
 			if fields is None:
 				owner = next((pragma for pragma in native_pragmas(node) if pragma.tag == "c-ext-owned"), None)
 				storage_drop = None
+				storage_mode = StorageMode.ADDRESS
 				pointer_drop = None
 				# The simple owner forms name the native destructor, with an explicit marker for storage.
 				if owner is not None and len(owner.operands) in (1, 2):
@@ -3608,13 +3618,14 @@ class NativeDeclarations:
 					if not representation:
 						pointer_drop = drop
 					elif (isinstance(representation[0], Atom) and not representation[0].quoted
-						and representation[0].text == "storage"):
+						and representation[0].text in {mode.value for mode in StorageMode}):
+						storage_mode = StorageMode(representation[0].text)
 						storage_drop = drop
 				# The authored pointer marker selects null predicates without interpreting C spelling.
 				scoped_pointer = any(pragma.tag == "c-ext-scoped" and any(
 					isinstance(part, Atom) and part.text == "pointer" for part in pragma.operands)
 					for pragma in native_pragmas(node))
-				kind = NativeType(spelling, owner is not None, storage_drop=storage_drop,
+				kind = NativeType(spelling, owner is not None, storage_drop=storage_drop, storage_mode=storage_mode,
 					pointer_drop=pointer_drop, scoped_pointer=scoped_pointer)
 				self.types[identity] = kind
 				return kind

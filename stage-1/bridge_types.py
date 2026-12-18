@@ -7,8 +7,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from enum import Enum
 
 from syntax import IDENTIFIER, Atom, Form, Node, SourceError, form, identifier
+
+
+class StorageMode(Enum):
+	ADDRESS = "storage"
+	VALUE = "value-storage"
 
 
 @dataclass(eq=False, frozen=True)
@@ -16,6 +22,7 @@ class NativeType:
 	c_name: str
 	owned: bool = False
 	storage_drop: str | None = None
+	storage_mode: StorageMode = StorageMode.ADDRESS
 	pointer_drop: str | None = None
 	scoped_pointer: bool = False
 
