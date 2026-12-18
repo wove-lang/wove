@@ -9,20 +9,28 @@
 	(use wove-file "../text/position.wove" (only (type BytePosition) byte_position no_byte_position))
 	(use wove-file "../values/environment.wove" (only environment_value))
 
+	(enum ConfigPathError
+		(@doc "Keep the selected environment failure intact from measurement through input diagnostics.")
+		(variants
+			(None)
+			(Invalid)
+			(UnknownVariable)
+			(EmptyBuildDirectory)))
+
 	(struct ConfigPath
-		(@doc "Own the resolved path; errors 1, 2 and 3 mean invalid path, unknown variable and empty BUILD_DIR.")
+		(@doc "Own the complete resolved path or retain its expansion failure.")
 		(fields
 			(bytes []u8)
-			(error u32)))
+			(error ConfigPathError)))
 
 	(struct PathCursor
 		(@doc "Share exact measurement and emission state while remembering slash boundaries between substitutions.")
 		(fields
 			(end u32)
 			(last u8)
-			(error u8)))
+			(error ConfigPathError)))
 
-	(fn failed_path_cursor (params (error u8)) (returns PathCursor)
+	(fn failed_path_cursor (params (error ConfigPathError)) (returns PathCursor)
 		(@doc "Carry a stable expansion reason independently of any partial byte endpoint.")
 		(body
 			(return (PathCursor:new (end 0u32) (last 0u8) (error error)))))
@@ -31,7 +39,7 @@
 	(let default_build_directory "build")
 	(let literal_dollar "$")
 
-	(fn failed_config_path (params (error u32)) (returns ConfigPath)
+	(fn failed_config_path (params (error ConfigPathError)) (returns ConfigPath)
 		(@doc "Return an unusable owner with a stable reason, without exposing partial path bytes.")
 		(body
 			(return (ConfigPath:new (bytes ([]u8:alloc 0u32)) (error error)))))
@@ -54,7 +62,7 @@
 	(fn append_path_segment (params (bytes &[]u8) (output (mut []u8)) (state PathCursor)) (returns PathCursor)
 		(@doc "Measure or emit opaque bytes while joining repeated slashes once and retaining POSIX dot components.")
 		(body
-			(if state/error.nez?
+			(if (:ne? state/error ConfigPathError:None)
 				(@doc "Preserve an earlier expansion failure without appending another segment.")
 				(then (return state)))
 
@@ -69,14 +77,14 @@
 
 					(if byte.eqz?
 						(@doc "A configured path must be representable as one native C string.")
-						(then (return (call failed_path_cursor 1u8))))
+						(then (return (call failed_path_cursor ConfigPathError:Invalid))))
 
 					(if (:and?.not? (:eq? last 47u8) (:eq? byte 47u8))
 						(@doc "A directory value ending in slash joins the following filename with one separator.")
 						(then
 							(if (:eq? end u32:MAX)
 								(@doc "The complete expanded byte count must remain representable before it advances.")
-								(then (return (call failed_path_cursor 1u8))))
+								(then (return (call failed_path_cursor ConfigPathError:Invalid))))
 
 							(if (:lt? end output.len)
 								(@doc "Write only within the supplied view; the measurement pass still counts bytes without output storage.")
@@ -87,12 +95,12 @@
 
 					(:set at at.inc)))
 
-			(return (PathCursor:new (end end) (last last) (error 0u8)))))
+			(return (PathCursor:new (end end) (last last) (error ConfigPathError:None)))))
 
 	(fn write_environment_path (params (path &[]u8) (environment &[]u8) (output (mut []u8))) (returns PathCursor)
 		(@doc "Expand $NAME and ${NAME}, preserve $$ literally, and retain errors independently of the complete width.")
 		(body
-			(let-mut cursor (PathCursor:new (end 0u32) (last 0u8) (error 0u8)))
+			(let-mut cursor (PathCursor:new (end 0u32) (last 0u8) (error ConfigPathError:None)))
 			(let-mut at 0u32)
 
 			(while (:lt? at path.len)
@@ -104,9 +112,9 @@
 							(:set cursor
 								(call append_path_segment &path[at..at.inc] (&mut output) cursor))
 
-							(if cursor/error.nez?
+							(if (:ne? cursor/error ConfigPathError:None)
 								(@doc "Stop expansion when an authored literal segment is invalid or too wide.")
-								(then (return (call failed_path_cursor 1u8))))
+								(then (return (call failed_path_cursor ConfigPathError:Invalid))))
 
 							(:set at at.inc)
 							(continue)))
@@ -115,7 +123,7 @@
 
 					(if (:eq? at path.len)
 						(@doc "A trailing dollar lacks the required variable name or escaped dollar.")
-						(then (return (call failed_path_cursor 1u8))))
+						(then (return (call failed_path_cursor ConfigPathError:Invalid))))
 
 					(if (:eq? path[at] 36u8)
 						(@doc "A doubled dollar requests one literal dollar without consulting the environment.")
@@ -123,9 +131,9 @@
 							(:set cursor
 								(call append_path_segment &literal_dollar (&mut output) cursor))
 
-							(if cursor/error.nez?
+							(if (:ne? cursor/error ConfigPathError:None)
 								(@doc "Preserve failure when the escaped literal dollar cannot be appended.")
-								(then (return (call failed_path_cursor 1u8))))
+								(then (return (call failed_path_cursor ConfigPathError:Invalid))))
 
 							(:set at at.inc)
 							(continue)))
@@ -138,7 +146,7 @@
 
 					(if (:or? (:eq? at path.len) (:not? (call path_name_start path[at])))
 						(@doc "Empty, numeric-first and unterminated references are invalid configuration spellings.")
-						(then (return (call failed_path_cursor 1u8))))
+						(then (return (call failed_path_cursor ConfigPathError:Invalid))))
 
 					(let start at)
 
@@ -154,7 +162,7 @@
 						(then
 							(if (:or? (:eq? at path.len) (:ne? path[at] 125u8))
 								(@doc "A braced reference requires its closing brace immediately after the name.")
-								(then (return (call failed_path_cursor 1u8))))
+								(then (return (call failed_path_cursor ConfigPathError:Invalid))))
 
 							(:set at at.inc)))
 
@@ -170,7 +178,9 @@
 						(then
 							(if build_dir.not?
 								(@doc "Only BUILD_DIR has a compiler-owned fallback for a missing environment variable.")
-								(then (return (call failed_path_cursor 2u8))))
+								(then
+									(return
+										(call failed_path_cursor ConfigPathError:UnknownVariable))))
 
 							(:set cursor
 								(call append_path_segment
@@ -178,16 +188,19 @@
 						(else
 							(if (:and? build_dir (:eq? selected/start selected/end))
 								(@doc "An explicitly empty build directory must never turn a relative configured destination into a root path.")
-								(then (return (call failed_path_cursor 3u8))))
+								(then
+									(return
+										(call failed_path_cursor
+											ConfigPathError:EmptyBuildDirectory))))
 
 							(:set cursor
 								(call append_path_segment
 									&environment[selected/start..selected/end] (&mut output)
 									cursor))))
 
-					(if cursor/error.nez?
+					(if (:ne? cursor/error ConfigPathError:None)
 						(@doc "Stop when the selected environment value or fallback cannot be appended.")
-						(then (return (call failed_path_cursor 1u8))))))
+						(then (return (call failed_path_cursor ConfigPathError:Invalid))))))
 
 			(return cursor)))
 
@@ -205,7 +218,7 @@
 			(let result
 				(call write_environment_path &decoded[0u32..text/written] &environment (&mut empty)))
 
-			(if result/error.nez?
+			(if (:ne? result/error ConfigPathError:None)
 				(@doc "A failed expansion cannot publish a measured endpoint.")
 				(then (return (call no_byte_position))))
 
@@ -219,29 +232,29 @@
 
 			(if (:ne? text/error JsonError:None)
 				(@doc "Reject a malformed JSON path before measuring or allocating its expanded value.")
-				(then (return (call failed_config_path 1u32))))
+				(then (return (call failed_config_path ConfigPathError:Invalid))))
 
 			(let raw &decoded[0u32..text/written])
 			(let-mut empty ([]u8:alloc 0u32))
 			(let width (call write_environment_path &raw &environment (&mut empty)))
 
-			(if width/error.nez?
+			(if (:ne? width/error ConfigPathError:None)
 				(@doc "Expansion reasons retain their original public codes without becoming negative cursors.")
-				(then (return (call failed_config_path width/error.to-u32))))
+				(then (return (call failed_config_path width/error))))
 
 			(if width/end.eqz?
 				(@doc "An empty expanded path cannot name a configured filesystem destination.")
-				(then (return (call failed_config_path 1u32))))
+				(then (return (call failed_config_path ConfigPathError:Invalid))))
 
 			(let-mut bytes ([]u8:alloc width/end))
 			(let written (call write_environment_path &raw &environment (&mut bytes)))
 
 			(if
 				(:or?
-					written/error.nez?
+					(:ne? written/error ConfigPathError:None)
 					(:ne? written/end width/end)
 					(call has_invalid_utf8 &bytes))
 				(@doc "The immutable invocation snapshot makes measurement and emission identical, including raw environment values.")
-				(then (return (call failed_config_path 1u32))))
+				(then (return (call failed_config_path ConfigPathError:Invalid))))
 
-			(return (ConfigPath:new (bytes (move bytes)) (error 0u32))))))
+			(return (ConfigPath:new (bytes (move bytes)) (error ConfigPathError:None))))))

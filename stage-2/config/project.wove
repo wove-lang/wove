@@ -26,6 +26,7 @@
 	(use wove-file "./compiler.wove" (only (type ConfigResult) reader_failure config_failed config_diagnostic_code config_result copy_config_name))
 	(use wove-file "./defaults.wove" (only project_default_scalar))
 	(use wove-file "./entries.wove" (only validate_entry_map))
+	(use wove-file "./errors.wove" (only (type ConfigSchemaError)))
 	(use wove-file "./libraries.wove" (only validate_library_paths))
 	(use wove-file "./schema.wove" (only (type ProjectRule) project_rule_count project_key_bytes project_key_width write_project_schema project_rule project_compiler_rule project_mode_entry_rule))
 	(use wove-file "./value_kind.wove" (only (type RequiredValueKind)))
@@ -34,13 +35,12 @@
 	(struct ProjectRead
 		(@doc "Report profile selection and any error against the original project configuration.")
 		(fields
-			(schema_code u32)
+			(schema_error ConfigSchemaError)
 			(start u32)
 			(end u32)
 			(default_profile i32)
 			(selected_profile i32)
-			(failure ConfigFailureFacts)
-			(unknown_profile bool)))
+			(failure ConfigFailureFacts)))
 
 	(struct ProjectSetting
 		(@doc "Associate a validated project rule with the scalar value supplied by its selected configuration.")
@@ -63,16 +63,15 @@
 	(fn project_diagnostic_code (params (project ProjectRead)) (returns u32)
 		(@doc "Publish the project failure for a command or diagnostic consumer.")
 		(body
-			(return (call config_diagnostic_code project/schema_code project/failure))))
+			(return (call config_diagnostic_code project/schema_error project/failure))))
 
-	(fn project_failure (params (schema_code u32) (start u32) (end u32)) (returns ProjectRead)
+	(fn project_failure (params (schema_error ConfigSchemaError) (start u32) (end u32)) (returns ProjectRead)
 		(@doc "Report an error with its original byte span and no usable profile rows.")
 		(body
 			(return
 				(ProjectRead:new
-					(unknown_profile false) (failure (call no_config_failure_facts))
-					(schema_code schema_code) (start start) (end end) (default_profile -1i32)
-					(selected_profile -1i32)))))
+					(failure (call no_config_failure_facts)) (schema_error schema_error)
+					(start start) (end end) (default_profile -1i32) (selected_profile -1i32)))))
 
 	(fn project_schema_failure (params (result ConfigResult) (cause ConfigFailureCause) (scope u32) (rule i32) (expected RequiredValueKind) (field JsonNode) (bad JsonNode)) (returns ConfigResult)
 		(@doc "Decorate only an original schema rejection with its already selected field, offending value, scope and validator; no key lookup, decode or profile provenance is reconstructed.")
@@ -111,7 +110,7 @@
 	(fn project_read_failure (params (result ConfigResult)) (returns ProjectRead)
 		(@doc "Forward the original config code/span and retained schema authority through project preparation and profile validation.")
 		(body
-			(let-mut rejected (call project_failure result/schema_code result/start result/end))
+			(let-mut rejected (call project_failure result/schema_error result/start result/end))
 			(:set rejected/failure result/failure)
 			(return rejected)))
 
@@ -149,7 +148,8 @@
 				(then
 					(return
 						(call project_schema_failure
-							(call config_result 13u32 object/start object/end)
+							(call config_result
+								ConfigSchemaError:ExpectedObject object/start object/end)
 							ConfigFailureCause:KindMismatch scope -1i32
 							(RequiredValueKind:JsonShape JsonKind:Object) object object))))
 
@@ -170,7 +170,7 @@
 						(then
 							(return
 								(call project_schema_failure
-									(call config_result 14u32 start end)
+									(call config_result ConfigSchemaError:UnknownKey start end)
 									ConfigFailureCause:UnknownKey scope -1i32
 									RequiredValueKind:Unspecified value value))))
 
@@ -181,7 +181,7 @@
 						(then
 							(return
 								(call project_schema_failure
-									(call config_result 14u32 start end)
+									(call config_result ConfigSchemaError:UnknownKey start end)
 									ConfigFailureCause:UnknownKey scope -1i32
 									RequiredValueKind:Unspecified value value))))
 
@@ -194,7 +194,10 @@
 
 							(if (:eq? setting/rule id)
 								(@doc "Decoded duplicate keys share a rule ID.")
-								(then (return (call config_result 15u32 start end))))
+								(then
+									(return
+										(call config_result
+											ConfigSchemaError:DuplicateKey start end))))
 
 							(let sibling nodes[previous.to-u32])
 							(:set previous sibling/next_sibling)))
@@ -208,7 +211,9 @@
 						(@doc "A list element or a whole field can be the precise origin of a type error.")
 						(then
 							(let bad nodes[invalid.to-u32])
-							(let result (call config_result 16u32 bad/start bad/end))
+							(let result
+								(call config_result
+									ConfigSchemaError:InvalidValue bad/start bad/end))
 
 							(if
 								(:or?
@@ -263,7 +268,7 @@
 
 					(:set child value/next_sibling)))
 
-			(return (call config_result 0u32 0u32 0u32))))
+			(return (call config_result ConfigSchemaError:None 0u32 0u32))))
 
 	(fn valid_project_name (params (text &[]u8) (width u32)) (returns bool)
 		(@doc "A decoded profile name must be nonempty and fit on one diagnostic line.")
@@ -352,7 +357,10 @@
 
 					(if (:not? (call valid_project_name &name length))
 						(@doc "Report explicit empty names or decoded control characters at the name value.")
-						(then (return (call project_failure 17u32 value/start value/end))))
+						(then
+							(return
+								(call project_failure
+									ConfigSchemaError:InvalidProfileName value/start value/end))))
 
 					(let-mut previous first)
 
@@ -365,7 +373,11 @@
 
 							(if (call same_bytes &name 0u32 length &previous_name 0u32 prior_width)
 								(@doc "The latest spelling locates a duplicate diagnostic.")
-								(then (return (call project_failure 18u32 value/start value/end))))
+								(then
+									(return
+										(call project_failure
+											ConfigSchemaError:DuplicateProfile value/start
+											value/end))))
 
 							(let object nodes[previous.to-u32])
 							(:set previous object/next_sibling)))
@@ -387,14 +399,13 @@
 			(if (:and? use_default.not? selected.ltz?)
 				(@doc "The profiles array is where a requested profile name can be added or corrected.")
 				(then
-					(let-mut rejected (call project_failure 19u32 list_start list_end))
-					(:set rejected/unknown_profile true)
-					(return rejected)))
+					(return
+						(call project_failure ConfigSchemaError:UnknownProfile list_start list_end))))
 
 			(return
 				(ProjectRead:new
-					(failure (call no_config_failure_facts)) (unknown_profile false)
-					(schema_code 0u32) (start 0u32) (end 0u32) (default_profile defaults)
+					(failure (call no_config_failure_facts)) (schema_error ConfigSchemaError:None)
+					(start 0u32) (end 0u32) (default_profile defaults)
 					(selected_profile selected)))))
 
 	(fn prepare_project_settings (params (source &[]u8) (nodes (mut []JsonNode)) (settings (mut []ProjectSetting))) (returns ConfigResult)
@@ -410,7 +421,10 @@
 
 			(if (:lt? settings.len.to-i32 rows)
 				(@doc "Use a side table large enough to index all of the parsed nodes.")
-				(then (return (call config_result 20u32 parsed/start parsed/end))))
+				(then
+					(return
+						(call config_result
+							ConfigSchemaError:SettingsCapacity parsed/start parsed/end))))
 
 			(let-mut row 0i32)
 
@@ -420,7 +434,7 @@
 					(:set settings row.to-u32 (ProjectSetting:new (rule -1i32) (scalar 0u32)))
 					(:set row row.inc)))
 
-			(return (call config_result 0u32 0u32 0u32))))
+			(return (call config_result ConfigSchemaError:None 0u32 0u32))))
 
 	(fn read_project_settings (params (source &[]u8) (requested &[]u8) (nodes &[]JsonNode) (settings (mut []ProjectSetting)) (names &[]u8) (rules &[]ProjectRule)) (returns ProjectRead)
 		(@doc "Validate the parsed tree against the initialized schema, then resolve the requested profile.")

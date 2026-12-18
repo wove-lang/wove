@@ -19,6 +19,7 @@
 	(use wove-lib "lib:cli/argv" (only (type ArgSpecForm) (type ArgKind)))
 	(use wove-lib "lib:json" (only (type JsonError) (type JsonParseResult) (type JsonKind) (type JsonNode) jsonc_parse json_decode_string))
 	(use wove-file "../diagnostics/config_facts.wove" (only (type ConfigFailureFacts) (type ConfigFailureCause) no_config_failure_facts))
+	(use wove-file "./errors.wove" (only (type ConfigSchemaError) schema_diagnostic_code))
 
 	(struct CompilerOptions
 		(@doc "Carry the effective compiler diagnostic style, color, and error limit.")
@@ -38,7 +39,7 @@
 	(struct ConfigResult
 		(@doc "Retain the byte span of a configuration error so its caller can show the original key or value.")
 		(fields
-			(schema_code u32)
+			(schema_error ConfigSchemaError)
 			(start u32)
 			(end u32)
 			(failure ConfigFailureFacts)))
@@ -123,18 +124,18 @@
 
 			(return -1i32)))
 
-	(fn config_result (params (schema_code u32) (start u32) (end u32)) (returns ConfigResult)
+	(fn config_result (params (schema_error ConfigSchemaError) (start u32) (end u32)) (returns ConfigResult)
 		(@doc "Return the error and its original byte span.")
 		(body
 			(return
 				(ConfigResult:new
-					(failure (call no_config_failure_facts)) (schema_code schema_code) (start start)
-					(end end)))))
+					(failure (call no_config_failure_facts)) (schema_error schema_error)
+					(start start) (end end)))))
 
 	(fn reader_failure (params (parsed JsonParseResult)) (returns ConfigResult)
 		(@doc "Retain the typed reader failure and original byte span without inventing a schema diagnostic.")
 		(body
-			(let-mut result (call config_result 0u32 parsed/start parsed/end))
+			(let-mut result (call config_result ConfigSchemaError:None parsed/start parsed/end))
 			(:set result/failure/cause ConfigFailureCause:Syntax)
 			(:set result/failure/syntax parsed/error)
 			(return result)))
@@ -142,21 +143,24 @@
 	(fn config_failed (params (result ConfigResult)) (returns bool)
 		(@doc "Check the reader and schema domains before consuming any settings.")
 		(body
-			(return (:or? (:ne? result/failure/syntax JsonError:None) result/schema_code.nez?))))
+			(return
+				(:or?
+					(:ne? result/failure/syntax JsonError:None)
+					(:ne? result/schema_error ConfigSchemaError:None)))))
 
-	(fn config_diagnostic_code (params (schema_code u32) (facts ConfigFailureFacts)) (returns u32)
+	(fn config_diagnostic_code (params (schema_error ConfigSchemaError) (facts ConfigFailureFacts)) (returns u32)
 		(@doc "Publish the reader's diagnostic number only at a numeric protocol boundary.")
 		(body
 			(if (:ne? facts/syntax JsonError:None)
 				(@doc "A parser rejection has no schema code.")
 				(then (return (enum:ordinal facts/syntax))))
 
-			(return schema_code)))
+			(return (call schema_diagnostic_code schema_error))))
 
 	(fn bad_value (params (value JsonNode)) (returns ConfigResult)
 		(@doc "Report a schema type or range failure at the complete value.")
 		(body
-			(return (call config_result 16u32 value/start value/end))))
+			(return (call config_result ConfigSchemaError:InvalidValue value/start value/end))))
 
 	(fn read_compiler_config (params (source &[]u8) (nodes (mut []JsonNode)) (names &[]u8) (output (mut []CompilerOptions))) (returns ConfigResult)
 		(@doc "Validate supplied JSONC and write one options row on success. Pass the packed schema names and at least one output row.")
@@ -171,7 +175,9 @@
 
 			(if (:ne? root/kind JsonKind:Object)
 				(@doc "The main configuration document must be an object.")
-				(then (return (call config_result 13u32 root/start root/end))))
+				(then
+					(return
+						(call config_result ConfigSchemaError:ExpectedObject root/start root/end))))
 
 			(let defaults (call compiler_defaults))
 			(let-mut human defaults/human)
@@ -193,13 +199,17 @@
 
 					(if (:ne? decoded/error JsonError:None)
 						(@doc "A validated key longer than the largest schema name is unknown.")
-						(then (return (call config_result 14u32 key_start key_end))))
+						(then
+							(return
+								(call config_result ConfigSchemaError:UnknownKey key_start key_end))))
 
 					(let row (call config_key &names &key decoded/written))
 
 					(if row.ltz?
 						(@doc "Every recognized key maps to a schema row.")
-						(then (return (call config_result 14u32 key_start key_end))))
+						(then
+							(return
+								(call config_result ConfigSchemaError:UnknownKey key_start key_end))))
 
 					(if
 						(:or?
@@ -207,7 +217,10 @@
 							(:and? (:eq? row 1i32) saw_max)
 							(:and? (:eq? row 2i32) saw_color))
 						(@doc "Reject a second occurrence of a field, including an escape-equivalent spelling.")
-						(then (return (call config_result 15u32 key_start key_end))))
+						(then
+							(return
+								(call config_result
+									ConfigSchemaError:DuplicateKey key_start key_end))))
 
 					(let kind value/kind)
 					(let option (call compiler_option row))
@@ -251,4 +264,4 @@
 			(:set output
 				0u32
 				(CompilerOptions:new (human human) (max_errors max_errors) (color color)))
-			(return (call config_result 0u32 0u32 0u32)))))
+			(return (call config_result ConfigSchemaError:None 0u32 0u32)))))
