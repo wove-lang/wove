@@ -107,7 +107,7 @@
 	(use wove-file "../source/c_markers.wove" (only (value failure_value_marker) (value handle_query_marker) (value thread_root_marker) (value thread_input_marker) (value ambient_marker) (value preserving_marker) (value terminated_tail_marker) (value scalar_outputs_marker) (value discard_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "../source/c_owners.wove" (only owns_elements owns_bytes owns_region has_prefix has_storage is_c_storage_type read_c_owner))
-	(use wove-file "../source/c_records.wove" (only is_c_record))
+	(use wove-file "../source/c_records.wove" (only is_c_record has_byte_rows))
 	(use wove-file "../source/c_tokens.wove" (only c_macro_token_mode c_macro_token_operand))
 	(use wove-file "../source/enum_compare.wove" (only enum_comparison_operation enum_comparison_keyword is_enum_comparison))
 	(use wove-file "../source/enum_forms.wove" (only enum_inline_qualifier has_enum_short_separator))
@@ -304,7 +304,7 @@
 	(use wove-file "./signatures.wove" (only read_signature_head complete_signature (type ScalarSignature)))
 	(use wove-file "./slice_options.wove" (only plan_try_slice plan_view_option))
 	(use wove-file "./specializations.wove" (only register_module_specializations validate_record_template_constants))
-	(use wove-file "./syntax.wove" (only is_enum_ordinal (type EntryHeadProof) entry_keyword_with_head_facts value_keyword_with_head_facts no_entry_keyword_facts head_is_continue no_resolved_type_mismatch no_builtin_mismatch entry_keyword value_keyword enum_operands place_keyword receiver_projection is_aggregate_allocation entry_at entry_form entry_form_from_parts entry_operands is_direct_call statement_keyword statement_head standalone_operation read_statement_for_target scalar_type scalar_operator is_fixed_initializer is_byte_view_type is_reborrow_keyword is_scalar_name same_name is_native_owner_constructor (value native_cstrs_type) (value buffered_cstrs_type) (type ScalarOperator) (type FixedArrayShape) (type EntryRead) (type StatementRead) entry_span is_storage_allocation))
+	(use wove-file "./syntax.wove" (only (value buffered_rows_type) is_enum_ordinal (type EntryHeadProof) entry_keyword_with_head_facts value_keyword_with_head_facts no_entry_keyword_facts head_is_continue no_resolved_type_mismatch no_builtin_mismatch entry_keyword value_keyword enum_operands place_keyword receiver_projection is_aggregate_allocation entry_at entry_form entry_form_from_parts entry_operands is_direct_call statement_keyword statement_head standalone_operation read_statement_for_target scalar_type scalar_operator is_fixed_initializer is_byte_view_type is_reborrow_keyword is_scalar_name same_name is_native_owner_constructor (value native_cstrs_type) (value buffered_cstrs_type) (type ScalarOperator) (type FixedArrayShape) (type EntryRead) (type StatementRead) entry_span is_storage_allocation))
 	(use wove-file "./traits/contracts.wove" (only operation_index has_operations))
 	(use wove-file "./value_types.wove" (only value_matches_type is_array_read_expectation (value postfix_receiver_value) (value static_scalar)))
 	(use wove-file "fields/destination.wove" (only (type FieldStoreDestination)))
@@ -6601,6 +6601,13 @@
 						(@doc "The original record has the requested layout and cannot become writable.")
 						(then (return (call entry_at node -1i32 24u32))))
 
+					(let layout
+						records[(:to-u32 (call record_index (call buffered_record_layout value/type)))])
+
+					(if (call has_byte_rows &source &nodes layout/first)
+						(@doc "Bytewise access to unaligned slots supplies no proof for raw foreign readers.")
+						(then (return (call entry_at node -1i32 24u32))))
+
 					(:set expressions
 						index.to-u32
 						(call runtime_expression
@@ -10136,10 +10143,13 @@
 					caller view_start))
 			(return (call entry_at node index 0u32))))
 
-	(fn plan_native_cstrs_access (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (kind ExpressionKind) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
-		(@doc "Read the count or lend one row from a named, scoped native string vector.")
+	(fn plan_native_table_access (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (operand i32) (kind ExpressionKind) (expected u32) (caller ScalarFunction) (statement i32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+		(@doc "Read the count or lend one row from a named, scoped native table.")
 		(body
-			(let load (call is_operation kind Operation:NativeCstrsLoad))
+			(let load
+				(:or?
+					(call is_operation kind Operation:NativeCstrsLoad)
+					(call is_operation kind Operation:NativeRowsLoad)))
 
 			(if
 				(:or?
@@ -10162,12 +10172,23 @@
 				(@doc "A row load takes exactly one index after its vector binding.")
 				(then (return (call entry_at node -1i32 24u32))))
 
-			(let-mut vector_type native_cstrs_type)
+			(let binary
+				(:or?
+					(call is_operation kind Operation:NativeRowsLen)
+					(call is_operation kind Operation:NativeRowsLoad)))
+			(let-mut vector_type (if binary
+				(@doc "Only rows-len and rows-load accept tables of fixed-width binary values.")
+				(then buffered_rows_type)
+				(else native_cstrs_type)))
 			(let binding
 				(call find_local
 					&locals &source &nodes &statements caller/first_statement statement reference))
 
-			(if (:and? binding.not-ltz? (:eq? statements[binding.to-u32]/type buffered_cstrs_type))
+			(if
+				(:and?
+					binary.not?
+					binding.not-ltz?
+					(:eq? statements[binding.to-u32]/type buffered_cstrs_type))
 				(@doc "A caller-backed table uses the same Wove operations with its own bounded descriptor.")
 				(then (:set vector_type buffered_cstrs_type)))
 
@@ -11209,12 +11230,14 @@
 
 			(if
 				(:or?
+					(call is_operation tag Operation:NativeRowsLen)
+					(call is_operation tag Operation:NativeRowsLoad)
 					(call is_operation tag Operation:NativeCstrsLen)
 					(call is_operation tag Operation:NativeCstrsLoad))
-				(@doc "Inspect a checked native string vector without exposing its C pointers.")
+				(@doc "Inspect a checked native table without exposing its C pointers.")
 				(then
 					(return
-						(call plan_native_cstrs_access
+						(call plan_native_table_access
 							&bindings/local_index &source &nodes node index parts/operands tag
 							expected caller statement view_start &parameters &records &statements
 							(&mut expressions) (&mut loan_context)))))

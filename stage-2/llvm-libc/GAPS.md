@@ -367,9 +367,10 @@ On glibc, `gethostent_r`, `gethostbyname_r`, `gethostbyname2_r` and
 `gethostbyaddr_r` use the same trailing resolver error and a separate
 `HostResult`. Check the status and the result before reading the canonical
 name, address family or byte length. The binary address input uses the
-caller's `SockLen`, independently of the scratch capacity. The address and
-alias lists remain inaccessible. Address rows need bounds from `h_length`
-and a loan of the original record and buffer.
+caller's `SockLen`, independently of the scratch capacity. Read `h_aliases` as a
+bounded string table and `h_addr_list` as fixed-width byte rows. Each
+address borrows the original record and scratch storage for exactly
+`h_length` bytes. Raw forwarding of this record remains unsupported.
 
 ### Recycled calendar, locale and login records
 

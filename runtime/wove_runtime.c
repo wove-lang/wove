@@ -337,6 +337,41 @@ static char *wvrt_buffered_string_pointer(const unsigned char *wvrt_slot) {
 	return wvrt_value;
 }
 
+// Validate the full terminated pointer table once, using byte copies even for unaligned slots.
+wvrt_c_buffered_rows wvrt_c_buffered_row_table(wvrt_slice bytes, int32_t width, char *const *table,
+	int32_t file, uint32_t start, uint32_t end) {
+	// Reject nonpositive widths before conversion or address arithmetic.
+	if (width <= 0) {
+		wvrt_trap_at_span(file, start, end, "invalid C record row width");
+	}
+	wvrt_slice tail = wvrt_buffered_bytes_from(bytes, table, sizeof(char *), file, start, end);
+	const unsigned char *slots = tail.wvrt_items;
+	size_t capacity = (size_t)tail.wvrt_length / sizeof(char *);
+	// Every pointer including the terminator must fit completely in the original scratch range.
+	for (size_t i = 0; i < capacity; ++i) {
+		char *row = wvrt_buffered_string_pointer(slots + i * sizeof(char *));
+		// Exclude the sentinel from the number of readable rows.
+		if (row == NULL) {
+			return (wvrt_c_buffered_rows){slots, (uint32_t)i, bytes, (uint32_t)width};
+		}
+		(void)wvrt_buffered_bytes_from(bytes, row, (size_t)width, file, start, end);
+	}
+	wvrt_trap_at_span(file, start, end, "C record row table has no bounded terminator");
+}
+
+// The table loan protects the validated slots. Recheck the selected row without scanning the table again.
+wvrt_slice wvrt_c_buffered_row_load(wvrt_c_buffered_rows rows, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end) {
+	// The checked length counts complete pointer slots, so this also bounds the byte product.
+	if (index >= rows.wvrt_length) {
+		wvrt_trap_at_span(file, start, end, "C record row index out of bounds");
+	}
+	char *row = wvrt_buffered_string_pointer(rows.wvrt_table + (size_t)index * sizeof(char *));
+	wvrt_slice view = wvrt_buffered_bytes_from(rows.wvrt_bytes, row, rows.wvrt_width, file, start, end);
+	view.wvrt_length = rows.wvrt_width;
+	return view;
+}
+
 // Validate all member pointers before publishing the count of a terminated borrowed table.
 wvrt_c_buffered_strings wvrt_c_buffered_string_table(wvrt_slice wvrt_bytes, char *const *wvrt_table,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {

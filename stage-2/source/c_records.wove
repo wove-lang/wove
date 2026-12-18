@@ -65,43 +65,133 @@
 	(let inline_byte_word "u8")
 	(let cstr_field_word "cstr")
 	(let cstrs_field_word "cstrs")
-	(let cstr_field_kind 1u32)
-	(let cstrs_field_kind 2u32)
-	(let nullable_cstr_field_kind 3u32)
+	(let rows_word "byte-rows")
+	(let width_word "i32")
 
-	(fn c_pointer_field_kind (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns u32)
-		(@doc "Identify fields that require a caller-backed byte range before any pointer can be read.")
+	(enum PointerField
+		(@doc "Only fixed byte rows carry an explicit width member. Text rows stop at their terminators.")
+		(variants
+			(Plain)
+			(Text)
+			(Strings)
+			(OptionalText)
+			(Rows i32)))
+
+	(fn c_pointer_field_kind (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns PointerField)
+		(@doc "Classify pointer fields that require a caller-backed byte range.")
 		(body
 			(let optional (call optional_type_operand &source &nodes node))
 
 			(if optional.not-ltz?
-				(@doc "A nullable native text pointer still requires caller-backed bounds; availability annotations and arbitrary optional view descriptors are separate contracts.")
+				(@doc "Only a single optional wrapper around text is supported.")
 				(then
-					(if
-						(:eq?
-							(call c_pointer_field_kind &source &nodes nodes[optional.to-u32])
-							cstr_field_kind)
-						(@doc "Only one optional wrapper around the existing cstr pointer spelling has this field ABI.")
-						(then (return nullable_cstr_field_kind)))
+					(match (call c_pointer_field_kind &source &nodes nodes[optional.to-u32])
+						(@doc "A nullable string retains the ordinary bounded scan on its present path.")
+						(case Text (return PointerField:OptionalText))
+						(case _ (return PointerField:Plain)))))
 
-					(return 0u32)))
+			(if (:eq? node/kind SourceNodeKind:Form)
+				(@doc "A byte table names one width member on the same record.")
+				(then
+					(let head node/first_child)
+
+					(if head.not-ltz?
+						(@doc "Leave unrelated field constructors to ordinary field resolution.")
+						(then
+							(let tag nodes[head.to-u32])
+
+							(if
+								(call same_bytes
+									&source tag/start tag/end &rows_word 0u32 rows_word.len)
+								(@doc "Preserve an absent width for the declaration diagnostic.")
+								(then (return (PointerField:Rows tag/next_sibling))))))))
 
 			(if (:ne? node/kind SourceNodeKind:Atom)
-				(@doc "Only a bare contract word can select a native pointer-field category.")
-				(then (return 0u32)))
+				(@doc "Only bare words select the text contracts.")
+				(then (return PointerField:Plain)))
 
-			(let start node/start)
-			(let end node/end)
+			(if (call same_bytes &source node/start node/end &cstr_field_word 0u32 4u32)
+				(@doc "Lend the bytes preceding the checked NUL.")
+				(then (return PointerField:Text)))
 
-			(if (call same_bytes &source start end &cstr_field_word 0u32 4u32)
-				(@doc "A C string pointer can yield a bounded byte view.")
-				(then (return cstr_field_kind)))
+			(if (call same_bytes &source node/start node/end &cstrs_field_word 0u32 5u32)
+				(@doc "A text table checks each row independently.")
+				(then (return PointerField:Strings)))
 
-			(if (call same_bytes &source start end &cstrs_field_word 0u32 5u32)
-				(@doc "A C string table requires bounded pointer slots and individually bounded rows.")
-				(then (return cstrs_field_kind)))
+			(return PointerField:Plain)))
 
-			(return 0u32)))
+	(fn is_pointer_field (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+		(@doc "Exclude all pointer contracts from ordinary value resolution.")
+		(body
+			(match (call c_pointer_field_kind &source &nodes node)
+				(@doc "Only ordinary values can be read independently of backing storage.")
+				(case Plain (return false))
+				(case _ (return true)))))
+
+	(fn has_byte_rows (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns bool)
+		(@doc "Block forwarding a complete native record containing a possibly unaligned binary table.")
+		(body
+			(let-mut index first)
+
+			(while index.not-ltz?
+				(@doc "Consider every declared member, independent of which fields the caller read.")
+				(body
+					(let field nodes[index.to-u32])
+					(let parts (call form_parts &source &nodes field))
+
+					(match (call c_pointer_field_kind &source &nodes nodes[parts/operands.to-u32])
+						(@doc "Only binary tables lack a native forwarding contract.")
+						(case Rows (let _) (return true))
+						(case _))
+
+					(set index field/next_sibling)))
+
+			(return false)))
+
+	(fn row_width_valid (params (source &[]u8) (nodes &[]SourceNode) (first i32) (width i32)) (returns bool)
+		(@doc "Require one mandatory i32 field for the signed byte count, regardless of declaration order.")
+		(body
+			(if (:or? width.ltz? nodes[width.to-u32]/next_sibling.not-ltz?)
+				(@doc "Reject absent and repeated operands before following the name.")
+				(then (return false)))
+
+			(let name nodes[width.to-u32])
+
+			(if (:not? (call is_native_name &source name))
+				(@doc "The width must refer to an actual member.")
+				(then (return false)))
+
+			(let-mut index first)
+
+			(while index.not-ltz?
+				(@doc "Other declarations may still be malformed when the table appears first.")
+				(body
+					(let field nodes[index.to-u32])
+					(let parts (call form_parts &source &nodes field))
+
+					(if (:or? parts/head.ltz? parts/operands.ltz?)
+						(@doc "Never index absent parts while resolving a forward reference.")
+						(then (return false)))
+
+					(let member nodes[parts/head.to-u32])
+
+					(if
+						(call same_bytes
+							&source name/start name/end &source member/start member/end)
+						(@doc "The native width is a visible scalar, never an address or optional member.")
+						(then
+							(let type nodes[parts/operands.to-u32])
+							(let optional (call read_c_optional &source &nodes parts))
+							(return
+								(:and?
+									optional/present.not?
+									(call same_bytes
+										&source type/start type/end &width_word 0u32
+										width_word.len)))))
+
+					(set index field/next_sibling)))
+
+			(return false)))
 
 	(struct CInlineField
 		(@doc "Retain the original element, literal extent or symbolic operand and legacy byte representation for native layout validation.")
@@ -241,6 +331,16 @@
 						(@doc "Fields need one type operand, preserving the view's original span on shape errors.")
 						(then (return (call c_record_at node -1i32 -1i32 -1i32 0i32 23u32))))
 
+					(match (call c_pointer_field_kind &source &nodes nodes[type.to-u32])
+						(@doc "Validate byte-table shape at declaration, even if the caller never loads a row.")
+						(case Rows
+							(let width)
+
+							(if (:not? (call row_width_valid &source &nodes first width))
+								(@doc "Locate an invalid width relationship on its table declaration.")
+								(then (return (call c_record_at node -1i32 -1i32 -1i32 0i32 23u32)))))
+						(case _))
+
 					(let inline (call read_c_inline_field &source &nodes nodes[type.to-u32]))
 
 					(if inline/error.gtz?
@@ -286,9 +386,7 @@
 							(if
 								(:or?
 									(:ne? nodes[type.to-u32]/kind SourceNodeKind:Atom)
-									(:gtz?
-										(call c_pointer_field_kind
-											&source &nodes nodes[type.to-u32])))
+									(call is_pointer_field &source &nodes nodes[type.to-u32]))
 								(@doc "Inline arrays and pointer views require an address and cannot be scalar projections.")
 								(then (return (call c_record_at node -1i32 -1i32 -1i32 0i32 23u32)))))
 						(case NullableCallback)

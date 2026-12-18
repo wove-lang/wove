@@ -1481,6 +1481,19 @@ projected ordinary option by value to a Wove helper instead. This field syntax
 adds no optional native reference ABI or mutable/storage/indirect-call option
 transport.
 
+A caller-backed record can declare `(addresses (byte-rows width))` for
+a null-terminated native `char **` with a mandatory `(width i32)` member
+on the same record. Project the table from a present result. Projection
+requires a positive width, complete pointer slots through the null sentinel
+and every payload inside the supplied scratch count. Slots may be unaligned.
+The table and its read-only byte views borrow both the record and scratch.
+Records containing these fields cannot be forwarded to native readers.
+
+Use `(native:rows-len addresses)` or `(addresses.rows-len)` to read the
+validated count. `(native:rows-load addresses index)` and
+`(addresses.rows-load index)` check the index and lend a single row in
+constant time. Zero bytes are part of the row. Use `cstrs` for text tables.
+
 ## Worker pools
 
 The repository provides [thread](../worker/thread/thread.wove),
