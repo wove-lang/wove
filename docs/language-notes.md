@@ -3207,11 +3207,18 @@ or `(@pragma (c-ext-interior-output output input))` for a native cursor output.
 The ordinary `(from input)` and output `(writes always|maybe)` declarations
 remain required and independent. The input must be an original readonly byte
 or native `char` window passed directly through a bounded byte or string-view
-transport. A direct interior result also accepts an original shared integer
+transport. Both relations also accept an original shared integer
 view checked by `(c-ext-array input (through-zero))`. The caller must pass
 the exact same window to `native:position`. For example, a match at the
 second `WChar` of the searched text has position 1 regardless of its byte
 width. Mutable views and adapters that copy input remain excluded.
+
+On a shared `(c-ext-array-cursor T)` formal, `(c-ext-array input (through-zero))`
+allows an explicit shared view of the same integer element type. Passing
+`&input` checks termination in place and lends the original array. Passing
+a cursor keeps the native caller's termination obligation and provides no
+position proof, even if the cursor was constructed from that array. Only
+the checked view can supply a window for `c-ext-interior-output`.
 
 A bridge can restrict its promise to selected values of a separate ordinary
 `i32` argument on a `(writes maybe)` output. For example,
