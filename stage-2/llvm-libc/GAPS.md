@@ -74,8 +74,8 @@ object per module binding and the actual native initializer. These calls
 do not enable retained callbacks or cancellation.
 
 POSIX and Linux C11 create, join and detach require explicit discharge of
-each successful launch. Use default joinable attributes and either null or a direct
-static string literal for a raw receiver. POSIX also accepts a mutable local
+each successful launch. Pass null or proven joinable attributes for POSIX creation.
+Use null or a direct static string literal for a raw receiver. POSIX also accepts a mutable local
 or an exclusive parameter of a Send record with a void receiver. An indexed
 loan from a mutable local heap array pins the entire owner. The address remains exclusive until a
 failed create or successful join. Such a launch cannot detach.
@@ -140,7 +140,7 @@ copying remain open.
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
 | `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
-| `pthread.h`, `threads.h`, `semaphore.h` | Nonliteral payloads, custom creation attributes, identity and concurrent or repeated lock ownership. |
+| `pthread.h`, `threads.h`, `semaphore.h` | Nonliteral payloads, caller-supplied stacks, detached creation, identity and concurrent or repeated lock ownership. |
 | `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, remote address spaces and ancillary data. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
@@ -316,6 +316,11 @@ noncopyable native storage. Linux also exposes barrier attributes,
 `pthread_getattr_np`, condition clock selection, mutex robustness and
 read-write lock preference. Only successful initialization permits access
 and destruction. The scalar guard and stack sizes do not transfer storage.
+For `pthread_create`, pass null or borrow a local after a successful
+`pthread_attr_init`. Shared getters and the scalar size and scheduling
+setters preserve joinability. A detach-state setter, unknown mutable
+borrow or missing proof on any incoming path prevents creation with that
+object. A snapshot of a running thread cannot supply creation attributes.
 Linux `pthread_attr_getstack` accepts a local snapshot after a proven zero
 return from `pthread_getattr_np`. A successful query permits an opaque
 address presence test and a byte count. Plain `pthread_attr_init` supplies

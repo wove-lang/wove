@@ -18,11 +18,23 @@
 			(value u32)
 			(history LoanOrigins)))
 
+	(enum OutputValidity
+		(@doc "Distinguish a readable result from storage known to retain its initializer's original property.")
+		(variants
+			(Written)
+			(Qualified)))
+
+	(struct OutputProof
+		(@doc "Bind each path-sensitive property to its original declaration.")
+		(fields
+			(binding i32)
+			(validity OutputValidity)))
+
 	(struct OutputStates
 		(@doc "Own the sparse optional-formal state array so insertion grows actual compiler flow storage rather than a borrowed array view.")
 		(fields
 			(rows []OutputState)
-			(initialized []i32)
+			(initialized []OutputProof)
 			(ambient []i32)))
 
 	(fn new_output_states (params) (returns OutputStates)
@@ -30,7 +42,7 @@
 		(body
 			(return
 				(OutputStates:new
-					(rows ([]OutputState:alloc 0u32)) (initialized ([]i32:alloc 0u32))
+					(rows ([]OutputState:alloc 0u32)) (initialized ([]OutputProof:alloc 0u32))
 					(ambient ([]i32:alloc 0u32))))))
 
 	(fn has_current_lookups (params (states &OutputStates)) (returns bool)
@@ -51,31 +63,49 @@
 
 			(return false)))
 
-	(fn initialized_record (params (states &OutputStates) (binding i32)) (returns bool)
-		(@doc "Only a proven write to this exact local can authorize a native reader.")
+	(fn output_proven (params (states &OutputStates) (binding i32) (validity OutputValidity)) (returns bool)
+		(@doc "Both declaration and property must match on the current path.")
 		(body
 			(for (let item) &states/initialized
-				(@doc "Bindings are stable across control flow and distinct under shadowing.")
+				(@doc "Proofs never transfer between bindings or between independent properties.")
 				(body
-					(if (:eq? item binding)
-						(@doc "Repeated shared reads preserve this fact.")
+					(if (:and? (:eq? item/binding binding) (:eq? item/validity validity))
+						(@doc "Repeated observations do not use up a proof.")
 						(then (return true)))))
 
 			(return false)))
 
+	(fn initialized_record (params (states &OutputStates) (binding i32)) (returns bool)
+		(@doc "Only a proven write to this exact local can authorize a native reader.")
+		(body
+			(return (call output_proven &states binding OutputValidity:Written))))
+
+	(fn prove_output (params (states (mut OutputStates)) (binding i32) (validity OutputValidity)) (returns void)
+		(@doc "Keep one fact per binding and property, even after repeated successful loop iterations.")
+		(body
+			(if (:not? (call output_proven &states binding validity))
+				(@doc "A new fact takes effect only on the refined successor.")
+				(then
+					(:push
+						states/initialized
+						(OutputProof:new (binding binding) (validity validity)))))))
+
 	(fn forget_record (params (states (mut OutputStates)) (binding i32)) (returns void)
 		(@doc "An overwrite or exclusive borrow invalidates the previous success even when a subsequent call fails.")
 		(body
-			(if (:not? (call initialized_record &states binding))
-				(@doc "Do not allocate for ordinary writes.")
+			(if
+				(:or?.not?
+					(call initialized_record &states binding)
+					(call output_proven &states binding OutputValidity:Qualified))
+				(@doc "Skip allocation when the binding has no live proof.")
 				(then (return)))
 
-			(let-mut kept ([]i32:alloc 0u32))
+			(let-mut kept ([]OutputProof:alloc 0u32))
 
 			(for (let item) &states/initialized
 				(@doc "Keep proofs for independent original storage.")
 				(body
-					(if (:ne? item binding)
+					(if (:ne? item/binding binding)
 						(@doc "Only the modified slot loses its proof.")
 						(then (:push kept item)))))
 
@@ -215,7 +245,7 @@
 			(for (let item) &left/initialized
 				(@doc "Definite initialization is the intersection of reachable predecessor proofs.")
 				(body
-					(if (call initialized_record &right item)
+					(if (call output_proven &right item/binding item/validity)
 						(@doc "Both incoming paths must have established this record.")
 						(then (:push joined/initialized item)))))
 
@@ -255,7 +285,7 @@
 			(for (let item) &left/initialized
 				(@doc "Set equality is independent of branch discovery order.")
 				(body
-					(if (:not? (call initialized_record &right item))
+					(if (:not? (call output_proven &right item/binding item/validity))
 						(@doc "A missing proof changes which consumers are legal.")
 						(then (return false)))))
 
