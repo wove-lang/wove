@@ -405,18 +405,19 @@
 			(return false)))
 
 	(fn exact_receiver (params (expected u32) (callee ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
-		(@doc "A direct Wove receiver has exactly the declared parameter types and cannot forward a pointer result.")
+		(@doc "Require every direct native callback leaf to match its Wove parameter, including all opaque inputs.")
 		(body
-			(if
-				(:or?
-					callee/body.ltz?
-					(:ne? callee/result (call void_type))
-					(:not? (call scoped_receiver expected &records)))
-				(@doc "Require a checked Wove body for this opaque callback.")
+			(if (:or? callee/body.ltz? (:not? (call is_callable_type expected)))
+				(@doc "An address from outside the program supplies no receiver proof.")
 				(then (return false)))
 
 			(let shape
 				(call callable_layout_shape records[(:to-u32 (call callable_index expected))]))
+
+			(if (:ne? callee/result shape/result)
+				(@doc "The return ABI cannot be adapted.")
+				(then (return false)))
+
 			(let-mut leaf shape/leaves)
 
 			(for (let index) (range callee/params (:add callee/params callee/arity))
@@ -433,29 +434,33 @@
 			(return leaf.ltz?)))
 
 	(fn scoped_entry_signature (params (expected u32) (callee ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
-		(@doc "Match a single opaque input and an exact scalar or same-pointer result without making this address a first-class Wove callable.")
+		(@doc "Retained entries may consume opaque inputs but can return an opaque pointer only for the existing single-input identity shape.")
 		(body
-			(if
-				(:or?
-					callee/body.ltz?
-					(:ne? callee/arity 1i32)
-					(:not? (call is_callable_type expected)))
-				(@doc "Only a direct Wove target can meet this contract.")
+			(if (:not? (call exact_receiver expected callee &parameters &records))
+				(@doc "Every operand must have the original declared type.")
 				(then (return false)))
 
 			(let shape
 				(call callable_layout_shape records[(:to-u32 (call callable_index expected))]))
-			(let input (call callable_leaf &records shape/leaves))
-			(return
-				(:and?
-					input/next.ltz?
-					(call is_scoped_native_pointer &records input/type)
-					(:eq? input/type parameters[callee/params.to-u32]/type)
-					(:eq? shape/result callee/result)
-					(:or?
-						(:eq? shape/result input/type)
-						(call foreign_scalar_with_facts &records shape/result true)
-						(:eq? shape/result (call void_type)))))))
+			(let-mut leaf shape/leaves)
+
+			(while leaf.not-ltz?
+				(@doc "Ordinary scalar-only callbacks still use function reference admission.")
+				(body
+					(let input (call callable_leaf &records leaf))
+
+					(if (call is_scoped_native_pointer &records input/type)
+						(@doc "An opaque receiver may yield only a scalar status, void or the existing single-input pointer result.")
+						(then
+							(return
+								(:or?
+									(:and? (:eq? callee/arity 1i32) (:eq? shape/result input/type))
+									(call foreign_scalar_with_facts &records shape/result true)
+									(:eq? shape/result (call void_type))))))
+
+					(set leaf input/next)))
+
+			(return false)))
 
 	(fn plan_frame_entry (params (source &[]u8) (nodes &[]SourceNode) (operand SourceNode) (caller ScalarFunction) (index i32) (formal i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns bool)
 		(@doc "Specialize the opaque pointer pair to one mutable Send record. The native entry returns null and never publishes a borrowed pointer.")
@@ -542,7 +547,10 @@
 				(match mode
 					(@doc "Only the exact direct native callback role can introduce an opaque argument.")
 					(case SyncCallback
-						(call exact_receiver expected functions[target.to-u32] &parameters &records))
+						(:and?
+							(call scoped_receiver expected &records)
+							(call exact_receiver
+								expected functions[target.to-u32] &parameters &records)))
 					(case _
 						(:and?
 							(match mode
