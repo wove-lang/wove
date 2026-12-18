@@ -203,7 +203,7 @@
 				(:or?
 					(:ne? frame/kind (call place_borrow_kind))
 					frame/borrowed_owner.not?
-					frame/projection.not-ltz?
+					(:ne? frame/projection -1i32)
 					frame/target.ltz?
 					(:eq? frame/target handle)
 					(call retains_request
@@ -222,23 +222,13 @@
 				(RequestPhase:ThreadFrame handle))
 			(return true)))
 
-	(fn associated_frame (params (context &ProvenanceContext) (handle i32)) (returns i32)
-		(@doc "The original handle alone can release its frame on a proven status edge.")
+	(fn held_by (params (phase RequestPhase) (handle i32)) (returns bool)
+		(@doc "A handle can release only its own possible frames. Incompatible associations stay pinned.")
 		(body
-			(for (let row) &context/flow/requests/rows
-				(@doc "A second live thread can hold a different frame at the same time.")
-				(body
-					(match row/phase
-						(@doc "An uncertain merged lifetime remains pinned without authority to release it.")
-						(case ThreadFrame
-							(let slot)
-
-							(if (:eq? slot handle)
-								(@doc "There is at most one frame per acquisition.")
-								(then (return row/binding))))
-						(case _))))
-
-			(return -1i32)))
+			(return (match phase
+				(@doc "Only an exact binding establishes the synchronization relationship.")
+				(case ThreadFrame (let slot) (:eq? slot handle))
+				(case _ false)))))
 
 	(fn begin_obligation (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
 		(@doc "Acquire only an empty original slot and discharge only a proven live handle. No result has been tested yet.")
@@ -300,9 +290,12 @@
 				(case Discharge
 					(let _)
 
-					(if (:not-ltz? (call associated_frame &context actual/target))
-						(@doc "Detach ends the join right without waiting for the last access.")
-						(then (return false))))
+					(for (let row) &context/flow/requests/rows
+						(@doc "Detach ends the join right without waiting for any possible frame.")
+						(body
+							(if (call held_by row/phase actual/target)
+								(@doc "Even a single retained candidate prevents detachment.")
+								(then (return false))))))
 				(case RetainRegion
 					(let place expressions[request/region.to-u32]/first)
 
@@ -435,12 +428,18 @@
 			(if live.not?
 				(@doc "Failed creation never published the address. Successful join has finished all thread accesses.")
 				(then
-					(let frame (call associated_frame &context actual/target))
+					(let rows (&mut context/flow/requests/rows))
 
-					(if frame.not-ltz?
-						(@doc "Static input and null launches have no corresponding local.")
-						(then
-							(call change_phase (&mut context/flow/requests) frame RequestPhase:Idle)))))
+					(for (let i) (range 0u32 rows.len)
+						(@doc "Different branch arms may have lent different frames to the same handle. Synchronization releases every candidate together.")
+						(body
+							(let-mut row rows[i])
+
+							(if (call held_by row/phase actual/target)
+								(@doc "Leave loans belonging to other threads intact.")
+								(then
+									(set row/phase RequestPhase:Idle)
+									(:set rows i row)))))))
 
 			(match request/effect
 				(@doc "A proven successful discharge alone publishes its paired output.")
