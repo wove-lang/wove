@@ -661,6 +661,7 @@ void wvrt_prefix_fill(wvrt_c_storage *, const void *, wvrt_slice);
 // Reserve the owner before evaluating the native acquisition so allocation failure cannot leak an address.
 wvrt_c_storage *wvrt_region_reserve(size_t, int32_t, uint32_t, uint32_t);
 wvrt_c_storage *wvrt_region_publish(wvrt_c_storage *, void *);
+void *wvrt_region_address(const wvrt_c_storage *);
 size_t wvrt_region_size(const wvrt_c_storage *);
 void wvrt_region_release(wvrt_c_storage *, int);
 void wvrt_region_limit(wvrt_c_storage *, size_t, int32_t, uint32_t, uint32_t);

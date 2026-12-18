@@ -26,7 +26,7 @@
 	(use wove-file "./c_formals.wove" (only is_fixed_null is_c_fixed_formal read_c_fixed_formal c_formal_name next_c_value_formal find_c_fixed_formal))
 	(use wove-file "./c_generics.wove" (only check_c_generic_parameters c_generic_type c_dependent_parameter))
 	(use wove-file "./c_header_candidates.wove" (only c_header_key_filter))
-	(use wove-file "./c_markers.wove" (only (value initializer_marker) (value text_choice_marker) matches_pragma read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
+	(use wove-file "./c_markers.wove" (only (value initializer_marker) (value failure_value_marker) (value text_choice_marker) matches_pragma read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "./c_owners.wove" (only owns_elements owns_records owns_bytes owns_region has_prefix has_storage read_c_owner is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
 	(use wove-file "./c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
@@ -2490,6 +2490,13 @@
 				(@doc "A mutable binding or expression cannot certify a stable selector value.")
 				(then (return (call c_member_error choice/start choice/end 23u32))))
 
+			(let failure
+				(call read_c_marker_qualified &source &nodes parts &failure_value_marker false true))
+
+			(if (:or? failure/error.nez? (:and? failure/present (:ne? tag ImportKeyword:Let)))
+				(@doc "Only a read-only native name may stand for the exact pointer returned on failure.")
+				(then (return (call c_member_error failure/start failure/end 23u32))))
+
 			(if null_value/present
 				(@doc "A null operand has a native spelling and no declared Wove value type.")
 				(then
@@ -2578,7 +2585,24 @@
 						(@doc "Only one native expansion role can determine the value syntax.")
 						(then (return (call c_member_error form/start form/end 23u32))))
 
-					(:set expression (:or? lossless marker/present initializer/present))
+					(if
+						(:and?
+							failure/present
+							(:or?
+								initializer/present
+								lossless
+								marker/present
+								(:ne? type_node/kind SourceNodeKind:Form)
+								(:ne?
+									(call reference_mode
+										&source &nodes
+										(:get (call form_parts &source &nodes type_node) head))
+									1u32)))
+						(@doc "The failure expression requires one shared owner type and no additional macro adaptation.")
+						(then (return (call c_member_error failure/start failure/end 23u32))))
+
+					(:set expression
+						(:or? lossless marker/present initializer/present failure/present))
 
 					(if
 						(:and?
@@ -2622,9 +2646,30 @@
 							&source &nodes type_node bridge context &flags record_scope &records
 							record_count))
 					(else
-						(call read_c_value_type
-							&source &nodes type_node tag bridge context snapshot/active string_macro
-							expression &flags record_scope &records record_count))))
+						(if failure/present
+							(@doc "A managed region exposes the native address payload solely for failure comparison.")
+							(then
+								(call read_c_reference_parameter
+									&source &nodes type_node bridge context &flags record_scope
+									&records record_count))
+							(else
+								(call read_c_value_type
+									&source &nodes type_node tag bridge context snapshot/active
+									string_macro expression &flags record_scope &records
+									record_count))))))
+
+			(if (:and? failure/present native/error.eqz? (:not? (call c_member_pending native)))
+				(@doc "Only pointer owners and regions have a native address suitable for this operation.")
+				(then
+					(if (:or? native/drop_known.not? native/declaration.ltz? snapshot/active)
+						(@doc "Reject ordinary values and storage without an owner declaration.")
+						(then (return (call c_member_error failure/start failure/end 23u32))))
+
+					(let owner (call read_c_owner &source &nodes nodes[native/declaration.to-u32]))
+
+					(if (:and? (call has_storage owner) (:not? (call owns_region owner)))
+						(@doc "The address of managed storage is never the acquired pointer.")
+						(then (return (call c_member_error failure/start failure/end 23u32))))))
 
 			(if
 				(:and?

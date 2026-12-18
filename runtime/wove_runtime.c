@@ -1225,6 +1225,11 @@ wvrt_c_storage *wvrt_region_publish(wvrt_c_storage *slot, void *address) {
 	return slot;
 }
 
+// Read the actual address, including a failed acquisition or a live address zero.
+void *wvrt_region_address(const wvrt_c_storage *slot) {
+	return slot ? *(void *const *)slot->wvrt_data : NULL;
+}
+
 // Automatic cleanup always uses the same length as the original acquisition.
 size_t wvrt_region_size(const wvrt_c_storage *slot) {
 	return slot->region_length;

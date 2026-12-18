@@ -3840,6 +3840,14 @@ and fails the presence check on a borrow or consuming call. An initializer
 can retry with the original empty slot. Other pointer owners retain their
 null-only behavior.
 
+A native `(let FAILED (@pragma (c-ext-failure-value)) &Handle)` names a
+pointer expression for an owned pointer or region. Use `(:eq? handle FAILED)`
+or `(:ne? FAILED handle)` with a local of that exact owner type. Comparison
+reads the original pointer, including a region's address zero, and provides
+no proof of ownership or permission to access storage. The failure value
+cannot be bound, passed as an argument or returned. Use `.is-null` to test
+the owner’s lifecycle state.
+
 For a fixed native call returning the same pointer owner type,
 `(c-ext-replace-on-success base)` takes an explicit null or an exclusive
 loan of a live, writable owning local. The native argument is the pointer

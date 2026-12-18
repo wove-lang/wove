@@ -99,7 +99,7 @@
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
 	(use wove-file "../source/c_gather.wove" (only is_authored_native_vector_formal))
 	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_scoped_type lends_as read_c_native_parameter))
-	(use wove-file "../source/c_markers.wove" (only (value handle_query_marker) (value thread_root_marker) (value thread_input_marker) (value ambient_marker) (value preserving_marker) (value terminated_tail_marker) (value scalar_outputs_marker) (value discard_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
+	(use wove-file "../source/c_markers.wove" (only (value failure_value_marker) (value handle_query_marker) (value thread_root_marker) (value thread_input_marker) (value ambient_marker) (value preserving_marker) (value terminated_tail_marker) (value scalar_outputs_marker) (value discard_marker) (value process_exit_marker) read_c_static_mut_cstr read_c_marker read_c_macro_integer_literal (value synchronized_marker)))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "../source/c_owners.wove" (only owns_elements owns_bytes owns_region has_prefix has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_c_record))
@@ -3635,6 +3635,28 @@
 
 			(return defining)))
 
+	(fn failure_value (params (source &[]u8) (nodes &[]SourceNode) (row ScalarStatement)) (returns bool)
+		(@doc "Recognize only a resolved owner macro explicitly reserved for failure comparisons.")
+		(body
+			(if
+				(:or?
+					(:ne? row/kind c_macro_binding)
+					row/target.ltz?
+					(:not? (call is_native_owner row/type)))
+				(@doc "Ordinary macro operands have no pointer comparison role.")
+				(then (return false)))
+
+			(let declaration nodes[row/target.to-u32]/parent)
+			(return
+				(:and?
+					declaration.not-ltz?
+					(:get
+						(call read_c_marker
+							&source &nodes
+							(call form_parts &source &nodes nodes[declaration.to-u32])
+							&failure_value_marker)
+						present)))))
+
 	(fn plan_c_macro_token (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (argument i32) (previous i32) (mode CArgumentMode) (records &[]ScalarRecord) (bindings (mut BindingView)) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Resolve a native type spelling or a declared member without evaluating either operand.")
 		(body
@@ -4454,6 +4476,7 @@
 									(if
 										(:and?
 											(call is_c_value_binding declaration/kind)
+											(:not? (call failure_value &source &nodes declaration))
 											(:eq? declaration/type param/type)
 											declaration/target.not-ltz?
 											(call same_name
@@ -4479,6 +4502,9 @@
 								(:and?
 									binding.not-ltz?
 									(:eq? statements[binding.to-u32]/kind c_macro_binding)
+									(:not?
+										(call failure_value
+											&source &nodes statements[binding.to-u32]))
 									(:or?
 										(call is_place_reference statements[binding.to-u32]/type)
 										(call is_native_owner statements[binding.to-u32]/type)))
@@ -5685,6 +5711,62 @@
 				(call array_u32_operand_seed &source nodes[start.to-u32]))
 			(:set expressions end.to-u32 (call array_u32_operand_seed &source nodes[end.to-u32]))
 			(return (call entry_at loan index 0u32))))
+
+	(fn plan_failure_comparison (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (tag u32) (left i32) (type u32) (caller ScalarFunction) (statement i32) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+		(@doc "Read the raw acquired pointer without proving presence or allowing the sentinel to become a Wove value.")
+		(body
+			(let right nodes[left.to-u32]/next_sibling)
+
+			(if (:or? right.ltz? nodes[right.to-u32]/next_sibling.not-ltz?)
+				(@doc "Only binary comparisons can name a sentinel.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let-mut local left)
+			(let-mut value
+				(call direct_native_binding
+					&bindings/local_index &source &nodes caller right statement nodes[right.to-u32]
+					&parameters &statements &expressions))
+
+			(if value.ltz?
+				(@doc "A sentinel on the left reverses the spelling without changing equality.")
+				(then
+					(set local right)
+					(set value
+						(call direct_native_binding
+							&bindings/local_index &source &nodes caller left statement
+							nodes[left.to-u32] &parameters &statements &expressions))))
+
+			(if
+				(:or?
+					value.ltz?
+					(:ne? statements[value.to-u32]/type type)
+					(:not? (call failure_value &source &nodes statements[value.to-u32]))
+					(:ne? nodes[local.to-u32]/kind SourceNodeKind:Atom))
+				(@doc "Two handles, shadowed names and unrelated failure values cannot establish a matching contract.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let checked
+				(call plan_local
+					&bindings/local_index storage_value_lookup &source &nodes nodes[local.to-u32]
+					57u32 local caller statement &parameters &records &statements (&mut expressions)
+					(&mut loan_context)))
+
+			(if checked/error.gtz?
+				(@doc "Retain the move site when the local was already consumed.")
+				(then (return (call at_owner_use checked node))))
+
+			(let pointer expressions[local.to-u32])
+
+			(if (:or? (:ne? pointer/kind local_reference_kind) (:ne? pointer/type type))
+				(@doc "Require the direct local to have the sentinel's canonical owner type.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let-mut comparison
+				(call expression_row tag 12u32 pointer/target -1i32 0u32 0u32 false))
+			(set comparison/auxiliary_first statements[value.to-u32]/target)
+			(set comparison/word type)
+			(:set expressions index.to-u32 comparison)
+			(return (call entry_at node index 0u32))))
 
 	(fn plan_owner_operation (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32) (caller ScalarFunction) (statement i32) (expected u32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc "Resolve one null operand to its original owner place or initialized scoped value, or check an explicit consuming native call.")
@@ -10645,6 +10727,16 @@
 				(@doc "Seed enum comparisons and signed acquisition predicates with the exact nominal receiver type.")
 				(then
 					(let type (call receiver_fact_type expressions[parts/head.to-u32]))
+
+					(if (call is_native_owner type)
+						(@doc "Compare a single local owner with the matching native failure expression in either order.")
+						(then
+							(return
+								(call plan_failure_comparison
+									&source &nodes node index tag operand type caller statement
+									&parameters (&mut bindings) &records &statements
+									(&mut expressions) (&mut loan_context)))))
+
 					(let-mut exact operator)
 					(set exact/operand type)
 					(let planned
@@ -17679,7 +17771,10 @@
 			(if
 				(:and?
 					enum_comparison.not?
-					(:or? identity (call native_equatable &source &nodes &records type)))
+					(:or?
+						identity
+						(call is_native_owner type)
+						(call native_equatable &source &nodes &records type)))
 				(@doc "Reuse exact nominal equality for native values without granting enum qualification, ordering or ordinal access.")
 				(then
 					(let equality (call enum_comparison_operation &source start end))

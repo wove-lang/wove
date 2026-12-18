@@ -5,11 +5,12 @@
 #include <stdint.h>
 
 #define REPLACES 4
+#define FAILED_REGION ((void *)(intptr_t)-1)
 static int attempts;
 
 // Model a valid zero address and a distinct failure without creating real mappings.
 static inline void *obtain(size_t length, int flags) {
-	return length == 7 && flags == 2 ? NULL : (void *)(intptr_t)-1;
+	return length == 7 && flags == 2 ? NULL : FAILED_REGION;
 }
 
 // Fail the first explicit release, then check every retained address and byte count.
