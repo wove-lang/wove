@@ -178,8 +178,11 @@ explicit null. The `SHM_INFO` payload requires a different native record.
 Semaphore command constants do not supply a `union semun` operand.
 The tested SDKs do not expose the `SHM_HUGE_*` size selectors through
 `sys/shm.h`. Read `SHMLBA` as a losslessly converted native expression
-on each target. `MAP_FAILED` is recognized as a mapping failure and is
-unavailable as a standalone value.
+on each target. The tested headers do not define `SHM_FAILED`.
+Use `MAP_FAILED` and `SEM_FAILED` only
+in direct equality or inequality comparisons with a matching owner. These
+compare native addresses, including failed acquisitions. Use `.is-null`
+to check whether an owner is live.
 The `shmat` and `shmdt` bindings keep attachment cleanup separate from
 segment removal. Explicit null selects a system-chosen address. Linux
 `SHM_REMAP` is refused before entry.
