@@ -59,6 +59,10 @@ for replacement, aliasing and possible partial completion.
 `remap_file_pages` still needs proof of shared file backing, page offsets
 and invalidation of the old page associations within a retained mapping.
 
+`sys/time.h` also exposes `timercmp` where available. Its third argument
+is a literal comparison token. Use `<` and `>` for portable calls because
+some targets implement `>=`, `<=` and `==` inconsistently.
+
 Five rows share callable declarations. `sys/time.h` re-exports `select`
 from `sys/select.h`. `netinet/in.h` re-exports `htonl`, `htons`, `ntohl`
 and `ntohs` from `arpa/inet.h`. These count once each in the name audit.

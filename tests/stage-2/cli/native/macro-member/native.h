@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define FIXTURE_COMPARE(left, op, right) ((left) op (right))
+
 struct fixture_row {
 	uint8_t first;
 	uint64_t value;
