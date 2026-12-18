@@ -1828,14 +1828,16 @@ static wvrt_array *wvrt_finish_cstr_snapshot(wvrt_array *wvrtresult, int wvrtsav
 	return wvrtresult;
 }
 
-// Allocate with checked element arithmetic before copying the measured prefix.
-wvrt_array *wvrt_snapshot_elements_at_span(const void *source, uint32_t length,
-	size_t size, size_t alignment, int32_t file, uint32_t start, uint32_t end) {
+// Release an owned source before reporting either a length or an allocation failure.
+wvrt_array *wvrt_snapshot_elements_at_span(const void *source, uint32_t length, uint32_t limit,
+	size_t size, size_t alignment, void *owner, void (*release)(void *),
+	int32_t file, uint32_t start, uint32_t end) {
 	const int saved_errno = errno;
-	wvrt_array *result = wvrt_array_new_at_span(length, size, alignment, file, start, end);
-	if (length != 0) { memcpy(result->wvrt_items, source, (size_t)length * size); }
-	errno = saved_errno;
-	return result;
+	wvrt_array *result = length < limit ? wvrt_array_try_new(length, size, alignment) : NULL;
+	if (result != NULL && length != 0) { memcpy(result->wvrt_items, source, (size_t)length * size); }
+	if (release != NULL) { release(owner); }
+	(void)wvrt_c_zero_prefix(length, limit, file, start, end);
+	return wvrt_finish_cstr_snapshot(result, saved_errno, file, start, end);
 }
 
 // Copy a borrowed result while its C backing remains live.

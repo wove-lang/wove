@@ -1459,8 +1459,11 @@ and no failed-output contents are promised. Locale/timezone coordination and
 valid native calendar fields remain caller obligations. Neither call retains
 input loans after its scalar result. Native headers own extension availability.
 
-Wide tokenizers, allocated wide strings and writer families beyond the
-original copies and concatenation calls remain open. The counted `wcsncpy`/`wcpncpy` pointer-result contracts
+`wcstok` supports immediate typed copies under the continuation rules above.
+`wcsdup` preserves its nullable native allocation. An explicit direct
+`native:copy-cstr` consumes the owner and returns independent WChar elements.
+Copying from a saved allocation and general pointer access remain unsupported.
+The counted `wcsncpy`/`wcpncpy` pointer-result contracts
 are documented above, including nonterminated count-limited sources and early
 NUL with a larger count; other writer families retain their separate native
 input/output requirements.

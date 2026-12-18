@@ -992,22 +992,26 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *sl
 		wvrt_removed.wvrt_value; \
 	})
 
-// Measure whole integer elements while the original continuation grant is live.
-wvrt_array *wvrt_snapshot_elements_at_span(const void *source, uint32_t length,
-	size_t size, size_t alignment, int32_t file, uint32_t start, uint32_t end);
+// Measure whole integer elements once and retain the original mutable pointer only for an owner.
+wvrt_array *wvrt_snapshot_elements_at_span(const void *source, uint32_t length, uint32_t limit,
+	size_t size, size_t alignment, void *owner, void (*release)(void *),
+	int32_t file, uint32_t start, uint32_t end);
 #define WVRT_COPY_TERMINATED(type, pointer, file, start, end) \
+	WVRT_COPY_ELEMENTS(type, pointer, NULL, NULL, file, start, end)
+#define WVRT_COPY_OWNED_TERMINATED(type, pointer, release, file, start, end) \
+	WVRT_COPY_ELEMENTS(type, pointer, wvrt_text, release, file, start, end)
+#define WVRT_COPY_ELEMENTS(type, pointer, owner, release, file, start, end) \
 	__extension__ ({ \
-		const type *wvrt_text = (pointer); \
+		__typeof__(pointer) wvrt_text = (pointer); \
 		wvrt_array *wvrt_copy = NULL; \
-		/* Preserve native absence independently of a present zero-length token. */ \
+		/* Preserve native absence independently of a present zero-length result. */ \
 		if (wvrt_text != NULL) { \
-			/* The original view includes a terminator and fits both the descriptor and address space. */ \
+			/* Defer failure until the release callback has run even at the representable limit. */ \
 			const size_t wvrt_max = SIZE_MAX / sizeof(type); \
 			const uint32_t wvrt_limit = wvrt_max < UINT32_MAX ? (uint32_t)wvrt_max : UINT32_MAX; \
 			const uint32_t wvrt_length = WVRT_C_ZERO_ELEMENTS(type, wvrt_text, wvrt_limit); \
-			(void)wvrt_c_zero_prefix(wvrt_length, wvrt_limit, (file), (start), (end)); \
-			wvrt_copy = wvrt_snapshot_elements_at_span(wvrt_text, wvrt_length, sizeof(type), \
-				_Alignof(type), (file), (start), (end)); \
+			wvrt_copy = wvrt_snapshot_elements_at_span(wvrt_text, wvrt_length, wvrt_limit, \
+				sizeof(type), _Alignof(type), (owner), (release), (file), (start), (end)); \
 		} \
 		wvrt_copy; \
 	})

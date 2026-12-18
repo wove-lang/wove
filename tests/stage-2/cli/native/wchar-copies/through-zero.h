@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 static const wchar_t *zero_destination;
 static const wchar_t *zero_source;
@@ -46,4 +47,16 @@ static inline wchar_t *zero_token(wchar_t *input, wchar_t **slot) {
  *slot = input ? input + wcslen(input) : NULL;
  return result;
 }
+static int32_t zero_releases;
+// Supply an empty owner or native absence independently of allocator failure.
+static inline wchar_t *zero_dup(const wchar_t *source) {
+ return *source == 0 ? calloc(1, sizeof(wchar_t)) : NULL;
+}
+// Count even an erroneous release of a null result.
+static inline void zero_drop(wchar_t *value) {
+ ++zero_releases;
+ free(value);
+}
+// Observe the count after the caller has left the copy scope.
+static inline int32_t zero_drops(void) { return zero_releases; }
 #endif
