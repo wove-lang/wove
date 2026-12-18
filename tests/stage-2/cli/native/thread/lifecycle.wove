@@ -2,9 +2,10 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
-	(use wove-file "./thread" (only try_spawn try_spawn_join join (type Thread)))
+	(use wove-file "./worker" (only (type Worker) (type ThreadFactory) (type BatchFactory) (type Join)))
+	(use wove-file "./thread" (only spawn spawn_join try_spawn try_spawn_join join (type Thread)))
 
-	(use wove-file "./queue" (only thread_queue try_submit join_all try_map))
+	(use wove-file "./queue" (only (type ThreadQueue) thread_queue try_submit join_all try_map))
 
 	(bridge c-header "./observe.h"
 		(fn begin_observation (params) (returns void))
@@ -15,6 +16,22 @@
 
 	(use c-header "./observe.h" (only begin_observation release_worker refuse_after take_peak finished))
 
+	(impl ThreadFactory Worker
+		(type Thread Thread)
+		(fn spawn (specialize spawn work))
+		(fn try-spawn (specialize try_spawn work))
+		(fn spawn-join (specialize spawn_join work))
+		(fn try-spawn-join (specialize try_spawn_join work)))
+
+	(impl BatchFactory Worker
+		(fn map (specialize try_map work)))
+
+	(impl Join Thread (fn join join))
+
+	(impl ThreadQueue
+		(fn push (specialize try_submit work))
+		(fn join-all join_all))
+
 	(fn work (params (number i32)) (returns i32)
 		(body (return (:mul number 2i32))))
 
@@ -22,7 +39,7 @@
 		(body (return (:sub 0i32 number))))
 
 	(fn start (params (number i32)) (returns (optional Thread))
-		(body (return (call (specialize try_spawn work) number))))
+		(body (return (Worker:try-spawn number))))
 
 	(fn drop_on_return (params) (returns bool)
 		(body
@@ -34,33 +51,33 @@
 			(let-mut queue (call thread_queue))
 			(for (let i) (range 0u32 8u32)
 				(body
-					(if (:not? (call (specialize try_submit work) (&mut queue) i.to-i32))
+					(if (:not? (queue.push i.to-i32))
 						(then (return 10i32)))))
 			(call refuse_after 0i32)
-			(if (call (specialize try_submit work) (&mut queue) 99i32) (then (return 11i32)))
+			(if (queue.push 99i32) (then (return 11i32)))
 			(if (:not? (call (specialize try_submit negate) (&mut queue) 42i32)) (then (return 12i32)))
-			(let values (call join_all (&mut queue)))
+			(let values queue.join-all)
 			(if (:ne? values.len 9u32) (then (return 13i32)))
 			(for (let i) (range 0u32 8u32)
 				(body
 					(if (:ne? values[i] (:mul i.to-i32 2i32)) (then (return 14i32)))))
 			(if (:ne? values[8] -42i32) (then (return 15i32)))
-			(let empty (call join_all (&mut queue)))
+			(let empty queue.join-all)
 			(if empty.len.gtz? (then (return 16i32)))
-			(if (:not? (call (specialize try_submit work) (&mut queue) 1i32)) (then (return 17i32)))
+			(if (:not? (queue.push 1i32)) (then (return 17i32)))
 			(return 0i32)))
 
 	(fn mapped (params) (returns i32)
 		(body
 			(let inputs (([]i32 5):new 3i32 -1i32 0i32 4i32 21i32))
-			(let invalid (call (specialize try_map work) &inputs 0u32))
+			(let invalid (Worker:map &inputs 0u32))
 			(if invalid.some? (then (return 20i32)))
 			(let empty ([]:alloc i32 0u32))
-			(let none_started (call (specialize try_map work) &empty 2u32))
+			(let none_started (Worker:map &empty 2u32))
 			(if none_started.none? (then (return 21i32)))
 			(let blank (move none_started.unwrap))
 			(if (:or? blank.len.gtz? (:gt? (call take_peak) 0i32)) (then (return 22i32)))
-			(let mapped_values (call (specialize try_map work) &inputs 2u32))
+			(let mapped_values (Worker:map &inputs 2u32))
 			(if mapped_values.none? (then (return 23i32)))
 			(let values (move mapped_values.unwrap))
 			(if (:ne? values.len 5u32) (then (return 24i32)))
@@ -69,7 +86,7 @@
 					(if (:ne? values[i] (:mul inputs[i] 2i32)) (then (return 25i32)))))
 			(if (:ne? (call take_peak) 2i32) (then (return 26i32)))
 			(call refuse_after 3i32)
-			(let partial (call (specialize try_map work) &inputs 2u32))
+			(let partial (Worker:map &inputs 2u32))
 			(if partial.some? (then (return 27i32)))
 			(if (:ne? (call take_peak) 2i32) (then (return 28i32)))
 			(return 0i32)))
@@ -77,20 +94,18 @@
 	(fn main (params (args &[]&[]u8)) (returns i32)
 		(body
 			(call begin_observation)
-			(let first (call start 21i32))
-			(if first.none? (then (return 1i32)))
+			(let first (Worker:spawn 21i32))
 			(let second (call (specialize try_spawn negate) 9i32))
 			(call release_worker)
 			(if second.none? (then (return 2i32)))
 			(let result (call join (move second.unwrap)))
 			(if (:ne? result -9i32) (then (return 3i32)))
-			(if (:ne? (call join (move first.unwrap)) 42i32) (then (return 4i32)))
+			(if (:ne? (move first).join 42i32) (then (return 4i32)))
 			(if (:not? (call drop_on_return)) (then (return 5i32)))
-			(let zero (call (specialize try_spawn_join work) 0i32))
-			(if zero.none? (then (return 6i32)))
-			(if (:ne? zero.unwrap 0i32) (then (return 7i32)))
+			(let zero (Worker:spawn-join 0i32))
+			(if (:ne? zero 0i32) (then (return 7i32)))
 			(call refuse_after 0i32)
-			(let rejected (call (specialize try_spawn_join work) 1i32))
+			(let rejected (Worker:try-spawn-join 1i32))
 			(if rejected.some? (then (return 8i32)))
 			(let status (call batches))
 			(if status.gtz? (then (return status)))

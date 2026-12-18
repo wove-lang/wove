@@ -8,6 +8,29 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 Use a [reusable pool](pool/README.md) for bounded admission and keyed completions.
 The compiler shares one lazy pool across compilation and linking.
 
+## Operations
+
+Import the [contracts](worker.wove) and bind the operations used by your
+module. `Worker` is an empty struct for type-qualified calls. All handles
+come from the concrete modules. A binding selects one callback at compile
+time. Use distinct method names for additional callbacks on the same type.
+
+| Receiver | Operations |
+| --- | --- |
+| `Worker` | `spawn`, `try-spawn`, `spawn-join`, `try-spawn-join`, `open-pool`, `open-lazy-pool`, `receipt-queue`, `map` |
+| `Pool` | `try-close`, `try-reserve`, `reserve-wait`, `map`, `for-each` |
+| `Permit` | `spawn`, `try-spawn` |
+| `Thread` | `join` |
+| `Receipt` | `join`, `key` |
+| `ReceiptQueue` (an alias for `Completions`) | `push`, `ready?`, `pending-count`, `pop-ready`, `join-all` |
+
+The [pool example](pool/README.md) shows constructor and map bindings.
+The [pool lifecycle test](../tests/stage-2/cli/native/pool/main.wove) also
+shows permit and receipt operations. For example, `((move slot).spawn 21i32)`
+consumes a permit. Read `receipt.key` before `(move receipt).join` consumes
+the receipt. The `try-spawn` and `try-spawn-join` methods return an optional.
+The corresponding required launches trap on refusal.
+
 ## Dedicated threads
 
 Import `worker/thread` by directory from a Wove source file. Each successful
@@ -15,16 +38,27 @@ Import `worker/thread` by directory from a Wove source file. Each successful
 function with one `i32` input and an `i32` result.
 
 ```lisp
-(use wove-file "./worker/thread" (only try_spawn join))
+(use wove-file "./worker" (only (type Worker) (type ThreadFactory) (type Join)))
+(use wove-file "./worker/thread" (only (type Thread) spawn try_spawn spawn_join try_spawn_join join))
+
+(impl ThreadFactory Worker
+    (type Thread Thread)
+    (fn spawn (specialize spawn double))
+    (fn try-spawn (specialize try_spawn double))
+    (fn spawn-join (specialize spawn_join double))
+    (fn try-spawn-join (specialize try_spawn_join double)))
+
+(impl Join Thread (fn join join))
 
 (fn double (params (number i32)) (returns i32)
     (body (return (:mul number 2i32))))
 
 (fn example (params) (returns i32)
     (body
-        (let pending (call (specialize try_spawn double) 21i32))
+        (let pending (Worker:try-spawn 21i32))
         (if pending.none? (then (return -1i32)))
-        (return (call join (move pending.unwrap)))))
+        (let thread (move pending.unwrap))
+        (return (move thread).join)))
 ```
 
 From the repository root, build a consumer with
