@@ -3184,7 +3184,7 @@ checks both crossed code/cause pairs as well as existing stale-fact, namespace
 and fallback contracts. Twelve paired public observations cover all three
 contexts, and 61 exclusions retain earlier errors including malformed repeated
 parameters and a native bound rejection. The evaluated-reader inventory selects
-23 original Source33/generic consumers; exactly three dedicated snapshots adopt
+23 original Source33/generic consumers; exactly seven dedicated snapshots adopt
 this intended cause without changing spans, flags or artifact checks. Three new
 exact recipes reuse existing fixtures. Existing Wove function/record repairs
 and a selected two-type-parameter native repair keep names distinct and return
