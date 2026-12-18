@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Normalize one borrowed value over checked expression links; scope and access decisions remain in the existing loan checker.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value conditional_else) (value conditional_then) (value conditional_value) (value direct_call_kind) (value optional_none) (value optional_view_unwrap) (value pending_conditional)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind) (value conditional_else) (value conditional_then) (value conditional_value) (value direct_call_kind) (value optional_none) (value optional_view_unwrap) (value pending_conditional)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/slice_options.wove" (only))
 	(use wove-file "../expression_rows.wove" (only binding_initializer (type ScalarExpression) is_indexed_record_place))
@@ -21,7 +21,8 @@
 			(Absent)
 			(Owner)
 			(Formal)
-			(Ambient)))
+			(Ambient)
+			(StaticDefault)))
 
 	(struct DescriptorOrigin
 		(@doc "Ambient descriptors identify their original lookup site; local and formal roots occupy distinct namespaces.")
@@ -81,6 +82,10 @@
 					(:not? (call same_binding left/target left/local right/target right/local)))
 				(@doc "Absence and unknown are not present Owner identities; formal and local roots cannot alias by row number.")
 				(then (return false)))
+
+			(if (:eq? left/status DescriptorSource:StaticDefault)
+				(@doc "The same canonical handle family has one fixed default and no storage path.")
+				(then (return true)))
 
 			(return
 				(:eq? (call field_path_relation &nodes &expressions left/place right/place) 1u32))))
@@ -197,8 +202,9 @@
 			(if
 				(:or?
 					(:eq? origin/status DescriptorSource:Absent)
-					(:eq? origin/status DescriptorSource:Ambient))
-				(@doc "Neither absence nor ambient state borrows a local owner.")
+					(:eq? origin/status DescriptorSource:Ambient)
+					(:eq? origin/status DescriptorSource:StaticDefault))
+				(@doc "Absent, ambient and fixed default descriptors borrow no local owner.")
 				(then (return false)))
 
 			(if (:ne? origin/status DescriptorSource:Owner)
@@ -214,6 +220,18 @@
 	(fn owner_loan_origin (params (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (owner u32)) (returns DescriptorOrigin)
 		(@doc "Read an already checked shared native-handle loan and its canonical root/path without acquiring another loan.")
 		(body
+			(if
+				(:and?
+					value.not-ltz?
+					(:lt? value.to-u32 expressions.len)
+					(:eq? expressions[value.to-u32]/kind c_null_argument_kind))
+				(@doc "A checked descriptor source supplied as native null selects the fixed default for this owner family.")
+				(then
+					(return
+						(DescriptorOrigin:new
+							(status DescriptorSource:StaticDefault) (owner owner) (target -1i32)
+							(local false) (place -1i32)))))
+
 			(return (call native_handle_operation_origin &expressions &records value owner 58u32))))
 
 	(fn native_handle_operation_origin (params (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (owner u32) (operation u32)) (returns DescriptorOrigin)
@@ -327,7 +345,7 @@
 			(let row expressions[value.to-u32])
 			(let kind row/kind)
 
-			(if (:eq? row/type owner)
+			(if (:or? (:eq? row/type owner) (:eq? kind c_null_argument_kind))
 				(@doc "A factory's selected shared Owner actual is the terminal source, not a copied scalar descriptor.")
 				(then
 					(return
