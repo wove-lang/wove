@@ -18,6 +18,7 @@
 	(use wove-file "../../source/namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
+	(use wove-file "../drop_name.wove" (only drop_name))
 	(use wove-file "../records.wove" (only specialization_first scope_at declaration_kind read_checked_template_parameters next_layout_node is_disabled_statement read_specialization_arguments same_specialization_arguments (type ScalarRecord) (type TypeScope)))
 	(use wove-file "../specializations.wove" (only register_clone_type_layouts))
 	(use wove-file "../syntax.wove" (only entry_keyword is_scalar_name))
@@ -120,12 +121,47 @@
 				site.to-u32
 				(call with_generic_operand node checked_function_operand declaration.to-u32))))
 
-	(fn request_function (params (directory (mut HashIndex)) (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (views &[]ModuleRead) (entry_file i32) (scope TypeScope) (site i32) (instances (mut []FunctionInstance)) (previous FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
+	(fn publish_target (params (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (site i32) (owner i32) (declaration i32)) (returns void)
+		(@doc "Bind an implicit hook directly to its canonical clone without repurposing the record application as a call site.")
+		(body
+			(if owner.ltz?
+				(@doc "An ordinary specialization owns its application node.")
+				(then (call mark_application_target (&mut nodes) site declaration))
+				(else
+					(let parts (call form_parts &arena &nodes nodes[declaration.to-u32]))
+					(let-mut layout records[owner.to-u32])
+					(set layout/drop_name parts/name)
+					(:set records owner.to-u32 layout)))))
+
+	(fn request_function (params (directory (mut HashIndex)) (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (views &[]ModuleRead) (entry_file i32) (scope TypeScope) (site i32) (owner i32) (instances (mut []FunctionInstance)) (previous FunctionExpansion) (instantiation (mut []InstantiationCursor))) (returns FunctionExpansion)
 		(@doc "Resolve one call application, then clone and register its concrete types on the first request.")
 		(body
 			(let node nodes[site.to-u32])
 			(let parts (call form_parts &arena &nodes node))
-			(let name parts/operands)
+			(let-mut name parts/operands)
+			(let-mut lookup scope)
+
+			(if owner.not-ltz?
+				(@doc "An implicit hook takes the record application arguments in their original scope, but resolves the function name in the defining module.")
+				(then
+					(let layout records[owner.to-u32])
+					(set lookup (call scope_at layout/file layout/source_base))
+					(let selected
+						(call drop_name
+							&arena &nodes nodes[nodes[layout/name.to-u32]/parent.to-u32]))
+
+					(if selected/error.gtz?
+						(@doc "Preserve a malformed directive's authored span.")
+						(then
+							(return
+								(call expansion_failure
+									lookup selected/start selected/end selected/error))))
+
+					(if selected/operand.ltz?
+						(@doc "Ordinary generic layouts require no function instance.")
+						(then (return previous)))
+
+					(set name selected/operand)))
 
 			(if name.ltz?
 				(@doc "A function application requires its original template-name operand.")
@@ -135,16 +171,16 @@
 
 			(if (:or? spelling/generic_kind.nez? (:not? (call is_scalar_name &arena spelling)))
 				(@doc "A template head needs an ordinary selected function name. Substituted operands cannot fall through to that namespace.")
-				(then (return (call application_failure scope spelling 23u32))))
+				(then (return (call application_failure lookup spelling 23u32))))
 
 			(let bound
 				(call find_view_binding_use
-					&arena &arena spelling/start spelling/end (&mut bindings) scope/file
-					scope/source_base DeclarationNamespace:Function))
+					&arena &arena spelling/start spelling/end (&mut bindings) lookup/file
+					lookup/source_base DeclarationNamespace:Function))
 
 			(if bound.ltz?
 				(@doc "An unresolved function template keeps its missing-template diagnostic.")
-				(then (return (call application_failure scope spelling 34u32))))
+				(then (return (call application_failure lookup spelling 34u32))))
 
 			(let binding (call binding_view_row &bindings bound.to-u32))
 
@@ -153,7 +189,7 @@
 					(:ne? binding/origin BindingOrigin:Wove)
 					(:ne? binding/origin BindingOrigin:CHeader))
 				(@doc "Only selected Wove or native function templates can be explicitly specialized.")
-				(then (return (call application_failure scope spelling 23u32))))
+				(then (return (call application_failure lookup spelling 23u32))))
 
 			(let file binding/file)
 			(let tree trees[file.to-u32])
@@ -164,7 +200,7 @@
 
 			(if generic.ltz?
 				(@doc "An ordinary function without generic parameters cannot accept a specialization application.")
-				(then (return (call application_failure scope spelling 23u32))))
+				(then (return (call application_failure lookup spelling 23u32))))
 
 			(let definition_scope (call scope_at file input/source_start))
 			(let declaration_context
@@ -224,7 +260,7 @@
 								(call request_function
 									(&mut directory) &arena (&mut nodes) (&mut records)
 									(&mut bindings) &files &trees &views entry_file scope inner
-									(&mut instances) expanded (&mut instantiation)))
+									-1i32 (&mut instances) expanded (&mut instantiation)))
 
 							(if nested/error.gtz?
 								(@doc "Preserve the inner argument failure at its authored site.")
@@ -330,7 +366,7 @@
 			(if (:lt? -1i32 known)
 				(@doc "Repeated requests and recursion with the same arguments reuse the original clone.")
 				(then
-					(call mark_application_target (&mut nodes) site known)
+					(call publish_target &arena (&mut nodes) (&mut records) site owner known)
 					(return (call expansion_progress expanded/rows expanded/count next_record))))
 
 			(let end (call subtree_limit &nodes decl (:add tree/base tree/rows)))
@@ -364,7 +400,7 @@
 				(FunctionInstance:new
 					(original decl) (declaration cursor) (end limit) (file file) (site site)
 					(site_file scope/file) (site_base scope/source_base) (identity id)))
-			(call mark_application_target (&mut nodes) site cursor)
+			(call publish_target &arena (&mut nodes) (&mut records) site owner cursor)
 			(let layouts
 				(call register_clone_type_layouts
 					&arena (&mut nodes) (&mut records) (&mut bindings) definition_scope cursor
@@ -428,7 +464,7 @@
 								(call request_function
 									(&mut directory) &arena (&mut nodes) (&mut records)
 									(&mut bindings) &files &trees &views entry_file scope index
-									(&mut instances)
+									-1i32 (&mut instances)
 									(call expansion_progress next_row next_function next_record)
 									(&mut instantiation)))
 
@@ -511,10 +547,48 @@
 					(:set file file.inc)))
 
 			(let-mut cursor 0i32)
+			(let-mut layout_cursor 0i32)
 
-			(while (:lt? cursor next_function)
-				(@doc "A concrete body can request more applications. Same-key recursion already points to a published clone.")
+			(while (:or? (:lt? cursor next_function) (:lt? layout_cursor next_record))
+				(@doc "Concrete bodies can require new owners and their hooks can request further concrete functions.")
 				(body
+					(if (:lt? layout_cursor next_record)
+						(@doc "Request one hook per canonical concrete record using the same deduplication as explicit applications.")
+						(then
+							(let row layout_cursor)
+							(set layout_cursor layout_cursor.inc)
+							(let layout records[row.to-u32])
+
+							(if
+								(:and?
+									layout/generic.not-ltz?
+									layout/specialization.not-ltz?
+									layout/name.gtz?
+									layout/declaration.not-ltz?
+									layout/native.eqz?)
+								(@doc "Synthetic aliases and unapplied templates cannot own a concrete drop hook.")
+								(then
+									(let requested
+										(call request_function
+											(&mut directory) &arena (&mut nodes) (&mut records)
+											(&mut bindings) &files &trees &views entry_file
+											(call scope_at
+												layout/argument_file layout/argument_source_base)
+											layout/specialization row (&mut instances)
+											(call expansion_progress
+												next_row next_function next_record)
+											(&mut instantiation)))
+
+									(if requested/error.gtz?
+										(@doc "Report the original failed template application.")
+										(then (return requested)))
+
+									(set next_row requested/rows)
+									(set next_function requested/count)
+									(set next_record requested/records)))
+
+							(continue)))
+
 					(let instance instances[cursor.to-u32])
 					(let owner instance/file)
 					(let scope (call scope_at owner files[owner.to-u32]/source_start))
