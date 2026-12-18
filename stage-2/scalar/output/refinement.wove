@@ -3,10 +3,11 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Refine one original optional output formal without confusing absence with unknown state or initialized descriptor contents.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value scoped_native_is_null_kind) (value boolean_not_kind) (value direct_call_kind) (value c_null_argument_kind) (value optional_view_absent) (value parameter_reference_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value owner_is_null_kind) (value native_copy_cstr_kind) (value scoped_native_is_null_kind) (value boolean_not_kind) (value direct_call_kind) (value c_null_argument_kind) (value optional_view_absent) (value parameter_reference_kind)))
 	(use wove-file "../../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated comparison_symbol is_integer_comparison))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../integer_literals.wove" (only checked_i32_zero))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../provenance/effects.wove" (only replace_binding_provenance))
@@ -15,6 +16,7 @@
 	(use wove-file "../provenance/grants/transfer.wove" (only end_grant))
 	(use wove-file "../provenance/values.wove" (only (type NativeCursorWitness) retain_native_cursor_witness (type LoanOrigins) provenance_value))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_optional_output_slot_reference))
+	(use wove-file "../syntax.wove" (only (value let_binding)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_calls_count output_calls_at))
 	(use wove-file "./states.wove" (only initialized_record (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
 
@@ -212,7 +214,48 @@
 
 					(set arg nodes[arg.to-u32]/next_sibling)))))
 
-	(fn refine_output_condition (params (source &[]u8) (nodes &[]SourceNode) (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (condition i32) (truth bool)) (returns bool)
+	(fn copied_result_site (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (test ScalarExpression)) (returns i32)
+		(@doc "An immutable direct string copy preserves native absence exactly. Allocation failure traps and an empty string is present.")
+		(body
+			(if
+				(:or?
+					(:ne? test/kind owner_is_null_kind)
+					test/target.ltz?
+					(:not-lt? test/target.to-u32 nodes.len))
+				(@doc "Only the checked owner predicate on a named local can witness a copy.")
+				(then (return -1i32)))
+
+			(let declaration nodes[test/target.to-u32]/parent)
+
+			(if (:or? declaration.ltz? (:not-lt? declaration.to-u32 statements.len))
+				(@doc "Reject absent statement rows before consulting the initializer.")
+				(then (return -1i32)))
+
+			(let local statements[declaration.to-u32])
+
+			(if
+				(:or?
+					(:ne? local/kind let_binding)
+					(:ne? local/target test/target)
+					local/value.ltz?
+					(:not-lt? local/value.to-u32 expressions.len))
+				(@doc "Mutable slots can hold a different copy by the time they are tested.")
+				(then (return -1i32)))
+
+			(let copy expressions[local/value.to-u32])
+
+			(if
+				(:or?
+					(:ne? copy/kind native_copy_cstr_kind)
+					copy/first.ltz?
+					(:not-lt? copy/first.to-u32 nodes.len)
+					nodes[copy/first.to-u32]/next_sibling.not-ltz?)
+				(@doc "A nullable field says nothing about the presence of its enclosing record.")
+				(then (return -1i32)))
+
+			(return copy/first)))
+
+	(fn refine_output_condition (params (source &[]u8) (nodes &[]SourceNode) (context (mut ProvenanceContext)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (condition i32) (truth bool)) (returns bool)
 		(@doc "Only a canonical absence predicate of an exact original optional output formal, under existing Boolean negation, refines its presence domain.")
 		(body
 			(let-mut cursor condition)
@@ -243,15 +286,21 @@
 								&source &nodes (&mut context) &expressions row selected)
 							(return true)))
 
-					(if (:eq? row/kind scoped_native_is_null_kind)
-						(@doc "Use only the immediate result of the exact native call, never a later observation of its state pointer.")
+					(let result_site
+						(if (:eq? row/kind scoped_native_is_null_kind)
+							(@doc "Direct pointer tests name the producing call itself.")
+							(then row/first)
+							(else (call copied_result_site &nodes &statements &expressions row))))
+
+					(if result_site.not-ltz?
+						(@doc "Both forms require the exact pending call and its unchanged continuation slot.")
 						(then
 							(for (let index) (range 0u32 (call output_calls_count &context/outputs))
 								(@doc "A different result cannot release or advance this slot's backing.")
 								(body
 									(let effect (call output_calls_at &context/outputs index))
 
-									(if (:ne? effect/site row/first)
+									(if (:ne? effect/site result_site)
 										(@doc "Skip calls unrelated to the selected predicate.")
 										(then (continue)))
 
@@ -275,9 +324,9 @@
 											(if
 												(:or?
 													(:ne? proof/slot slot)
-													(:ne? pending/site row/first))
+													(:ne? pending/site result_site))
 												(@doc "Unknown provenance cannot justify either transition.")
-												(then (return false)))
+												(then (continue)))
 
 											(if selected
 												(@doc "The null edge ends retention. The native slot is no longer readable as a continuation.")
@@ -315,7 +364,7 @@
 															(&mut context) -1i32 0u32)))
 												(@doc "Release temporary parents only after removing the final active sequence.")
 												(then (return false))))
-										(case _ (return false)))))
+										(case _ (continue)))))
 
 							(return true)))
 
