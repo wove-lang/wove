@@ -277,9 +277,11 @@ Callers must synchronize access to shared state, including `tzset`,
 `getdate_err`, locale changes and the login database cursor. Use caller
 storage with the reentrant time calls where available. Linux `getdate_r`
 reports status directly. Only success supplies a readable calendar.
-Neither staged SDK exposes the reentrant `utmpx` lookup variants. The record
-currently exposes `ut_type` and `ut_pid`. Fixed-width user, line and ID fields
-need bounded access without assuming NUL termination.
+Neither staged SDK exposes the reentrant `utmpx` lookup variants. Caller-owned
+records expose `ut_type`, `ut_pid` and the native arrays `ut_user`, `ut_line`,
+`ut_id` and `ut_host`. Their capacities come from each target field and include
+every element. None of these arrays guarantees a trailing NUL. The timestamp
+and target-specific fields remain outside this surface.
 
 ### Target-specific providers
 
