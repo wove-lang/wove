@@ -22,7 +22,7 @@
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 	(use wove-file "../source/c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
 	(use wove-file "../source/c_field_scope.wove" (only is_callback_field))
-	(use wove-file "../source/c_markers.wove" (only (type CMarker) read_c_marker))
+	(use wove-file "../source/c_markers.wove" (only (type CMarker) read_c_marker (value thread_safe_marker)))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_pointer_field (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
@@ -4180,19 +4180,20 @@
 				(then (return false)))
 
 			(let owner (call read_c_owner &source &nodes declaration))
+			(return
+				(:and?
+					(match owner/storage
+						(@doc "Only fixed native storage retains an independent activation flag across a move.")
+						(case Address true)
+						(case Value true)
+						(case _ false))
 
-			(match owner/storage
-				(@doc "Only fixed address storage with an ordinary destructor supports this representation.")
-				(case Address
-					(return
-						(:and?
-							owner/error.eqz?
-							owner/scoped.not?
-							owner/drop.not-ltz?
-							owner/tail.ltz?
-							owner/vector.ltz?
-							owner/borrow_as.ltz?)))
-				(case _ (return false)))))
+					owner/error.eqz?
+					owner/scoped.not?
+					owner/drop.not-ltz?
+					owner/tail.ltz?
+					owner/vector.ltz?
+					owner/borrow_as.ltz?))))
 
 	(fn pointer_owner_from_layout (params (records &[]ScalarRecord) (found i32)) (returns i32)
 		(@doc "Keep the original pointer-handle storage restriction after the same canonical owner lookup.")
@@ -8015,6 +8016,24 @@
 				(call read_c_marker
 					&source &nodes (call form_parts &source &nodes declaration) &role))
 			(return (:and? marker/error.eqz? marker/present))))
+
+	(fn concurrent_value_storage (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Only an explicitly transferable by-value handle may promise concurrent reads and destruction on the final owner’s thread.")
+		(body
+			(if
+				(:not?
+					(call synchronization_storage &source &nodes &records type &thread_safe_marker))
+				(@doc "A movable wrapper alone cannot authorize concurrent use.")
+				(then (return false)))
+
+			(let index (call native_owner_layout_index &records type))
+			(let contract
+				(call read_c_owner &source &nodes nodes[records[index.to-u32]/first.to-u32]))
+
+			(match contract/storage
+				(@doc "A by-value operation reads the initialized handle without writing its native storage.")
+				(case Value (return (call movable_storage_field &source &nodes &records index)))
+				(case _ (return false)))))
 
 	(fn owner_pair (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (marker &[]u8)) (returns NativeNamePair)
 		(@doc "Read a two-field ownership relationship from the defining record.")

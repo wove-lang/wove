@@ -2411,8 +2411,8 @@ either operation. No automatic unlink occurs.
 
 ### Recoverable native storage
 
-Use `(let-mut lock (native:try-alloc Mutex))` for a fixed, address-based
-native owner. Test `(owner:is-null lock)` before passing the slot to its
+Use `(let-mut lock (native:try-alloc Mutex))` for a fixed native
+owner with address or value storage. Test `(owner:is-null lock)` before passing the slot to its
 initializer. A failed allocation releases partial storage and returns a
 missing owner. An allocated slot is still inactive until initialization
 succeeds. The ordinary lifetime checks apply on both paths.
@@ -2478,6 +2478,12 @@ writable pointer. The same literal restrictions apply. Each call site has
 its own writable static byte array initialized once. Native writes persist
 on later visits to that site. Callers must coordinate concurrent access.
 The original Wove literal remains immutable.
+
+A fixed `value-storage` owner may opt into field moves with
+`c-ext-transferable`. Its destructor receives the stored value, including
+a live zero. Adding `c-ext-thread-safe` to that owner promises concurrent
+reads by value and final destruction on any thread. Calls borrowing such
+a handle on a worker still require their own `c-ext-thread-safe` contract.
 
 ### Thread-specific storage
 
