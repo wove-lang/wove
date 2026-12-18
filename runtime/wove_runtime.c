@@ -1069,9 +1069,13 @@ typedef enum { WVRT_NO_TAIL, WVRT_MEMBER_TAIL, WVRT_PREFIX_TAIL, WVRT_ALLOCATED_
 
 typedef enum { WVRT_HEAP_OBJECT, WVRT_AUTOMATIC_OBJECT } wvrt_storage_origin;
 
+typedef enum { WVRT_BITS_UNWRITTEN, WVRT_BITS_INITIALIZED } wvrt_bit_state;
+
 struct wvrt_c_storage {
 	wvrt_storage_origin origin;
 	wvrt_tail_layout tail_layout;
+	uint32_t bit_count;
+	wvrt_bit_state bits_state;
 	size_t region_length;
 	wvrt_hold_state hold;
 	int32_t hold_file;
@@ -1106,6 +1110,8 @@ static wvrt_c_storage *wvrt_storage_descriptor(wvrt_storage_origin origin) {
 	wvrt_storage->origin = origin;
 	wvrt_storage->wvrt_data = NULL;
 	wvrt_storage->wvrt_result = WVRT_VECTOR_UNTRACKED;
+	wvrt_storage->bit_count = 0;
+	wvrt_storage->bits_state = WVRT_BITS_UNWRITTEN;
 	wvrt_storage->region_length = 0;
 	wvrt_storage->wvrt_layout = WVRT_VECTOR_PLAIN;
 	wvrt_storage->wvrt_operation = WVRT_VECTOR_FRESH;
@@ -1295,6 +1301,66 @@ wvrt_c_storage *wvrt_region_reserve(size_t length, int32_t file, uint32_t start,
 	slot->region_length = length;
 	errno = saved;
 	return slot;
+}
+
+// Validate the addition used by a whole-word native size or allocation macro.
+size_t wvrt_bit_bytes(int32_t bits, size_t unit, int32_t file, uint32_t start, uint32_t end) {
+	if (bits < 0 || !unit || unit > INT_MAX / CHAR_BIT)
+		wvrt_trap_at_span(file, start, end, "invalid C bit count");
+	size_t width = unit * CHAR_BIT;
+	// Bound signed intermediate arithmetic even when the native macro uses int.
+	if ((size_t)bits > INT_MAX - (width - 1))
+		wvrt_trap_at_span(file, start, end, "C bit count rounding overflow");
+	size_t words = ((size_t)bits + width - 1) / width;
+	if (words > SIZE_MAX / unit)
+		wvrt_trap_at_span(file, start, end, "C bit storage size overflow");
+	return words * unit;
+}
+
+// Reserve bookkeeping before allocation so no live pointer can be lost.
+wvrt_c_storage *wvrt_bit_reserve(int32_t bits, size_t unit, size_t size, size_t alignment,
+		int32_t file, uint32_t start, uint32_t end) {
+	int saved = errno;
+	size_t bytes = wvrt_bit_bytes(bits, unit, file, start, end);
+	if (!bytes) wvrt_trap_at_span(file, start, end, "empty C bit allocation");
+	wvrt_c_storage *slot = wvrt_c_storage_new(size, alignment, file, start, end);
+	slot->region_length = bytes;
+	slot->bit_count = (uint32_t)bits;
+
+	errno = saved;
+	return slot;
+}
+
+// Keep liveness distinct from permission to read the allocated bits.
+wvrt_c_storage *wvrt_bit_publish(wvrt_c_storage *slot, _Bool present) {
+	slot->wvrt_active = present;
+	return slot;
+}
+
+// The original bit count excludes padding in the last allocated word.
+void wvrt_bit_check(wvrt_c_storage *slot, size_t bytes, const wvrt_c_storage *domain,
+		int32_t file, uint32_t start, uint32_t end) {
+	if (!slot || !slot->wvrt_active || bytes != slot->region_length)
+		wvrt_trap_at_span(file, start, end, "C bit storage size mismatch");
+	if (domain && domain->bit_count != slot->bit_count)
+		wvrt_trap_at_span(file, start, end, "C bit domains differ");
+}
+
+// Validate reads and read-modify-write operations before entering a native macro.
+void wvrt_bit_read(const wvrt_c_storage *slot, int32_t file, uint32_t start, uint32_t end) {
+	if (slot->bits_state != WVRT_BITS_INITIALIZED)
+		wvrt_trap_at_span(file, start, end, "uninitialized C bit storage");
+}
+
+// Check the logical index separately from the captured byte extent.
+void wvrt_bit_index(const wvrt_c_storage *slot, int32_t bit, int32_t file, uint32_t start, uint32_t end) {
+	if (bit < 0 || (uint32_t)bit >= slot->bit_count)
+		wvrt_trap_at_span(file, start, end, "C bit index out of bounds");
+}
+
+// Only a full, unconditional writer establishes the initialized state.
+void wvrt_bit_written(wvrt_c_storage *slot) {
+	slot->bits_state = WVRT_BITS_INITIALIZED;
 }
 
 // Zero can be a live address. Only the declared all-ones sentinel indicates failure.

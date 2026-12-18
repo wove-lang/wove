@@ -154,7 +154,7 @@ copying remain open.
 
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
-| `sched.h` | Linux fixed CPU sets support the nine `CPU_*_S` macros with an explicit full-record byte count. The affinity calls also accept bounded prefixes. Dynamic masks need allocation provenance. Linux x86-64 and AArch64 support the four-argument glibc `clone` with `SIGCHLD`, a checked asynchronous entry, an aligned allocation end and null payload. The caller sizes the stack and reaps the child. Shared resources, other flags and optional tails remain unsupported. |
+| `sched.h` | Linux `CPU_ALLOC`, `CPU_ALLOC_SIZE` and `CPU_FREE` preserve logical bit counts separately from rounded bytes. All nine `CPU_*_S` macros accept fixed records or checked allocations. Affinity calls still require fixed records and accept bounded prefixes. Linux x86-64 and AArch64 support the four-argument glibc `clone` with `SIGCHLD`, a checked asynchronous entry, an aligned allocation end and null payload. The caller sizes the stack and reaps the child. Shared resources, other flags and optional tails remain unsupported. |
 | `pthread.h`, `threads.h`, `semaphore.h` | Nonliteral payloads, caller-supplied stacks, detached creation, identity and concurrent or repeated lock ownership. |
 | `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, remote address spaces and ancillary data. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |

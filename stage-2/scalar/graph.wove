@@ -29,7 +29,7 @@
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
 	(use wove-file "../source/c_markers.wove" (only (value initializer_marker) (value handle_query_marker) (value thread_input_marker) (value text_selector_marker) read_fresh_owner (value discard_marker) (value sequence_marker) (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
-	(use wove-file "../source/c_owners.wove" (only owns_elements owns_records owns_bytes owns_region has_storage is_c_storage_type read_c_owner))
+	(use wove-file "../source/c_owners.wove" (only owns_elements owns_records owns_bytes owns_bits owns_region has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
 	(use wove-file "../source/c_record_out.wove" (only read_c_record_out (type CRecordOut)))
 	(use wove-file "../source/c_records.wove" (only (value obligation_marker)))
@@ -58,6 +58,7 @@
 	(use wove-file "./array/types.wove" (only is_optional_owner optional_byte_owner_type optional_owner_type))
 	(use wove-file "./array/witness.wove" (only (type ArraySyntaxWitness) (type ArraySyntaxCapture) new_array_syntax_capture))
 	(use wove-file "./binding_names.wove" (only binding_name_key))
+	(use wove-file "./bit_storage.wove" (only register_bit_tables))
 	(use wove-file "./c_generics.wove" (only direct_native_signature read_instantiated_c_result))
 	(use wove-file "./c_packed.wove" (only invalid_packed_dimension))
 	(use wove-file "./c_record_inputs.wove" (only check_record_input))
@@ -1495,6 +1496,8 @@
 	(let qualified_origin_marker "c-ext-qualified-init")
 	(let qualified_read_marker "c-ext-qualified-read")
 	(let preserving_storage_marker "c-ext-preserves-qualification")
+	(let bit_count_marker "c-ext-bit-count")
+	(let bit_index_marker "c-ext-bit-index")
 	(let record_size_marker "c-ext-record-size")
 	(let query_origin_marker "c-ext-query-origin")
 	(let zero_output_marker "c-ext-zero-output")
@@ -1868,6 +1871,8 @@
 				(then (return prepared_consumer)))
 
 			(let strings contracts/strings)
+			(let-mut bit_index -1i32)
+			(let-mut bit_count -1i32)
 			(let-mut extents contracts/extents)
 
 			(for (let ordinal) (range 0u32 arguments.len)
@@ -2244,6 +2249,40 @@
 
 					(let item nodes[formal/name.to-u32])
 					(let part (call form_parts &arena &nodes nodes[item/parent.to-u32]))
+					(let bit_size (call read_c_marker &arena &nodes part &bit_count_marker))
+					(let bit_position (call read_c_marker &arena &nodes part &bit_index_marker))
+
+					(if (:or? bit_size/error.nez? bit_position/error.nez?)
+						(@doc "Bit counts and indices are complete markers on one scalar each.")
+						(then (return (call entry_at item -1i32 23u32))))
+
+					(if (:or? bit_size/present bit_position/present)
+						(@doc "Use the captured signed operand for both the arithmetic guard and native macro.")
+						(then
+							(if
+								(:or?
+									(:ne? formal/type 5u32)
+									(:not? (call is_c_value_mode formal/c_mode))
+									contracts/variadic.nez?
+									bit_count.not-ltz?
+									bit_index.not-ltz?
+									(:and? bit_size/present bit_position/present))
+								(@doc "A count or index is a single unqualified i32 input to a fixed call.")
+								(then (return (call entry_at item -1i32 23u32))))
+
+							(if bit_size/present
+								(@doc "A single count computes a native byte size or constructs an allocation.")
+								(then
+									(if (:ne? limit next_param.inc)
+										(@doc "Only unary producers can associate one count with the result.")
+										(then (return (call entry_at item -1i32 23u32))))
+
+									(set bit_count index)
+									(set formal/c_mode CArgumentMode:BitCount)
+									(:set parameters index.to-u32 formal)
+									(set extents extents.inc))
+								(else (set bit_index index)))))
+
 					(let positive (call read_c_marker &arena &nodes part &positive_count_marker))
 
 					(if positive/error.nez?
@@ -2491,6 +2530,25 @@
 
 							(match owner/storage
 								(@doc "Only an explicitly bounded argument can expose a prefix and its tail.")
+								(case BitStorage
+									(match formal/c_mode
+										(@doc "Only the declared consuming destructor can bypass a checked complete-domain loan.")
+										(case StorageConsume
+											(let symbol nodes[native/symbol.to-u32])
+											(let destructor nodes[owner/drop.to-u32])
+
+											(if
+												(:or?
+													(:ne? limit next_param.inc)
+													contracts/variadic.nez?
+													(:not?
+														(call bytes_equal_span
+															&arena (call native_symbol_start symbol)
+															(call native_symbol_end symbol) &arena
+															destructor/start destructor/end)))
+												(@doc "An unrelated by-value formal cannot acquire the allocated pointer.")
+												(then (return (call entry_at item -1i32 23u32)))))
+										(case _ (return (call entry_at item -1i32 23u32)))))
 								(case AllocatedRecords
 									(let _)
 
@@ -3116,6 +3174,19 @@
 					(:set storage true)
 					(:set parameters position.to-u32 param)))
 
+			(let masks
+				(call register_bit_tables
+					&arena &nodes parts (call declaring_c_bridge &arena &nodes node) context &flags
+					(&mut parameters) next_param limit bit_index result_type &records))
+
+			(if masks/error.nez?
+				(@doc "Report the original bit-set directive or offending formal before planning a native call.")
+				(then (return masks)))
+
+			(if masks/operand.not-ltz?
+				(@doc "The alternate allocated form must project its native pointer from the same owner.")
+				(then (set storage true)))
+
 			(let allocation_contract (call allocation_when_null &arena &nodes parts))
 			(let-mut allocation NativeAllocation:Fixed)
 			(let from result_node/next_sibling)
@@ -3450,6 +3521,28 @@
 								(@doc "A writer promises a signed native count or negative failure.")
 								(then (return (call entry_at result_node -1i32 23u32)))))
 						(case _))))
+
+			(let bit_result
+				(:and?
+					(call is_native_owner result_type)
+					(call owns_bits
+						(call read_c_owner
+							&arena &nodes
+							nodes[(:to-u32 (call native_owner_declaration result_type))]))))
+
+			(if
+				(:or?
+					(:and? bit_result bit_count.ltz?)
+					(:and?
+						bit_count.not-ltz?
+						bit_result.not?
+						(:not? (call is_native_integer result_type))))
+				(@doc "A bit allocation retains the checked count. A sizing expression must return the actual native integer.")
+				(then (return (call entry_at result_node -1i32 23u32))))
+
+			(if bit_result
+				(@doc "Publish the acquired pointer into managed storage before any use or cleanup.")
+				(then (set storage true)))
 
 			(if (call is_native_owner result_type)
 				(@doc "A region producer must be a fixed native call and preserve its declared extent.")

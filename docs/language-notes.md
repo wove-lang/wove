@@ -4181,10 +4181,34 @@ captured arguments once and makes no claim about initialized output.
 For a fixed function or macro, `(c-ext-record-size mask bytes)` requires
 the captured count to equal the size of the complete opaque native record.
 Both arguments retain their declared positions and types. Use one extent
-contract per call. For Linux `CPU_AND_S`, the destination and both inputs
-have the same fixed type, so the destination size also applies to the inputs.
-Initialize masks before reading them, pass valid CPU indices, and keep
-the output separate from both shared inputs.
+contract per call.
+
+A native pointer declared with `(c-ext-owned (drop release) bit-storage)`
+owns a positive logical bit count rounded up to whole `size_t` words.
+Use `(count (@pragma (c-ext-bit-count)) i32)` on its unary allocator
+and on the corresponding native byte-size expression. The count is
+evaluated once. Negative counts and signed rounding overflow fail before
+the native call. Only sizing accepts zero. A non-null allocation requires
+one release, even before its first write.
+
+Add `(c-ext-bit-sets mask DynamicSet)` alongside
+`(c-ext-record-size mask bytes)` to allow a complete fixed record or
+a loan of that allocated pointer. Each call uses one representation.
+For allocations the explicit byte count must match every operand, and
+all requested bit counts must match even when their rounded sizes agree.
+`(cpu (@pragma (c-ext-bit-index)) i32)` checks the logical allocation
+bound, excluding padding. For fixed records callers must still supply
+valid indices and initialize records before reading them.
+
+`(c-ext-bit-write)` promises that a void call initializes the entire
+exclusive destination unconditionally. Linux `CPU_ZERO_S` and the
+three binary writers provide this guarantee. Other allocated operands
+must already be initialized, including the mask for `CPU_SET_S`.
+Keep the output separate from shared inputs. The bridge author guarantees
+the native word layout, nonretention and a matching consuming destructor.
+Bit storage uses direct macro invocation for automatic release, so its
+release name must be visible wherever the owner can be dropped. Mark the
+explicit release declaration with `(c-ext-macro)` for function-like macros.
 
 For a fixed synchronous writer, combine
 `(c-ext-record-storage address (c-type "struct sockaddr *"))` with
