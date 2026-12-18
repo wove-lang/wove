@@ -184,6 +184,14 @@ class DropHook:
 	name: str
 	line: int
 	target: Function | None = None
+	retained: tuple[str, str] | None = None
+
+
+# Scoped handles retain one reader or an exclusive claim on a record or range.
+class ScopeKind(Enum):
+	READER = "scoped-loan"
+	ITEM = "scoped-item"
+	RANGE = "scoped-items"
 
 
 # Record equality follows the defining declaration, including across file scopes.
@@ -195,6 +203,8 @@ class Record:
 	payload_variants: tuple[tuple[str, str | None], ...] | None = None
 	tag_variants: tuple[str, ...] | None = None
 	shared: bool = False
+	deferred: bool = False
+	scope: ScopeKind | None = None
 	drop_hook: DropHook | None = None
 	synchronized: tuple[str, str] | None = None
 
@@ -211,7 +221,7 @@ class RecordRef:
 @dataclass(frozen=True)
 class NativeCallback:
 	params: tuple[str | RecordRef | NativeType, ...]
-	result: str
+	result: str | NativeType
 
 
 @dataclass(frozen=True)
@@ -717,14 +727,19 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 	for field_index, field_node in enumerate(checked_form(fields_node, "fields").operands):
 		field = checked_form(field_node, arity=1)
 		kind_node, = field.operands
+		kind_node = type_prefix_form(kind_node)
 		# An owned array field retains its element type form until imports bind.
-		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag in ("[]", "optional", "specialize") else identifier(kind_node)
+		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag in ("[]", "optional", "specialize", "&") else identifier(kind_node)
 		# A field name is an ordinary identifier and selects exactly one member.
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in fields:
 			raise SourceError(field.line)
 		fields[field.tag] = RecordField(kind, f"wv_field_{field_index}", kind_node.line)
 	pragmas = list(native_pragmas(node))
 	shared = any(item.tag == "shared" for item in pragmas)
+	scopes = [ScopeKind(item.tag) for item in pragmas if item.tag in {kind.value for kind in ScopeKind}]
+	if scopes and (len(scopes) != 1 or not shared):
+		raise SourceError(node.line)
+	deferred = any(item.tag == "deferred" for item in pragmas)
 	synchronized = None
 	hook = None
 	# A constructor can arm only one cleanup operation.
@@ -739,10 +754,19 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 			if hook is not None:
 				raise SourceError(item.line)
 			hook = DropHook(identifier(checked_form(item, "drop", 1).operands[0]), item.line)
+	# Retained storage is released only after the join hook has consumed its native right.
+	for item in pragmas:
+		if item.tag == "retain":
+			right, storage = map(identifier, checked_form(item, arity=2).operands)
+			if not hook or hook.retained or right == storage or set(fields) != {right, storage}:
+				raise SourceError(item.line)
+			hook.retained = right, storage
 	# Shared records have exactly one retained array descriptor.
+	if deferred and (len(fields) != 1 or shared or hook or synchronized):
+		raise SourceError(node.line)
 	if shared and len(fields) != 1:
 		raise SourceError(node.line)
-	return name, Record(f"wv_seed_record_{index}", fields, shared=shared, drop_hook=hook, synchronized=synchronized)
+	return name, Record(f"wv_seed_record_{index}", fields, shared=shared, deferred=deferred, scope=scopes[0] if scopes else None, drop_hook=hook, synchronized=synchronized)
 
 
 # Give each named record a distinct C type with its fields in declaration order.
@@ -762,6 +786,10 @@ def record_definition(record: Record) -> list[str]:
 		f"    {c_type(field.kind)} {field.c_name};"
 		for field in record.fields.values()
 	]
+	# Match the callback slot of native deferred records.
+	if record.deferred:
+		template = Path(__file__).resolve().parent.parent / "runtime/templates/emit/record_drop.tmpl.c"
+		fields.append(template.read_text(encoding="utf-8").split("@operation@", 1)[1].split("@operation-end@", 1)[0])
 	# Clearing the whole moved value disarms its hook without inspecting the remaining fields.
 	if record.drop_hook:
 		fields.append("    bool wvrt_drop_live;")
@@ -1121,6 +1149,7 @@ class FunctionEmitter:
 		self.fixed_arrays = fixed_arrays
 		self.owned_slots = owned_slots
 		self.indexed_callbacks = {}
+		self.thread_callbacks = set()
 		self.optional_values = optional_values if optional_values is not None else set()
 		self.imports = imports
 		self.lines = []
@@ -1576,6 +1605,62 @@ class FunctionEmitter:
 			value = self.temporary(kind, f"&({element})")
 		return binding, value
 
+	# Lower the same lexical wait and atomic claim templates as the native compiler.
+	def scoped_operation(self, expr: Form) -> Value:
+		name, callback, first, second = checked_form(expr, arity=4).operands
+		record = self.records.get(identifier(name))
+		target = self.functions.get(identifier(checked_form(callback, "fn-ref", 1).operands[0]))
+		# Both operations and dispatchers take two concrete record loans.
+		if (not isinstance(record, Record) or not record.scope or not isinstance(target, Function)
+			or target.is_entry or len(target.params) != 2):
+			raise SourceError(expr.line)
+		left, right = (kind for _, kind in target.params)
+		member, = record.fields.values()
+		element = member.kind.element
+		if not isinstance(element, Record) or not isinstance(left, RecordRef) or left.writable:
+			raise SourceError(expr.line)
+		template = Path(__file__).resolve().parent.parent / "runtime/templates/emit/record_drop.tmpl.c"
+		source = template.read_text(encoding="utf-8")
+		# Dispatch waits for the last clone on every path out of the callback.
+		if expr.tag == "struct:scope":
+			if right != RecordRef(record) or target.result != U32:
+				raise SourceError(callback.line)
+			env = self.borrow_record(first, left)
+			prefix = source.split("@scope@", 1)[1].split("@single-end@", 1)[0]
+			# Mutable scopes use an atomic cursor even for a single item.
+			if record.scope is not ScopeKind.READER:
+				mode = "range" if record.scope is ScopeKind.RANGE else "item"
+				prefix = prefix.partition("@source@")[0] + "@source@" + source.split(f"@{mode}-start@", 1)[1].split(f"@{mode}-end@", 1)[0]
+			# The range carries the original stride, including occupied-slot metadata.
+			if record.scope is ScopeKind.RANGE:
+				data = self.borrow(second, BufferType(MUT, element))
+			else:
+				data = self.borrow_record(second, RecordRef(element, record.scope is ScopeKind.ITEM))
+			body = prefix + source.split("@dispatch-start@", 1)[1].split("@scope-end@", 1)[0]
+			return self.temporary(U32, body.replace("@source@", data.c).replace("@dispatch@", target.c_name)
+				.replace("@environment@", env.c).replace("@handle@", record.c_name).replace("@storage@", member.c_name))
+		handle = self.borrow_record(first, RecordRef(record))
+		descriptor = f"{handle.c}->{member.c_name}"
+		# A reader grants access only for the duration of its synchronous visit.
+		if expr.tag == "struct:visit":
+			if (record.scope is not ScopeKind.READER or left.record is not element or target.result != U32
+				or not isinstance(right, RecordRef) or not right.writable):
+				raise SourceError(callback.line)
+			state = self.borrow_record(second, right)
+			return self.temporary(U32, f"{target.c_name}({descriptor}->wvrt_items, {state.c})")
+		# A successful exclusive claim lends exactly one occupied item to the operation.
+		if record.scope is ScopeKind.READER or right != RecordRef(element, True) or target.result != VOID:
+			raise SourceError(callback.line)
+		context = self.borrow_record(second, left)
+		body = source.split("@claim@", 1)[1].split("@claim-end@", 1)[0]
+		place = source.split("@plain@", 1)[1].split("@plain-end@", 1)[0]
+		# A single item is already initialized, whereas an owning array uses occupied slots.
+		if record.scope is ScopeKind.RANGE and owns(element):
+			self.owned_slots.add(element)
+			place = f"wvrt_owned_array_borrow_mut({element.c_name}_slot, wvrt_view, wvrt_index, -1, {expr.line}, {expr.line})"
+		return self.temporary(BOOL, body.replace("@descriptor@", descriptor).replace("@visitor@", target.c_name)
+			.replace("@context@", context.c).replace("@element@", place))
+
 	# Borrow a stable record place for the remaining arguments and the call.
 	def borrow_record(self, node: Node, kind: RecordRef) -> Value:
 		node = shared_borrow_form(node)
@@ -1680,6 +1765,7 @@ class FunctionEmitter:
 				raise SourceError(node.line)
 		values = []
 		sites = []
+		frame = None
 		arguments = iter(args)
 		# Preserve the original source argument evaluation order.
 		for index, kind in enumerate(parameters):
@@ -1691,6 +1777,11 @@ class FunctionEmitter:
 				continue
 			argument = shared_borrow_form(next(arguments))
 			sites.append(argument.line)
+			# A typed root borrows exactly the record selected by its entry signature.
+			if frame is not None:
+				values.append(self.borrow_record(argument, frame).c)
+				frame = None
+				continue
 			# Literal null is admitted only where the bridge declares that representation.
 			literal_null = isinstance(argument, Atom) and not argument.quoted and argument.text == "null"
 			if native is not None and (index in native.null_only or literal_null and index in native.nullable):
@@ -1709,6 +1800,17 @@ class FunctionEmitter:
 			if isinstance(kind, NativeCallback):
 				target = identifier(checked_form(argument, "fn-ref", 1).operands[0])
 				function = self.functions.get(target)
+				# A typed entry receives the original frame and returns through the native adapter.
+				if isinstance(kind.result, NativeType):
+					if (self.find_binding(target) or not isinstance(function, Function) or function.is_entry
+						or function.result != VOID or len(function.params) != 1):
+						raise SourceError(argument.line)
+					frame = function.params[0][1]
+					if not isinstance(frame, RecordRef) or not frame.writable or frame.record.native:
+						raise SourceError(argument.line)
+					self.thread_callbacks.add(function.c_name)
+					values.append(f"{function.c_name}_entry")
+					continue
 				if (self.find_binding(target) or not isinstance(function, Function) or function.is_entry
 					or tuple(t for _, t in function.params) != kind.params or function.result != kind.result):
 					raise SourceError(argument.line)
@@ -1978,7 +2080,7 @@ class FunctionEmitter:
 			raise SourceError(name.line)
 		record = self.records.get(identifier(name))
 		# Only a declared record has a usable member layout.
-		if not isinstance(record, Record):
+		if not isinstance(record, Record) or record.deferred or record.scope:
 			raise SourceError(name.line)
 		initializers = {}
 		# Resolve each initializer to its C member before evaluating its value.
@@ -1988,7 +2090,11 @@ class FunctionEmitter:
 			# A constructor supplies each declared member exactly once.
 			if field is None or initializer.tag in initializers:
 				raise SourceError(field_node.line)
-			value = self.typed(initializer.operands[0], field.kind)
+			# A borrowed context keeps the caller's address instead of copying its contents.
+			if isinstance(field.kind, RecordRef):
+				value = self.borrow_record(initializer.operands[0], field.kind)
+			else:
+				value = self.typed(initializer.operands[0], field.kind)
 			initializers[initializer.tag] = f".{field.c_name} = {value.c}"
 		# A Wove record supplies every field. C records use C aggregate initialization.
 		if not record.native and len(initializers) != len(record.fields):
@@ -2015,7 +2121,7 @@ class FunctionEmitter:
 				record = record.record
 				selection = "->"
 			# A computed owning temporary must be placed in a binding before projection.
-			if not isinstance(record, Record) or (binding is None and owns(record)):
+			if not isinstance(record, Record) or record.deferred or record.scope or (binding is None and owns(record)):
 				raise SourceError(target.line)
 			member = record.fields.get(identifier(name))
 			# A projection keeps the member's exact declared type.
@@ -2248,13 +2354,41 @@ class FunctionEmitter:
 				return self.temporary(I32, f"(int32_t){value.c}")
 			return self.convert_integer(value, kind, node.line)
 
+		# Scoped callbacks share the native lexical loan representation.
+		if expr.tag in ("struct:scope", "struct:visit", "struct:claim"):
+			return self.scoped_operation(expr)
+
+		# Pair a transferred array with one concrete checked operation. The descriptor keeps its element drop.
+		if expr.tag in ("struct:bind", "struct:invoke"):
+			bind = expr.tag == "struct:bind"
+			name, *args = checked_form(expr, arity=3 if bind else 2).operands
+			record = self.records.get(identifier(name))
+			if not isinstance(record, Record) or not record.deferred:
+				raise SourceError(name.line)
+			slot, = record.fields.values()
+			# Invocation transfers the descriptor into the callee and leaves no live job.
+			if not bind:
+				job = self.typed(args[0], record)
+				return self.temporary(I32, f"{job.c}.wvrt_invoke({job.c}.{slot.c_name})")
+			callback, = checked_form(args[0], "fn-ref", 1).operands
+			target = self.functions.get(identifier(callback))
+			# Only a direct one-argument Wove function can consume the input.
+			if not isinstance(target, Function) or target.is_entry or target.result != I32 or len(target.params) != 1:
+				raise SourceError(callback.line)
+			_, kind = target.params[0]
+			if not isinstance(kind, BufferType) or kind.access != OWNED:
+				raise SourceError(callback.line)
+			data = self.typed(args[1], kind)
+			return self.temporary(record,
+				f"({record.c_name}){{.{slot.c_name} = {data.c}, .wvrt_invoke = {target.c_name}}}")
+
 		# Only independent arrays support transactional replacement with empty owners.
 		if expr.tag in ("struct:try-take", "struct:replace"):
 			take = expr.tag == "struct:try-take"
 			name, *args = checked_form(expr, arity=2 if take else 3).operands
 			record = self.records.get(identifier(name))
 			# Shared handles, drop hooks and foreign layouts must retain their original storage.
-			if (not isinstance(record, Record) or record.native or record.shared or record.drop_hook
+			if (not isinstance(record, Record) or record.native or record.shared or record.deferred or record.drop_hook
 				or not record.fields or not all(isinstance(field.kind, BufferType) and field.kind.access == OWNED
 					for field in record.fields.values())):
 				raise SourceError(name.line)
@@ -2269,14 +2403,19 @@ class FunctionEmitter:
 			return self.temporary(kind, f"wvrt_record_try_take({c_type(kind)}, {place.c}, {offsets})")
 
 		# An explicit clone retains the sole array and transfers a fresh handle to the caller.
-		if expr.tag == "struct:clone":
-			name, source = checked_form(expr, arity=2).operands
+		if expr.tag in ("struct:clone", "struct:same?"):
+			compare = expr.tag == "struct:same?"
+			name, source, *rest = checked_form(expr, arity=3 if compare else 2).operands
 			record = self.records.get(identifier(name))
 			# Cloning ordinary records would duplicate their field owners.
 			if not isinstance(record, Record) or not record.shared:
 				raise SourceError(name.line)
 			loan = self.borrow_record(source, RecordRef(record))
 			member, = record.fields.values()
+			# Shared identity is the retained array descriptor, independent of the handle slot.
+			if compare:
+				other = self.borrow_record(rest[0], RecordRef(record))
+				return self.temporary(BOOL, f"{loan.c}->{member.c_name} == {other.c}->{member.c_name}")
 			return self.temporary(record, f"wvrt_record_clone({record.c_name}, {loan.c}, {member.c_name})")
 
 		# A record construction produces a new value of its declared type.
@@ -2701,6 +2840,15 @@ class FunctionEmitter:
 			binding, value = self.project(target, named=True)
 			root = binding.value.kind if binding is not None else None
 			detached_field = not terminal_record_field(value.kind) and detached_owner_field(value.kind)
+			# Moving the direct retained field consumes the whole binding after synchronized cleanup.
+			if (isinstance(root, Record) and root.drop_hook and root.drop_hook.retained
+				and isinstance(target.operands[0], Atom) and identifier(target.operands[1]) == root.drop_hook.retained[1]):
+				owner = self.binding(target.operands[0])
+				self.emit_line(f"{root.c_name}_cleanup(&({owner.value.c}));")
+				result = self.temporary(value.kind, value.c)
+				self.emit_line(f"{value.c} = NULL;")
+				self.moved.add(owner)
+				return result
 			# Only the sole native owner in an ordinary local wrapper can move out as a handle.
 			if (binding.sealed_field or unwrap is not None or not isinstance(root, Record) or root.native
 				or not (terminal_record_field(value.kind) or detached_field or handle_record(root))):
@@ -3591,12 +3739,16 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 			# Keep every resolved field in its original layout slot.
 			for name, member in record.fields.items():
 				# Built-in scalar fields already carry their resolved type.
-				if member.kind in SCALAR_TYPES and not record.shared:
+				if member.kind in SCALAR_TYPES and not (record.shared or record.deferred):
 					continue
 				# An array field keeps its exact inline or owning representation.
 				if isinstance(member.kind, Form):
 					# A compiler-used copyable option field keeps presence and its exact canonical payload together.
-					if member.kind.tag == "optional":
+					if member.kind.tag == "&":
+						kind = parameter_type(member.kind, module.type_bindings)
+						if not isinstance(kind, RecordRef) or kind.writable:
+							raise SourceError(member.line)
+					elif member.kind.tag == "optional":
 						payload, = checked_form(member.kind, "optional", 1).operands
 						kind = read_optional_value(payload, module.type_bindings)
 						# Other optional field categories retain their existing refusal.
@@ -3618,6 +3770,9 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 						kind = NativeStorage(kind)
 					elif not isinstance(kind, Record):
 						raise SourceError(member.line)
+				# The opaque descriptor field is always declared as an owning byte array.
+				if record.deferred and kind != _OWNED_BYTE_ROW:
+					raise SourceError(member.line)
 				# Reject a shared declaration without an owning array before emitting any clones.
 				if record.shared and not (isinstance(kind, BufferType) and kind.access == OWNED):
 					raise SourceError(member.line)
@@ -3631,6 +3786,12 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 			# Plain records use field cleanup alone.
 			if hook is None:
 				continue
+			# Pair a native join right with exactly one owned frame array.
+			if hook.retained:
+				right, storage = (record.fields[name].kind for name in hook.retained)
+				if (not isinstance(right, Record) or not right.native or not isinstance(storage, BufferType)
+					or storage.access != OWNED or not isinstance(storage.element, Record)):
+					raise SourceError(hook.line)
 			target = module.functions.get(hook.name)
 			# A live move-only record lends itself exclusively to its own void cleanup function.
 			if (record.shared or not owns(record) or target is None or target.result != VOID
@@ -3976,11 +4137,14 @@ class NativeDeclarations:
 				types = tuple(identifier(t) for t in checked_form(params, "params").operands)
 				output = identifier(checked_form(result, "returns", 1).operands[0])
 				# A destructor receives the provider's original opaque pointer.
-				if len(types) == 1 and output == VOID:
+				if len(types) == 1 and (output == VOID or (output == types[0] and output not in SCALAR_TYPES)):
 					pointer = self.local_type(key, types[0])
 					if not isinstance(pointer, NativeType) or not pointer.scoped_pointer:
 						raise SourceError(operand.line)
 					types = (pointer,)
+					# A thread root also returns the provider's opaque pointer.
+					if output != VOID:
+						output = pointer
 				elif types != (I32,) or output != I32:
 					raise SourceError(operand.line)
 				parameters[name] = NativeCallback(types, output)
@@ -4029,7 +4193,7 @@ class NativeDeclarations:
 		vectors = set()
 		null_only = set()
 		static_strings = {identifier(form(item, arity=1).operands[0]) for item in native_pragmas(node)
-			if item.tag == "c-ext-static-cstr"}
+			if item.tag in ("c-ext-static-cstr", "c-ext-static-mut-cstr")}
 		nullable = set()
 		initializers = set()
 		snapshot = None
@@ -4122,7 +4286,11 @@ class NativeDeclarations:
 				variadic_start = position
 				continue
 			# A retained literal uses the direct immutable byte representation.
-			if pragma.tag == "c-ext-static-cstr":
+			if pragma.tag == "c-ext-thread-root":
+				form(pragma, arity=0)
+				continue
+			# The retained payload may instead be a typed frame for a checked entry.
+			if pragma.tag in ("c-ext-static-cstr", "c-ext-static-mut-cstr"):
 				if any(parameters.get(name) != _BYTE_VIEW for name in static_strings):
 					raise SourceError(pragma.line)
 				continue
@@ -4276,6 +4444,14 @@ class NativeDeclarations:
 		# Hidden constants supply the fixed native call prefix, before any named variadic operand.
 		if variadic_start is not None and any(positions[name] >= variadic_start for name in constants):
 			raise SourceError(node.line)
+		# Only the declared root with an adjacent mutable payload can adapt a Wove frame.
+		for name, callback in parameters.items():
+			if isinstance(callback, NativeCallback) and isinstance(callback.result, NativeType):
+				payloads = [identifier(form(item, arity=1).operands[0]) for item in native_pragmas(node)
+					if item.tag == "c-ext-static-mut-cstr"]
+				if (not any(item.tag == "c-ext-thread-root" for item in native_pragmas(node))
+					or len(payloads) != 1 or positions[payloads[0]] != positions[name] + 1):
+					raise SourceError(node.line)
 		# Reject a function slot without a matching, explicit concurrent lifetime.
 		if callbacks:
 			raise SourceError(node.line)
@@ -4873,6 +5049,9 @@ def ordered_records(modules: list[Module]) -> Iterator[Record]:
 		# A C field by value needs the complete type before the containing definition.
 		for member in record.fields.values():
 			dependency = member.kind
+			# The seed uses anonymous typedefs, so borrowed fields also need a declared pointee.
+			if isinstance(dependency, RecordRef):
+				dependency = dependency.record
 			# An optional wrapper requires its complete canonical enum before the containing layout.
 			if isinstance(dependency, OptionalRecord):
 				dependency = dependency.payload
@@ -4952,6 +5131,7 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	optional_values.update(member.kind for record in records for member in record.fields.values() if isinstance(member.kind, (OptionalRecord, OptionalScalar)))
 	bodies = []
 	owned_slots = set()
+	thread_callbacks = set()
 	indexed_callbacks = {}
 	# Lower bodies before the C preamble so the used inline and owning slot layouts are known.
 	for module in modules:
@@ -4963,6 +5143,7 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 				emitter = FunctionEmitter(function, module, fixed_arrays, owned_slots, imports, optional_values)
 				bodies.extend(emitter.emit(references))
 				indexed_callbacks.update(emitter.indexed_callbacks)
+				thread_callbacks.update(emitter.thread_callbacks)
 				# Reuse the same borrowed host argument vector as the native compiler.
 				if function.is_entry:
 					bodies.extend([f"WVRT_HOST_ENTRY({function.c_name})", ""])
@@ -5026,6 +5207,14 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 		if record in owned_slots:
 			lines.extend(record_slot_definition(record))
 	# Emit the concrete typed adapters after their underlying Wove prototypes.
+	if thread_callbacks:
+		template = Path(__file__).resolve().parent.parent / "runtime/templates/emit/callback_borrow.tmpl.c"
+		source = template.read_text(encoding="utf-8")
+		result, params, call = (source.split(f"@opaque-{part}@", 1)[1].split(f"@opaque-{part}-end@", 1)[0]
+			for part in ("result", "input", "call"))
+		# Reuse the native emitter's exact opaque entry convention for each concrete target.
+		for handler in sorted(thread_callbacks):
+			lines.append(f"static {result}{handler}_entry{params}{handler}{call}")
 	if indexed_callbacks:
 		template = Path(__file__).with_name("indexed.c.in").read_text(encoding="utf-8")
 		# Each concrete callback gets one adapter using its own lane layout.
