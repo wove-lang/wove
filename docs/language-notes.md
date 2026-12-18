@@ -3285,8 +3285,10 @@ A stored status, another binding or a field projection cannot establish it.
 A native struct marked `(c-ext-query-record)` exposes only built-in integer
 fields. Allocate it with `(let-mut prior (struct:alloc Action))`. The formal
 `(prior (@pragma (c-ext-zero-output)) (mut Action))` promises that a zero
-`i32` return initializes every declared field. Check the call directly
-against zero before reading a field. Each new write invalidates prior
+`i32` return initializes every declared field. A `c-ext-positive-output`
+formal makes the same promise for a positive return. On the proven
+success edge, fields and `c-ext-positive-reader` calls can read the same
+local repeatedly. Check the original call directly against zero. Each new write invalidates prior
 success even on failure. Copies, field writes and escaping references are
 excluded. A nullable output passed as `null` establishes no proof.
 A separate `(c-ext-null request)` on a record reference requires an

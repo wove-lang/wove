@@ -142,9 +142,10 @@ A successful zero-length receive still publishes the type. Failure invalidates
 the destination, including any previous message. The queue identifier and
 `IPC_RMID` remain the caller's responsibility.
 
-Linux `sigwaitinfo` and `sigtimedwait` write optional opaque `WaitInfo`
-storage. Only a proven positive result permits `psiginfo` on that local.
-Union fields remain inaccessible. Both targets offer legacy signal mask,
+Linux `sigwaitinfo` and `sigtimedwait` write optional `WaitInfo` storage.
+A proven positive result permits `psiginfo` and reads of `si_signo`,
+`si_errno` and `si_code` on that local. Signal-dependent union fields
+remain inaccessible. Both targets offer legacy signal mask,
 disposition and restart calls under extension profiles. Neither tested SDK
 exposes `sig2str` or `str2sig`. Linux `sigqueue` accepts a direct
 integer `sival_int` initializer by value. Pointer payloads, callback
