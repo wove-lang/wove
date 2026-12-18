@@ -43,14 +43,18 @@ SELF_HOST_FIXTURES := tests/stage-2/self_host
 # Name library inputs explicitly so a first build can populate the submodule.
 LIB_HASHING := vendor/wove-lib/hashing
 LIB_BASE_INPUTS := $(addprefix vendor/wove-lib/base/,base16/base16.wove base62/base62.wove encoder/encoder.wove)
-LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
+LIB_POOL := vendor/wove-lib/worker/pool
+LIB_POOL_HEADERS := $(addprefix $(LIB_POOL)/,scheduler.h wove_pool.h)
+# The seed inventory also follows the inline assertion import in the byte module.
+LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) $(LIB_POOL)/pool.wove $(LIB_POOL_HEADERS) \
+	vendor/wove-lib/test/assert/core/core.wove \
 	vendor/wove-lib/bytes/packed/packed.wove \
 	vendor/wove-lib/cli/argv/argv.wove \
 	vendor/wove-lib/io/write/write.wove \
 	vendor/wove-lib/io/process/process.wove \
-	vendor/wove-lib/io/process/files.wove \
-	vendor/wove-lib/io/process/child.wove \
-	vendor/wove-lib/io/process/descriptors.wove \
+	vendor/wove-lib/io/process/files/files.wove \
+	vendor/wove-lib/io/process/child/child.wove \
+	vendor/wove-lib/io/process/descriptors/descriptors.wove \
 	vendor/wove-lib/io/temp/temp.wove \
 	vendor/wove-lib/json/json.wove \
 	vendor/wove-lib/bytes/writer/writer.wove \
@@ -70,9 +74,9 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/text/width/width.wove \
 	vendor/wove-lib/text/utf8/utf8.wove \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
-LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
+LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32/sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
-COMPILER_INPUTS := wovec.jsonc $(wildcard worker/pool/*.wove worker/pool/*.h) $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
+COMPILER_INPUTS := wovec.jsonc $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
@@ -2184,9 +2188,9 @@ test-worker-dispatch: $(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispat
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-cancel" tests/stage-2/worker_context/cancel.tsv
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-failures" tests/stage-2/worker_context/dispatch-failures.tsv
 
-$(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)/workers/dispatch-%: tests/stage-2/worker_context/dispatch-%.c worker/pool/wove_pool.h worker/pool/scheduler.h $(RUNTIME_HEADER) Makefile
+$(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)/workers/dispatch-%: tests/stage-2/worker_context/dispatch-%.c $(LIB_POOL_HEADERS) $(RUNTIME_HEADER) Makefile
 	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime -I worker/pool "$<" -o "$@"
+	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime -I $(LIB_POOL) "$<" -o "$@"
 
 # Track generic runtime storage alongside the library's thread and transfer ledger.
 $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER) Makefile
@@ -2302,7 +2306,7 @@ test-stage-2-object-jobs: $(STAGE2)/object-jobs
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$<" "$(OBJECT_JOB_FIXTURES)/cases.tsv"
 
 $(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc observe.h inject.h) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
-	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-Iworker/pool --cflag=$(call shell_quote,-include$(abspath $(OBJECT_JOB_FIXTURES)/inject.h)) --cflag=$(call shell_quote,-I$(abspath $(OBJECT_JOB_FIXTURES))) --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
+	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-I$(LIB_POOL) --cflag=$(call shell_quote,-include$(abspath $(OBJECT_JOB_FIXTURES)/inject.h)) --cflag=$(call shell_quote,-I$(abspath $(OBJECT_JOB_FIXTURES))) --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
 
 # Compile the observer without the pool fault hook so its allocator calls the system malloc.
 $(STAGE2)/object-jobs-observe.o: $(OBJECT_JOB_FIXTURES)/observe.c $(OBJECT_JOB_FIXTURES)/observe.h Makefile
@@ -2390,7 +2394,7 @@ $(addprefix $(STAGE1)/bridge_types/original_cstr/,main.c unterminated.c): $(OWNE
 
 # Verify the trusted seed's retained-worker ABI and cleanup independently of the final compiler.
 .PHONY: test-seed-workers
-test-seed-workers:
+test-seed-workers: | submodule
 	sh tests/stage-1/workers/build.sh "$(CURDIR)" "$(PYTHON)" "$(CLANG)" "$(STAGE1)/workers"
 
 # Check compile-time environment values and selected static asset paths with standalone seed projects.

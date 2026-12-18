@@ -1258,13 +1258,13 @@ transport.
 
 ## Worker pools
 
-The repository provides [thread](../worker/thread/thread.wove),
-[transfer](../worker/transfer/transfer.wove) and [pool](../worker/pool/pool.wove)
-modules for POSIX threads. From a file in the project root, import just the
-operations you need, for example
+The [worker library](https://github.com/wove-lang/lib/tree/master/worker) provides
+POSIX threads, queues, owned transfers and reusable pools. With `lib` mapped
+to `vendor/wove-lib`, compile the pool example with
+`--cflag=-Ivendor/wove-lib/worker/pool --cflag=-pthread`.
 
 ```lisp
-(use wove-file "./worker/pool" (only open_lazy_pool try_map_owned_on try_close))
+(use wove-lib "lib:worker/pool" (only open_lazy_pool try_map_owned_on try_close))
 ```
 
 The [concurrent callback rules](#concurrent-native-callbacks) apply to each

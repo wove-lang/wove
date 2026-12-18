@@ -247,7 +247,7 @@ Trait methods can end in `?`. Bind `(fn eq? foo_equals)` in the `impl` and call 
 
 ## Workers
 
-Import the [worker modules](docs/language-notes.md#worker-pools) with `use wove-file`.
+Import the [worker modules](docs/language-notes.md#worker-pools) with `use wove-lib` and the `lib:worker/` prefix.
 These examples use a `Send` job and result and a `Sync` context.
 
 | Operation | Example |

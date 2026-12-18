@@ -46,7 +46,7 @@ Owned job-array parameters and record removal use the existing descriptor
 and live-slot transfer operations.
 
 The native command driver uses ordinary optional handle records and a
-specialized scalar callback from `worker/pool`. The seed passes the callback
+specialized scalar callback from `lib:worker/pool`. The seed passes the callback
 directly to the bridge. `make test-seed-workers` checks lazy startup, shared
 pool forwarding, refusal and cleanup with thread and allocation ledgers.
 
