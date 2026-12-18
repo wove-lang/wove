@@ -178,6 +178,13 @@ class RecordField:
 	line: int = 0
 
 
+@dataclass
+class DropHook:
+	name: str
+	line: int
+	target: Function | None = None
+
+
 # Record equality follows the defining declaration, including across file scopes.
 @dataclass(eq=False, frozen=True)
 class Record:
@@ -187,7 +194,7 @@ class Record:
 	payload_variants: tuple[tuple[str, str | None], ...] | None = None
 	tag_variants: tuple[str, ...] | None = None
 	shared: bool = False
-	drop_hook: str | None = None
+	drop_hook: DropHook | None = None
 
 
 NamedType = Record | NativeType
@@ -285,7 +292,7 @@ class Binding:
 	writable: bool = False
 	native: bool = False
 	snapshot_vector: bool = False
-	shared_field: bool = False
+	sealed_field: bool = False
 	native_constant: tuple[str, str] | None = None
 
 
@@ -706,7 +713,13 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		fields[field.tag] = RecordField(kind, f"wv_field_{field_index}", kind_node.line)
 	pragmas = list(native_pragmas(node))
 	shared = any(item.tag == "shared" for item in pragmas)
-	hook = next((identifier(checked_form(item, "drop", 1).operands[0]) for item in pragmas if item.tag == "drop"), None)
+	hook = None
+	# A constructor can arm only one cleanup operation.
+	for item in pragmas:
+		if item.tag == "drop":
+			if hook is not None:
+				raise SourceError(item.line)
+			hook = DropHook(identifier(checked_form(item, "drop", 1).operands[0]), item.line)
 	# Shared records have exactly one retained array descriptor.
 	if shared and len(fields) != 1:
 		raise SourceError(node.line)
@@ -730,6 +743,9 @@ def record_definition(record: Record) -> list[str]:
 		f"    {c_type(field.kind)} {field.c_name};"
 		for field in record.fields.values()
 	]
+	# Clearing the whole moved value disarms its hook without inspecting the remaining fields.
+	if record.drop_hook:
+		fields.append("    bool wvrt_drop_live;")
 	# C11 needs at least one member even when the Wove record has no fields.
 	return ["typedef struct {", *(fields or ["    uint8_t wv_empty;"]), f"}} {record.c_name};", ""]
 
@@ -760,6 +776,9 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 					yield "}"
 			return
 
+		# Fully initialized records run their checked hook before ordinary field cleanup.
+		if kind.drop_hook:
+			yield f"{kind.c_name}_cleanup(&({expression}));"
 		# Each live handle releases one reference. Only the last release drops the array.
 		if kind.shared:
 			member, = kind.fields.values()
@@ -1945,6 +1964,9 @@ class FunctionEmitter:
 		if not record.native and len(initializers) != len(record.fields):
 			raise SourceError(node.line)
 		values = ", ".join(initializers.values()) or "0"
+		# Complete construction establishes one cleanup obligation.
+		if record.drop_hook:
+			values += ", .wvrt_drop_live = true"
 		return self.temporary(record, f"({record.c_name}){{{values}}}")
 
 	# Project a field without copying its owner and retain the backing place for lowering.
@@ -1971,7 +1993,10 @@ class FunctionEmitter:
 				raise SourceError(name.line)
 			# Even a mutable handle can only lend the retained array for reading.
 			if record.shared and binding is not None:
-				binding = replace(binding, writable=False, shared_field=True)
+				binding = replace(binding, writable=False, sealed_field=True)
+			# A hook requires the entire record, including fields reached through nested projections.
+			elif record.drop_hook and binding is not None:
+				binding = replace(binding, sealed_field=True)
 			return binding, Value(member.kind, f"{value.c}{selection}{member.c_name}")
 		# Only explicit shared loans compose a field path with a checked indexed address.
 		if named and indexed_shared and isinstance(node, Form) and node.tag == "[]:get":
@@ -2643,7 +2668,8 @@ class FunctionEmitter:
 			root = binding.value.kind if binding is not None else None
 			detached_field = not terminal_record_field(value.kind) and detached_owner_field(value.kind)
 			# Only the sole native owner in an ordinary local wrapper can move out as a handle.
-			if binding.shared_field or unwrap is not None or not isinstance(root, Record) or root.native or not (terminal_record_field(value.kind) or detached_field or handle_record(root)):
+			if (binding.sealed_field or unwrap is not None or not isinstance(root, Record) or root.native
+				or not (terminal_record_field(value.kind) or detached_field or handle_record(root))):
 				raise SourceError(target.line)
 		else:
 			binding = self.binding(target)
@@ -3462,6 +3488,18 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 		# Number only local definitions, in their original declaration order.
 		for index, (name, node) in enumerate(module.function_declarations.items(), module.function_index):
 			module.functions[name] = read_function(name, node, index, module.type_bindings, entry_module=entry)
+		# Bind cleanup in the declaring module after all forward signatures are available.
+		for record in module.records.values():
+			hook = record.drop_hook
+			# Plain records use field cleanup alone.
+			if hook is None:
+				continue
+			target = module.functions.get(hook.name)
+			# A live move-only record lends itself exclusively to its own void cleanup function.
+			if (record.shared or not owns(record) or target is None or target.result != VOID
+				or tuple(kind for _, kind in target.params) != (RecordRef(record, True),)):
+				raise SourceError(hook.line)
+			hook.target = target
 		# Trait calls lower to ordinary functions in the implementing module.
 		for declaration in module.implementations:
 			bind_implementation(module, declaration)
@@ -4381,6 +4419,11 @@ class SeedInstances:
 				_, record = read_record(body, self.record_index)
 				self.record_index += 1
 				module.records[concrete] = module.type_bindings[concrete] = record
+				# Reuse this concrete record when the cleanup signature refers back to it.
+				if record.drop_hook:
+					hook = record.drop_hook
+					operation = replace(app, operands=(Atom(hook.name, hook.line), *arguments.values()))
+					hook.name = self.instance(provider, "fn", operation).text
 			else:
 				module.function_declarations[concrete] = body
 		concrete = self.cache[key]
@@ -4773,9 +4816,6 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 			# Nominal record identity also distinguishes structurally equal imported element types.
 			if kind.element is record:
 				lines.append(f"typedef struct {{ {c_type(record)} items[{max(1, kind.count)}]; }} {c_type(kind)};")
-		# An owning slot layout uses the complete record definition.
-		if record in owned_slots:
-			lines.extend(record_slot_definition(record))
 	# Emit each module binding once, ahead of every function body.
 	for value in values:
 		lines.extend(module_value_definition(value))
@@ -4784,6 +4824,22 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 		lines.append("")
 	lines.extend(signature(function) + ";" for function in functions)
 	lines.append("")
+	# Reuse the native emitter's marked guard for each concrete seed cleanup operation.
+	if any(record.drop_hook for record in records):
+		root = Path(__file__).resolve().parent
+		template = (root / "cleanup.c.in").read_text(encoding="utf-8")
+		source = (root.parent / "runtime/templates/emit/record_drop.tmpl.c").read_text(encoding="utf-8")
+		guard = source.split("@guard@", 1)[1].split("@end@", 1)[0]
+		# Ordinary records need only their field destructors.
+		for record in records:
+			if record.drop_hook:
+				body = guard.replace("@hook@", record.drop_hook.target.c_name)
+				lines.append(template.replace("@type@", record.c_name).replace("@guard@", body))
+	# Slot destructors can call Wove hooks once every function prototype is visible.
+	for record in records:
+		# Only records used in live array slots require a destructor adapter.
+		if record in owned_slots:
+			lines.extend(record_slot_definition(record))
 	# Emit the concrete typed adapters after their underlying Wove prototypes.
 	if indexed_callbacks:
 		template = Path(__file__).with_name("indexed.c.in").read_text(encoding="utf-8")
