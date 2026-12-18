@@ -1,0 +1,46 @@
+(module synchronized_count
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "<pthread.h>" (only (type Mutex) pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock))
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "./pool" (only open_lazy_pool try_map_shared_on))
+
+	(struct Data (fields (value i32)))
+
+	(struct Protected (@pragma (synchronized lock data)) (fields (lock Mutex) (data Data)))
+
+	(fn increment (params (data (mut Data))) (returns i32)
+		(body
+			(set data/value data/value.inc)
+			(if (:eq? data/value 1i32) (then (return 1i32)))
+			(return data/value)))
+
+	(fn visit (generic (fn Run (fn-type (params (mut Data)) (returns i32)))) (params (owner &Protected)) (returns i32)
+		(body
+			(if (call pthread_mutex_lock (&mut owner/lock)).nez? (then (call abort)))
+			(let result (call Run (&mut owner/data)))
+			(if (call pthread_mutex_unlock (&mut owner/lock)).nez? (then (call abort)))
+			(return result)))
+
+	(fn count (params (owner &Protected) (input i32)) (returns i32)
+		(body (return (call (specialize visit increment) &owner))))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let-mut lock (native:alloc Mutex))
+			(if (call pthread_mutex_init (&mut lock) null).nez? (then (return 1i32)))
+			(let owner (Protected:new (lock (move lock)) (data (Data:new (value 0i32)))))
+			(let opened (call open_lazy_pool 4u32 4u32))
+			(let pool (move opened.unwrap))
+			(let inputs ([]:alloc i32 4096u32))
+			(let batch (call (specialize try_map_shared_on Protected count) &pool &owner &inputs 4u32))
+			(let results (move batch.unwrap))
+			(let-mut seen ([]:alloc bool 4097u32))
+			(for (let i) (range 0u32 4096u32)
+				(body
+					(let n results[i].to-u32)
+					(if (:or? n.eqz? (:gt? n 4096u32) seen[n]) (then (return 2i32)))
+					(:set seen n true)))
+			(if (:ne? (call (specialize visit increment) &owner) 4097i32) (then (return 3i32)))
+			(return 42i32))))

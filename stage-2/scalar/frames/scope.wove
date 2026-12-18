@@ -1,0 +1,172 @@
+(module scalar_lock_scope
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Prove that a synchronous operation receives protected data only inside a checked lock interval.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value field_projection_kind) (value direct_call_kind) (value parameter_reference_kind)))
+	(use wove-file "../../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated comparison_symbol is_integer_comparison))
+	(use wove-file "../../source/module.wove" (only form_parts first_sequence_statement))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/types.wove" (only is_builtin_scalar))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../function_rows.wove" (only (type ScalarFunction)))
+	(use wove-file "../records.wove" (only record_receiver_type record_index is_record_type synchronized_layout (type ScalarRecord)))
+	(use wove-file "../syntax.wove" (only (value let_binding) if_statement))
+
+	(fn scoped_lock (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site ScalarExpression)) (returns bool)
+		(@doc "Only the checked lock field of a sealed record has lexical hold evidence.")
+		(body
+			(match site/argument_mode
+				(@doc "Only paired native holds can use this proof.")
+				(case StorageAcquire)
+				(case StorageRelease)
+				(case _ (return false)))
+
+			(if site/first.ltz?
+				(@doc "A missing place has no receiver.")
+				(then (return false)))
+
+			(let field expressions[site/first.to-u32])
+
+			(if (:or? (:ne? field/kind field_projection_kind) field/first.ltz?)
+				(@doc "Direct local owners retain dynamic hold checks.")
+				(then (return false)))
+
+			(let type (call record_receiver_type expressions[field/first.to-u32]/type))
+			(return
+				(:and?
+					(call is_record_type type)
+					(call synchronized_layout
+						&source &nodes records[(:to-u32 (call record_index type))])))))
+
+	(enum Boundary
+		(@doc "Distinguish the two ends of the interval using the bridge's checked operation.")
+		(variants
+			(Enter)
+			(Leave)))
+
+	(fn boundary_field (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (side Boundary)) (returns i32)
+		(@doc "A failed lock or unlock must terminate the process before the next statement.")
+		(body
+			(let branch statements[site.to-u32])
+
+			(if
+				(:or?
+					(:ne? branch/kind (call if_statement))
+					branch/value.ltz?
+					branch/first.ltz?
+					nodes[branch/first.to-u32]/next_sibling.not-ltz?)
+				(@doc "The success path falls straight through without an alternate block.")
+				(then (return -1i32)))
+
+			(let body (call form_parts &source &nodes nodes[branch/first.to-u32]))
+			(let exit (call first_sequence_statement &source &nodes body/operands))
+
+			(if (:or? exit.ltz? nodes[exit.to-u32]/next_sibling.not-ltz?)
+				(@doc "The failure arm must consist of exactly one terminating operation.")
+				(then (return -1i32)))
+
+			(match expressions[exit.to-u32]/completion
+				(@doc "Resolve termination by effect, including aliased imports.")
+				(case ProcessExit)
+				(case _ (return -1i32)))
+
+			(let test expressions[branch/value.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_integer_comparison test/kind))
+					(:not? (call comparison_is_zero test/kind))
+					(:not? (call comparison_is_negated test/kind))
+					(:ne? (call comparison_symbol test/kind) 61u8)
+					test/first.ltz?)
+				(@doc "Only the zero result continues to the next statement.")
+				(then (return -1i32)))
+
+			(let action expressions[test/first.to-u32])
+
+			(if
+				(:or?
+					(:ne? action/kind direct_call_kind)
+					action/first.ltz?
+					nodes[action/first.to-u32]/next_sibling.not-ltz?)
+				(@doc "One direct native operation acts on the exact lock.")
+				(then (return -1i32)))
+
+			(let arg expressions[action/first.to-u32])
+
+			(match arg/argument_mode
+				(@doc "An ordinary native call cannot establish either boundary.")
+				(case StorageAcquire (if (:ne? side Boundary:Enter)
+					(@doc "An acquire cannot end a visit.")
+					(then (return -1i32))))
+				(case StorageRelease (if (:ne? side Boundary:Leave)
+					(@doc "A release cannot start a visit.")
+					(then (return -1i32))))
+				(case _ (return -1i32)))
+
+			(return arg/first)))
+
+	(fn direct_field (params (expressions &[]ScalarExpression) (site i32) (receiver i32) (ordinal i32)) (returns bool)
+		(@doc "Reject aliases and projections through another owner.")
+		(body
+			(if site.ltz?
+				(@doc "The operation must supply a field.")
+				(then (return false)))
+
+			(let field expressions[site.to-u32])
+			(return
+				(:and?
+					(:eq? field/kind field_projection_kind)
+					(:eq? field/target ordinal)
+					field/first.not-ltz?
+					(:eq? expressions[field/first.to-u32]/kind parameter_reference_kind)
+					(:eq? expressions[field/first.to-u32]/target receiver)))))
+
+	(fn scoped_projection (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Recognize only the selected lock, synchronous payload loan and matching unlock on the first parameter.")
+		(body
+			(let begin caller/first_statement)
+
+			(if (:or? caller/arity.eqz? begin.ltz?)
+				(@doc "No owner can be selected.")
+				(then (return false)))
+
+			(let middle nodes[begin.to-u32]/next_sibling)
+
+			(if (:or? middle.ltz? nodes[middle.to-u32]/next_sibling.ltz?)
+				(@doc "Both the visit and the release are mandatory.")
+				(then (return false)))
+
+			(let end nodes[middle.to-u32]/next_sibling)
+			(let binding statements[middle.to-u32])
+
+			(if (:or? (:ne? binding/kind let_binding) binding/value.ltz?)
+				(@doc "The callback is evaluated once in an immutable binding.")
+				(then (return false)))
+
+			(let visit expressions[binding/value.to-u32])
+
+			(if
+				(:or?
+					(:ne? visit/kind direct_call_kind)
+					visit/target.ltz?
+					visit/first.ltz?
+					functions[visit/target.to-u32]/body.ltz?
+					(:not? (call is_builtin_scalar visit/type))
+					nodes[visit/first.to-u32]/next_sibling.not-ltz?)
+				(@doc "Only a checked Wove operation returning a scalar can borrow the protected data.")
+				(then (return false)))
+
+			(let payload expressions[visit/first.to-u32]/projection)
+			(let lock
+				(call boundary_field &source &nodes &statements &expressions begin Boundary:Enter))
+			(let unlock
+				(call boundary_field &source &nodes &statements &expressions end Boundary:Leave))
+			(return
+				(:and?
+					(:or? (:eq? site lock) (:eq? site unlock) (:eq? site payload))
+					(call direct_field &expressions lock caller/params 0i32)
+					(call direct_field &expressions payload caller/params 1i32)
+					(call direct_field &expressions unlock caller/params 0i32))))))

@@ -14,6 +14,7 @@
 	(use wove-file "../capabilities.wove" (only can_send))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (value c_constant_binding) (value c_writable_binding) (type ScalarStatement) (value c_value_assignment) (value owner_assignment) (value owner_field_assignment)))
+	(use wove-file "../frames/scope.wove" (only scoped_lock))
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../provenance/order.wove" (only source_contains_site))
 	(use wove-file "../records.wove" (only is_writable_slice slice_element_type is_native_integer is_mutable_place_reference place_reference_target (type ScalarRecord) is_scoped_native_pointer is_callable_type))
@@ -174,8 +175,8 @@
 			(let local (call read_c_marker &source &nodes declaration &thread_local_marker))
 			(return (:and? (:eq? binding/kind c_writable_binding) local/present local/error.eqz?))))
 
-	(fn native_call (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (callee ScalarFunction) (parameters &[]ScalarParameter) (copied bool)) (returns bool)
-		(@doc "The declaration promises concurrency only. Restrict its ABI independently to scalar values, checked local outputs and bounded shared bytes.")
+	(fn native_call (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (callee ScalarFunction) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (argument i32) (copied bool)) (returns bool)
+		(@doc "The declaration promises concurrency only. Restrict its ABI independently to scalar values, checked local outputs bounded shared bytes and scoped synchronization.")
 		(body
 			(if
 				(:or?
@@ -199,6 +200,15 @@
 			(if (:or? safe/error.nez? safe/present.not?)
 				(@doc "Unmarked external calls remain outside the checked closure.")
 				(then (return false)))
+
+			(if
+				(:and?
+					(:eq? callee/arity 1i32)
+					argument.not-ltz?
+					(call scoped_lock
+						&source &nodes &records &expressions expressions[argument.to-u32]))
+				(@doc "Only a verified lock interval may lend a synchronization object to a thread-safe native operation.")
+				(then (return true)))
 
 			(for (let index) (range callee/params (:add callee/params callee/arity))
 				(@doc "Retained inputs, indirect calls and storage contracts require separate proofs.")
@@ -473,6 +483,10 @@
 
 									(return (EntryFailure:new (function target) (site site)))))
 
+							(if (call scoped_lock &source &nodes &records &expressions op)
+								(@doc "A checked synchronization operand cannot escape its native call.")
+								(then (continue)))
+
 							(if (:eq? op/kind c_value_expression)
 								(@doc "Only immutable constants and explicitly thread-local scalar reads avoid shared state.")
 								(then
@@ -553,6 +567,7 @@
 											(if
 												(call native_call
 													&source &nodes &records child &parameters
+													&expressions op/first
 													(:and?
 														nodes[site.to-u32]/parent.not-ltz?
 														(:eq?
