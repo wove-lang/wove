@@ -380,7 +380,10 @@ usual identifier grammar. The suffix does not constrain the return type.
 A first parameter named `self` makes an operation a receiver call. For example,
 `(s.update n)` with `(self (mut Self))` and target `plus` passes the same mutable
 loan as `(call plus (&mut s) n)`. A by-value `s.finish` passes a copy of a
-copyable struct. A function without a receiver uses the type as qualifier,
+copyable struct. For an owning record, explicitly move the named receiver
+with `(move ticket).join` or `((move ticket).finish value)`. The ordinary
+move and loan checks apply at the transfer, and a second use is rejected.
+A function without a receiver uses the type as qualifier,
 as in `(State:init)`. The name `init` has no special behavior. The target
 function constructs the value explicitly. All three forms use direct calls,
 and ordinary calls to the bound functions remain available.
