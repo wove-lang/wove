@@ -24,10 +24,11 @@ static inline int32_t fixture_constants(const int32_t *values)
 {
 	static const int32_t expected[] = {
 		IPPROTO_IP, IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_IPV6, IPPROTO_ICMPV6,
+		IPPROTO_RAW, IPV6_V6ONLY, IPV6_JOIN_GROUP,
 		INET_ADDRSTRLEN, INET6_ADDRSTRLEN
 	};
 	// Check the complete array passed by the bundled fixture.
-	for (int32_t i = 0; i < 8; ++i) {
+	for (int32_t i = 0; i < 11; ++i) {
 		if (values[i] != expected[i]) return i + 1;
 	}
 	return 0;
