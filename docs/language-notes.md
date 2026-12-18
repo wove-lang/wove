@@ -3072,6 +3072,14 @@ Callers must prevent concurrent changes to the ambient environment from
 lookup through the last use. For wide descriptors this includes changes to
 the current locale and its character classification rules.
 
+A native descriptor source declared with `(from owner)` and
+`(c-ext-nullable owner)` promises a single fixed default for that owner
+type when the caller supplies null. For example, on Darwin a descriptor
+from `(call wctype_l "alpha" null)` pairs with `(call iswctype_l a letters null)`
+after the presence check and unwrap. An explicit owner pairs only with
+itself. Neither origin can substitute for an ambient lookup. Leave the
+owner nonnullable when null selects changing state.
+
 For ambient storage, `(@pragma (c-ext-immediate-result))` restricts the
 original nullable pointer to a direct `.is-null` test, an explicitly granted
 text copy or one argument
