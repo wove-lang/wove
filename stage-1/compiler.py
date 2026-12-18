@@ -186,6 +186,7 @@ class Record:
 	native: bool = False
 	payload_variants: tuple[tuple[str, str | None], ...] | None = None
 	tag_variants: tuple[str, ...] | None = None
+	shared: bool = False
 
 
 NamedType = Record | NativeType
@@ -283,6 +284,7 @@ class Binding:
 	writable: bool = False
 	native: bool = False
 	snapshot_vector: bool = False
+	shared_field: bool = False
 	native_constant: tuple[str, str] | None = None
 
 
@@ -701,7 +703,11 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in fields:
 			raise SourceError(field.line)
 		fields[field.tag] = RecordField(kind, f"wv_field_{field_index}", kind_node.line)
-	return name, Record(f"wv_seed_record_{index}", fields)
+	shared = any(item.tag == "shared" for entry in node.metadata if entry.tag == "@pragma" for item in entry.operands)
+	# Shared records have exactly one retained array descriptor.
+	if shared and len(fields) != 1:
+		raise SourceError(node.line)
+	return name, Record(f"wv_seed_record_{index}", fields, shared=shared)
 
 
 # Give each named record a distinct C type with its fields in declaration order.
@@ -751,6 +757,11 @@ def drop_statements(kind: Type, expression: str) -> Iterator[str]:
 					yield "}"
 			return
 
+		# Each live handle releases one reference. Only the last release drops the array.
+		if kind.shared:
+			member, = kind.fields.values()
+			yield f"wvrt_array_release({expression}.{member.c_name});"
+			return
 		# Each member recursively drops any owned values still in its slot.
 		for member in reversed(kind.fields.values()):
 			yield from drop_statements(member.kind, f"{expression}.{member.c_name}")
@@ -1955,6 +1966,9 @@ class FunctionEmitter:
 			# A projection keeps the member's exact declared type.
 			if member is None:
 				raise SourceError(name.line)
+			# Even a mutable handle can only lend the retained array for reading.
+			if record.shared and binding is not None:
+				binding = replace(binding, writable=False, shared_field=True)
 			return binding, Value(member.kind, f"{value.c}{selection}{member.c_name}")
 		# Only explicit shared loans compose a field path with a checked indexed address.
 		if named and indexed_shared and isinstance(node, Form) and node.tag == "[]:get":
@@ -2171,6 +2185,17 @@ class FunctionEmitter:
 			if typed_conversion and destination == I32 and origin == U8:
 				return self.temporary(I32, f"(int32_t){value.c}")
 			return self.convert_integer(value, kind, node.line)
+
+		# An explicit clone retains the sole array and transfers a fresh handle to the caller.
+		if expr.tag == "struct:clone":
+			name, source = checked_form(expr, arity=2).operands
+			record = self.records.get(identifier(name))
+			# Cloning ordinary records would duplicate their field owners.
+			if not isinstance(record, Record) or not record.shared:
+				raise SourceError(name.line)
+			loan = self.borrow_record(source, RecordRef(record))
+			member, = record.fields.values()
+			return self.temporary(record, f"wvrt_record_clone({record.c_name}, {loan.c}, {member.c_name})")
 
 		# A record construction produces a new value of its declared type.
 		if expr.tag == "struct:new":
@@ -2595,7 +2620,7 @@ class FunctionEmitter:
 			root = binding.value.kind if binding is not None else None
 			detached_field = not terminal_record_field(value.kind) and detached_owner_field(value.kind)
 			# Only the sole native owner in an ordinary local wrapper can move out as a handle.
-			if unwrap is not None or not isinstance(root, Record) or root.native or not (terminal_record_field(value.kind) or detached_field or handle_record(root)):
+			if binding.shared_field or unwrap is not None or not isinstance(root, Record) or root.native or not (terminal_record_field(value.kind) or detached_field or handle_record(root)):
 				raise SourceError(target.line)
 		else:
 			binding = self.binding(target)
@@ -3380,7 +3405,7 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 			# Keep every resolved field in its original layout slot.
 			for name, member in record.fields.items():
 				# Built-in scalar fields already carry their resolved type.
-				if member.kind in SCALAR_TYPES:
+				if member.kind in SCALAR_TYPES and not record.shared:
 					continue
 				# An array field keeps its exact inline or owning representation.
 				if isinstance(member.kind, Form):
@@ -3407,6 +3432,9 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 						kind = NativeStorage(kind)
 					elif not isinstance(kind, Record):
 						raise SourceError(member.line)
+				# Reject a shared declaration without an owning array before emitting any clones.
+				if record.shared and not (isinstance(kind, BufferType) and kind.access == OWNED):
+					raise SourceError(member.line)
 				record.fields[name] = RecordField(kind, member.c_name, member.line)
 		# Number only local definitions, in their original declaration order.
 		for index, (name, node) in enumerate(module.function_declarations.items(), module.function_index):
