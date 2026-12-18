@@ -23,7 +23,7 @@
 	(use wove-file "../source/c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
 	(use wove-file "../source/c_markers.wove" (only (type CMarker) read_c_marker))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner))
-	(use wove-file "../source/c_records.wove" (only (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
+	(use wove-file "../source/c_records.wove" (only c_pointer_field_kind (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
 	(use wove-file "../source/c_snapshots.wove" (only native_name_pair (type NativeNamePair)))
 	(use wove-file "../source/enum_forms.wove" (only (value enum_declaration) (value variants_list) (value match_case)))
@@ -3359,6 +3359,90 @@
 			(let row records[(:to-u32 (call record_index type))])
 			(return
 				(:and? (call is_native_record row) (:or?.not? row/owns_arrays row/borrows_bytes)))))
+
+	(fn plain_initializer_record (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Check each reachable value layout once. A brace initializer cannot create a loan, control or cleanup obligation.")
+		(body
+			(if (:not? (call is_record_type type))
+				(@doc "The selected root must itself be a complete native value record.")
+				(then (return false)))
+
+			(let-mut queued ([]bool:alloc records.len))
+			(let-mut pending ([]u32:alloc records.len))
+			(:set pending 0u32 type)
+			(:set queued (:to-u32 (call record_index type)) true)
+			(let-mut count 1u32)
+			(let-mut index 0u32)
+
+			(while (:lt? index count)
+				(@doc "Only previously unseen canonical record rows enter the queue.")
+				(body
+					(let current pending[index])
+					(let layout records[(:to-u32 (call record_index current))])
+
+					(if
+						(:or?
+							(:not? (call is_native_record layout))
+							(:not? (call is_independent_native_value &records current))
+							(call fixed_location &source &nodes &records current)
+							(call union_input &source &nodes &records current)
+							(call native_equatable &source &nodes &records current)
+							(call is_scoped_native_value &records current))
+						(@doc "Only ordinary by-value records may be formed outside their normal constructors.")
+						(then (return false)))
+
+					(match (call request_selector &source &nodes layout)
+						(@doc "A native request may require initialization by an explicit selected field.")
+						(case Absent)
+						(case _ (return false)))
+
+					(match (call complete_case &source &nodes layout)
+						(@doc "Do not bypass a contract requiring explicit field coverage.")
+						(case Absent)
+						(case _ (return false)))
+
+					(let-mut field layout/first)
+
+					(while field.not-ltz?
+						(@doc "Traverse declared fields using canonical Wove types, never the macro expansion.")
+						(body
+							(let part (call form_parts &source &nodes nodes[field.to-u32]))
+
+							(if
+								(:gtz?
+									(call c_pointer_field_kind
+										&source &nodes nodes[part/operands.to-u32]))
+								(@doc "Text and byte pointers need external storage even if the record has no destructor.")
+								(then (return false)))
+
+							(let child
+								(call native_field_type &source &nodes &records layout field))
+							(let scalar (call native_scalar_kind &records child))
+
+							(if
+								(:and?
+									(:not? (call is_builtin_scalar child))
+									(:or? scalar.eqz? (:gt? scalar 4u8)))
+								(@doc "Only another ordinary record can be a nonscalar dependency.")
+								(then
+									(if (:not? (call is_record_type child))
+										(@doc "An unresolved or pointer-like type supplies no independent value.")
+										(then (return false)))
+
+									(let row (:to-u32 (call record_index child)))
+
+									(if queued[row].not?
+										(@doc "Repeated nested types share a single pending check.")
+										(then
+											(:set queued row true)
+											(:set pending count child)
+											(set count count.inc)))))
+
+							(set field nodes[field.to-u32]/next_sibling)))
+
+					(set index index.inc)))
+
+			(return true)))
 
 	(fn native_field_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord) (field i32)) (returns u32)
 		(@doc "Resolve a field in its defining C bridge, following an explicit import to its original declaration.")

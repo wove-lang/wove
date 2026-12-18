@@ -342,6 +342,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Nested native buffers | Pair a cursor with its count using `(c-ext-span pointer count)`. Construct a `(c-ext-vector-address Row)` cursor with `(Vector:at (&mut rows))`. Use `(c-ext-checked-gather header)` or `(c-ext-checked-scatter header)` on a fixed native call. |
 | Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
 | Shared handle result | `(returns &File (from source))` borrows an exact shared `source` formal; retain immutably or forward with the original lender loan. |
+| Native record initializer | `(let IN6ADDR_ANY_INIT (@pragma (c-ext-initializer)) IPv6)` supplies a value. Bind it before borrowing. |
 | Macro call | `(@pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |
 | Shared-library export | `(@pragma (c-ext-export))` plus an `entry.lib` source; Clang validates the complete public header in C and C++20. |
 

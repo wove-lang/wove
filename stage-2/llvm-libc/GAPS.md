@@ -238,8 +238,9 @@ Neither tested profile declared `free_aligned_sized`, `free_sized`,
 IP and IPv6 options, multicast, socket options and message flags. Each
 name depends on the selected header profile. Neither tested SDK exposes
 `IPV6_FLOWINFO`, `IP_LOCAL_PORT_RANGE`, `MSG_CMSG_CLOFORK` or `SOCK_CLOFORK`.
-IPv6 aggregate initializer macros still need a native
-initializer context. `CMSG_DATA`, `CMSG_FIRSTHDR`, `CMSG_NXTHDR`,
+`IN6ADDR_ANY_INIT` and `IN6ADDR_LOOPBACK_INIT` initialize independent IPv6
+values. Only the original `in6addr_any` and `in6addr_loopback` objects
+lend native global storage. `CMSG_DATA`, `CMSG_FIRSTHDR`, `CMSG_NXTHDR`,
 `CMSG_LEN` and `CMSG_SPACE` need an aligned ancillary buffer and checked
 message extents. Identifiers alone do not enable descriptor transfer.
 
