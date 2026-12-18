@@ -3482,3 +3482,20 @@ current paths. Fresh cause-only transport and owned normalization discard stale
 names, signatures, counts and declaration evidence. Help offers a value-returning
 call or a statement if for void calls. No syntax, type/value admission, ownership,
 resolver lookup or native compatibility proof changes.
+
+
+## Void calls in local initializers (#3882)
+
+The selected direct/indirect call result fallback captures
+`LocalBindingCallValueRequired` / `binding.call_value_required` only for canonical
+`void_type`, an unchanged whole-call primary and the existing direct
+`local_initializer` predicate for let/let-mut. Existing result adapters and the
+value-if arm cause retain priority. The result rejection still precedes arguments;
+unresolved targets fail before any result is known. Nested arguments, assignments
+and other consumers retain their own paths.
+
+Fresh cause-only body transport and owned normalization discard stale names,
+signatures, counts, type spellings and declaration evidence. Help offers a
+value-returning call or a statement call. No receiving type, target/provider
+provenance, resolver lookup, syntax, type/value admission, ownership rule or native
+compatibility proof is added. Both repair alternatives preserve native results.
