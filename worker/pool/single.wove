@@ -1,0 +1,68 @@
+(module single_operation
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "./service.wove" (only (type Job)))
+	(use wove-file "./team.wove" (only (type Pool) reserve submit))
+
+	(struct Right
+		(@pragma (shared) (scoped-item))
+		(generic (type T Send))
+		(fields
+			(items []T)))
+
+	(struct Plain
+		(fields))
+
+	(fn update (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (state &Plain) (item (mut T))) (returns void)
+		(body
+			(call Run (&mut item))))
+
+	(fn execute (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (batch [](specialize Right T))) (returns i32)
+		(@doc "Only one job owns the right to visit this frame.")
+		(body
+			(let-mut slots (move batch))
+			(let right ([]:remove slots 0u32))
+			(let plain (struct:new Plain))
+			(if
+				(bool:not?
+					(struct:claim
+						(specialize Right T)
+						(fn-ref (specialize update T Run))
+						&right
+						&plain))
+				(then (call abort)))
+			(return 0i32)))
+
+	(fn package (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (right &(specialize Right T)) (buffer [](specialize Right T))) (returns Job)
+		(body
+			(let-mut slots (move buffer))
+			(let copy (struct:clone (specialize Right T) &right))
+			([]:set slots 0u32 (move copy))
+			(let job (struct:bind Job (fn-ref (specialize execute T Run)) (move slots)))
+			(return (move job))))
+
+	(fn dispatch (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pool &Pool) (right &(specialize Right T))) (returns u32)
+		(@doc "Prepare the input slot before cloning the loan. A refused submission releases its permit here.")
+		(body
+			(let permit (call reserve &pool true))
+			(if (optional:none? permit)
+				(then (return 0u32)))
+			(let storage ([]:try-alloc (specialize Right T) 1u32))
+			(if (optional:none? storage)
+				(then (return 0u32)))
+			(let job (call (specialize package T Run) &right (move (optional:unwrap storage))))
+			(call submit (move (optional:unwrap permit)) (move job))
+			(return 1u32)))
+
+	(fn try_run_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pool &Pool) (frame (mut T))) (returns bool)
+		(@doc "Wait for the submitted job to release its claim before returning the original record to the caller.")
+		(body
+			(let count
+				(struct:scope
+					(specialize Right T)
+					(fn-ref (specialize dispatch T Run))
+					&pool
+					(&mut frame)))
+			(return (u32:eq? count 1u32)))))
