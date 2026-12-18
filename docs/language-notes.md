@@ -1872,11 +1872,20 @@ joint table of two earlier integer arguments, in signature order.
 (@pragma
   (c-ext-array value length)
   (c-ext-array-selects level name value
+    ("<netinet/in.h>" IPPROTO_IP IP_TTL OptionInt)
     (SOL_SOCKET SO_REUSEADDR OptionInt)
     (SOL_SOCKET SO_LINGER Linger)
     (SOL_SOCKET SO_RCVTIMEO Timeval)
     (SOL_SOCKET SO_SNDTIMEO Timeval)))
 ```
+
+An optional header key before both selectors identifies their defining
+provider. The caller must import the two native constants. Their canonical
+declarations must match the key and both names, even through import
+aliases. The row creates no import, include or prerequisite. Module-relative
+keys such as `"./options.h"` cannot establish provider identity across
+directories and are excluded here. Unqualified rows continue to resolve
+through the bridge declaring the function.
 
 For a direct loan, both constants and the nominal native record or
 integer alias must match the same row. A different alias with the same

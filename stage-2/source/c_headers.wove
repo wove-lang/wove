@@ -10,10 +10,10 @@
 	(use wove-lib "lib:collections/hash_filter" (only hash_filter_may_contain))
 	(use wove-lib "lib:path/posix" (only directory_width))
 	(use wove-file "../c/arguments.wove" (only is_c_null_mode (value c_open_variadic_tail) (value c_constant_array_count)))
-	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type ArrayArm) (type NativeOperand)))
+	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type ArrayOrigin) (type ArrayArm) (type NativeOperand)))
 	(use wove-file "../c/count_domain.wove" (only (type NativeCountBound) (type NativeCountInterval)))
 	(use wove-file "../c/gather.wove" (only (type NativeCountDomain)))
-	(use wove-file "../c/headers.wove" (only module_relative_header))
+	(use wove-file "../c/headers.wove" (only c_header_form module_relative_header))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
@@ -44,7 +44,7 @@
 	(use wove-file "./owned.wove" (only is_byte_owner_descriptor optional_type_operand))
 	(use wove-file "./paths.wove" (only (type SuppliedFile) (value disk_source_kind)))
 	(use wove-file "./prepared.wove" (only prepare_file (type FileFacts)))
-	(use wove-file "./scan.wove" (only (type SourceNode) (type Token) semantic_tree_rows head_matches))
+	(use wove-file "./scan.wove" (only (type SourceNode) (type Token) semantic_tree_rows is_value_name head_matches))
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./target.wove" (only (type SelectionContext)))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
@@ -1218,6 +1218,92 @@
 						(case _ (return false))))
 				(case _ (return false)))))
 
+	(fn selector_header (params (source &[]u8) (nodes &[]SourceNode) (origin ArrayOrigin) (name i32)) (returns i32)
+		(@doc "Recover the header of a selected native constant from its defining declaration, never from an import spelling.")
+		(body
+			(match origin
+				(@doc "A qualified row supplies the header directly. For a call, inspect only the canonical native name.")
+				(case Provider (let header) (return header))
+				(case Declared
+					(if (:or? name.ltz? nodes[name.to-u32]/parent.ltz?)
+						(@doc "A detached value cannot be a native constant.")
+						(then (return -1i32)))
+
+					(let declaration nodes[nodes[name.to-u32]/parent.to-u32])
+					(let parts (call form_parts &source &nodes declaration))
+
+					(if
+						(:or?
+							parts/head.ltz?
+							(:ne? parts/name name)
+							(:ne?
+								(call import_keyword &source nodes[parts/head.to-u32])
+								ImportKeyword:Constant))
+						(@doc "A global, macro or ordinary module value cannot substitute for a selector.")
+						(then (return -1i32)))
+
+					(let bridge (call declaring_c_bridge &source &nodes declaration))
+
+					(if bridge.ltz?
+						(@doc "Only a declared C bridge can supply this constant.")
+						(then (return -1i32)))
+
+					(return (:get (call form_parts &source &nodes nodes[bridge.to-u32]) header))))))
+
+	(fn selector_header_matches (params (source &[]u8) (header SourceNode) (other SourceNode)) (returns bool)
+		(@doc "Match decoded provider keys without initiating an import. Relative paths require directory identity unavailable from a key alone.")
+		(body
+			(let-mut buffer ([]u8:alloc (:sub header/end header/start)))
+			(let decoded
+				(call decode_string
+					&source
+					(Token:new
+						(kind TokenKind:String) (start header/start) (end header/end) (error 0u32)
+						(reason DiagnosticReason:None))
+					(&mut buffer)))
+
+			(if decoded/error.nez?
+				(@doc "A malformed literal cannot authorize a native object.")
+				(then (return false)))
+
+			(let key &buffer[0u32..decoded/written])
+			(return
+				(:and?
+					(:nez? (call c_header_form &key))
+					(:not? (call module_relative_header &key))
+					(:or? (:eq? header/start other/start) (call matches_header &source other &key))))))
+
+	(fn same_array_key (params (source &[]u8) (nodes &[]SourceNode) (left ArrayOrigin) (a i32) (right ArrayOrigin) (b i32)) (returns bool)
+		(@doc "Use declaration identity for local rows. A qualified row matches only the same native constant in the same globally selected header.")
+		(body
+			(match left
+				(@doc "The ordinary contract needs no spelling lookup.")
+				(case Declared
+					(match right
+						(@doc "A qualified duplicate can overlap a resolved private constant.")
+						(case Declared (return (:eq? a b)))
+						(case Provider (let _))))
+				(case Provider (let _)))
+
+			(if (:or? a.ltz? b.ltz?)
+				(@doc "Require actual native constant names on both sides.")
+				(then (return false)))
+
+			(let x nodes[a.to-u32])
+			(let y nodes[b.to-u32])
+
+			(if (:not? (call same_bytes &source x/start x/end &source y/start y/end))
+				(@doc "Distinct names do not alias even when their native integer values agree.")
+				(then (return false)))
+
+			(let first (call selector_header &source &nodes left a))
+			(let second (call selector_header &source &nodes right b))
+			(return
+				(:and?
+					first.not-ltz?
+					second.not-ltz?
+					(call selector_header_matches &source nodes[first.to-u32] nodes[second.to-u32])))))
+
 	(fn read_choice_clause (params (source &[]u8) (nodes &[]SourceNode) (site SourceNode) (form FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choices (mut NativeChoices))) (returns CMemberRead)
 		(@doc "Resolve native command constants and operand types before checking the selected call.")
 		(body
@@ -1317,6 +1403,11 @@
 				(then (return (call c_member_error site/start site/end 23u32))))
 
 			(let tail (call matches_pragma &source nodes[second.to-u32] &variadic_destination))
+
+			(if (:and? joint tail)
+				(@doc "A pair of selectors requires an actual array formal, never a variadic suffix.")
+				(then (return (call c_member_error site/start site/end 23u32))))
+
 			(let base (call choice_count &choices))
 			(let-mut cursor nodes[second.to-u32]/next_sibling)
 
@@ -1324,61 +1415,77 @@
 				(@doc "Each arm supplies a native constant and its operand contract.")
 				(body
 					(let pair nodes[cursor.to-u32])
-					(let key pair/first_child)
+					(let-mut key pair/first_child)
+					(let-mut origin ArrayOrigin:Declared)
 
-					(if (:or? key.ltz? (:ne? nodes[key.to-u32]/kind SourceNodeKind:Atom))
-						(@doc "Refuse a missing or computed key before resolving any declaration.")
-						(then (return (call c_member_error pair/start pair/end 23u32))))
-
-					(let constant
-						(call read_c_extent
-							&source &nodes key bridge context &flags record_scope &records
-							record_count))
-
-					(if (:or? constant/error.nez? (call c_member_pending constant))
-						(@doc "Resolve the command through the defining bridge even when the caller imports only the function.")
-						(then (return constant)))
-
-					(if (:or? constant/value_macro constant/declaration.ltz?)
-						(@doc "Only actual native constants select an argument shape.")
-						(then (return (call c_member_error pair/start pair/end 23u32))))
-
-					(let name
-						(:get
-							(call form_parts &source &nodes nodes[constant/declaration.to-u32])
-							name))
-					(let-mut arg nodes[key.to-u32]/next_sibling)
-					(let-mut qualifier name)
-
-					(if joint
-						(@doc "Resolve both selectors through the original provider before looking up the record.")
+					(if
+						(:and?
+							joint
+							key.not-ltz?
+							(:eq? nodes[key.to-u32]/kind SourceNodeKind:String))
+						(@doc "This row constrains a provider already selected by the caller. It introduces no prerequisite edge.")
 						(then
-							(if
-								(:or?
-									tail
-									arg.ltz?
-									(:ne? nodes[arg.to-u32]/kind SourceNodeKind:Atom)
-									nodes[arg.to-u32]/next_sibling.ltz?)
-								(@doc "Require two constants followed by the named native record.")
+							(let header nodes[key.to-u32])
+
+							(if (:not? (call selector_header_matches &source header header))
+								(@doc "Only a globally unique header key may identify a provider without a source directory.")
+								(then (return (call c_member_error header/start header/end 23u32))))
+
+							(set origin (ArrayOrigin:Provider key))
+							(set key header/next_sibling)))
+
+					(let-mut name key)
+					(let-mut qualifier key)
+					(let-mut arg key)
+					(let limit (if joint
+						(@doc "Joint choices have two selectors before the storage operand.")
+						(then 2i32)
+						(else 1i32)))
+
+					(for (let position) (range 0i32 limit)
+						(@doc "Resolve each local constant eagerly or retain the provider-qualified declaration name for the call.")
+						(body
+							(if (:or? arg.ltz? (:ne? nodes[arg.to-u32]/kind SourceNodeKind:Atom))
+								(@doc "Refuse a missing or computed key before resolving any declaration.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))
 
-							(let key2
-								(call read_c_extent
-									&source &nodes arg bridge context &flags record_scope &records
-									record_count))
+							(let-mut selected arg)
 
-							(if (:or? key2/error.nez? (call c_member_pending key2))
-								(@doc "Resume pending dependencies before reading the second declaration.")
-								(then (return key2)))
+							(match origin
+								(@doc "Only unqualified names depend on the declaring bridge's private scope.")
+								(case Provider
+									(let _)
 
-							(if (:or? key2/value_macro key2/declaration.ltz?)
-								(@doc "Only native constants carry a canonical selector identity.")
-								(then (return (call c_member_error pair/start pair/end 23u32))))
+									(if (:not? (call is_value_name &source nodes[arg.to-u32]))
+										(@doc "Qualified selectors must be written native identifiers.")
+										(then
+											(return (call c_member_error pair/start pair/end 23u32)))))
+								(case Declared
+									(let constant
+										(call read_c_extent
+											&source &nodes arg bridge context &flags record_scope
+											&records record_count))
 
-							(set qualifier
-								(:get
-									(call form_parts &source &nodes nodes[key2/declaration.to-u32])
-									name))
+									(if (:or? constant/error.nez? (call c_member_pending constant))
+										(@doc "Resolve the command through the defining bridge even when the caller imports only the function.")
+										(then (return constant)))
+
+									(if (:or? constant/value_macro constant/declaration.ltz?)
+										(@doc "Only actual native constants select an argument shape.")
+										(then
+											(return (call c_member_error pair/start pair/end 23u32))))
+
+									(set selected
+										(:get
+											(call form_parts
+												&source &nodes nodes[constant/declaration.to-u32])
+											name))))
+
+							(if position.eqz?
+								(@doc "Keep the first command in the common choice and the second in its joint operand.")
+								(then (set name selected))
+								(else (set qualifier selected)))
+
 							(set arg nodes[arg.to-u32]/next_sibling)))
 
 					(let-mut operand NativeOperand:Empty)
@@ -1498,7 +1605,7 @@
 									(set operand
 										(NativeOperand:ArrayObject
 											(ArrayArm:new
-												(selector next) (constant qualifier)
+												(origin origin) (selector next) (constant qualifier)
 												(member member)))))
 								(case _ (return (call c_member_error pair/start pair/end 23u32))))))
 
@@ -1509,15 +1616,19 @@
 
 							(if
 								(:or?
-									(:and?
-										(:eq? seen[previous]/constant name)
+									(match seen[previous]/operand
+										(@doc "Reject duplicate pairs across both implicit and qualified declarations.")
+										(case ArrayObject
+											(let arm)
+											(:and?
+												(call same_array_key
+													&source &nodes arm/origin
+													seen[previous]/constant origin name)
+												(call same_array_key
+													&source &nodes arm/origin arm/constant origin
+													qualifier)))
+										(case _ (:eq? seen[previous]/constant name)))
 
-										(match seen[previous]/operand
-											(@doc "Two joint arms can share one selector, but never both.")
-											(case ArrayObject
-												(let arm)
-												(:eq? arm/constant qualifier))
-											(case _ true)))
 									(call same_record_choice seen[previous]/operand operand))
 								(@doc "A second spelling of the same declaration is still a duplicate.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))))
