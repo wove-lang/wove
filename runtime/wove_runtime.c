@@ -1706,6 +1706,14 @@ void wvrt_array_store_row_at_span(wvrt_mut_slice wvrtrows, uint32_t wvrtindex, w
 	wvrt_items[wvrt_offset] = wvrtrow;
 }
 
+// Publish a fallible array of inactive slots only after both allocations succeed.
+wvrt_array *wvrt_array_try_new_owned(uint32_t length, size_t size, size_t alignment,
+	void (*drop)(void *)) {
+	wvrt_array *owner = wvrt_array_try_new(length, size, alignment);
+	if (owner) owner->wvrt_drop_element = drop;
+	return owner;
+}
+
 // Allocate inactive record slots and register their exact recursive cleanup.
 wvrt_array *wvrt_array_new_owned_at_span(uint32_t length, size_t size, size_t alignment,
 	void (*drop)(void *), int32_t file, uint32_t start, uint32_t end) {
