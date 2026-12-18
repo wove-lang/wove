@@ -3,14 +3,20 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
 	(use c-header "<stdlib.h>" (only abort))
-	(use wove-file "./service.wove" (only (type Job)))
-	(use wove-file "./team.wove" (only (type Pool) reserve submit))
+	(use wove-file "./service.wove" (only (type Job) (type Retirement) (type Handle) retire))
+	(use wove-file "./team.wove" (only (type Pool) reserve enqueue))
 
 	(struct Right
 		(@pragma (shared) (scoped-item))
 		(generic (type T Send))
 		(fields
 			(items []T)))
+
+	(struct Claim
+		(generic (type T Send))
+		(fields
+			(inbox Handle)
+			(right (specialize Right T))))
 
 	(struct Plain
 		(fields))
@@ -19,27 +25,30 @@
 		(body
 			(call Run (&mut item))))
 
-	(fn execute (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (batch [](specialize Right T))) (returns i32)
-		(@doc "Only one job owns the right to visit this frame.")
+	(fn execute (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (batch [](specialize Claim T))) (returns i32)
+		(@doc "Retire the service after the callback and before dropping the right that wakes the waiting scope.")
 		(body
 			(let-mut slots (move batch))
-			(let right ([]:remove slots 0u32))
+			(let claim ([]:remove slots 0u32))
 			(let plain (struct:new Plain))
 			(if
 				(bool:not?
 					(struct:claim
 						(specialize Right T)
 						(fn-ref (specialize update T Run))
-						&right
+						&claim/right
 						&plain))
 				(then (call abort)))
+			(call retire &claim/inbox)
 			(return 0i32)))
 
-	(fn package (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (right &(specialize Right T)) (buffer [](specialize Right T))) (returns Job)
+	(fn package (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (inbox &Handle) (right &(specialize Right T)) (buffer [](specialize Claim T))) (returns Job)
 		(body
 			(let-mut slots (move buffer))
 			(let copy (struct:clone (specialize Right T) &right))
-			([]:set slots 0u32 (move copy))
+			(let handle (struct:clone Handle &inbox))
+			(let claim (struct:new (specialize Claim T) (inbox (move handle)) (right (move copy))))
+			([]:set slots 0u32 (move claim))
 			(let job (struct:bind Job (fn-ref (specialize execute T Run)) (move slots)))
 			(return (move job))))
 
@@ -49,11 +58,13 @@
 			(let permit (call reserve &pool true))
 			(if (optional:none? permit)
 				(then (return 0u32)))
-			(let storage ([]:try-alloc (specialize Right T) 1u32))
+			(let storage ([]:try-alloc (specialize Claim T) 1u32))
 			(if (optional:none? storage)
 				(then (return 0u32)))
-			(let job (call (specialize package T Run) &right (move (optional:unwrap storage))))
-			(call submit (move (optional:unwrap permit)) (move job))
+			(let job
+				(call (specialize package T Run)
+					&pool/inbox &right (move (optional:unwrap storage))))
+			(call enqueue (move (optional:unwrap permit)) (move job) Retirement:BeforePublish)
 			(return 1u32)))
 
 	(fn try_run_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pool &Pool) (frame (mut T))) (returns bool)
