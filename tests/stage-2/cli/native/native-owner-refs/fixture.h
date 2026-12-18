@@ -71,6 +71,8 @@ static inline int32_t fixture_handle_drop(fixture_handle *handle) {
 }
 // Exercise native failure, same-pointer success and replacement with a distinct live allocation.
 static inline fixture_handle *fixture_replace(fixture_handle *base, int32_t value) {
+    // Distinguish an unexpected native entry from the pre-call guard.
+    if (value == 0) { exit(73); }
     if (value < 0) { return fixture_failed(); }
     if (base && fixture_handle_read(base) == value) { return base; }
     fixture_handle *replacement = fixture_handle_new(value);
