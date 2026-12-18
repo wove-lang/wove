@@ -1627,12 +1627,15 @@ that declaration under the same ordered header context. Type and value selectors
 keep separate namespaces. Callable and mutable-global imports remain outside
 this bridge-local constant rule.
 
-A bridge can expose another provider's functions with
-`(re-export c-header "<sys/select.h>" (only select))`. List bare callable
-names. Each requested name resolves through the original provider and keeps
+A bridge can expose another provider's functions and values with
+`(re-export c-header "<sys/select.h>" (only select))` or
+`(re-export c-header "<stddef.h>" (only (value NULL)))`. Bare export names
+select functions. Write `(value NAME)` for a native constant, macro or global.
+Each requested name resolves through the original provider and keeps
 its native spelling, types, availability, macros and argument contracts.
-A caller can rename the import with `as`. Ordinary collision rules apply
-when selecting both paths. Chains may forward the same name through several
+A caller can rename the import with `as`. Unqualified imports prefer functions.
+Paths to the same native value declaration share a local binding. Distinct
+value declarations with the same local name conflict. Chains may forward the same name through several
 providers. A cycle for that name is invalid. An unrelated export does not
 activate its provider, and private type imports remain private.
 

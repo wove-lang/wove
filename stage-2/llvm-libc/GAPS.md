@@ -26,6 +26,12 @@ establish member coverage.
 Every header in the LLVM checklist has a provider. Target availability
 and the partial member contracts below still limit coverage.
 
+The `stdio.h`, `string.h` and `wchar.h` providers share the `stddef.h`
+declaration of `NULL`. The wide header also forwards `WEOF` from `wctype.h`
+and `WCHAR_MIN` and `WCHAR_MAX` from `stdint.h`. Use `limits.h` for
+`PTHREAD_STACK_MIN`. The audited `pthread.h` alone supplies that name
+only in the glibc extension profiles.
+
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
