@@ -344,6 +344,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Helper borrows | `&Sample` / `(mut Sample)` lend an exact native value or owner; forward with `&` / `&mut`. |
 | Shared handle result | `(returns &File (from source))` borrows an exact shared `source` formal; retain immutably or forward with the original lender loan. |
 | Native record initializer | `(let IN6ADDR_ANY_INIT (@pragma (c-ext-initializer)) IPv6)` supplies a value. Bind it before borrowing. |
+| Comparison token | A `c-comparison-token` macro formal accepts `(c-comparison <)`, `>`, `<=`, `>=`, `==` or `!=` in the same form. |
 | Macro call | `(@pragma (c-ext-macro))`; declared Wove signature, Clang-owned expansion. |
 | Shared-library export | `(@pragma (c-ext-export))` plus an `entry.lib` source; Clang validates the complete public header in C and C++20. |
 

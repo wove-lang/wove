@@ -1515,6 +1515,13 @@ also defines a function-like macro of that name. An explicit `c-ext-macro`
 declaration invokes the macro expansion. This selection is the same in combined,
 module and foreign-unit emission; macros retain their original native context.
 
+A `c-ext-macro` parameter declared as `c-comparison-token` takes exactly
+one of `<`, `>`, `<=`, `>=`, `==` or `!=` inside `(c-comparison OP)`.
+For example, `(call timercmp &left &right (c-comparison <))` passes the
+literal operator without evaluation. The header defines the comparison.
+For portable `timercmp` calls prefer `<` and `>`. Some systems implement
+`>=`, `<=` and `==` incorrectly.
+
 An explicit macro can take the existing readonly or mutable scalar and plain
 native-record references, including `c-ext-nullable` native references. Each
 argument evaluates once before expansion and retains its exact native pointer
