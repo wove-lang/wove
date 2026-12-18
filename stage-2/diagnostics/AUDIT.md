@@ -3252,3 +3252,23 @@ annotation, metadata and name failures. Three exact recipes reuse existing
 fixtures, as do the existing annotated function/record and type-only native
 strict repairs returning 42. Shared packet coverage adds the two causes without
 adding a runner or test scaffold.
+
+## Generic function requirement declarations (#3797)
+
+Wrong optional operation requirement forms, incomplete/body-bearing fn-type
+signatures and trailing operands now retain distinct Wove-function causes at
+the original three Source22 guards. Record/native contexts reuse their actual
+allowed-kind guidance rather than suggesting unsupported fn parameters. All
+original operand or whole-requirement primaries remain unchanged. Metadata,
+collector, result-operand Source23, name and duplicate errors keep precedence.
+The requirement remains optional; no function/type/call syntax or resolution
+is added, and unselected native declarations stay lazy.
+
+The shared declaration transport, Source22/33 pair validation and stale-fact
+filtering are reused. Sixty paired JSON/human check/format observations cover
+all shapes and contexts. The evaluated-reader inventory selects 44 original
+consumers; 104 controls preserve earlier errors and accepted optionality. Five
+exact recipes reuse existing fixtures, and one untyped-operation repair variant
+proves accepted specialization/calling without the optional requirement. Existing
+typed function/record/native repairs and shared packet checks are reused without
+adding a runner or test scaffold. All strict native repairs return 42.
