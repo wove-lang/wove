@@ -1176,8 +1176,12 @@ call to the function is an ordinary call and leaves the owner live.
 Move the whole batch. Moving out `batch/pending` would leave the cleanup
 function without its input and is rejected, including through a nested
 field path. The hook requires an existing move-only record with no borrowed
-fields. Generic records, generic hooks, and transfer through `Send` or
-`Sync` are outside this contract. Cleanup may block, so release any locks
+fields. A generic record names a generic hook with the same arguments in
+declaration order. For example, `(specialize Box i32)` with `(drop dispose)`
+requests `(specialize dispose i32)` in the defining module. Its parameter
+must be `(mut (specialize Box i32))`. The compiler checks every concrete
+owner, including uses through imported aliases. Records with hooks cannot
+cross a `Send` or `Sync` boundary. Cleanup may block, so release any locks
 needed by the operation before the owner leaves scope.
 
 ### Retaining a native operation and its storage
