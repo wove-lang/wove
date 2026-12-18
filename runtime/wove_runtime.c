@@ -1067,7 +1067,10 @@ typedef enum { WVRT_IDLE, WVRT_HELD } wvrt_hold_state;
 
 typedef enum { WVRT_NO_TAIL, WVRT_MEMBER_TAIL, WVRT_PREFIX_TAIL, WVRT_ALLOCATED_TAIL } wvrt_tail_layout;
 
+typedef enum { WVRT_HEAP_OBJECT, WVRT_AUTOMATIC_OBJECT } wvrt_storage_origin;
+
 struct wvrt_c_storage {
+	wvrt_storage_origin origin;
 	wvrt_tail_layout tail_layout;
 	size_t region_length;
 	wvrt_hold_state hold;
@@ -1096,20 +1099,12 @@ wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	return storage;
 }
 
-// Release a partial allocation before reporting an absent native owner.
-wvrt_c_storage *wvrt_c_storage_try_new(size_t wvrt_size, size_t wvrt_alignment) {
+// Use the same initialization and hold protocol for both storage origins.
+static wvrt_c_storage *wvrt_storage_descriptor(wvrt_storage_origin origin) {
 	wvrt_c_storage *wvrt_storage = malloc(sizeof *wvrt_storage);
-	// A complete native object has a nonzero size and alignment.
-	if (wvrt_storage == NULL || wvrt_size == 0 || wvrt_alignment == 0) {
-		free(wvrt_storage);
-		return NULL;
-	}
-	wvrt_storage->wvrt_data = wvrt_calloc(1, wvrt_size, wvrt_alignment);
-	// Nothing owns the raw allocation if the constructor cannot finish.
-	if (wvrt_storage->wvrt_data == NULL) {
-		free(wvrt_storage);
-		return NULL;
-	}
+	if (!wvrt_storage) return NULL;
+	wvrt_storage->origin = origin;
+	wvrt_storage->wvrt_data = NULL;
 	wvrt_storage->wvrt_result = WVRT_VECTOR_UNTRACKED;
 	wvrt_storage->region_length = 0;
 	wvrt_storage->wvrt_layout = WVRT_VECTOR_PLAIN;
@@ -1125,6 +1120,32 @@ wvrt_c_storage *wvrt_c_storage_try_new(size_t wvrt_size, size_t wvrt_alignment) 
 	wvrt_storage->wvrt_tail_offset = 0;
 	wvrt_storage->tail_layout = WVRT_NO_TAIL;
 	wvrt_storage->wvrt_count_offset = 0;
+	return wvrt_storage;
+}
+
+// A brace initializer has already initialized the object in its declaring block.
+wvrt_c_storage *wvrt_c_storage_local(void *data, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage *storage = wvrt_storage_descriptor(WVRT_AUTOMATIC_OBJECT);
+	if (!storage) wvrt_trap_at_span(file, start, end, "could not allocate C storage");
+	storage->wvrt_data = data;
+	wvrt_c_storage_finish_init(storage, 0);
+	return storage;
+}
+
+// Release a partial allocation before reporting an absent native owner.
+wvrt_c_storage *wvrt_c_storage_try_new(size_t wvrt_size, size_t wvrt_alignment) {
+	wvrt_c_storage *wvrt_storage = wvrt_storage_descriptor(WVRT_HEAP_OBJECT);
+	// A complete native object has a nonzero size and alignment.
+	if (wvrt_storage == NULL || wvrt_size == 0 || wvrt_alignment == 0) {
+		free(wvrt_storage);
+		return NULL;
+	}
+	wvrt_storage->wvrt_data = wvrt_calloc(1, wvrt_size, wvrt_alignment);
+	// Nothing owns the raw allocation if the constructor cannot finish.
+	if (wvrt_storage->wvrt_data == NULL) {
+		free(wvrt_storage);
+		return NULL;
+	}
 	return wvrt_storage;
 }
 
@@ -1669,7 +1690,7 @@ void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage) {
 	int wvrt_error = errno;
 	// Even a failed line read may have allocated or replaced this pointer.
 	if (wvrt_storage->tail_layout == WVRT_ALLOCATED_TAIL) free(*(char **)wvrt_storage->wvrt_data);
-	free(wvrt_storage->wvrt_data);
+	if (wvrt_storage->origin == WVRT_HEAP_OBJECT) free(wvrt_storage->wvrt_data);
 	free(wvrt_storage);
 	errno = wvrt_error;
 }
