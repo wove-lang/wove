@@ -752,6 +752,26 @@ The `&` head denotes a shared type in type position and a shared loan in express
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
+A record with `(@pragma (shared))` owns one dynamic array. Constructing it
+moves in the array and seals it for reading. Use `struct:clone` to acquire
+another handle to that same allocation. Ordinary assignment still needs
+an explicit move. A clone can outlive its source.
+
+```wove
+(struct Handle (generic (type T)) (@pragma (shared)) (fields (items []T)))
+(let first (struct:new (specialize Handle i32) (items (move values))))
+(let second (struct:clone (specialize Handle i32) &first))
+(let view &second/items)
+```
+
+A handle lends a read-only view. Moving out, replacing or mutably borrowing
+the field is rejected, even on a mutable binding. A synchronized element
+can still be visited under its own checked mutex. Cloning and releasing
+handles work across threads when the contents satisfy the usual thread
+capabilities. The final release drops every live element and frees the
+storage. The handle itself cannot declare a drop hook or carry external
+loans. Cloning does not allocate and aborts on reference count overflow.
+
 An independent Wove record whose fields are all owned dynamic arrays can be
 exchanged through a mutable reference. The record must be fully initialized,
 with no live conflicting loans or custom drop hook.

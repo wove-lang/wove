@@ -127,6 +127,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Allocate / initialize | `([]u8:alloc count)` = `([]:alloc u8 count)`; `(([]u8 2):new 1u8 2u8)`, `:repeat`. Allocation zeroes copyable slots; owning slots start unfilled. |
 | Read / count | `data[i]` = `([]:get data i)`; `data.len`. |
 | Write | `(data.set i value)` = `([]:set data i value)`. |
+| Clone a shared owner | `(struct:clone Handle &owner)` retains the read-only array of a single-field `(@pragma (shared))` record. |
 | Take an array-owning record | `(struct:try-take T (&mut frame))` returns an optional owner and installs empty arrays on success. |
 | Restore or replace a record | `(struct:replace T (move value) (&mut frame))` returns the displaced owner. |
 | Replace / return old | `(data.replace i value)` = `([]:replace data i value)`; keeps the same live slot. |
