@@ -2731,6 +2731,21 @@ A native record reference formal may declare
 the captured address and leaves the record unchanged. With explicit
 `c-ext-nullable`, a literal null passes through without reading any field.
 
+A bridge can add `(c-ext-callback-case sigev_notify SIGEV_THREAD)` to
+the complete case below. Both alternatives select the same integer member
+with distinct constants. The callback case takes exactly that selector,
+one `c-ext-callback-payload` union, a direct thread callback accepting the
+same union and returning void, and every pointer marked `(c-ext-null)`
+as literal `null`. Omit the callback and its null-only pointers for the
+ordinary alternatives. The ordinary complete case then counts only its
+own fields. Partial callback groups are invalid.
+
+The native API must copy the selected value and function address or keep
+the request pinned through its last access. The caller must keep code
+loaded through all deliveries, including invocations that outlive removal
+or overlap each other. No callback captures the registration's storage.
+A notification never proves completion or joins previous invocations.
+
 A native record can declare `(@pragma (c-ext-complete-case sigev_notify SIGEV_SIGNAL))`.
 For a guarded reference to that same member, a directly constructed local
 with every field explicitly initialized selects this alternate constant.
@@ -4809,8 +4824,9 @@ record field of that input or as its final auxiliary record. Use a direct
 constructor or an immutable binding to one. Request operations promise
 to preserve these inputs across submission, cancellation and collection.
 Other mutable loans or assignments invalidate the proof. When the same
-field has a `c-ext-complete-case`, supplying every field explicitly
-requires that alternate selector. A zero integer payload counts as supplied.
+field has a `c-ext-complete-case`, supplying all ordinary fields explicitly
+requires that alternate selector. A complete `c-ext-callback-case` instead
+requires its own named selector. A zero integer payload counts as supplied.
 Only active
 members in the submitted prefix are checked. An optional fifth name
 after `submit-list` identifies the leading i32 mode that ignores the

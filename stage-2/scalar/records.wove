@@ -21,7 +21,7 @@
 	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 	(use wove-file "../source/c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
-	(use wove-file "../source/c_field_scope.wove" (only is_callback_field))
+	(use wove-file "../source/c_field_scope.wove" (only is_callback_field is_null_field))
 	(use wove-file "../source/c_markers.wove" (only (type CMarker) read_c_marker (value thread_safe_marker)))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner))
 	(use wove-file "../source/c_records.wove" (only is_pointer_field (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value callback_payload_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
@@ -1515,6 +1515,59 @@
 					&request_selector_marker))))
 
 	(let complete_case_marker "c-ext-complete-case")
+	(let callback_case_marker "c-ext-callback-case")
+
+	(fn callback_case (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns NativeNamePair)
+		(@doc "A separate selector constant names the callback-only payload alternative.")
+		(body
+			(if (:or? (:not? (call is_native_record layout)) layout/name.ltz?)
+				(@doc "Ordinary Wove declarations cannot grant a callback arm.")
+				(then (return NativeNamePair:Absent)))
+
+			(let definition nodes[layout/name.to-u32]/parent)
+			(return
+				(call native_name_pair
+					&source &nodes (call form_parts &source &nodes nodes[definition.to-u32])
+					&callback_case_marker))))
+
+	(fn valid_delivery_guard (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (guard SourceNode)) (returns bool)
+		(@doc "A registration must check the delivery selector itself. Its default cannot activate either complete alternative.")
+		(body
+			(match (call callback_case &source &nodes layout)
+				(@doc "Leave guards on ordinary records independent of callback selection.")
+				(case Absent (return true))
+				(case Invalid (let _) (return false))
+				(case Pair
+					(let selected)
+
+					(if
+						(:or?
+							(:not? (call same_name &source guard nodes[selected.to-u32]))
+							(call same_name
+								&source nodes[guard/next_sibling.to-u32]
+								nodes[nodes[selected.to-u32]/next_sibling.to-u32]))
+						(@doc "The partial constructor cannot promise a callback or its attributes.")
+						(then (return false)))))
+
+			(match (call complete_case &source &nodes layout)
+				(@doc "The ordinary complete alternative also needs all of its own fields.")
+				(case Pair
+					(let selected)
+					(return
+						(:not?
+							(call same_name
+								&source nodes[guard/next_sibling.to-u32]
+								nodes[nodes[selected.to-u32]/next_sibling.to-u32]))))
+				(case _ (return false)))))
+
+	(fn has_callback_case (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns bool)
+		(@doc "Only a well-formed alternate case admits a guarded reference to a callback table.")
+		(body
+			(return
+				(match (call callback_case &source &nodes layout)
+					(@doc "Malformed declarations are rejected during layout checking.")
+					(case Pair (let _) true)
+					(case _ false)))))
 
 	(fn complete_case (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns NativeNamePair)
 		(@doc "An explicitly marked native input record permits another selector only with all members supplied.")
@@ -8148,6 +8201,7 @@
 
 					(if
 						(:or?
+							(:not? (call valid_delivery_guard &source &nodes layout selector))
 							member/ordinal.ltz?
 							(:ne?
 								(call native_field_type &source &nodes &records layout member/row)
@@ -8156,6 +8210,37 @@
 						(then (return (call layout_error_at layout selector 23u32))))))
 
 			(let selection (call complete_case &source &nodes layout))
+			(let delivery (call callback_case &source &nodes layout))
+
+			(match delivery
+				(@doc "Callback delivery and the ordinary complete case must guard the same selector with distinct constants.")
+				(case Absent)
+				(case Invalid
+					(let site)
+					(return (call layout_error_at layout nodes[site.to-u32] 23u32)))
+				(case Pair
+					(let name)
+					(let distinct
+						(match selection
+							(@doc "Neither an absent selector nor a repeated constant distinguishes the delivery path.")
+							(case Pair
+								(let normal)
+								(:and?
+									(call same_name &source nodes[name.to-u32] nodes[normal.to-u32])
+									(:not?
+										(call same_name
+											&source nodes[nodes[name.to-u32]/next_sibling.to-u32]
+											nodes[nodes[normal.to-u32]/next_sibling.to-u32]))))
+							(case _ false)))
+
+					(if
+						(:or?
+							distinct.not?
+							(:not?
+								(call callback_record
+									&source &nodes &records (call record_type row))))
+						(@doc "Only a real callback table can declare this case.")
+						(then (return (call layout_error_at layout nodes[name.to-u32] 23u32))))))
 
 			(match selection
 				(@doc "Reject malformed selector relationships even without a consuming function.")
@@ -8391,12 +8476,42 @@
 											(call native_record_marker
 												&source &nodes &records type &transferable_marker
 												true))))
-								(else (call fixed_location &source &nodes &records type)))
+								(else
+									(:and?
+										(call fixed_location &source &nodes &records type)
+										(:and?.not?
+											(call is_record_type type)
+											(call is_native_record layout)
+											(call has_callback_case
+												&source &nodes
+												records[(:to-u32 (call record_index type))])))))
 								(@doc "All other fixed-location objects must remain at their original address.")
 								(then
 									(return (call layout_error &source &nodes layout member 23u32))))
 
+							(if
+								(:and?
+									(call has_callback_case &source &nodes layout)
+									(call is_callback_field &source &nodes member))
+								(@doc "The signature is checked against the selected payload after callable registration.")
+								(then
+									(set field member/next_sibling)
+									(continue)))
+
 							(let arm (call union_input &source &nodes &records type))
+
+							(if (call is_null_field &source &nodes member)
+								(@doc "An absent pointer cannot be supplied or read independently of its callback group.")
+								(then
+									(if (:not? (call has_callback_case &source &nodes layout))
+										(@doc "Reject an unrelated record before it acquires a pointer field.")
+										(then
+											(return
+												(call layout_error
+													&source &nodes layout member 23u32))))
+
+									(set field member/next_sibling)
+									(continue)))
 
 							(match selection
 								(@doc "Complete cases admit only integers and a direct, single-arm integer union. No pointer retention is implied.")
