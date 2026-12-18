@@ -2041,7 +2041,10 @@ once on success and never use its input after a successful `join`.
 ```
 
 Here `increment` takes `(mut Frame)` and returns `void`. Supply a whole
-mutable local or directly reborrow an exclusive record parameter. Failed creation leaves it available. Until successful join,
+mutable local, directly reborrow an exclusive record parameter, or lend
+an element of a mutable local owning array with `(&mut frames[index])`.
+An element loan suspends access to the whole array so that its allocation
+cannot move during execution. Failed creation restores access. Until successful join,
 the caller cannot read, move or overwrite the frame, detach the thread,
 or leave the scope of either local. A failed join retains both obligations.
 
