@@ -1,0 +1,235 @@
+(module scanner_steps
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Require an explicit reset or a nonterminal step and validate access to the latest result.")
+
+	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
+	(use wove-file "../../c/sequence.wove" (only (type SequenceSpec) (type ResetWrite)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) (type Comparison) is_operation))
+	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
+	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/generics.wove" (only read_i32_constant))
+	(use wove-file "../../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated has_integer_predicate))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "permission.wove" (only (type AmbientSequence) (type ScanProof) (type Progress)))
+
+	(fn matches_member (params (source &[]u8) (nodes &[]SourceNode) (member i32) (other i32) (wanted i32)) (returns bool)
+		(@doc "Match the canonical provider and original spelling independently of import renames.")
+		(body
+			(let name nodes[member.to-u32])
+			(let expected nodes[wanted.to-u32])
+			(let bridge (call declaring_c_bridge &source &nodes nodes[name/parent.to-u32]))
+			(return
+				(:and?
+					bridge.not-ltz?
+					(:eq?
+						bridge
+						(call declaring_c_bridge
+							&source &nodes nodes[nodes[other.to-u32]/parent.to-u32]))
+					(call same_bytes
+						&source name/start name/end &source expected/start expected/end)))))
+
+	(fn reset_matches (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (producer i32) (required ResetWrite)) (returns bool)
+		(@doc "Require a checked assignment to the specified global with the exact i32 reset value.")
+		(body
+			(if (:or? site.ltz? (:not-lt? site.to-u32 statements.len))
+				(@doc "A missing store cannot reset a native scanner.")
+				(then (return false)))
+
+			(let row statements[site.to-u32])
+
+			(if
+				(:or?
+					(:ne? row/type 5u32)
+					row/value.ltz?
+					(:not?
+						(call is_operation
+							expressions[row/value.to-u32]/kind Operation:IntegerLiteral))
+					(:not? (call matches_member &source &nodes row/target producer required/name)))
+				(@doc "A computed value or an unrelated provider does not establish a reset.")
+				(then (return false)))
+
+			(let word (call read_i32_constant &source &nodes nodes[row/value.to-u32] true))
+			(return (:and? word/error.eqz? (:eq? word/value required/word)))))
+
+	(fn advance (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (table ScalarExpression) (contract SequenceSpec) (previous AmbientSequence)) (returns AmbientSequence)
+		(@doc "Consume the prior permission before granting a pending result on this exact call.")
+		(body
+			(let-mut spec expressions[site.to-u32]/first)
+
+			(for (let _) (range 0i32 contract/spec)
+				(@doc "Use the declared literal formal even when argument order differs.")
+				(body
+					(set spec nodes[spec.to-u32]/next_sibling)))
+
+			(let producer table/auxiliary_first)
+
+			(match previous
+				(@doc "A reset starts a scan. A proven step must preserve the stable table and option specification.")
+				(case Writes
+					(let writes)
+					(let valid
+						(match contract/reset
+							(@doc "Compound resets must be explicit, complete and ordered.")
+							(case One
+								(let reset)
+								(call reset_matches
+									&source &nodes &statements &expressions writes/latest producer
+									reset))
+							(case Two
+								(let pair)
+								(:and?
+									(call reset_matches
+										&source &nodes &statements &expressions writes/prior
+										producer pair/first)
+									(call reset_matches
+										&source &nodes &statements &expressions writes/latest
+										producer pair/second)))))
+
+					(if valid
+						(@doc "Record the reset sites to recognize the first loop backedge.")
+						(then
+							(return
+								(AmbientSequence:Scan
+									(ScanProof:new
+										(origin writes) (table table/target) (producer producer)
+										(spec spec) (site site) (progress Progress:Pending)))))))
+				(case Scan
+					(let proof)
+					(let before nodes[proof/spec.to-u32])
+					(let now nodes[spec.to-u32])
+
+					(if
+						(:and?
+							(:ne? proof/progress Progress:Pending)
+							(:eq? proof/table table/target)
+							(:eq? proof/producer producer)
+							(call same_bytes
+								&source before/start before/end &source now/start now/end))
+						(@doc "Keep the original specification witness across equivalent literal uses.")
+						(then
+							(let-mut next proof)
+							(set next/site site)
+							(set next/progress Progress:Pending)
+							(return (AmbientSequence:Scan next)))))
+				(case _))
+
+			(return AmbientSequence:Absent)))
+
+	(fn result_site (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (index i32)) (returns i32)
+		(@doc "Only the direct call or its immutable local can prove the latest result.")
+		(body
+			(let row expressions[index.to-u32])
+
+			(if (call is_operation row/kind Operation:DirectCall)
+				(@doc "A comparison may directly evaluate the scanner.")
+				(then (return index)))
+
+			(if (:or? (:not? (call is_operation row/kind Operation:LocalReference)) row/target.ltz?)
+				(@doc "Never follow arbitrary value propagation.")
+				(then (return -1i32)))
+
+			(let slot nodes[row/target.to-u32]/parent)
+
+			(if
+				(:and?
+					slot.not-ltz?
+					(:lt? slot.to-u32 statements.len)
+					(:eq? statements[slot.to-u32]/kind StatementKind:Let)
+					(:eq? statements[slot.to-u32]/target row/target))
+				(@doc "An immutable local has a single initializer.")
+				(then (return statements[slot.to-u32]/value)))
+
+			(return -1i32)))
+
+	(fn refine_step (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (test ScalarExpression) (selected bool) (proof ScanProof)) (returns AmbientSequence)
+		(@doc "Non-end permits another step. A specific option other than either error permits a bounded nullable copy.")
+		(body
+			(let unchanged (AmbientSequence:Scan proof))
+
+			(if
+				(:or?
+					proof/site.ltz?
+					test/first.ltz?
+					(:not? (call has_integer_predicate test/kind Comparison:Equal))
+					(call comparison_is_zero test/kind))
+				(@doc "A joined permission without an exact result cannot authorize reading the global.")
+				(then (return unchanged)))
+
+			(let right nodes[test/first.to-u32]/next_sibling)
+
+			(if right.ltz?
+				(@doc "Require two explicit operands.")
+				(then (return unchanged)))
+
+			(let-mut literal right)
+			(let-mut status test/first)
+
+			(if (call is_operation expressions[status.to-u32]/kind Operation:IntegerLiteral)
+				(@doc "Normalize reversed equality and inequality.")
+				(then
+					(set literal test/first)
+					(set status right)))
+
+			(if
+				(:or?
+					(:not?
+						(call is_operation
+							expressions[literal.to-u32]/kind Operation:IntegerLiteral))
+					(:ne? (call result_site &nodes &statements &expressions status) proof/site))
+				(@doc "Stale and mutable results cannot authorize this step.")
+				(then (return unchanged)))
+
+			(let word (call read_i32_constant &source &nodes nodes[literal.to-u32] true))
+
+			(if word/error.nez?
+				(@doc "Only a known signed return value establishes a selected option.")
+				(then (return unchanged)))
+
+			(let equal
+				(if (call comparison_is_negated test/kind)
+					(@doc "An inequality refines the opposite edge.")
+					(then selected.not?)
+					(else selected)))
+			(let-mut step proof)
+
+			(match expressions[proof/site.to-u32]/ambient_effect
+				(@doc "Consult the status partition of the current original call.")
+				(case ScanTable
+					(let operand)
+
+					(match expressions[operand.to-u32]/argument_mode
+						(@doc "Ignore unrelated call operands.")
+						(case PermutedTable
+							(let contract)
+
+							(if (:eq? word/value contract/finish)
+								(@doc "End invalidates the scanner. Its opposite edge proves progress but no specific option.")
+								(then
+									(if equal
+										(@doc "The next call needs a fresh reset.")
+										(then (return AmbientSequence:Absent)))
+
+									(if (:eq? step/progress Progress:Pending)
+										(@doc "Keep an already matched option across a redundant end test.")
+										(then (set step/progress Progress:Continuing))))
+								(else
+									(if equal
+										(@doc "A named error is nonterminal but carries no argument permission.")
+										(then
+											(set step/progress
+												(if
+													(:or?
+														(:eq? word/value contract/error)
+														(:eq? word/value contract/alternate))
+													(@doc "Only a successful equality can expose the current text.")
+													(then Progress:Continuing)
+													(else Progress:Matched)))))))
+
+							(return (AmbientSequence:Scan step)))
+						(case _)))
+				(case _))
+
+			(return unchanged))))

@@ -3511,6 +3511,49 @@ after the presence check and unwrap. An explicit owner pairs only with
 itself. Neither origin can substitute for an ambient lookup. Leave the
 owner nonnullable when null selects changing state.
 
+In an executable entry with `(args &[]&[]u8)`, use
+`(let table (native:static args))` to retain a private, permutable table.
+Only the original entry parameter qualifies. Each declaration constructs
+one process-lifetime copy and traps on repeat execution. Native code sees
+the complete argument bytes including the executable name and empty
+arguments, one NUL per row and a final null pointer. Reordering the
+pointers leaves the Wove views intact.
+
+For a fixed native scanner returning i32, declare the table as an opaque
+scoped pointer and mark its formal as in this glibc example.
+
+```wove
+(let-mut optind i32)
+(let optarg (@pragma (c-ext-current-cstr getopt)) CharCursor)
+
+(fn getopt (params (argc i32)
+    (argv (@pragma (c-ext-permuted-sequence argc spec
+      (reset optind 0) (end -1) (errors 63 58))) ArgumentTable)
+    (spec &[]u8)) (returns i32)
+  (@pragma (c-ext-static-cstr spec)))
+```
+
+The bridge promises that the native scanner only permutes pointers to
+the original rows and returns current text within those rows or null.
+The caller supplies `(int:convert i32 args.len)` as the count. The captured
+value must equal the retained row count before each call. Reset writes
+must be explicit and ordered. Use `(set optind 0i32)` on glibc. Darwin
+requires `(set optind 1i32)` followed by `(set optreset 1i32)` and a
+profile exposing both globals.
+
+For `(let flag (call getopt argc table "ab:"))`, first branch on
+`(:eq? flag -1i32)` to stop. The nonterminal edge permits another step
+with the same scanner, table and literal spelling. Only a specific
+successful equality such as `(:eq? flag 98i32)` permits
+`(native:copy-cstr optarg)`. Choose an option that takes an argument.
+Wove does not interpret the specification or infer fresh text for options
+without arguments. The nullable copy requires one unambiguous top-level
+table, checks membership and bounds the scan to that original argument,
+including a suffix or an empty string. No pointer escapes. A subsequent
+step, global assignment, intervening call or possible native cleanup
+revokes the earlier result. Callers must exclude concurrent and reentrant
+access across the entire scan, including foreign code.
+
 Use `(c-ext-ambient-resume)` on a fixed native function with one nullable
 `c-ext-static-mut-cstr` operand and an immediate `c-ext-cstr-result`. A
 literal starts a sequence. Each literal site owns one private writable

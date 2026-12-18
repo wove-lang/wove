@@ -222,6 +222,19 @@ char *wvrt_cstr_prepare(wvrt_cstr_argument *wvrt_arguments, size_t wvrt_count);
 uint32_t wvrt_cstr_offset(const wvrt_cstr_argument *wvrt_input, const char *wvrt_end);
 void wvrt_cstr_copy_back(wvrt_mut_slice wvrt_view, const char *wvrt_value);
 void wvrt_cstr_drop(char *wvrt_storage);
+// Retain immutable row limits separately from the native table's mutable permutation.
+typedef struct {
+	char **table;
+	char **bounds;
+	uint32_t count;
+} wvrt_retained_table;
+
+void wvrt_retain_table(wvrt_retained_table *object, wvrt_slice input, int32_t file, uint32_t start, uint32_t end);
+char *const *wvrt_table_for_count(wvrt_retained_table *object, int32_t count, int32_t file, uint32_t start, uint32_t end);
+wvrt_array *wvrt_copy_table_suffix(const wvrt_retained_table *object, const char *text, int32_t file, uint32_t start, uint32_t end);
+
+#define WVRT_RETAIN_TABLE(local, input, file, start, end) static wvrt_retained_table local; wvrt_retain_table(&(local), (input), (file), (start), (end))
+
 char *const *wvrt_cstrs_prepare(wvrt_slice wvrt_rows, int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_cstrs_drop(char *const *wvrt_table);
 
