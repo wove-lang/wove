@@ -363,8 +363,9 @@ Local POSIX and C11 mutexes, condition variables and POSIX read-write
 locks use stable initialized storage. Linux also exposes private spin
 locks and barriers. A single outstanding acquisition is supported per
 owner. Recursive or multiple read holds, sharing between threads or
-processes, cancellation during a wait and static initializers remain
-unsupported. A caller selecting attributes must ensure private storage
+processes, cancellation during a wait and module-level lock initializers
+remain unsupported. Local mutable bindings accept `PTHREAD_MUTEX_INITIALIZER`,
+`PTHREAD_COND_INITIALIZER` and `PTHREAD_RWLOCK_INITIALIZER` in place. A caller selecting attributes must ensure private storage
 and meet native initialization and deadline requirements. Linux robust
 mutex acquisition includes `EOWNERDEAD`. Repair is the caller's duty.
 A POSIX condition wait preserves the hold on timeout and drops it on

@@ -724,6 +724,7 @@ void wvrt_region_allowed(unsigned int, unsigned int, int32_t, uint32_t, uint32_t
 	})
 
 wvrt_c_storage *wvrt_c_storage_try_new(size_t wvrt_size, size_t wvrt_alignment);
+wvrt_c_storage *wvrt_c_storage_local(void *data, int32_t file, uint32_t start, uint32_t end);
 wvrt_c_storage *wvrt_c_storage_new(size_t wvrt_size, size_t wvrt_alignment,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 void wvrt_c_storage_access(wvrt_c_storage *wvrt_storage, _Bool wvrt_initializing,
