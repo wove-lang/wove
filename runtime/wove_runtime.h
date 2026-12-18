@@ -755,6 +755,13 @@ _Bool wvrt_c_storage_active(const wvrt_c_storage *wvrt_storage);
 void wvrt_c_storage_finish_init(wvrt_c_storage *wvrt_storage, int32_t wvrt_status);
 void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage);
 
+// A moved storage descriptor keeps its native address and its original destruction obligation.
+#define wvrt_drop_storage_member(member, destroy) do { \
+	wvrt_c_storage *slot = (member); \
+	if (wvrt_c_storage_active(slot)) (void)destroy(wvrt_c_storage_data(slot)); \
+	wvrt_c_storage_free(slot); \
+} while (0)
+
 typedef struct {
 	const void *wvrt_record;
 	wvrt_slice wvrt_bytes;
