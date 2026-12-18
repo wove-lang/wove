@@ -102,8 +102,10 @@ also needs safety at every interruptible instruction.
 The socket providers expose caller-owned generic, IPv4, IPv6 and Unix
 addresses, linger settings, Linux credentials, packet information, IPv4
 options and fixed multicast requests. Fill family, network-order values
-and any Darwin length fields explicitly. These records do not yet replace
-a resolver address and its paired count at a socket call. The storage in
+and any Darwin length fields explicitly. `bind`, `connect`, `sendto` and
+`getnameinfo` accept shared IPv4 and IPv6 records with the same local’s
+full byte size converted to `SockLen`, or a live resolver pair. Direct
+Unix addresses, variable lengths and generic storage stay gated. The storage in
 group requests stays opaque. Variable-length source filters, control
 message tails and interpretation of truncated output remain unsupported.
 
