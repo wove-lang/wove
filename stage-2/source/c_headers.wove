@@ -28,7 +28,7 @@
 	(use wove-file "./c_header_candidates.wove" (only c_header_key_filter))
 	(use wove-file "./c_markers.wove" (only (value initializer_marker) (value failure_value_marker) (value text_choice_marker) matches_pragma read_c_optional read_c_null_value read_c_value_macro read_c_lossless_macro read_c_macro_discard read_c_macro_integer_literal read_c_static_mut_cstr (type CMarker)))
 	(use wove-file "./c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
-	(use wove-file "./c_owners.wove" (only owns_elements owns_records owns_bytes returns_address owns_region has_prefix has_storage read_c_owner is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
+	(use wove-file "./c_owners.wove" (only read_c_type_literal check_c_type_spelling owns_elements owns_records owns_bytes returns_address owns_region has_prefix has_storage read_c_owner is_native_name check_c_type read_c_type is_c_storage_type c_type_exact (value c_exact_scoped_pointer)))
 	(use wove-file "./c_records.wove" (only is_c_record read_c_record read_c_inline_field is_pointer_field))
 	(use wove-file "./c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "./c_scope.wove" (only read_bridge_policy project_bridge declaring_c_bridge))
@@ -630,6 +630,26 @@
 
 			(return (call c_member_error node/start node/end 23u32))))
 
+	(fn native_callback_signature (params (source &[]u8) (nodes &[]SourceNode) (declaration i32)) (returns i32)
+		(@doc "Find the explicit signature on a resolved native type declaration. An ordinary alias has no callable contract.")
+		(body
+			(if declaration.ltz?
+				(@doc "Builtin values and inline callbacks have no typedef declaration.")
+				(then (return -1i32)))
+
+			(let parts (call form_parts &source &nodes nodes[declaration.to-u32]))
+
+			(if
+				(:and?
+					parts/head.not-ltz?
+					parts/operands.not-ltz?
+					(:eq? (call import_keyword &source nodes[parts/head.to-u32]) ImportKeyword:Type)
+					(call is_c_callback_type &source &nodes nodes[parts/operands.to-u32]))
+				(@doc "The signature precedes its c-type representation.")
+				(then (return parts/operands)))
+
+			(return -1i32)))
+
 	(fn usable_c_value_type (params (source &[]u8) (nodes &[]SourceNode) (type CMemberRead) (site SourceNode)) (returns CMemberRead)
 		(@doc "Keep descriptors out of ordinary native fields, globals, arrays and reference fallbacks; supported direct positions use their dedicated checked reader.")
 		(body
@@ -641,7 +661,11 @@
 			(let borrowed (call read_c_borrowed &source &nodes parts))
 			(let scoped (call read_c_scoped &source &nodes parts))
 
-			(if (:or? borrowed/present scoped/present)
+			(if
+				(:or?
+					borrowed/present
+					scoped/present
+					(:not-ltz? (call native_callback_signature &source &nodes type/declaration)))
 				(@doc "The canonical definition, including a renamed private dependency, decides this admission boundary.")
 				(then (return (call c_member_error site/start site/end 23u32))))
 
@@ -972,14 +996,49 @@
 			(if (:eq? node/kind SourceNodeKind:Atom)
 				(@doc "Scalar aliases, plain native records and consuming owners appear as bare names.")
 				(then
-					(let scoped
-						(call read_c_scoped_type
+					(let candidate
+						(call find_c_named_type
 							&source &nodes node bridge context &flags record_scope &records
 							record_count))
 
-					(if (:or? scoped/error.eqz? (call c_member_pending scoped))
-						(@doc "A fixed direct native by-value formal retains its exact scoped capability before independent native value admission.")
-						(then (return scoped)))
+					(if (call c_member_pending candidate)
+						(@doc "Defer alias classification until its private imports have been resolved.")
+						(then (return candidate)))
+
+					(if (:and? candidate/error.eqz? candidate/declaration.not-ltz?)
+						(@doc "Only resolved declarations can supply a callback signature or a scoped pointer.")
+						(then
+							(let signature
+								(call native_callback_signature
+									&source &nodes candidate/declaration))
+
+							(if signature.not-ltz?
+								(@doc "A callback typedef contributes the same leaf dependencies as its inline signature.")
+								(then
+									(let scope
+										(call declaring_c_bridge
+											&source &nodes nodes[candidate/declaration.to-u32]))
+									(let dependencies
+										(call read_c_callback_dependencies
+											&source &nodes nodes[signature.to-u32] scope context
+											&flags))
+
+									(if
+										(:or?
+											dependencies/error.nez?
+											(call c_member_pending dependencies))
+										(@doc "Resume the original selection once private type dependencies are ready.")
+										(then (return dependencies)))
+
+									(return candidate)))
+
+							(let alias
+								(call read_c_type
+									&source &nodes nodes[candidate/declaration.to-u32]))
+
+							(if (:and? alias/error.eqz? alias/scoped)
+								(@doc "A direct pointer keeps the authority of the canonical alias.")
+								(then (return candidate)))))
 
 					(let descriptor
 						(call read_c_descriptor_type
@@ -2151,6 +2210,7 @@
 
 							(:set name read/name))
 						(else
+							(let-mut callback_alias -1i32)
 							(let type_node nodes[type.to-u32])
 							(let dependent
 								(call c_dependent_parameter &source &nodes generic type_node))
@@ -2189,6 +2249,9 @@
 										(@doc "Preserve type lookup and contract errors from the defining source.")
 										(then (return handle)))
 
+									(set callback_alias
+										(call native_callback_signature
+											&source &nodes handle/declaration))
 									(let exact_scalar
 										(call c_member_has_exact_scalar_type &source &nodes handle))
 									(let record
@@ -2200,6 +2263,7 @@
 										(:and?
 											(:eq? type_node/kind SourceNodeKind:Atom)
 											handle/drop_known.not?
+											callback_alias.ltz?
 											exact_scalar.not?
 											record.not?))
 									(let type_form (call form_parts &source &nodes type_node))
@@ -2276,7 +2340,7 @@
 
 							(call mark_c_argument_type
 								(&mut arguments) index integer scalar_ref record_reference
-								nullable_reference owner_mode)
+								nullable_reference owner_mode callback_alias)
 							(:set index index.inc)))
 
 					(let named nodes[name.to-u32])
@@ -3932,7 +3996,32 @@
 									(native_known true) (signature_known true) (drop_known false)
 									(type_known true)))))))
 
-			(let checked (call check_c_type &source &nodes node))
+			(let signature (call native_callback_signature &source &nodes declaration))
+			(let parts (call form_parts &source &nodes node))
+
+			(if signature.not-ltz?
+				(@doc "Only documentation and selection may accompany a named callback.")
+				(then
+					(let forbidden (call c_type_forward_metadata_site &source &nodes parts))
+
+					(if forbidden.not-ltz?
+						(@doc "Do not grant value, pointer or ownership permissions to a callback type.")
+						(then
+							(return
+								(call c_member_error
+									nodes[forbidden.to-u32]/start nodes[forbidden.to-u32]/end
+									23u32))))))
+
+			(let checked
+				(if signature.not-ltz?
+					(@doc "A native callable declares only its signature and typedef spelling. Its consuming formal selects the lifetime.")
+					(then
+						(call check_c_type_spelling
+							&source &nodes
+							(call read_c_type_literal
+								&source &nodes nodes[parts/name.to-u32]
+								(call next_form_operand &source &nodes nodes[signature.to-u32]))))
+					(else (call check_c_type &source &nodes node))))
 
 			(if checked/error.gtz?
 				(@doc "The contract's invalid annotation lives in the defining source.")
@@ -4465,6 +4554,7 @@
 									(count argument/count) (literal_count argument/literal_count)
 									(spare argument/spare) (spare_from argument/spare_from)
 									(init_statuses argument/init_statuses)
+									(callback_alias argument/callback_alias)
 									(integer argument/integer) (scalar_ref argument/scalar_ref)
 									(record_reference argument/record_reference)
 									(nullable_reference argument/nullable_reference)

@@ -22,12 +22,12 @@
 	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation)))
 	(use wove-file "../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row))
-	(use wove-file "../source/c_arguments.wove" (only read_c_arguments mark_c_argument_type (type CArgument)))
+	(use wove-file "../source/c_arguments.wove" (only scoped_callback_signature read_c_arguments mark_c_argument_type (type CArgument)))
 	(use wove-file "../source/c_dependencies.wove" (only connect_bridge_dependency))
-	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal))
-	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_named_type read_c_result_type read_c_array_constants read_c_function find_c_declaration_exact))
+	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal next_c_value_formal))
+	(use wove-file "../source/c_headers.wove" (only native_callback_signature read_c_native_parameter (type CRecordScope) (value no_c_record_cache) read_c_named_type read_c_result_type read_c_array_constants read_c_function find_c_declaration_exact))
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
-	(use wove-file "../source/c_markers.wove" (only (value initializer_marker) (value handle_query_marker) (value thread_input_marker) (value text_selector_marker) read_fresh_owner (value discard_marker) (value sequence_marker) (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
+	(use wove-file "../source/c_markers.wove" (only (value thread_callback_directive) (value initializer_marker) (value handle_query_marker) (value thread_input_marker) (value text_selector_marker) read_fresh_owner (value discard_marker) (value sequence_marker) (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "../source/c_owners.wove" (only owns_elements owns_records owns_bytes owns_bits owns_region has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
@@ -64,8 +64,8 @@
 	(use wove-file "./c_record_inputs.wove" (only check_record_input))
 	(use wove-file "./c_record_snapshots.wove" (only check_record_snapshot))
 	(use wove-file "./c_string_views.wove" (only is_c_string_view_element))
-	(use wove-file "./c_types.wove" (only complete_cursor_construction remember_native_type register_parameter_native_types register_record_dependencies register_borrowed_owner))
-	(use wove-file "./callables/registration.wove" (only register_declaration_callables))
+	(use wove-file "./c_types.wove" (only register_callback_native_types complete_cursor_construction remember_native_type register_parameter_native_types register_record_dependencies register_borrowed_owner))
+	(use wove-file "./callables/registration.wove" (only register_source_callable_type register_declaration_callables))
 	(use wove-file "./callback_sources.wove" (only exchange_signature thread_borrow_signature invalid_callback_sources))
 	(use wove-file "./capabilities.wove" (only capability_failure))
 	(use wove-file "./constants.wove" (only register_integer_constants))
@@ -99,7 +99,7 @@
 	(use wove-file "./specializations.wove" (only register_module_specializations validate_record_template_constants))
 	(use wove-file "./syntax.wove" (only scalar_type entry_at (type EntryRead) (type FixedArrayShape) entry_span))
 	(use wove-file "./traits/implementations.wove" (only check_trait_form))
-	(use wove-file "./trees.wove" (only source_span_owner named_module_tree (type ScalarTree)))
+	(use wove-file "./trees.wove" (only tree_owner source_span_owner named_module_tree (type ScalarTree)))
 	(use wove-file "fields/destination.wove" (only (type FieldStoreDestination)))
 
 	(struct TreeLayout
@@ -976,17 +976,31 @@
 									(let owner binding/native_file)
 									(let type_base trees[owner.to-u32]/base)
 									(let type_row (:add type_base alias))
+									(let signature
+										(call native_callback_signature &arena &nodes type_row))
 
-									(if
-										(call native_type_needs_layout
-											&arena &nodes binding type_row)
-										(@doc "An implicit pointer typedef also needs its C contract checked.")
+									(if signature.not-ltz?
+										(@doc "Importing a callback typedef selects its native leaves without exposing a storable value.")
 										(then
-											(:set next
-												(call remember_native_type
-													&arena &nodes owner type_base
-													files[owner.to-u32] type_row (&mut records) next
-													context &flags))))))
+											(set next
+												(call register_callback_native_types
+													&arena &nodes nodes[signature.to-u32]
+													(call declaring_c_bridge
+														&arena &nodes nodes[type_row.to-u32])
+													&files &trees context (&mut records) next
+													&flags)))
+										(else
+											(if
+												(call native_type_needs_layout
+													&arena &nodes binding type_row)
+												(@doc "An implicit pointer typedef also needs its C contract checked.")
+												(then
+													(:set next
+														(call remember_native_type
+															&arena &nodes owner type_base
+															files[owner.to-u32] type_row
+															(&mut records) next context
+															&flags))))))))
 
 							(if (call first_bridge_binding &bindings/rows index binding)
 								(@doc "Inspect each C function's parameter types just once per defining declaration.")
@@ -1319,8 +1333,8 @@
 								(ScalarParameter:new
 									(name previous/name) (type previous/type)
 									(identity previous/identity) (c_mode argument/mode)
-									(c_nonnull argument/nonnull) (c_size argument/size)
-									(c_count argument/count)
+									(c_callback previous/c_callback) (c_nonnull argument/nonnull)
+									(c_size argument/size) (c_count argument/count)
 									(c_init_statuses argument/init_statuses)
 									(extent previous/extent) (borrowed_from previous/borrowed_from)
 									(frame previous/frame) (request previous/request)
@@ -1555,7 +1569,7 @@
 					&no_c_record_cache 0i32))
 			(let-mut args ([]CArgument:alloc 1u32))
 			(call mark_c_argument_type
-				(&mut args) 0i32 false TypeAccess:None false false CArgumentMode:Value)
+				(&mut args) 0i32 false TypeAccess:None false false CArgumentMode:Value -1i32)
 			(let contracts (call read_c_arguments &arena &nodes parts first 5u32 (&mut args)))
 			(return
 				(:and?
@@ -1657,7 +1671,7 @@
 
 					(call mark_c_argument_type
 						(&mut arguments) (:sub parameter next_param) integer scalar_ref
-						record_reference nullable_reference owner_mode)
+						record_reference nullable_reference owner_mode param/c_callback)
 					(:set parameter parameter.inc)))
 
 			(let return_offset (call read_c_return_offset &arena &nodes parts))
@@ -5389,11 +5403,113 @@
 				(@doc "Selected C declarations can carry private callback typedef aliases that are absent from ordinary Wove export views.")
 				(body
 					(let binding (call binding_view_row &bindings index.to-u32))
-
-					(if
+					(let first_function
 						(:and?
 							(:eq? binding/origin BindingOrigin:CHeader)
-							(call first_bridge_binding &bindings/rows index binding))
+							(call first_bridge_binding &bindings/rows index binding)))
+
+					(if
+						(:or?
+							first_function
+							(:and?
+								(:eq? binding/origin BindingOrigin:CHeader)
+								(:eq? binding/namespace DeclarationNamespace:Type)
+								binding/native_type.gtz?))
+						(@doc "A selected typedef and an implicit formal use share one checked source mapping in the defining bridge.")
+						(then
+							(let definition
+								(:add trees[binding/file.to-u32]/base binding/declaration))
+							(let bridge
+								(call declaring_c_bridge &arena &nodes nodes[definition.to-u32]))
+							(let-mut alias -1i32)
+							(let-mut formal -1i32)
+
+							(if first_function.not?
+								(@doc "An explicit import must be valid even when no function consumes this name.")
+								(then
+									(set alias
+										(:add
+											trees[binding/native_file.to-u32]/base
+											binding/native_type))))
+
+							(if first_function
+								(@doc "Only direct named callback formals introduce a private signature dependency.")
+								(then
+									(let native
+										(call c_function_opening
+											&arena &nodes
+											(call form_parts &arena &nodes nodes[definition.to-u32])))
+									(let first
+										(:get
+											(call form_parts
+												&arena &nodes nodes[native/params.to-u32])
+											operands))
+									(set formal (call next_c_value_formal &arena &nodes first))))
+
+							(while (:or? formal.not-ltz? alias.not-ltz?)
+								(@doc "Consume an imported type once or advance one parameter per iteration.")
+								(body
+									(if formal.not-ltz?
+										(@doc "Resolve nonbuiltin bare names in their declaring scope.")
+										(then
+											(let item nodes[formal.to-u32])
+											(set formal
+												(call next_c_value_formal
+													&arena &nodes item/next_sibling))
+											(let type
+												(:get (call form_parts &arena &nodes item) operands))
+
+											(if
+												(:or?
+													type.ltz?
+													(:ne?
+														nodes[type.to-u32]/kind
+														SourceNodeKind:Atom)
+													(:gtz? (call scalar_type &arena &nodes type))
+													(:not?
+														(call scoped_callback_signature
+															&thread_callback_directive &arena &nodes
+															type)))
+												(@doc "Inline signatures already participate in the ordinary declaration walk.")
+												(then (continue)))
+
+											(let selected_type
+												(call read_c_native_parameter
+													&arena &nodes nodes[type.to-u32] bridge context
+													&flags CRecordScope:Prepared &no_c_record_cache
+													0i32))
+											(set alias selected_type/declaration)))
+
+									(let signature
+										(call native_callback_signature &arena &nodes alias))
+									(set alias -1i32)
+
+									(if signature.ltz?
+										(@doc "Ordinary native types do not provide a callable signature.")
+										(then (continue)))
+
+									(let owner (call tree_owner &trees signature))
+									(let base files[owner.to-u32]/source_start)
+									(let resolved
+										(call register_source_callable_type
+											&arena &nodes signature (&mut records) next
+											(&mut bindings) owner base
+											(call declaring_c_bridge
+												&arena &nodes nodes[signature.to-u32])
+											context &flags))
+
+									(if resolved/error.nez?
+										(@doc "Report the original typedef leaf even through a private import.")
+										(then
+											(return
+												(call signatures_result
+													0i32 0i32 next -1i32 owner
+													(:sub resolved/start base)
+													(:sub resolved/end base) resolved/error))))
+
+									(set next resolved/next)))))
+
+					(if first_function
 						(@doc "Each selected defining C function contributes its callback sites once, independent of imported aliases.")
 						(then
 							(let file binding/file)
