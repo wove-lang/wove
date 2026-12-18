@@ -230,7 +230,7 @@ typedef struct {
 } wvrt_retained_table;
 
 void wvrt_retain_table(wvrt_retained_table *object, wvrt_slice input, int32_t file, uint32_t start, uint32_t end);
-char *const *wvrt_table_for_count(wvrt_retained_table *object, int32_t count, int32_t file, uint32_t start, uint32_t end);
+char **wvrt_table_for_count(wvrt_retained_table *object, int32_t count, int32_t file, uint32_t start, uint32_t end);
 wvrt_array *wvrt_copy_table_suffix(const wvrt_retained_table *object, const char *text, int32_t file, uint32_t start, uint32_t end);
 
 #define WVRT_RETAIN_TABLE(local, input, file, start, end) static wvrt_retained_table local; wvrt_retain_table(&(local), (input), (file), (start), (end))

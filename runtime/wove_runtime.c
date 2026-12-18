@@ -991,7 +991,7 @@ void wvrt_retain_table(wvrt_retained_table *object, wvrt_slice input, int32_t fi
 }
 
 // Keep the caller's count and check its relationship to the original table on each use.
-char *const *wvrt_table_for_count(wvrt_retained_table *object, int32_t count, int32_t file, uint32_t start, uint32_t end) {
+char **wvrt_table_for_count(wvrt_retained_table *object, int32_t count, int32_t file, uint32_t start, uint32_t end) {
 	if (count < 1 || (uint32_t)count != object->count) {
 		wvrt_trap_at_span(file, start, end, "retained argument count mismatch");
 	}
