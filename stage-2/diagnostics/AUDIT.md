@@ -3211,3 +3211,25 @@ adoption only where the new cause is observed. Four exact public recipes reuse
 existing fixtures; three existing strict native declaration repairs return 42.
 The Boolean-literal owner gains one check-only type-name admission control, and
 the shared packet gains the new reason without adding a test scaffold.
+
+## Generic type requirement declarations (#3791)
+
+Unsupported and repeated Wove type requirements now retain distinct causes at
+the original common-reader checks. Actual native context instead explains that
+native generic type parameters accept no requirements, including common-reader
+failures and the existing native constraint guard. Every original Source22
+operand primary remains unchanged. Names, metadata, kinds and duplicate
+parameter validation keep their existing order; argument capability failures
+remain separate. No capability syntax, trait lookup or compatibility proof is
+added, and unselected native declarations remain lazy.
+
+The existing declaration transport and normalization carry only these explicit
+causes. Twenty-eight paired JSON/human check/format observations cover function,
+record and native unknown/repeated/forbidden requirements. The evaluated-reader
+inventory selects 38 original consumers; 73 exclusion/admission observations
+preserve earlier failures and valid names. Three exact recipes reuse existing
+fixtures, two primitive Wove function/record repairs exercise Send/Sync through
+specialization, and the existing unbounded native repair is reused. All repairs
+retain strict native flags and return 42. The capability owner protects real
+argument capability rejection and composed storage; shared packet checks retain
+namespace and stale-fact behavior without adding a test scaffold.
