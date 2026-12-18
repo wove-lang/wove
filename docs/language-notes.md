@@ -2874,8 +2874,10 @@ A pointer-valued header macro such as
 `(let FE_DFL_ENV (@pragma (c-ext-macro)) &Environment)` can denote a
 sentinel without accessible storage. A native parameter such as
 `(environment (@pragma (c-ext-sentinel)) &Environment)` accepts either an
-ordinary shared borrow or the named macro directly. The record type must
-match exactly. The call passes the original expression to C. Wove cannot
+ordinary shared borrow or the named macro directly. The native record or
+handle type must match exactly. For example, `dlsym` accepts
+`RTLD_DEFAULT` and `RTLD_NEXT` as alternatives to `&library`.
+Neither macro acquires a handle or permits a call to `dlclose`. The call passes the original expression to C. Wove cannot
 store, return, address or dereference the sentinel, or use it to back a
 borrowed result or a retained request.
 

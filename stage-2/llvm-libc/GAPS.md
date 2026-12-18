@@ -504,14 +504,16 @@ search rules, dependency constructors, errors and reference counts remain the
 caller's obligations. Successful `Library` values retain the existing owned
 `dlclose` reference; failed null results acquire no resource.
 
-`dlsym` borrows the live library. Clear `dlerror` before lookup and check it
+`dlsym` borrows a live library or accepts the native `RTLD_DEFAULT` or
+`RTLD_NEXT` macro where available. The latter searches after the calling
+image. Keep the defining image loaded through symbol use. Clear `dlerror` before lookup and check it
 afterward because a null address alone does not establish a lookup failure.
 The caller can explicitly copy a diagnostic with `native:copy-cstr`.
 The original symbol address permits a presence test or immediate `dladdr`
 query. Only positive status establishes the opaque image output. GNU
 `dlinfo` accepts the explicit `RTLD_DI_LMID` request and caller-initialized
 `Lmid_t` storage. Use the resulting namespace only on zero status.
-Other requests, pseudo-handles, escaping pointers, invocation and access
+Other requests, additional pseudo-handles, escaping pointers, invocation and access
 to image-backed fields still need additional lifetime or type contracts.
 See the [native loader contract](https://man7.org/linux/man-pages/man3/dlopen.3.html).
 The registered `dlfcn` group covers both bridge origins and real image cleanup;
