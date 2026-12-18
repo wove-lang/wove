@@ -4,7 +4,7 @@
 	(@doc "Evaluate provisional canonical checked rows in language order before provenance acceptance. Replay calls the same transfer/query routines and never invokes the syntax planner or deferred finalizer.")
 
 	(use wove-file "../../c/gather.wove" (only checked_vector_access))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value borrowed_record_unwrap_kind) (value buffered_record_absent) (value scoped_native_is_null_kind) (value field_projection_kind) (value parameter_reference_kind) (value fixed_owner_store) (value native_copy_cstr_kind) (value checked_foreign_handle_kind) (value native_storage_field_read_kind) (value native_byte_cursor_kind) (value native_position_kind) (value c_null_argument_kind) (value c_adapted_callback_argument) (value direct_call_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value array_remove_kind) (value array_truncate_kind) (value array_try_extend_kind) (value array_try_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value optional_none) (value optional_some) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind) (value indirect_call_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value record_constructor_kind) (value local_reference_kind) (value borrowed_record_unwrap_kind) (value buffered_record_absent) (value scoped_native_is_null_kind) (value field_projection_kind) (value parameter_reference_kind) (value fixed_owner_store) (value native_copy_cstr_kind) (value checked_foreign_handle_kind) (value native_storage_field_read_kind) (value native_byte_cursor_kind) (value native_position_kind) (value c_null_argument_kind) (value c_adapted_callback_argument) (value direct_call_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value array_remove_kind) (value array_truncate_kind) (value array_try_extend_kind) (value array_try_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value optional_none) (value optional_some) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind) (value indirect_call_kind)))
 	(use wove-file "../../source/array_growth.wove" (only is_array_growth))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/types.wove" (only is_builtin_scalar))
@@ -23,9 +23,9 @@
 	(use wove-file "../output/schema.wove" (only output_formal))
 	(use wove-file "../output/states.wove" (only initialized_record current_lookup has_current_lookups))
 	(use wove-file "../owners.wove" (only is_owner_take native_handle_consume_kind native_storage_mut_borrow_kind))
-	(use wove-file "../records.wove" (only record_slot_layout place_reference_target is_mutable_place_reference query_record native_arguments (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type is_scoped_native_value is_optional_readonly_view is_optional_exclusive_view))
+	(use wove-file "../records.wove" (only handle_slot record_slot_layout place_reference_target is_mutable_place_reference query_record native_arguments (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type is_scoped_native_value is_optional_readonly_view is_optional_exclusive_view))
 	(use wove-file "../requests/access.wove" (only parameter_available request_address_allowed request_operand wait_member independent_request_value))
-	(use wove-file "../requests/state.wove" (only (type RequestPhase) set_request_phase request_phase retains_request))
+	(use wove-file "../requests/state.wove" (only (type RequestPhase) change_phase set_request_phase request_phase retains_request))
 	(use wove-file "../requests/transition.wove" (only request_transition))
 	(use wove-file "../scoped_native/construct.wove" (only checked_native_byte_cursor))
 	(use wove-file "../scoped_native/position.wove" (only checked_native_position))
@@ -87,6 +87,68 @@
 					(call is_wove_record
 						&records (call place_reference_target &records receiver/type))))))
 
+	(fn retain_pair (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns bool)
+		(@doc "Transfer one live native right and its exact suspended array together. Both operands must be direct, so no user operation can intervene.")
+		(body
+			(let first expressions[row/first.to-u32])
+			(let next nodes[row/first.to-u32]/next_sibling)
+
+			(if
+				(:or?
+					first/target.nez?
+					next.ltz?
+					(:ne? expressions[next.to-u32]/target 1i32)
+					first/first.ltz?
+					expressions[next.to-u32]/first.ltz?)
+				(@doc "Require the right followed by the storage move in declaration order.")
+				(then (return false)))
+
+			(let handle expressions[first/first.to-u32])
+			(let storage expressions[expressions[next.to-u32]/first.to-u32])
+
+			(if
+				(:or?
+					(:ne? handle/kind local_reference_kind)
+					(:not? (call is_owner_take storage/kind))
+					storage/projection.not-ltz?)
+				(@doc "No computed handle or projected owner can stand in for the retained pair.")
+				(then (return false)))
+
+			(match (call request_phase &context/flow/requests/rows handle/target)
+				(@doc "An unchecked acquisition or a consumed right cannot be transferred.")
+				(case Live)
+				(case _ (return false)))
+
+			(match (call request_phase &context/flow/requests/rows storage/target)
+				(@doc "The loan itself establishes the sole association between the array and the right.")
+				(case ThreadFrame
+					(let target)
+
+					(if (:ne? target handle/target)
+						(@doc "Mismatched live pairs remain separately pinned.")
+						(then (return false))))
+				(case _ (return false)))
+
+			(for (let other) &context/flow/requests/rows
+				(@doc "An acquisition with alternative backing arrays across control paths has no single transferable owner.")
+				(body
+					(match other/phase
+						(@doc "Reject any second candidate still associated with this right.")
+						(case ThreadFrame
+							(let target)
+
+							(if
+								(:and?
+									(:eq? target handle/target)
+									(:ne? other/binding storage/target))
+								(@doc "A move could otherwise free the actual backing array on another path.")
+								(then (return false))))
+						(case _))))
+
+			(call change_phase (&mut context/flow/requests) handle/target RequestPhase:Idle)
+			(call change_phase (&mut context/flow/requests) storage/target RequestPhase:Idle)
+			(return true)))
+
 	(fn walk_checked_value (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (consumer i32) (remaining u32)) (returns EntryRead)
 		(@doc "Keep the standalone ordered entry explicit about unavailable cross-function reference contracts while preserving its original checked-flow behavior.")
 		(body
@@ -115,6 +177,18 @@
 				(then (return (call entry_at node site 0u32))))
 
 			(let row expressions[site.to-u32])
+
+			(if
+				(:and?
+					(:eq? row/kind record_constructor_kind)
+					row/first.not-ltz?
+					row/target.not-ltz?
+					(:lt? row/target.to-u32 records.len)
+					records[row/target.to-u32]/retained_slot.not-ltz?
+					(:not? (call retain_pair (&mut context) &nodes &expressions row)))
+				(@doc "Only verified ownership transfers can discharge these local request obligations.")
+				(then (return (call entry_at node -1i32 24u32))))
+
 			(let function_body context/function_body)
 
 			(if
@@ -260,8 +334,13 @@
 
 					(let-mut operand_consumer site)
 
-					(if (call direct_parameter_scalar &records &expressions site)
-						(@doc "A direct scalar projection has one receiver and no sibling operands. Its parameter is the access path itself, so retaining it as a competing temporary would reject its own field.")
+					(if
+						(:or?
+							(call direct_parameter_scalar &records &expressions site)
+							(:and?
+								(:eq? row/kind field_projection_kind)
+								(call handle_slot &source_bytes &nodes &records row/type)))
+						(@doc "A direct leaf projection has one receiver and no sibling operands. Its parameter is the access path itself, so retaining it as a competing temporary would reject its own field.")
 						(then (set operand_consumer -1i32)))
 
 					(if

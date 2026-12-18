@@ -74,7 +74,9 @@ each successful launch. Use default joinable attributes and either null or a dir
 static string literal for a raw receiver. POSIX also accepts a mutable local
 or an exclusive parameter of a Send record with a void receiver. An indexed
 loan from a mutable local heap array pins the entire owner. The address remains exclusive until a
-failed create or successful join. Such a launch cannot detach. An entry reached exclusively through checked payload
+failed create or successful join. Such a launch cannot detach.
+A successful launch into a local heap array can also transfer the right and its
+array into a checked retained record. Its cleanup must join before freeing storage. An entry reached exclusively through checked payload
 edges can copy its nullable input with `native:copy-cstr`. POSIX entries return null and joins take a null result pointer.
 C11 joins can write an integer result on success. Both operands of
 `pthread_equal` and `thrd_equal` accept a live joinable slot directly.

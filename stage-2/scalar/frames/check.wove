@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Require the same automatic environment and an uninterrupted path from the original save to its transfer.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value field_projection_kind) (value module_reference_kind) (value c_record_borrow_expression) (value local_reference_kind) (value direct_call_kind) (value integer_literal_kind) (value record_constructor_kind) (value parameter_reference_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value owned_field_view_kind) (value fn_ref_kind) (value c_retained_callback_argument) (value c_adapted_callback_argument) (value field_projection_kind) (value module_reference_kind) (value c_record_borrow_expression) (value local_reference_kind) (value direct_call_kind) (value integer_literal_kind) (value record_constructor_kind) (value parameter_reference_kind)))
 	(use wove-file "../../source/integer_compare.wove" (only negative_test comparison_is_zero comparison_is_negated comparison_symbol is_integer_comparison))
 	(use wove-file "../../source/module.wove" (only form_parts first_sequence_statement))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -13,7 +13,7 @@
 	(use wove-file "../function_rows.wove" (only (type ScalarParameter) (type ScalarFunction)))
 	(use wove-file "../integer_literals.wove" (only checked_i32_zero))
 	(use wove-file "../provenance/order.wove" (only source_contains_site))
-	(use wove-file "../records.wove" (only query_record native_arguments (type ScalarRecord) static_control link_slot root_slot integer_obligation obligation_type frame_type is_place_reference place_reference_target place_borrow_kind is_mutable_place_reference))
+	(use wove-file "../records.wove" (only is_record_type record_index record_receiver_type query_record native_arguments (type ScalarRecord) static_control link_slot root_slot integer_obligation obligation_type frame_type is_place_reference place_reference_target place_borrow_kind is_mutable_place_reference))
 	(use wove-file "./role.wove" (only (type FrameRole)))
 
 	(fn frame_action (params (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (call_row ScalarExpression)) (returns FrameRole)
@@ -153,6 +153,28 @@
 
 			(return false)))
 
+	(fn release_target (params (function ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord)) (returns bool)
+		(@doc "Only the compiler may invoke the release operation of a sealed record. A manual call would leave its automatic drop armed.")
+		(body
+			(if
+				(:or?
+					function/body.ltz?
+					(:ne? function/arity 1i32)
+					(:not?
+						(call is_mutable_place_reference parameters[function/params.to-u32]/type)))
+				(@doc "A release hook has one exclusive record parameter.")
+				(then (return false)))
+
+			(let type
+				(call place_reference_target &records parameters[function/params.to-u32]/type))
+
+			(if (:not? (call is_record_type type))
+				(@doc "Only nominal owners can tie storage to a native obligation.")
+				(then (return false)))
+
+			(let layout records[(:to-u32 (call record_index type))])
+			(return (:and? layout/retained_slot.not-ltz? (:eq? layout/drop_name function/name)))))
+
 	(fn check_frames (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns i32)
 		(@doc "A frame object can only be initialized in place and used directly by the checked save and transfer statements.")
 		(body
@@ -170,6 +192,19 @@
 						(then (continue)))
 
 					(let parent nodes[index.to-u32]/parent)
+
+					(if
+						(:and?
+							(:or?
+								(:eq? row/kind direct_call_kind)
+								(:eq? row/kind fn_ref_kind)
+								(:eq? row/kind c_retained_callback_argument)
+								(:eq? row/kind c_adapted_callback_argument))
+							row/target.not-ltz?
+							(:lt? row/target.to-u32 functions.len)
+							(call release_target functions[row/target.to-u32] &parameters &records))
+						(@doc "Reject an explicit call or an escaping address of an implicit release hook.")
+						(then (return index)))
 
 					(if (call query_record &source &nodes &records row/type)
 						(@doc "Query storage is local. Only a declared field or the exact writer may use its name.")
@@ -326,6 +361,46 @@
 
 							(continue)))
 
+					(if
+						(:and?
+							(:or?
+								(:eq? row/kind field_projection_kind)
+								(:eq? row/kind owned_field_view_kind))
+							row/first.not-ltz?)
+						(@doc "Retained storage stays opaque. Only the checked destructor can present the right directly to its joining operation.")
+						(then
+							(let base expressions[row/first.to-u32])
+							(let type (call record_receiver_type base/type))
+
+							(if (call is_record_type type)
+								(@doc "Resolve the owner from the actual nominal receiver.")
+								(then
+									(let layout records[(:to-u32 (call record_index type))])
+
+									(if layout/retained_slot.not-ltz?
+										(@doc "No copy, detach, intermediate binding or unrelated receiver may access a pending operation.")
+										(then
+											(if
+												(:or?
+													(:ne? layout/drop_name caller/name)
+													row/target.nez?
+													(:ne? base/kind parameter_reference_kind)
+													parent.ltz?
+													(:ne?
+														expressions[parent.to-u32]/kind
+														direct_call_kind)
+													(:ne? expressions[parent.to-u32]/first index))
+												(@doc "Require a direct first operand on the original release parameter.")
+												(then (return index)))
+
+											(let callee
+												functions[expressions[parent.to-u32]/target.to-u32])
+
+											(match parameters[callee/params.to-u32]/request
+												(@doc "A successful join returns exclusive access to storage before field cleanup.")
+												(case Join (let _) (continue))
+												(case _ (return index)))))))))
+
 					(let slot (call obligation_type &source &nodes &records row/type))
 
 					(if (:or? slot (call frame_type &source &nodes &records row/type))
@@ -354,6 +429,26 @@
 											index row/type)))
 								(@doc "The signature admits a by-value root or identity observer at its declared position. Destruction and handle discharge require the first operand. Ordered flow checks liveness.")
 								(then (continue)))
+
+							(if
+								(:and?
+									slot
+									(:eq? row/kind local_reference_kind)
+									parent.not-ltz?
+									nodes[parent.to-u32]/parent.not-ltz?)
+								(@doc "A checked retained pair consumes a live local identity in the same expression as its storage.")
+								(then
+									(let owner expressions[nodes[parent.to-u32]/parent.to-u32])
+
+									(if
+										(:and?
+											(:eq? owner/kind record_constructor_kind)
+											owner/target.not-ltz?
+											(:lt? owner/target.to-u32 records.len)
+											records[owner/target.to-u32]/retained_slot.not-ltz?
+											(:eq? owner/first parent))
+										(@doc "Ordered flow checks the actual pair before evaluating the constructor.")
+										(then (continue)))))
 
 							(if
 								(:or?
