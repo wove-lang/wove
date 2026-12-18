@@ -11,6 +11,7 @@ from copy import copy
 from dataclasses import dataclass, field, replace
 import json
 import os
+from enum import Enum
 from pathlib import Path
 import re
 
@@ -195,6 +196,7 @@ class Record:
 	tag_variants: tuple[str, ...] | None = None
 	shared: bool = False
 	drop_hook: DropHook | None = None
+	synchronized: tuple[str, str] | None = None
 
 
 NamedType = Record | NativeType
@@ -208,7 +210,7 @@ class RecordRef:
 
 @dataclass(frozen=True)
 class NativeCallback:
-	params: tuple[str | RecordRef, ...]
+	params: tuple[str | RecordRef | NativeType, ...]
 	result: str
 
 
@@ -326,6 +328,14 @@ class NativeStringResult:
 	extent: str | None = None
 
 
+class NativeEffect(Enum):
+	ACQUIRE = "c-ext-acquire"
+	RELEASE = "c-ext-release"
+	WAIT = "c-ext-condition-wait"
+	NOTIFY = "c-ext-condition-notify"
+	EXIT = "c-ext-process-exit"
+
+
 @dataclass(frozen=True)
 class NativeFunction:
 	c_name: str
@@ -346,6 +356,8 @@ class NativeFunction:
 	constants: dict[int, str]
 	array_extents: tuple[tuple[int, int | str], ...]
 	vectors: tuple[int, ...]
+	static_strings: frozenset[int]
+	effect: NativeEffect | None = None
 
 
 @dataclass(frozen=True)
@@ -713,17 +725,24 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		fields[field.tag] = RecordField(kind, f"wv_field_{field_index}", kind_node.line)
 	pragmas = list(native_pragmas(node))
 	shared = any(item.tag == "shared" for item in pragmas)
+	synchronized = None
 	hook = None
 	# A constructor can arm only one cleanup operation.
 	for item in pragmas:
-		if item.tag == "drop":
+		if item.tag == "synchronized":
+			lock, data = map(identifier, checked_form(item, arity=2).operands)
+			# Both projections must belong to this layout.
+			if synchronized or lock == data or lock not in fields or data not in fields:
+				raise SourceError(item.line)
+			synchronized = lock, data
+		elif item.tag == "drop":
 			if hook is not None:
 				raise SourceError(item.line)
 			hook = DropHook(identifier(checked_form(item, "drop", 1).operands[0]), item.line)
 	# Shared records have exactly one retained array descriptor.
 	if shared and len(fields) != 1:
 		raise SourceError(node.line)
-	return name, Record(f"wv_seed_record_{index}", fields, shared=shared, drop_hook=hook)
+	return name, Record(f"wv_seed_record_{index}", fields, shared=shared, drop_hook=hook, synchronized=synchronized)
 
 
 # Give each named record a distinct C type with its fields in declaration order.
@@ -1116,6 +1135,7 @@ class FunctionEmitter:
 				writable = kind.writable
 			self.scopes[0][name] = Binding(value, writable=writable)
 		self.next_value = len(function.params)
+		self.protected: set[int] = set()
 		self.moved: set[Binding] = set()
 		self.loops: list[LoopScope] = []
 		self.receiver_values: dict[int, Value] | None = None
@@ -1343,7 +1363,7 @@ class FunctionEmitter:
 			family = "enum"
 		elif isinstance(kind, (Record, RecordRef)):
 			family = "struct"
-		elif (isinstance(kind, (OptionalOwner, NativePointerOwner))
+		elif (isinstance(kind, (OptionalOwner, NativePointerOwner, NativeStorage))
 			or isinstance(kind, NativeType) and kind.scoped_pointer) and f"owner:{operation}" == OWNER_NULL_OPERATION:
 			family = "owner"
 		elif isinstance(kind, (OptionalOwner, OptionalView, OptionalRecord, OptionalScalar)):
@@ -1568,6 +1588,9 @@ class FunctionEmitter:
 			return value
 
 		binding, value = self.project(target, named=True, indexed_shared=not kind.writable)
+		# The checked visit grants write permission to this exact operation argument only.
+		if kind.writable and id(node) in self.protected and value.kind is kind.record:
+			return self.temporary(kind, f"({c_type(kind)})&({value.c})")
 		# Mutable references retain the original place's write permission.
 		if kind.writable and not binding.writable:
 			raise SourceError(target.line)
@@ -1603,7 +1626,7 @@ class FunctionEmitter:
 		target, = checked_form(node, tag, 1).operands
 		binding, value = self.project(target, named=True)
 		# Only a live place of the exact type can satisfy this pointer argument.
-		if value.kind != kind.kind or (kind.writable and not binding.writable):
+		if value.kind != kind.kind or (kind.writable and not binding.writable and id(node) not in self.protected):
 			raise SourceError(target.line)
 		# A storage loan keeps the owner available for its checked address and possible activation.
 		if isinstance(kind.kind, NativeStorage):
@@ -1675,6 +1698,12 @@ class FunctionEmitter:
 				if not literal_null:
 					raise SourceError(argument.line)
 				values.append("NULL")
+				continue
+			# Only a direct literal provides immutable, program-lifetime terminated storage.
+			if native is not None and index in native.static_strings:
+				if not isinstance(argument, Atom) or not argument.quoted or "\0" in argument.text:
+					raise SourceError(argument.line)
+				values.append(c_string(argument.text))
 				continue
 			# Resolve the concrete declaration selected by specialization without a runtime function slot.
 			if isinstance(kind, NativeCallback):
@@ -2110,13 +2139,17 @@ class FunctionEmitter:
 			return read_scalar_literal(expr)
 
 		# Allocate inactive native storage using the provider's exact C layout.
-		if expr.tag == "native:alloc":
+		if expr.tag in ("native:alloc", "native:try-alloc"):
 			operand, = checked_form(expr, arity=1).operands
 			owner = self.records.get(identifier(operand))
 			# Only a declared storage owner can be allocated by the seed.
 			if not isinstance(owner, NativeType) or owner.storage_drop is None:
 				raise SourceError(operand.line)
-			native, drop = owner.c_name, owner.storage_drop
+			native = owner.c_name
+			# The fallible variant leaves a null descriptor with no destruction obligation.
+			if expr.tag == "native:try-alloc":
+				return self.temporary(NativeStorage(owner),
+					f"wvrt_c_storage_try_new(sizeof({native}), _Alignof({native}))")
 			return self.temporary(NativeStorage(owner),
 				f"wvrt_c_storage_new(sizeof({native}), _Alignof({native}), -1, {expr.line}, {expr.line})")
 
@@ -2401,7 +2434,7 @@ class FunctionEmitter:
 			else:
 				value = self.binding(operand).value
 			# Borrowed native pointers contribute no owner or release operation.
-			if (not isinstance(value.kind, (OptionalOwner, NativePointerOwner))
+			if (not isinstance(value.kind, (OptionalOwner, NativePointerOwner, NativeStorage))
 				and not (isinstance(value.kind, NativeType) and value.kind.scoped_pointer)):
 				raise SourceError(operand.line)
 			return self.temporary(BOOL, f"{value.c} == NULL")
@@ -2736,11 +2769,99 @@ class FunctionEmitter:
 		self.cleanup(self.scopes)
 		self.emit_line(exit_line)
 
-	# Walk statements in order and require each one to follow a continuing path.
+	# Recognize a native status check whose failure exits the process immediately.
+	def guarded_native(self, node: Node) -> tuple[NativeEffect | None, tuple[Node, ...]]:
+		if not isinstance(node, Form) or node.tag != "if" or len(node.operands) != 2:
+			return None, ()
+		check, failure = node.operands
+		# Only zero-success checks can introduce the seed's straight-line lock region.
+		if not isinstance(check, Form) or check.tag not in (":nez?", "i32:not-eqz?", "i32:nez?") or len(check.operands) != 1:
+			return None, ()
+		call, = check.operands
+		if not isinstance(call, Form) or call.tag != "call" or not call.operands:
+			return None, ()
+		target = self.functions.get(identifier(call.operands[0]))
+		if not isinstance(target, NativeFunction) or target.effect is None:
+			return None, ()
+		# A failing native call must terminate before another loan can be made.
+		exit_call, = checked_form(failure, "then", 1).operands
+		name, = checked_form(exit_call, "call", 1).operands
+		terminate = self.functions.get(identifier(name))
+		if not isinstance(terminate, NativeFunction) or terminate.effect is not NativeEffect.EXIT:
+			raise SourceError(failure.line)
+		return target.effect, call.operands[1:]
+
+	# Identify a single direct mutable loan into the synchronized formal.
+	def synchronized_place(self, arg: Node) -> tuple[str, str]:
+		operand, = checked_form(arg, "&mut", 1).operands
+		base, member = checked_form(self.access_form(operand), "struct:get", 2).operands
+		return identifier(base), identifier(member)
+
+	# Restrict interior writes to a checked visit bracketed by matching lock and unlock calls.
+	def synchronized_arguments(self, nodes: tuple[Node, ...]) -> set[int]:
+		# Ordinary functions have no shared lock-bearing formal.
+		if not nodes or not any(isinstance(t, RecordRef) and t.record.synchronized for _, t in self.function.params):
+			return set()
+		effect, args = self.guarded_native(nodes[0])
+		if effect is not NativeEffect.ACQUIRE or len(args) != 1:
+			return set()
+		owner, lock = self.synchronized_place(args[0])
+		binding = self.find_binding(owner)
+		if binding is None or not isinstance(binding.value.kind, RecordRef):
+			return set()
+		record = binding.value.kind.record
+		if not record.synchronized or record.synchronized[0] != lock:
+			return set()
+		allowed = {id(args[0])}
+		payload = record.synchronized[1]
+		visited = False
+		# A wait can retry the predicate before the single operation. Notifications follow it.
+		for node in nodes[1:]:
+			if not isinstance(node, Form):
+				raise SourceError(node.line)
+			# Only a direct Wove callback can visit the protected data.
+			if not visited and node.tag in ("while", "let"):
+				call, *rest = checked_form(node, arity=2 if node.tag == "while" else 1).operands
+				parts = checked_form(call, "call").operands
+				if len(parts) < 2:
+					raise SourceError(call.line)
+				operation = self.functions.get(identifier(parts[0]))
+				if not isinstance(operation, Function) or operation.result not in SCALAR_TYPES:
+					raise SourceError(call.line)
+				data = parts[1]
+				if self.synchronized_place(data) != (owner, payload):
+					raise SourceError(data.line)
+				allowed.add(id(data))
+				# A result binding ends the predicate phase.
+				if node.tag == "let":
+					visited = True
+					continue
+				wait, = checked_form(rest[0], "body", 1).operands
+				effect, args = self.guarded_native(wait)
+				if effect is not NativeEffect.WAIT or len(args) != 2 or self.synchronized_place(args[1]) != (owner, lock):
+					raise SourceError(node.line)
+			else:
+				effect, args = self.guarded_native(node)
+				if not visited or len(args) != 1:
+					raise SourceError(node.line)
+				# Release must address the same lock that began this visit.
+				if effect is NativeEffect.RELEASE and self.synchronized_place(args[0]) == (owner, lock):
+					allowed.add(id(args[0]))
+					return allowed
+				if effect is not NativeEffect.NOTIFY:
+					raise SourceError(node.line)
+			if self.synchronized_place(args[0])[0] != owner:
+				raise SourceError(node.line)
+			allowed.update(map(id, args))
+		raise SourceError(nodes[0].line)
+
+	# Walk the same active statements used to establish the synchronized region.
 	def statements(self, nodes: tuple[Node, ...]) -> bool:
 		continues = True
+		nodes = tuple(selected_statements(nodes))
+		self.protected.update(self.synchronized_arguments(nodes))
 		# A terminating statement still lets the walker check for trailing statements.
-		for node in selected_statements(nodes):
+		for node in nodes:
 			# Point to the first unreachable statement after a terminator.
 			if not continues:
 				raise SourceError(node.line)
@@ -3810,6 +3931,9 @@ class NativeDeclarations:
 		if name in SCALAR_TYPES:
 			return name
 		kind = self.local_type(key, name)
+		# A declared opaque native record passes its existing native value directly.
+		if isinstance(kind, Record) and kind.native and not kind.fields:
+			return kind
 		# Ordinary scalar forms continue through the same exact type resolver.
 		if isinstance(kind, NativeType) and kind.pointer_drop is not None:
 			return NativePointerOwner(kind)
@@ -3818,6 +3942,11 @@ class NativeDeclarations:
 	# Resolve the C signature and adapt only the contracts admitted by the seed.
 	def function(self, key: str, node: Form, records=None) -> NativeFunction:
 		symbol, operands, constants, result_node = read_native_function(node)
+		effect = None
+		# A condition wait may also declare the native result that releases a held lock.
+		for directive in native_pragmas(node):
+			if directive.tag in {item.value for item in NativeEffect} and effect is not NativeEffect.WAIT:
+				effect = NativeEffect(directive.tag)
 		# Bootstrap uses only the explicit null branch of a destination-selected acquisition.
 		allocation = None
 		for directive in native_pragmas(node):
@@ -3846,7 +3975,13 @@ class NativeDeclarations:
 				params, result = checked_form(operand, arity=2).operands
 				types = tuple(identifier(t) for t in checked_form(params, "params").operands)
 				output = identifier(checked_form(result, "returns", 1).operands[0])
-				if types != (I32,) or output != I32:
+				# A destructor receives the provider's original opaque pointer.
+				if len(types) == 1 and output == VOID:
+					pointer = self.local_type(key, types[0])
+					if not isinstance(pointer, NativeType) or not pointer.scoped_pointer:
+						raise SourceError(operand.line)
+					types = (pointer,)
+				elif types != (I32,) or output != I32:
 					raise SourceError(operand.line)
 				parameters[name] = NativeCallback(types, output)
 				continue
@@ -3893,6 +4028,8 @@ class NativeDeclarations:
 		string_views = set()
 		vectors = set()
 		null_only = set()
+		static_strings = {identifier(form(item, arity=1).operands[0]) for item in native_pragmas(node)
+			if item.tag == "c-ext-static-cstr"}
 		nullable = set()
 		initializers = set()
 		snapshot = None
@@ -3928,6 +4065,9 @@ class NativeDeclarations:
 				if target not in callbacks:
 					raise SourceError(pragma.line)
 				callbacks.remove(target)
+				continue
+			# Effect metadata governs the checked region, leaving native arguments intact.
+			if pragma.tag in {item.value for item in NativeEffect} or pragma.tag == "c-ext-held":
 				continue
 			# These declarations do not change the seed call ABI. The seed has no retained configuration calls.
 			if pragma.tag in ("c-ext-optional", "c-ext-prototype", "c-ext-fresh", "c-ext-thread-safe"):
@@ -3981,6 +4121,11 @@ class NativeDeclarations:
 					raise SourceError(pragma.line)
 				variadic_start = position
 				continue
+			# A retained literal uses the direct immutable byte representation.
+			if pragma.tag == "c-ext-static-cstr":
+				if any(parameters.get(name) != _BYTE_VIEW for name in static_strings):
+					raise SourceError(pragma.line)
+				continue
 			# A nullable native reference accepts either its ordinary loan or literal null.
 			if pragma.tag == "c-ext-allocated-when-null":
 				continue
@@ -3990,14 +4135,21 @@ class NativeDeclarations:
 				if allocation is not None and names == (allocation[0],):
 					null_only.add(allocation[0])
 					continue
-				# Only reference formals use this nullable representation in the seed.
-				if not names or any(not isinstance(parameters.get(name), (NativeRef, NativePlaceRef)) for name in names):
+				# A missing literal, callback or native reference has a null representation.
+				if not names or any(name not in static_strings and not isinstance(parameters.get(name), (NativeRef, NativePlaceRef, NativeCallback)) for name in names):
 					raise SourceError(pragma.line)
 				nullable.update(names)
 				continue
 			# An initializer can borrow inactive storage and make it active on success.
 			if pragma.tag == "c-ext-init":
-				operand, = form(pragma, arity=1).operands
+				# The seed activates storage only for a zero-success initializer.
+				if len(pragma.operands) == 2:
+					operand, statuses = pragma.operands
+					status, = form(statuses, "statuses", 1).operands
+					if not isinstance(status, Atom) or status.quoted or status.text != "0":
+						raise SourceError(pragma.line)
+				else:
+					operand, = form(pragma, arity=1).operands
 				name = identifier(operand)
 				kind = parameters.get(name)
 				# Initialization requires a writable storage loan.
@@ -4103,7 +4255,7 @@ class NativeDeclarations:
 				raise SourceError(pragma.line)
 			size = positions[factors[0]] if factors else None
 			extents[buffer] = (positions[buffer], size, positions[count])
-		# A view has exactly one supported representation. Null-only operands still have a string ABI.
+		# A view has exactly one supported representation. A null-only formal passes no backing bytes.
 		absent = set()
 		# The allocation branch requires a declared nullable destination and an explicit text copy.
 		if allocation is not None:
@@ -4112,8 +4264,9 @@ class NativeDeclarations:
 				raise SourceError(node.line)
 			absent.add(name)
 			text_field = NativeStringResult(release=release)
-		adapted = [*strings, *string_views, *extents, *arrays, *vectors, *absent]
-		if not null_only <= strings | absent or len(adapted) != len(set(adapted)) or any(
+		absent.update(null_only - strings)
+		adapted = [*static_strings, *strings, *string_views, *extents, *arrays, *vectors, *absent]
+		if len(adapted) != len(set(adapted)) or any(
 			isinstance(kind, BufferType) and name not in adapted for name, kind in parameters.items()
 		):
 			raise SourceError(node.line)
@@ -4166,11 +4319,12 @@ class NativeDeclarations:
 		if initializers and (result != I32 or initializers & nullable):
 			raise SourceError(node.line)
 		return NativeFunction(
-			c_name=symbol, params=tuple(parameters.items()), result=result,
+			c_name=symbol, params=tuple(parameters.items()), result=result, effect=effect,
 			byte_extents=tuple(extents.values()),
 			nonnull_bytes=tuple(positions[name] for name in parameters if name in nonnull),
 			c_strings=tuple(positions[name] for name in parameters if name in strings),
 			c_string_views=tuple(positions[name] for name in parameters if name in string_views),
+			static_strings=frozenset(positions[name] for name in static_strings),
 			null_only=frozenset(positions[name] for name in null_only),
 			nullable=frozenset(positions[name] for name in nullable),
 			initializers=frozenset(positions[name] for name in initializers),
@@ -4185,7 +4339,7 @@ class NativeDeclarations:
 	def value(self, key: str, node: Form) -> Binding:
 		operand, = form(node, arity=1).operands
 		operand = type_prefix_form(operand)
-		adaptations = tuple(pragma for pragma in native_pragmas(node) if pragma.tag != "cfg")
+		adaptations = tuple(pragma for pragma in native_pragmas(node) if pragma.tag not in ("cfg", "c-ext-optional"))
 		# The native lvalue itself selects thread-local storage. Preserve its ordinary scalar ABI.
 		if len(adaptations) == 1 and adaptations[0].tag == "c-ext-thread-local":
 			form(adaptations[0], arity=0)
