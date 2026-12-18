@@ -64,9 +64,10 @@ object per module binding and the actual native initializer. These calls
 do not enable retained callbacks or cancellation.
 
 POSIX and Linux C11 create, join and detach require explicit discharge of
-each successful launch. Only default joinable attributes and null payloads
-are supported. POSIX entries return null and joins take a null result pointer.
-C11 joins can write an integer result on success. Non-null arguments, raw
+each successful launch. Use default joinable attributes and either null or a direct
+static string literal. An entry reached exclusively through checked payload
+edges can copy its nullable input with `native:copy-cstr`. POSIX entries return null and joins take a null result pointer.
+C11 joins can write an integer result on success. Dynamic payloads, raw
 pointer results, cancellation and interchange with thread identity values
 still need separate lifetime and ownership proofs.
 
@@ -100,7 +101,7 @@ copying remain open.
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
 | `sched.h` | Linux fixed CPU sets and affinity calls use the native byte count. Dynamic masks need allocation provenance and clone needs a retained stack and callback. |
-| `pthread.h`, `threads.h`, `semaphore.h` | Non-null payloads, custom creation attributes, identity and concurrent or repeated lock ownership. |
+| `pthread.h`, `threads.h`, `semaphore.h` | Nonliteral payloads, custom creation attributes, identity and concurrent or repeated lock ownership. |
 | `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, remote address spaces and ancillary data. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |

@@ -1713,6 +1713,29 @@ In addition to scalar signatures, an entry may accept one opaque scoped
 pointer. If it returns that pointer type, each return must supply the
 typed null directly. The input cannot escape through a return.
 
+A fixed bridge may mark the parameter immediately following a single-pointer
+thread callback with `(c-ext-thread-input)`. Require `c-ext-static-mut-cstr`
+on this payload and optionally allow null with `c-ext-nullable`. The bridge
+promises to forward that same pointer unchanged to the receiver and never
+write its contents or expose a writable alias. The private terminated array
+satisfies a native `void *` ABI without casting away const. It stays live
+after detach. Supply a direct NUL-free string literal or an allowed null.
+
+```wove
+(fn start (params (input SpecificPointer)) (returns i32)
+    (body
+        (let value (native:copy-cstr input))
+        (if value.is-null (then (return 0i32)))
+        (let bytes (move value.unwrap))
+        (return (int:convert i32 bytes.len))))
+```
+
+The copy owns its bytes. Null gives absence and an empty literal gives
+present empty bytes. Only the original pointer formal of an internal
+receiver can supply this copy. All references to the receiver must be
+checked thread callbacks with the forwarding promise. An ordinary call,
+an exported receiver or another callback role prevents the copy.
+
 A thread callback may also borrow builtin scalars for one invocation.
 For example, a receiver taking `&i32` and `i32` can implement
 `(fn-type (params (& i32 (@pragma (c-ext-void-ptr))) i32) (returns i32))`.
