@@ -3167,3 +3167,26 @@ exact public recipes reuse existing staged fixtures and preserve open inputs and
 publication bytes. Existing declaration repair recipes exercise valid kinds and
 return 42 under strict native flags. The shared requirement packet adds this
 cause to its existing namespace/fallback checks without a new scaffold.
+
+## Duplicate generic parameter names (#3783)
+
+`generic.parameter_name_duplicate` captures only the existing repeated-name
+checks in Wove function/record and selected native parameter lists, after the
+current parameter's complete syntax, allowed-kind and native-bound checks.
+The original Source33 and second-name primary remain unchanged, including
+type/constant collisions in the shared generic substitution namespace. The help
+offers renaming one parameter and updating its uses. No ordinary declaration
+namespace, first-declaration witness or renderer lookup is inferred.
+
+The shared declaration context validates Source33 only for this explicit cause;
+the four existing syntax/kind causes remain Source22-only. Packet coverage
+checks both crossed code/cause pairs as well as existing stale-fact, namespace
+and fallback contracts. Twelve paired public observations cover all three
+contexts, and 61 exclusions retain earlier errors including malformed repeated
+parameters and a native bound rejection. The evaluated-reader inventory selects
+23 original Source33/generic consumers; exactly seven dedicated snapshots adopt
+this intended cause without changing spans, flags or artifact checks. Three new
+exact recipes reuse existing fixtures. Existing Wove function/record repairs
+and a selected two-type-parameter native repair keep names distinct and return
+42 under strict native flags. No new syntax, ownership feature or test scaffold
+is introduced.
