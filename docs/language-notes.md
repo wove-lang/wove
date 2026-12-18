@@ -1876,8 +1876,11 @@ the original shared slice, including any subrange bounds. Its elements
 must satisfy `Sync`. The bridge must drain every reader before returning.
 
 The compiler checks every reachable concrete Wove helper. Scalar locals,
-independent Wove records and local owned arrays satisfying `Send`, integer arithmetic, direct calls
-and recursion are supported. Calls through stored function values, shared
+independent Wove records and local owned arrays satisfying `Send`, integer
+arithmetic, direct calls and recursion are supported. Helpers can reborrow
+exclusive slices of `Send` elements and read immutable module values. Enum
+payloads, fixed arrays and by-value options must satisfy the same storage
+requirements as their contents. Calls through stored function values, shared
 mutable state and native owner cleanup remain excluded.
 A `thread.entry_effect` error points to the unproved operation. Ordinary
 `c-ext-callback` declarations retain their existing contract.
@@ -1886,7 +1889,8 @@ A fixed native function can declare `(@pragma (c-ext-thread-safe))` when
 the bridge author guarantees concurrent invocation under its existing
 contract. Blocking is allowed. The entry check admits scalar values,
 native integer aliases and exclusive call-scoped outputs to whole mutable
-scalar locals. Pointer retention, aliases and projected outputs remain
+scalar locals. A shared `&[]u8` input with a checked `c-ext-bytes` extent
+can also be read during the call. Pointer retention, aliases and projected outputs remain
 excluded. The declaration does not transfer ownership of external resources.
 For example, the caller must still assign each child PID to one waiter.
 
