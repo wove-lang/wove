@@ -1,0 +1,150 @@
+(module scalar_request_mask
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Keep one native state token exclusive until the caller restores the previous state.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_value_expression) (value local_reference_kind)))
+	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/integer_compare.wove" (only is_integer_comparison comparison_is_zero comparison_symbol))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../records.wove" (only place_borrow_kind))
+	(use wove-file "../syntax.wove" (only same_name))
+	(use wove-file "./calls.wove" (only (type RequestCall)))
+	(use wove-file "./state.wove" (only (type RequestPhase) request_phase set_request_phase change_phase retains_request))
+
+	(fn begin_mask (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall) (key i32)) (returns bool)
+		(@doc "Only the declared disabling selector or the protected original state may reach the native operation.")
+		(body
+			(if request/region.ltz?
+				(@doc "Both native arguments are mandatory.")
+				(then (return false)))
+
+			(let input expressions[request/argument.to-u32])
+			(let output expressions[request/region.to-u32])
+
+			(if
+				(:or?
+					(:ne? output/kind (call place_borrow_kind))
+					output/borrowed_owner.not?
+					(:ne? output/projection -1i32)
+					output/target.ltz?
+					input/target.ltz?)
+				(@doc "Require the address of an independent mutable local even for discarded native output.")
+				(then (return false)))
+
+			(let declaration nodes[output/target.to-u32]/parent)
+
+			(if
+				(:or?
+					declaration.ltz?
+					(:ne? statements[declaration.to-u32]/kind 16u32)
+					(call retains_request
+						(call request_phase &context/flow/requests/rows output/target)))
+				(@doc "No output may overwrite an active token or another request.")
+				(then (return false)))
+
+			(let disable (:eq? input/kind c_value_expression))
+
+			(if disable
+				(@doc "Imported aliases must resolve to the original constant in this bridge.")
+				(then
+					(let symbol nodes[key.to-u32])
+					(let name nodes[input/target.to-u32])
+
+					(if
+						(:or?
+							(:not? (call same_name &source name symbol))
+							(:ne?
+								(call declaring_c_bridge &source &nodes name)
+								(call declaring_c_bridge &source &nodes symbol)))
+						(@doc "An equal integer or foreign declaration has no authority to suppress delivery.")
+						(then (return false))))
+				(else
+					(if
+						(:or?
+							(:ne? input/kind local_reference_kind)
+
+							(match (call request_phase &context/flow/requests/rows input/target)
+								(@doc "Only the saved state from the same declared operation can restore delivery.")
+								(case SavedState (let owner) (:ne? owner key))
+								(case _ true)))
+						(@doc "Reject fabricated, copied and already consumed inputs.")
+						(then (return false)))))
+
+			(let test nodes[request/site.to-u32]/parent)
+
+			(if
+				(:or?
+					test.ltz?
+					(:not? (call is_integer_comparison expressions[test.to-u32]/kind))
+					(:not? (call comparison_is_zero expressions[test.to-u32]/kind))
+					(:ne? (call comparison_symbol expressions[test.to-u32]/kind) 61u8))
+				(@doc "Require the direct status test so no other operand can need cleanup at restoration.")
+				(then (return false)))
+
+			(let branch nodes[test.to-u32]/parent)
+
+			(if
+				(:or?
+					branch.ltz?
+					(:ne? statements[branch.to-u32]/kind 22u32)
+					(:ne? statements[branch.to-u32]/value test)
+					(:and? disable.not? statements[branch.to-u32]/previous_owner.not-ltz?))
+				(@doc "Delivery can resume at restoration. The caller must finish lexical cleanup first.")
+				(then (return false)))
+
+			(for (let row) &context/flow/requests/rows
+				(@doc "An outstanding synchronization obligation or a second saved state cannot cross restoration.")
+				(body
+					(if
+						(:and?
+							(:or? disable (:ne? row/binding input/target))
+							(call retains_request row/phase))
+						(@doc "The protected region must begin and end with no independent native requests.")
+						(then (return false)))))
+
+			(if disable
+				(@doc "Failure leaves no permission to restore. Keep the output pinned until the status is tested.")
+				(then
+					(call set_request_phase
+						(&mut context/flow/requests) output/target nodes[declaration.to-u32]/parent
+						(RequestPhase:Transition request/site)))
+				(else
+					(call change_phase
+						(&mut context/flow/requests) input/target
+						(RequestPhase:Transition request/site))))
+
+			(return true)))
+
+	(fn refine_mask (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (request RequestCall) (key i32) (success bool)) (returns void)
+		(@doc "A successful disable creates one token. A failed restore preserves that token for a retry.")
+		(body
+			(let input expressions[request/argument.to-u32])
+			(let disable (:eq? input/kind c_value_expression))
+			(let slot
+				(if disable
+					(@doc "The second argument stores the old state. Restoration consumes the first argument.")
+					(then expressions[request/region.to-u32]/target)
+					(else input/target)))
+
+			(match (call request_phase &context/flow/requests/rows slot)
+				(@doc "A stale status comparison cannot change a different operation's state.")
+				(case Transition
+					(let origin)
+
+					(if (:eq? origin request/site)
+						(@doc "Only the matching native status can grant or retire the token.")
+						(then
+							(if (:or? (:and? disable success) (:and? disable.not? success.not?))
+								(@doc "The mask is active after successful entry or failed restoration.")
+								(then
+									(call change_phase
+										(&mut context/flow/requests) slot
+										(RequestPhase:SavedState key)))
+								(else
+									(call change_phase
+										(&mut context/flow/requests) slot RequestPhase:Idle))))))
+				(case _)))))
