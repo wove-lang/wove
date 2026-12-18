@@ -7789,9 +7789,25 @@
 
 	(let retention_marker "retain")
 	(let transferable_marker "c-ext-transferable")
+	(let synchronized_marker "synchronized")
+	(let mutex_marker "c-ext-mutex")
 
-	(fn retained_pair (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns NativeNamePair)
-		(@doc "An ordinary owner may name a transferable obligation and the array it keeps alive.")
+	(fn mutex_storage (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Only a bridge promising mutual exclusion on successful acquisition may protect shared data.")
+		(body
+			(if (:not? (call is_native_storage_owner &records type))
+				(@doc "An ordinary owner cannot provide a stable synchronization object.")
+				(then (return false)))
+
+			(let index (call native_owner_layout_index &records type))
+			(let declaration nodes[records[index.to-u32]/first.to-u32])
+			(let marker
+				(call read_c_marker
+					&source &nodes (call form_parts &source &nodes declaration) &mutex_marker))
+			(return (:and? marker/error.eqz? marker/present))))
+
+	(fn owner_pair (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (marker &[]u8)) (returns NativeNamePair)
+		(@doc "Read a two-field ownership relationship from the defining record.")
 		(body
 			(if
 				(:or?
@@ -7805,8 +7821,15 @@
 			(let declaration nodes[nodes[layout/name.to-u32]/parent.to-u32])
 			(return
 				(call native_name_pair
-					&source &nodes (call form_parts &source &nodes declaration)
-					&retention_marker))))
+					&source &nodes (call form_parts &source &nodes declaration) &marker))))
+
+	(fn synchronized_layout (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns bool)
+		(@doc "Only validated synchronized declarations seal their fields from ordinary access.")
+		(body
+			(match (call owner_pair &source &nodes layout &synchronized_marker)
+				(@doc "Invalid relationships are diagnosed during layout validation.")
+				(case Pair (let _) (return true))
+				(case _ (return false)))))
 
 	(fn finish_layout_ownership (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (records (mut []ScalarRecord)) (row i32)) (returns LayoutCheck)
 		(@doc "Classify owning members after their layout dependencies are complete.")
@@ -7924,7 +7947,7 @@
 
 			(let-mut retained -1i32)
 
-			(match (call retained_pair &source &nodes layout)
+			(match (call owner_pair &source &nodes layout &retention_marker)
 				(@doc "Bind the unique handle and heap owner by declaration identity before accepting either field.")
 				(case Absent)
 				(case Invalid
@@ -7954,6 +7977,39 @@
 						(then (return (call layout_error_at layout name 23u32))))
 
 					(set retained layout/first)))
+
+			(let-mut lock_field -1i32)
+
+			(match (call owner_pair &source &nodes layout &synchronized_marker)
+				(@doc "Bind a stable lock and its protected payload to the same concrete owner.")
+				(case Absent)
+				(case Invalid
+					(let site)
+					(return (call layout_error_at layout nodes[site.to-u32] 23u32)))
+				(case Pair
+					(let site)
+					(let name nodes[site.to-u32])
+
+					(if (:or? (:ne? layout/count 2i32) retained.not-ltz? layout/drop_name.not-ltz?)
+						(@doc "The lock and data move together without an independent cleanup hook.")
+						(then (return (call layout_error_at layout name 23u32))))
+
+					(let lock nodes[layout/first.to-u32])
+					(let data nodes[lock/next_sibling.to-u32])
+
+					(if
+						(:or?
+							(:not? (call same_name &source nodes[lock/first_child.to-u32] name))
+							(:not?
+								(call same_name
+									&source nodes[data/first_child.to-u32]
+									nodes[name/next_sibling.to-u32]))
+							(call is_owned_array_field &source &nodes lock)
+							(call is_owned_array_field &source &nodes data))
+						(@doc "Both names must select the declared ordered fields directly.")
+						(then (return (call layout_error_at layout name 23u32))))
+
+					(set lock_field layout/first)))
 
 			(let-mut owns layout/owns_arrays)
 			(let-mut borrows layout/borrows_bytes)
@@ -7990,6 +8046,22 @@
 									(call capture_direct_nominal_use
 										&nodes &records (&mut bindings) layout/file
 										layout/source_base parts/operands type field 3u32)))
+
+							(if
+								(:and?
+									lock_field.not-ltz?
+									(if (:eq? field lock_field)
+										(@doc "The mutex descriptor must remain stable when its owner moves.")
+										(then
+											(:not?
+												(call mutex_storage &source &nodes &records type)))
+										(else
+											(:or?
+												(:not? (call is_record_type type))
+												(call is_scoped_record &records type)))))
+								(@doc "The payload must be an independent record with no borrowed storage.")
+								(then
+									(return (call layout_error &source &nodes layout member 23u32))))
 
 							(if (if (:eq? field retained)
 								(@doc "The native declaration must permit transfer of the identity after a successful acquisition.")

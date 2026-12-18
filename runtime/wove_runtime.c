@@ -1391,10 +1391,15 @@ void wvrt_c_storage_consume(wvrt_c_storage *owner, int32_t file, uint32_t start,
 	if (owner->hold == WVRT_HELD) wvrt_trap_at_span(file, start, end, "cannot destroy held C storage");
 }
 
-// Block a second acquisition before a potentially blocking native operation.
-void wvrt_c_storage_idle(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+// A statically paired scope may share initialized storage without writing local hold metadata.
+void wvrt_c_storage_check_idle(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
 	wvrt_c_storage_access(owner, 0, file, start, end);
 	if (owner->hold != WVRT_IDLE) wvrt_trap_at_span(file, start, end, "C storage already held");
+}
+
+// An ordinary acquisition records its site for an unmatched hold at destruction.
+void wvrt_c_storage_idle(wvrt_c_storage *owner, int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_check_idle(owner, file, start, end);
 	owner->hold_file = file;
 	owner->hold_start = start;
 	owner->hold_end = end;

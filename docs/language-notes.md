@@ -4042,6 +4042,35 @@ inactive. The same initialization and held-state checks apply as for local
 storage. This does not grant `Send`, `Sync` or shared mutation. The bundled
 pthread mutex and condition types opt in.
 
+A synchronized record owns a mutex and an independent payload record.
+The two names in the pragma identify those fields in declaration order.
+A native mutex declares `(c-ext-mutex)` and `(c-ext-transferable)`. The
+bridge promises mutual exclusion on zero from its acquisition operation
+and release on zero from its release operation. Use a fresh, initialized,
+unheld mutex. The payload must itself satisfy the requested thread
+capability before the enclosing record can cross a thread boundary.
+
+```wove
+(struct Counter (@pragma (synchronized lock data))
+    (fields (lock Mutex) (data State)))
+
+(fn visit (generic (fn Run (fn-type (params (mut State)) (returns i32))))
+    (params (owner &Counter)) (returns i32)
+    (body
+        (if (call pthread_mutex_lock (&mut owner/lock)).nez? (then (call abort)))
+        (let result (call Run (&mut owner/data)))
+        (if (call pthread_mutex_unlock (&mut owner/lock)).nez? (then (call abort)))
+        (return result)))
+```
+
+The first three statements form the checked scope. Each lock operation
+must test for a nonzero result and terminate the process on failure.
+The middle binding calls one Wove operation with the protected payload
+and receives a scalar. An early return from that operation resumes at
+the unlock. Direct field access outside this sequence is rejected.
+This contract covers ordinary returns. Avoid reentrancy, nonlocal
+transfers and thread termination while holding a lock.
+
 For a single outstanding acquisition on local initialized storage, declare
 `(c-ext-acquire lock (statuses 0 EOWNERDEAD))` on a fixed i32 operation
 taking an exclusive storage loan. It requires idle storage and establishes
