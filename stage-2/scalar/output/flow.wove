@@ -8,7 +8,7 @@
 	(use wove-file "../descriptor/origin.wove" (only native_handle_operation_origin (type DescriptorSource)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
-	(use wove-file "../owners.wove" (only native_storage_mut_borrow_kind))
+	(use wove-file "../owners.wove" (only native_storage_mut_borrow_kind native_handle_borrow_kind))
 	(use wove-file "../places.wove" (only (type PlaceOrigin) same_binding))
 	(use wove-file "../provenance/call.wove" (only completed_readonly_lender))
 	(use wove-file "../provenance/capture.wove" (only capture_value_loans))
@@ -21,14 +21,15 @@
 	(use wove-file "../provenance/results.wove" (only checked_source_loans))
 	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
 	(use wove-file "../provenance/values.wove" (only loan_leaf_value retain_checked_shape (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_value is_native_maybe_output_slot_reference place_reference_target required_output_slot_reference is_optional_output_slot_reference))
+	(use wove-file "../records.wove" (only place_borrow_kind (type ScalarRecord) is_scoped_native_value is_native_maybe_output_slot_reference place_reference_target required_output_slot_reference is_optional_output_slot_reference))
+	(use wove-file "../requests/state.wove" (only (type RequestPhase) set_request_phase))
 	(use wove-file "../scoped_native/mutable.wove" (only acquire_mutable_native_cursor))
 	(use wove-file "../scoped_native/values.wove" (only completed_scoped_native_lender))
 	(use wove-file "./access.wove" (only output_slot_origin))
 	(use wove-file "./roles.wove" (only (value output_forward_use)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_formals_count output_formals_at output_calls_count output_calls_at))
 	(use wove-file "./source.wove" (only))
-	(use wove-file "./states.wove" (only (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
+	(use wove-file "./states.wove" (only initialized_record (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
 
 	(fn seed_output_slots (params (context (mut ProvenanceContext))) (returns bool)
 		(@doc "Output-only formals enter without readable contents. Each branch independently tracks its first guaranteed write in the existing flow map.")
@@ -436,14 +437,23 @@
 
 					(match effect/lender
 						(@doc "Start and resume publish pending state independently of the pointer bits written by the native function.")
-						(case NonzeroStorage
-							(let input)
+						(case Storage
+							(let publication)
 							(let slot destinations[0u32])
+							(let input
+								(match publication
+									(@doc "Use only the actual owner operand selected by this checked output.")
+									(case Nonzero (let selected) selected)
+									(case QueryPair (let selected) selected)))
 							(let owner expressions[input.to-u32])
+							(let operation
+								(match publication
+									(@doc "Paired queries use the shared storage operation, ordinary nonzero writes use exclusive storage.")
+									(case Nonzero (let _) (call native_storage_mut_borrow_kind))
+									(case QueryPair (let _) (call native_handle_borrow_kind))))
 							(let origin
 								(call native_handle_operation_origin
-									&expressions &records input owner/type
-									(call native_storage_mut_borrow_kind)))
+									&expressions &records input owner/type operation))
 
 							(if
 								(:or?
@@ -456,6 +466,46 @@
 								(@doc "Require one original local pointer destination and a whole named owner.")
 								(then (return false)))
 
+							(match publication
+								(@doc "Invalidate the paired count before observing success, including after a prior successful query.")
+								(case QueryPair
+									(let _)
+									(let next nodes[effect/argument.to-u32]/next_sibling)
+
+									(if
+										(:or?
+											next.ltz?
+											(:not?
+												(call initialized_record
+													&context/flow/outputs origin/target)))
+										(@doc "The source must still carry the initializer's qualification on every path.")
+										(then (return false)))
+
+									(let output expressions[next.to-u32])
+
+									(if
+										(:or?
+											(:ne? output/kind (call place_borrow_kind))
+											output/borrowed_owner.not?
+											output/projection.not-ltz?
+											output/target.ltz?)
+										(@doc "Only the address of a whole local can identify the pending count.")
+										(then (return false)))
+
+									(let declaration nodes[output/target.to-u32]/parent)
+
+									(if
+										(:or?
+											declaration.ltz?
+											(:ne? statements[declaration.to-u32]/kind 16u32))
+										(@doc "A caller reference cannot become a locally gated output.")
+										(then (return false)))
+
+									(call set_request_phase
+										(&mut context/flow/requests) output/target
+										nodes[declaration.to-u32]/parent RequestPhase:Unreadable))
+								(case Nonzero (let _)))
+
 							(let identity site.to-u32.inc)
 
 							(if
@@ -465,7 +515,7 @@
 										(PlaceOrigin:new
 											(target origin/target) (local true) (path origin/place))
 										false))
-								(@doc "The returned address retains the table independently of the call's temporary exclusive access.")
+								(@doc "The returned address retains its original storage independently of the temporary call loan.")
 								(then (return false)))
 
 							(let leaf (call loan_leaf_value (&mut context/values) payload identity))

@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Refine one original optional output formal without confusing absence with unknown state or initialized descriptor contents.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value owner_is_null_kind) (value native_copy_cstr_kind) (value scoped_native_is_null_kind) (value boolean_not_kind) (value direct_call_kind) (value c_null_argument_kind) (value optional_view_absent) (value parameter_reference_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value owner_is_null_kind) (value native_copy_cstr_kind) (value scoped_native_is_null_kind) (value boolean_not_kind) (value direct_call_kind) (value c_null_argument_kind) (value optional_view_absent) (value parameter_reference_kind)))
 	(use wove-file "../../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated comparison_symbol is_integer_comparison))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
@@ -16,6 +16,7 @@
 	(use wove-file "../provenance/grants/transfer.wove" (only end_grant))
 	(use wove-file "../provenance/values.wove" (only (type NativeCursorWitness) retain_native_cursor_witness (type LoanOrigins) provenance_value))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_optional_output_slot_reference))
+	(use wove-file "../requests/state.wove" (only (type RequestPhase) change_phase))
 	(use wove-file "../syntax.wove" (only (value let_binding)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_calls_count output_calls_at))
 	(use wove-file "./states.wove" (only initialized_record (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
@@ -149,8 +150,8 @@
 						(else 76u8)))))
 			(let row expressions[producer.to-u32])
 
-			(if (:and? (:eq? row/kind direct_call_kind) (:eq? op 61u8) positive.not?)
-				(@doc "Only a direct comparison proving nonzero activates a pending storage-backed output. A saved status cannot certify a later write.")
+			(if (:and? (:eq? row/kind direct_call_kind) (:eq? op 61u8))
+				(@doc "Only a direct comparison proving the declared status activates a pending storage-backed output. A saved status cannot certify a later write.")
 				(then
 					(for (let index) (range 0u32 (call output_calls_count &context/outputs))
 						(@doc "Each original slot receives its own checked loan on this edge alone.")
@@ -163,8 +164,16 @@
 
 							(match effect/lender
 								(@doc "Other output protocols retain their own success criteria.")
-								(case NonzeroStorage
-									(let _)
+								(case Storage
+									(let publication)
+
+									(if (match publication
+										(@doc "Each original operation has one success edge.")
+										(case Nonzero (let _) positive)
+										(case QueryPair (let _) positive.not?))
+										(@doc "Keep both results unavailable on a failed or unchecked query.")
+										(then (continue)))
+
 									(let target expressions[effect/argument.to-u32]/target)
 
 									(if target.ltz?
@@ -182,7 +191,17 @@
 												(call replace_binding_provenance
 													(&mut context) identity pending/value)))
 										(@doc "Leave unavailable or inconsistent slots unreadable.")
-										(then (return))))
+										(then (return)))
+
+									(match publication
+										(@doc "Only the matching successful pointer write publishes the adjacent native count.")
+										(case QueryPair
+											(let _)
+											(let next nodes[effect/argument.to-u32]/next_sibling)
+											(call change_phase
+												(&mut context/flow/requests)
+												expressions[next.to-u32]/target RequestPhase:Idle))
+										(case Nonzero (let _))))
 								(case _))))))
 
 			(if (:ne? row/kind direct_call_kind)
@@ -195,6 +214,26 @@
 				(@doc "Grant each present output independently and skip absent destinations.")
 				(body
 					(let actual expressions[arg.to-u32])
+
+					(match actual/argument_mode
+						(@doc "A query-qualified initializer grants evidence only for the exact original local, never a field or incoming alias.")
+						(case StorageQueryInit
+							(if (:and? positive (:eq? op 61u8) actual/first.not-ltz?)
+								(@doc "Only an observed zero status proves successful qualification.")
+								(then
+									(let owner expressions[actual/first.to-u32])
+
+									(if
+										(:and?
+											(:eq? owner/kind local_reference_kind)
+											owner/target.not-ltz?
+											(:not?
+												(call initialized_record
+													&context/flow/outputs owner/target)))
+										(@doc "Use the existing intersection and exclusive-write invalidation for this binding.")
+										(then (:push context/flow/outputs/initialized owner/target))))))
+						(case _))
+
 					(let writes
 						(match actual/argument_mode
 							(@doc "Readers and unrelated parameters never establish output facts.")
