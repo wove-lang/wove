@@ -696,7 +696,7 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		field = checked_form(field_node, arity=1)
 		kind_node, = field.operands
 		# An owned array field retains its element type form until imports bind.
-		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag in ("[]", "optional") else identifier(kind_node)
+		kind = kind_node if isinstance(kind_node, Form) and kind_node.tag in ("[]", "optional", "specialize") else identifier(kind_node)
 		# A field name is an ordinary identifier and selects exactly one member.
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in fields:
 			raise SourceError(field.line)
@@ -4261,6 +4261,10 @@ class SeedInstances:
 			# Nested record arguments acquire an ordinary concrete layout first.
 			if param.tag == "type" and isinstance(arg, Form) and arg.tag == "specialize":
 				arg = self.instance(owner, "type", arg)
+			# Forward the concrete operation identity through higher-order callback parameters.
+			if param.tag == "fn" and isinstance(arg, Form) and arg.tag == "fn-ref":
+				target, = checked_form(arg, "fn-ref", 1).operands
+				arg = self.lower(owner, target, "fn")
 			origin, spelling = self.resolve(owner, param.tag, arg)
 			# Scalar identities are shared across modules.
 			if param.tag == "type" and spelling in SCALAR_TYPES:
@@ -4311,12 +4315,14 @@ class SeedInstances:
 		concrete = self.cache[key]
 		# Imported applications reference the same concrete definition as local ones.
 		if namespace == "type":
+			self.names[owner, "type", concrete] = provider, concrete
 			self.modules[owner].type_bindings[concrete] = module.records[concrete]
 		else:
 			# Native bindings are already concrete and require no Wove body lookup.
 			if bridge:
 				self.modules[owner].bindings[concrete] = module.bindings[concrete]
 			else:
+				self.names[owner, "fn", concrete] = provider, concrete
 				self.calls[owner, concrete] = provider, concrete, app
 		return Atom(concrete, app.line)
 
@@ -4398,6 +4404,14 @@ class SeedInstances:
 			if owner not in users:
 				continue
 			with source_file(module.filename):
+				# A nongeneric record can name a specialized field before any function requests it.
+				for record in list(module.records.values()):
+					# Lower field applications in their declaring namespace, including array elements.
+					for name, member in record.fields.items():
+						# Ordinary field names already have their final spelling.
+						if isinstance(member.kind, Form):
+							kind = self.lower(owner, member.kind)
+							record.fields[name] = replace(member, kind=identifier(kind) if isinstance(kind, Atom) else kind)
 				# Keep iteration stable when this module also defines a requested template.
 				for name, fn in list(module.function_declarations.items()):
 					module.function_declarations[name] = self.lower(owner, fn)
