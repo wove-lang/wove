@@ -244,6 +244,12 @@ lend native global storage. `CMSG_DATA`, `CMSG_FIRSTHDR`, `CMSG_NXTHDR`,
 `CMSG_LEN` and `CMSG_SPACE` need an aligned ancillary buffer and checked
 message extents. Identifiers alone do not enable descriptor transfer.
 
+`getsockopt` and `setsockopt` accept a native `Linger` for `SO_LINGER`
+and a `Timeval` for `SO_RCVTIMEO` or `SO_SNDTIMEO` under `SOL_SOCKET`.
+Other options still require their native byte representation. A record
+requires its full byte size on entry. Check status and the returned length
+before using the fields.
+
 ### File status timestamps
 
 `<sys/stat.h>` exposes `Stat.st_atime`, `st_mtime` and `st_ctime` as read-only

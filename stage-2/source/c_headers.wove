@@ -10,7 +10,7 @@
 	(use wove-lib "lib:collections/hash_filter" (only hash_filter_may_contain))
 	(use wove-lib "lib:path/posix" (only directory_width))
 	(use wove-file "../c/arguments.wove" (only (value c_open_variadic_tail) (value c_constant_array_count)))
-	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type NativeOperand)))
+	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type ArrayArm) (type NativeOperand)))
 	(use wove-file "../c/count_domain.wove" (only (type NativeCountBound) (type NativeCountInterval)))
 	(use wove-file "../c/gather.wove" (only (type NativeCountDomain)))
 	(use wove-file "../c/headers.wove" (only module_relative_header))
@@ -1169,6 +1169,7 @@
 			(return (struct:alloc CMarker))))
 
 	(let accepts_marker "c-ext-accepts")
+	(let array_selector_marker "c-ext-array-selects")
 	(let selector_marker "c-ext-selects")
 	(let variadic_destination "...")
 
@@ -1211,7 +1212,18 @@
 				(@doc "Require a selector and a destination.")
 				(then (return (call c_member_error site/start site/end 23u32))))
 
-			(let second nodes[first.to-u32]/next_sibling)
+			(let joint (call matches_pragma &source nodes[form/head.to-u32] &array_selector_marker))
+			(let next nodes[first.to-u32]/next_sibling)
+			(let-mut second next)
+
+			(if joint
+				(@doc "The second selector precedes the storage formal. Both names must be explicit.")
+				(then
+					(set second nodes[next.to-u32]/next_sibling)
+
+					(if (:or? second.ltz? (:ne? nodes[next.to-u32]/kind SourceNodeKind:Atom))
+						(@doc "Do not interpret an arm as the missing destination.")
+						(then (return (call c_member_error site/start site/end 23u32))))))
 
 			(if (call matches_pragma &source nodes[form/head.to-u32] &accepts_marker)
 				(@doc "A fixed value list constrains the original formal without selecting another argument.")
@@ -1315,7 +1327,40 @@
 						(:get
 							(call form_parts &source &nodes nodes[constant/declaration.to-u32])
 							name))
-					(let arg nodes[key.to-u32]/next_sibling)
+					(let-mut arg nodes[key.to-u32]/next_sibling)
+					(let-mut qualifier name)
+
+					(if joint
+						(@doc "Resolve both selectors through the original provider before looking up the record.")
+						(then
+							(if
+								(:or?
+									tail
+									arg.ltz?
+									(:ne? nodes[arg.to-u32]/kind SourceNodeKind:Atom)
+									nodes[arg.to-u32]/next_sibling.ltz?)
+								(@doc "Require two constants followed by the named native record.")
+								(then (return (call c_member_error pair/start pair/end 23u32))))
+
+							(let key2
+								(call read_c_extent
+									&source &nodes arg bridge context &flags record_scope &records
+									record_count))
+
+							(if (:or? key2/error.nez? (call c_member_pending key2))
+								(@doc "Resume pending dependencies before reading the second declaration.")
+								(then (return key2)))
+
+							(if (:or? key2/value_macro key2/declaration.ltz?)
+								(@doc "Only native constants carry a canonical selector identity.")
+								(then (return (call c_member_error pair/start pair/end 23u32))))
+
+							(set qualifier
+								(:get
+									(call form_parts &source &nodes nodes[key2/declaration.to-u32])
+									name))
+							(set arg nodes[arg.to-u32]/next_sibling)))
+
 					(let-mut operand NativeOperand:Empty)
 
 					(if arg.not-ltz?
@@ -1420,6 +1465,20 @@
 								(@doc "A selected record cannot omit its nominal type.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))))
 
+					(if joint
+						(@doc "Joint choices admit exactly one nominal record per command pair.")
+						(then
+							(match operand
+								(@doc "The array declaration already determines shared or exclusive access.")
+								(case Record
+									(let member)
+									(set operand
+										(NativeOperand:ArrayRecord
+											(ArrayArm:new
+												(selector next) (constant qualifier)
+												(member member)))))
+								(case _ (return (call c_member_error pair/start pair/end 23u32))))))
+
 					(for (let previous) (range base (call choice_count &choices))
 						(@doc "Reject duplicate keys and duplicate destination records. Many commands may share a tail signature.")
 						(body
@@ -1427,7 +1486,15 @@
 
 							(if
 								(:or?
-									(:eq? seen[previous]/constant name)
+									(:and?
+										(:eq? seen[previous]/constant name)
+
+										(match seen[previous]/operand
+											(@doc "Two joint arms can share one selector, but never both.")
+											(case ArrayRecord
+												(let arm)
+												(:eq? arm/constant qualifier))
+											(case _ true)))
 									(call same_record_choice seen[previous]/operand operand))
 								(@doc "A second spelling of the same declaration is still a duplicate.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))))
@@ -1468,6 +1535,9 @@
 											(:or?
 												(call matches_pragma
 													&source nodes[form/head.to-u32] &accepts_marker)
+												(call matches_pragma
+													&source nodes[form/head.to-u32]
+													&array_selector_marker)
 												(call matches_pragma
 													&source nodes[form/head.to-u32]
 													&selector_marker)))
