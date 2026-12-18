@@ -1139,6 +1139,35 @@ A return from a local or consumed callee source, an unresolved recursive route,
 disagreeing selected siblings, or a reassigned mutable alias remains unsupported.
 
 
+## Record cleanup
+
+A concrete record that already owns storage can name one cleanup function
+in its defining module. The function takes an exclusive reference to that
+record and returns `void`.
+
+```wove
+(struct Batch
+    (@pragma (drop flush_batch))
+    (fields (pending []u8)))
+
+(fn flush_batch (params (batch (mut Batch))) (returns void)
+    (body (call flush &batch/pending)))
+```
+
+The example assumes a `flush` function that accepts `&[]u8`. The compiler
+calls `flush_batch` once before releasing the fields of each live batch.
+It also runs when a containing array or option releases its payload.
+A whole-value move transfers this responsibility to the destination.
+The previous slot and absent options have no cleanup call. An explicit
+call to the function is an ordinary call and leaves the owner live.
+
+Move the whole batch. Moving out `batch/pending` would leave the cleanup
+function without its input and is rejected, including through a nested
+field path. The hook requires an existing move-only record with no borrowed
+fields. Generic records, generic hooks, and transfer through `Send` or
+`Sync` are outside this contract. Cleanup may block, so release any locks
+needed by the operation before the owner leaves scope.
+
 ## Record options
 
 `optional:none?` and `optional:some?` inspect presence and return `bool` without

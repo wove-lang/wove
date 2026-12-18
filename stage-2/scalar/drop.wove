@@ -1,0 +1,116 @@
+(module scalar_drop
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Bind cleanup to a checked exclusive operation in the owner's defining module.")
+
+	(use wove-file "../source/c_markers.wove" (only matches_pragma))
+	(use wove-file "../source/module.wove" (only form_parts next_form_metadata next_form_operand source_keyword))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only void_type))
+	(use wove-file "./function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "./records.wove" (only (type ScalarRecord) place_reference_type record_type))
+	(use wove-file "./syntax.wove" (only entry_at same_name (type EntryRead)))
+
+	(let drop_marker "drop")
+
+	(fn drop_name (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns EntryRead)
+		(@doc "Require one function name across all drop directives on a record.")
+		(body
+			(let parts (call form_parts &source &nodes node))
+			(let-mut metadata parts/metadata)
+			(let-mut found -1i32)
+
+			(while metadata.not-ltz?
+				(@doc "Documentation and unrelated pragmas may surround the directive.")
+				(body
+					(let entry nodes[metadata.to-u32])
+
+					(if (:eq? (call source_keyword &source nodes[entry/first_child.to-u32]) 3u32)
+						(@doc "Inspect only pragma operands.")
+						(then
+							(let pragma (call form_parts &source &nodes entry))
+							(let-mut index pragma/operands)
+
+							(while index.not-ltz?
+								(@doc "A single pragma may contain multiple directives.")
+								(body
+									(let directive nodes[index.to-u32])
+									(let form (call form_parts &source &nodes directive))
+
+									(if
+										(:and?
+											form/head.not-ltz?
+											(call matches_pragma
+												&source nodes[form/head.to-u32] &drop_marker))
+										(@doc "Reject an empty, repeated or ambiguous cleanup operation.")
+										(then
+											(if
+												(:or?
+													found.not-ltz?
+													form/operands.ltz?
+													(:not-ltz?
+														(call next_form_operand
+															&source &nodes
+															nodes[form/operands.to-u32])))
+												(@doc "The directive itself identifies a malformed declaration.")
+												(then
+													(return (call entry_at directive -1i32 24u32))))
+
+											(set found form/operands)))
+
+									(set index (call next_form_operand &source &nodes directive))))))
+
+					(set metadata (call next_form_metadata &source &nodes parts entry))))
+
+			(return (call entry_at node found 0u32))))
+
+	(fn check_drop (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (count i32) (parameters &[]ScalarParameter) (records (mut []ScalarRecord)) (row i32)) (returns EntryRead)
+		(@doc "Only an existing move-only record can delegate cleanup to a concrete Wove function.")
+		(body
+			(let layout records[row.to-u32])
+			(let name nodes[layout/name.to-u32])
+			(let selected (call drop_name &source &nodes nodes[name/parent.to-u32]))
+
+			(if selected/operand.ltz?
+				(@doc "Most records use automatic field destruction alone.")
+				(then (return selected)))
+
+			(let site nodes[selected/operand.to-u32])
+
+			(if (:or? layout/generic.not-ltz? layout/owns_arrays.not? layout/borrows_bytes)
+				(@doc "A destructor needs one concrete owner without external loans.")
+				(then (return (call entry_at site -1i32 24u32))))
+
+			(let expected (call place_reference_type (call record_type row) true))
+			(let-mut index 0i32)
+
+			(while (:lt? index count)
+				(@doc "Resolve by defining module and spelling before comparing nominal parameter identity.")
+				(body
+					(let fn_row functions[index.to-u32])
+
+					(if
+						(:and?
+							(:eq? fn_row/file layout/file)
+							fn_row/body.not-ltz?
+							fn_row/specialization.ltz?
+							(call same_name &source nodes[fn_row/name.to-u32] site))
+						(@doc "Only one exclusive parameter and a void result are valid at an implicit cleanup site.")
+						(then
+							(if
+								(:or?
+									(:ne? fn_row/arity 1i32)
+									(:ne? fn_row/result (call void_type))
+									(:ne? parameters[fn_row/params.to-u32]/type expected))
+								(@doc "Report the reference to the incompatible function.")
+								(then (return (call entry_at site -1i32 24u32))))
+
+							(let-mut checked layout)
+							(set checked/drop_function index)
+							(set checked/drop_name fn_row/name)
+							(:set records row.to-u32 checked)
+							(return selected)))
+
+					(set index index.inc)))
+
+			(return (call entry_at site -1i32 24u32)))))
