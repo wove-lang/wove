@@ -32,8 +32,8 @@ while IFS= read -r flag || [ -n "$flag" ]; do
 	esac
 done < "$fixtures/pool.flags"
 
-# Both subjects share one runtime setup while retaining independent process-local ledgers.
-for subject in retained ready; do
+# All subjects share one runtime setup while retaining independent process-local ledgers.
+for subject in retained ready map; do
 	# Emit directly through the Python seed, independently of TEST_COMPILER.
 	"$python" "$root/stage-1/wovec.py" "$fixtures/$subject.wove" > "$build/$subject.c"
 	# Link the native ledger into each emitted subject with the same external flags.
