@@ -1900,6 +1900,9 @@ unsupported.
 Use `(@pragma (c-ext-callback-thread run))` on a fixed C function when
 `run` may execute on another thread. Supply a direct `fn-ref` with the exact
 declared signature. The native caller can retain the code address.
+A standalone callback parameter may also declare `(c-ext-nullable run)`
+to accept null. A present callback keeps the same concurrent checks.
+A nullable callback cannot supply a thread root or a borrowed frame.
 In addition to scalar signatures, an entry may accept one opaque scoped
 pointer. If it returns that pointer type, each return must supply the
 typed null directly. The input cannot escape through a return.
@@ -2240,8 +2243,11 @@ The original Wove literal remains immutable.
 ### Thread-specific storage
 
 Create an empty key with `(native:alloc SpecificKey)`. Pass its mutable
-address and explicit `null` to `pthread_key_create` or `tss_create`. The
-success status activates the key even when its native value is zero.
+address to `pthread_key_create` with `null` or a direct `fn-ref` taking one
+`SpecificPointer` and returning `void`. The callback and its callees must
+meet the concurrent entry rules. The pointer carries no permission to
+read a payload. C11 `tss_create` still takes explicit `null`. Success
+activates either kind of key even when its native value is zero.
 An inline callback with one opaque scoped input and a void result may
 declare `(c-ext-null destroy)` to admit only an absent function pointer.
 
