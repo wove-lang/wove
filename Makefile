@@ -2302,7 +2302,7 @@ test-stage-2-object-jobs: $(STAGE2)/object-jobs
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$<" "$(OBJECT_JOB_FIXTURES)/cases.tsv"
 
 $(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc observe.h inject.h) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
-	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-Iworker/pool --cflag=$(call shell_quote,-include$(abspath $(OBJECT_JOB_FIXTURES)/inject.h)) --cflag=$(call shell_quote,-I$(abspath $(OBJECT_JOB_FIXTURES))) --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
+	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=$(call shell_quote,-include$(abspath $(OBJECT_JOB_FIXTURES)/inject.h)) --cflag=$(call shell_quote,-I$(abspath $(OBJECT_JOB_FIXTURES))) --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
 
 # Compile the observer without the pool fault hook so its allocator calls the system malloc.
 $(STAGE2)/object-jobs-observe.o: $(OBJECT_JOB_FIXTURES)/observe.c $(OBJECT_JOB_FIXTURES)/observe.h Makefile
