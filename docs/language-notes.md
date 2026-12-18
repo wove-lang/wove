@@ -1489,8 +1489,24 @@ modules for POSIX threads. From a file in the project root, import just the
 operations you need, for example
 
 ```lisp
-(use wove-file "./worker/pool" (only open_lazy_pool try_map_owned_on try_close))
+(use wove-file "./worker" (only (type Worker) (type PoolFactory)))
+(use wove-file "./worker/pool" (only (type Pool) open_pool open_lazy_pool try_map_owned_on try_close))
+
+(impl PoolFactory Worker
+    (type Pool Pool)
+    (fn open-pool open_pool)
+    (fn open-lazy-pool open_lazy_pool))
+
+(impl Pool
+    (fn map (specialize try_map_owned_on Context Job Result run))
+    (fn try-close try_close))
 ```
+
+For a module defining `Context`, `Job`, `Result` and `run`, these bindings give
+`(Worker:open-lazy-pool 4u32 8u32)` and `(pool.map &context (move jobs) 4u32)`.
+Bindings are local. Give each additional specialization its own operation
+name, as in the [module renderer](../stage-2/emit/modules/schedule.wove).
+The [worker examples](../worker/README.md) cover dedicated threads and receipts.
 
 The [concurrent callback rules](#concurrent-native-callbacks) apply to each
 specialized handler and its reachable helpers. Jobs and results must satisfy

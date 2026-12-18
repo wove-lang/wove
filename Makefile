@@ -72,7 +72,7 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
 LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
-COMPILER_INPUTS := wovec.jsonc $(wildcard worker/pool/*.wove worker/pool/*.h) $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
+COMPILER_INPUTS := wovec.jsonc worker/worker.wove $(wildcard worker/pool/*.wove worker/pool/*.h) $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing

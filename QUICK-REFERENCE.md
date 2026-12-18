@@ -255,7 +255,7 @@ Trait and inherent methods allow hyphens and a final `?`. Bind `(fn is-open? is_
 ## Workers
 
 Import the [worker modules](docs/language-notes.md#worker-pools) with `use wove-file`.
-These examples use a `Send` job and result and a `Sync` context.
+With the [pool bindings](docs/language-notes.md#worker-pools), these examples use a `Send` job and result and a `Sync` context.
 
 | Operation | Example |
 | --- | --- |
@@ -263,8 +263,8 @@ These examples use a `Send` job and result and a `Sync` context.
 | Check admission | `(call (specialize accepted Job Result) &ticket)` |
 | Collect an accepted job | `(call (specialize finish Job Result digest) (move ticket))` |
 | Recover a refused job | `(call (specialize recover Job Result) (move ticket))` |
-| Open a pool on demand | `(call open_lazy_pool 4u32 8u32)` returns an optional pool. |
-| Map in input order | `(call (specialize try_map_owned_on Context Job Result run) &pool &context (move jobs) 4u32)` |
+| Open a pool on demand | `(Worker:open-lazy-pool 4u32 8u32)` returns an optional pool. |
+| Map in input order | `(pool.map &context (move jobs) 4u32)` |
 
 ## C interop
 
