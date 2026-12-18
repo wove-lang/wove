@@ -8,10 +8,11 @@
 	and tree base for binding, call-site identity, and diagnostics. Use the
 	canonical virtual path and declared module name to namespace C identities.`)
 
+	(use wove-lib "lib:base/base10" (only read_decimal_digits))
 	(use wove-lib "lib:bytes" (only bytes_equal_span))
-	(use wove-file "../c/arguments.wove" (only is_c_null_mode is_c_value_mode is_c_scanned_array_mode is_c_bytes_mode is_c_storage_mode (value c_open_variadic_tail) is_c_string_view_mode))
+	(use wove-file "../c/arguments.wove" (only process_storage_mode is_c_null_mode is_c_value_mode is_c_scanned_array_mode is_c_bytes_mode is_c_storage_mode (value c_open_variadic_tail) is_c_string_view_mode))
 	(use wove-file "../c/gather.wove" (only accepts_vector_storage checked_vector_access (type NativeVectorAccess)))
-	(use wove-file "../c/mode.wove" (only (type RuntimeDivisor) (type InputSource) (type CArgumentMode)))
+	(use wove-file "../c/mode.wove" (only (type RuntimeDivisor) (type StateExtent) (type InputSource) (type CArgumentMode)))
 	(use wove-file "../diagnostics/array_initializers.wove" (only array_initializer_count_context))
 	(use wove-file "../diagnostics/captured.wove" (only (type CapturedDiagnosticFacts) no_captured_diagnostic_facts clear_captured_diagnostic_facts store_captured_diagnostic_facts))
 	(use wove-file "../diagnostics/context.wove" (only (type FunctionSection) (type MissingFunctionSections) (type SourceLocation) (type DiagnosticContext) no_source_location no_diagnostic_context))
@@ -34,7 +35,7 @@
 	(use wove-file "../source/c_records.wove" (only (value obligation_marker)))
 	(use wove-file "../source/c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "../source/c_scope.wove" (only connect_bridge_overlay declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only terminated_result native_name_pair storage_alternative (type NativeNamePair) record_bytes nullable_output bounded_output nullable_input bounded_input record_copy_contract allocation_when_null borrowed_text_field read_c_snapshot is_optional_byte_owner array_snapshot_element))
+	(use wove-file "../source/c_snapshots.wove" (only native_operand terminated_result native_name_pair storage_alternative (type NativeNamePair) record_bytes nullable_output bounded_output nullable_input bounded_input record_copy_contract allocation_when_null borrowed_text_field read_c_snapshot is_optional_byte_owner array_snapshot_element))
 	(use wove-file "../source/c_source_relations.wove" (only check_c_source_relation))
 	(use wove-file "../source/exports.wove" (only c_export_directive))
 	(use wove-file "../source/failure.wove" (only admission_reason_context no_source_failure))
@@ -1457,6 +1458,8 @@
 	(let region_mask_marker "c-ext-forbid-bits")
 	(let region_bytes_marker "c-ext-region-bytes")
 	(let required_field_marker "c-ext-require-field")
+	(let state_start_marker "c-ext-state-init")
+	(let state_select_marker "c-ext-state-select")
 	(let qualified_origin_marker "c-ext-qualified-init")
 	(let qualified_read_marker "c-ext-qualified-read")
 	(let preserving_storage_marker "c-ext-preserves-qualification")
@@ -3475,6 +3478,7 @@
 				(@doc "An identity query has one absent owner input and a nonescaping opaque pointer result.")
 				(then (return (call entry_at result_node -1i32 23u32))))
 
+			(let-mut state_slot -1i32)
 			(let-mut has_text_selector false)
 
 			(for (let ordinal) (range next_param limit)
@@ -3482,6 +3486,91 @@
 				(body
 					(let item parameters[ordinal.to-u32])
 					(let site nodes[item/name.to-u32]/parent)
+					(let formal_parts (call form_parts &arena &nodes nodes[site.to-u32]))
+					(let-mut state item)
+
+					(match (call native_operand &arena &nodes formal_parts &state_start_marker)
+						(@doc "An initializer explicitly names its caller-supplied count and positive minimum capacity.")
+						(case Absent)
+						(case Invalid
+							(let bad)
+							(return (call entry_at nodes[bad.to-u32] -1i32 23u32)))
+						(case Name
+							(let target)
+							(let name nodes[target.to-u32])
+							(let size
+								(call find_parameter
+									&arena &nodes name &parameters next_param limit))
+
+							(if
+								(:or?
+									size.ltz?
+									name/next_sibling.ltz?
+									(:not? (call is_native_integer parameters[size.to-u32]/type))
+									(:not? (call is_c_value_mode parameters[size.to-u32]/c_mode)))
+								(@doc "The count must retain its exact native integer type.")
+								(then (return (call entry_at name -1i32 23u32))))
+
+							(let bound nodes[name/next_sibling.to-u32])
+							(let minimum
+								(call read_decimal_digits
+									&arena bound/start bound/end 429496729u32 5u32))
+
+							(if
+								(:or?
+									bound/next_sibling.not-ltz?
+									minimum/valid.not?
+									minimum/magnitude.eqz?)
+								(@doc "Reject an absent, zero or unrepresentable bound.")
+								(then (return (call entry_at bound -1i32 23u32))))
+
+							(set state/c_mode
+								(CArgumentMode:StateInitialize
+									(StateExtent:new
+										(ordinal (:sub size next_param))
+										(minimum minimum/magnitude))))))
+
+					(match (call native_operand &arena &nodes formal_parts &state_select_marker)
+						(@doc "A selector identifies the initializer in its own canonical native bridge.")
+						(case Absent)
+						(case Invalid
+							(let bad)
+							(return (call entry_at nodes[bad.to-u32] -1i32 23u32)))
+						(case Name
+							(let target)
+
+							(if
+								(:or?
+									(call process_storage_mode state/c_mode)
+									nodes[target.to-u32]/next_sibling.not-ltz?)
+								(@doc "A single pointer cannot both initialize and reuse the same storage.")
+								(then (return (call entry_at nodes[site.to-u32] -1i32 23u32))))
+
+							(set state/c_mode (CArgumentMode:StateSelect target))))
+
+					(if (call process_storage_mode state/c_mode)
+						(@doc "Do not grant access through indirect, optional or copying parameter contracts.")
+						(then
+							(if
+								(:or?
+									state_slot.not-ltz?
+									contracts/macro
+									contracts/variadic.nez?
+									immediate/present.not?
+									presence/present.not?
+									(:not? (call is_scoped_native_pointer &records item/type))
+
+									(match item/c_mode
+										(@doc "The explicit address cannot carry any other contract.")
+										(case Value false)
+										(case _ true)))
+								(@doc "Only one non-null process storage operand and an opaque pointer result are permitted.")
+								(then (return (call entry_at nodes[site.to-u32] -1i32 23u32))))
+
+							(set state_slot ordinal)
+							(set extents extents.inc)
+							(:set parameters ordinal.to-u32 state)))
+
 					(let input
 						(call read_c_marker
 							&arena &nodes (call form_parts &arena &nodes nodes[site.to-u32])
@@ -3795,6 +3884,30 @@
 								(@doc "Only unconditional void destruction may retire the slot.")
 								(then (return (call entry_at result_node -1i32 23u32)))))
 						(case _))))
+
+			(if state_slot.not-ltz?
+				(@doc "Only plain scalar companions can surround an opaque state address. Count indexing must follow the actual argument list.")
+				(then
+					(for (let index) (range next_param limit)
+						(@doc "Exclude hidden, pointer-bearing or converted companions that could change the dispatch order.")
+						(body
+							(let formal parameters[index.to-u32])
+
+							(if
+								(:and?
+									(:ne? index state_slot)
+									(:or?
+										(match formal/c_mode
+											(@doc "No other parameter transformation may depend on the process object.")
+											(case Value false)
+											(case _ true))
+
+										(:or?.not?
+											(call is_native_integer formal/type)
+											(call is_builtin_integer formal/type))))
+								(@doc "Check the completed parameter after all contracts have been applied.")
+								(then
+									(return (call entry_at nodes[formal/name.to-u32] -1i32 23u32))))))))
 
 			(let-mut copy_outcome 0u32)
 

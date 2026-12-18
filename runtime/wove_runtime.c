@@ -479,6 +479,21 @@ void wvrt_check_c_field(int valid, int32_t file, uint32_t start, uint32_t end) {
 	if (!valid) wvrt_trap_at_span(file, start, end, "unexpected C record field value");
 }
 
+// The caller serializes access, including foreign reentry. A failed initialization still spends this object.
+void *wvrt_start_storage(void *data, size_t capacity, bool *attempted, uintmax_t bytes,
+	uint32_t minimum, int32_t file, uint32_t start, uint32_t end) {
+	// Exclude invalid sizes even on targets whose initializer reports a non-null previous state on failure.
+	if (bytes < minimum || bytes > capacity) {
+		wvrt_record_capacity_trap(file, start, end);
+	}
+	// Reentry and a second initializer at a different call site both encounter the same guard.
+	if (*attempted) {
+		wvrt_trap_at_span(file, start, end, "native static storage already used");
+	}
+	*attempted = true;
+	return data;
+}
+
 // Fail before a native call can write beyond the caller's complete record.
 _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end) {
 	wvrt_trap_at_span(file, start, end, "C record capacity out of bounds");

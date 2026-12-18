@@ -3,11 +3,13 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Evaluate provisional canonical checked rows in language order before provenance acceptance. Replay calls the same transfer/query routines and never invokes the syntax planner or deferred finalizer.")
 
+	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-file "../../c/arguments.wove" (only requires_storage_qualification))
 	(use wove-file "../../c/gather.wove" (only checked_vector_access))
 	(use wove-file "../../ir/expression/boolean.wove" (only (type BooleanOperator) short_circuits))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation is_unknown_operation))
 	(use wove-file "../../source/array_growth.wove" (only is_array_growth))
+	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/types.wove" (only is_builtin_scalar))
 	(use wove-file "../borrowed_places.wove" (only is_temporary_carrier_borrow))
@@ -67,6 +69,38 @@
 	(use wove-file "./source_ranges.wove" (only completed_source_range))
 	(use wove-file "./store.wove" (only current_local_place_value (type HeapStoreEffect) checked_heap_store_provenance checked_fixed_store_provenance invalidate_array_occurrences take_current_local_place))
 	(use wove-file "./values.wove" (only provenance_value join_provenance_values))
+
+	(fn prepared_storage (params (source &[]u8) (nodes &[]SourceNode) (context &ProvenanceContext) (object ScalarExpression) (initializer i32)) (returns bool)
+		(@doc "A named initializer denotes a domain only inside the selector's own defining bridge.")
+		(body
+			(let wanted nodes[initializer.to-u32])
+			(let selector nodes[object/auxiliary_first.to-u32])
+			(let bridge (call declaring_c_bridge &source &nodes nodes[selector/parent.to-u32]))
+
+			(for (let proof) &context/flow/outputs/initialized
+				(@doc "Intersected facts for other declarations or equally sized objects cannot authorize this address.")
+				(body
+					(if (:eq? proof/binding object/target)
+						(@doc "Check the declaration attached to this exact storage.")
+						(then
+							(match proof/validity
+								(@doc "A successful ordinary write provides no state-domain evidence.")
+								(case Prepared
+									(let id)
+									(let name nodes[id.to-u32])
+									(return
+										(:and?
+											bridge.not-ltz?
+											(:eq?
+												(call declaring_c_bridge
+													&source &nodes nodes[name/parent.to-u32])
+												bridge)
+											(call same_bytes
+												&source name/start name/end &source wanted/start
+												wanted/end))))
+								(case _))))))
+
+			(return false)))
 
 	(fn direct_parameter_scalar (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
 		(@doc "Recognize one scalar projection directly through an exclusive Wove record parameter.")
@@ -426,6 +460,25 @@
 			(if context/flow/reachable.not?
 				(@doc "A terminal operand leaves no reachable parent operation.")
 				(then (return (call entry_at node site 0u32))))
+
+			(if (call is_operation row/kind Operation:ProcessAddress)
+				(@doc "An address can cross the native boundary only under its original state contract.")
+				(then
+					(match row/argument_mode
+						(@doc "Initialization checks the size and single-use guard at runtime. Selection needs a path proof.")
+						(case StateInitialize (let _))
+						(case StateSelect
+							(let initializer)
+
+							(if
+								(:not?
+									(call prepared_storage
+										&source_bytes &nodes &context row initializer))
+								(@doc "Reject an uninitialized, uncertain or unrelated state object.")
+								(then (return (call entry_at node -1i32 24u32)))))
+						(case _ (return (call entry_at node -1i32 24u32))))
+
+					(return (call entry_at node site 0u32))))
 
 			(if (call is_operation row/kind Operation:DirectCall)
 				(@doc "Revalidate explicit scatter roles and every actual competing lender only after all original native call operands have completed, before any call effect or result.")
