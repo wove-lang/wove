@@ -1879,6 +1879,28 @@ paired again or left to implicit cleanup. Release the entire region with
 the pair for retry. Success permits separate key discharge. An unchecked
 release or a join with incompatible associations proves no detachment.
 
+For deferred POSIX cancellation, save the previous state in a mutable
+`i32` local and restore it exactly once after cleanup. A new thread starts
+with its own cancellation state. Protect its entry independently.
+
+```wove
+(let-mut previous 0i32)
+(let-mut scratch 0i32)
+(if (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)).nez? (then (call abort)))
+(if (call pthread_setcancelstate previous (&mut scratch)).nez? (then (call abort)))
+```
+
+The first parameter's `(c-ext-request mask PTHREAD_CANCEL_DISABLE)`
+contract requires a fixed native signature with a signed integer selector,
+a mutable signed integer output and a signed integer status. Test each
+call directly with `.eqz?` or `.nez?` in an `if`. After a successful disable,
+only the matching restore may read the saved state. A failed restore
+leaves the obligation active. Use a separate output local on restoration.
+Complete every join and release local owners before restoration, which
+may deliver pending cancellation. The caller must ensure that no enclosing
+cleanup depends on execution continuing past that point. Asynchronous
+cancellation is unsupported.
+
 Declare an opaque native record with `(@pragma (c-ext-obligation))`.
 Its mutable local starts empty with `struct:alloc`. The first formal of
 a fixed native function returning `i32` carries a request marker.

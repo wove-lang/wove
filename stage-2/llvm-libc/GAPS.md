@@ -77,8 +77,9 @@ need separate lifetime and ownership proofs.
 
 A raw entry can terminate with `pthread_exit null` or Linux `thrd_exit`
 with an integer status when all callers have finished cleanup. The joining
-thread still owns its join or detach obligation. `pthread_cancel`,
-`pthread_setcancelstate`, `pthread_setcanceltype` and `pthread_testcancel`
+thread still owns its join or detach obligation. For deferred cancellation,
+`pthread_setcancelstate` accepts a checked disable and matching restoration.
+Arbitrary enabling, `pthread_cancel`, `pthread_setcanceltype` and `pthread_testcancel`
 need a separate proof for pending cancellation, re-enabling delivery,
 native cancellation points and cleanup handlers. Asynchronous cancellation
 also needs safety at every interruptible instruction.
