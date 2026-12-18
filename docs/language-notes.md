@@ -3213,6 +3213,20 @@ the exact same window to `native:position`. For example, a match at the
 second `WChar` of the searched text has position 1 regardless of its byte
 width. Mutable views and adapters that copy input remain excluded.
 
+A bridge can restrict its promise to selected values of a separate ordinary
+`i32` argument on a `(writes maybe)` output. For example,
+`(c-ext-interior-output end text (when base (range 2 37) 0))` guarantees
+that a present slot is written on normal return for 2 through 36 and for 0.
+The range is nonempty and excludes its upper endpoint. The optional last
+operand adds one value. Use bare nonnegative decimal bounds in the declaration.
+
+Wove checks the actual integer literal at the call. A matching value lets
+a single known destination carry the original input window while preserving
+both lender histories. A missing slot receives no write. Other values and
+computed selectors keep the ordinary maybe-write rules and supply no new
+window. The compiler emits the original arguments once without a runtime
+selector test.
+
 This is a trusted native promise: every non-null returned or written cursor is
 an element boundary in that actual input window, or one-past, with the same
 array backing. Wove does not inspect the native implementation or verify that
@@ -3306,12 +3320,10 @@ ordinary owning copy, append NUL and lend that real owner. The copy does not
 borrow its original source. Argument views supplied to `main` exclude the host
 NUL, so they require explicit preparation before these calls. Invalid-base
 integer conversions leave the end pointer unspecified; do not read that slot
-after such a call. A possible write with an unspecified pointer is stronger
-than merely retaining an old null: the existing generic contracts cannot
-conditionally establish an interior relation for these APIs without narrowing
-their native base/errno domain. Their declarations therefore retain no
-interior-output promise. A user-authored checked offset adapter can instead produce
-an independent numeric position, under its separate adapter contract.
+after such a call. For a literal base of 0 or 2 through 36, a present
+slot supports `native:position` against the original text, including when
+conversion stops at the start or reports a range error. This also applies
+to the four narrow integer conversions with explicit locale arguments.
 
 A fixed native function can publish a scoped alias into an initialized local:
 

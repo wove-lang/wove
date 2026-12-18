@@ -3,7 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Prove output-only initialization and publish complete readonly descriptor effects into exact original slots after ordered operands finish normally.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value parameter_reference_kind) (value c_null_argument_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value integer_literal_kind) (value parameter_reference_kind) (value c_null_argument_kind)))
+	(use wove-file "../../source/generics.wove" (only (value normalized_i32_literal)))
+	(use wove-file "../../source/literals.wove" (only read_integer_magnitude))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../descriptor/origin.wove" (only native_handle_operation_origin (type DescriptorSource)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
@@ -20,7 +22,7 @@
 	(use wove-file "../provenance/loans.wove" (only register_provenance_loan provenance_loan_count provenance_loan))
 	(use wove-file "../provenance/results.wove" (only checked_source_loans))
 	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
-	(use wove-file "../provenance/values.wove" (only loan_leaf_value retain_checked_shape (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
+	(use wove-file "../provenance/values.wove" (only retain_exact_source_window loan_leaf_value retain_checked_shape (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
 	(use wove-file "../records.wove" (only place_borrow_kind (type ScalarRecord) is_scoped_native_value is_native_maybe_output_slot_reference place_reference_target required_output_slot_reference is_optional_output_slot_reference))
 	(use wove-file "../requests/state.wove" (only (type RequestPhase) set_request_phase))
 	(use wove-file "../scoped_native/mutable.wove" (only acquire_mutable_native_cursor))
@@ -28,7 +30,7 @@
 	(use wove-file "./access.wove" (only output_slot_origin))
 	(use wove-file "./roles.wove" (only (value output_forward_use)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_formals_count output_formals_at output_calls_count output_calls_at))
-	(use wove-file "./source.wove" (only))
+	(use wove-file "./source.wove" (only (type OutputWindow) (type OutputSelector)))
 	(use wove-file "./states.wove" (only initialized_record (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
 
 	(fn seed_output_slots (params (context (mut ProvenanceContext))) (returns bool)
@@ -267,7 +269,7 @@
 						(type formal/payload) (has_value initialized) (value value)
 						(history history))))))
 
-	(fn publish_output_destination (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (origin PlaceOrigin) (incoming u32) (conditional bool) (correlated bool)) (returns bool)
+	(fn publish_output_destination (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (origin PlaceOrigin) (incoming u32) (conditional bool) (correlated bool) (window OutputWindow)) (returns bool)
 		(@doc "Publish into one original possible named destination only after its complete lender and lexical lifetime are known; conditional destinations retain old/new contents and conservative histories.")
 		(body
 			(if origin/local
@@ -306,7 +308,15 @@
 
 							(set value
 								(call join_provenance_values
-									(&mut context/values) old/value incoming))))
+									(&mut context/values) old/value incoming))
+
+							(match window
+								(@doc "Keep both lender histories for a maybe slot. A proven write to this one destination determines its current window.")
+								(case Guaranteed
+									(set value
+										(call retain_exact_source_window
+											(&mut context/values) value proposed/window)))
+								(case _))))
 
 					(return
 						(call replace_binding_provenance
@@ -322,6 +332,36 @@
 							(&mut context) &records formal incoming correlated))))
 
 			(return (call store_formal_output (&mut context) &records formal incoming))))
+
+	(fn selects_window (params (source &[]u8) (literal ScalarExpression) (domain OutputSelector)) (returns bool)
+		(@doc "Only the checked argument row can establish the selector. Never evaluate arbitrary expressions during planning.")
+		(body
+			(if
+				(:or?
+					(:ne? literal/kind integer_literal_kind)
+					(:ne? literal/type 5u32)
+					literal/negative)
+				(@doc "Negative and computed arguments stay callable without the stronger promise.")
+				(then (return false)))
+
+			(let-mut value literal/word)
+
+			(if (:ne? literal/target normalized_i32_literal)
+				(@doc "Specializations already hold their full value. Authored literals use their checked radix and digit span.")
+				(then
+					(if literal/target.not-ltz?
+						(@doc "Inline character literals carry the value directly.")
+						(then (set value literal/target.to-u32))
+						(else
+							(let number
+								(call read_integer_magnitude
+									&source literal/start literal/end (:sub 0i32 literal/target)))
+							(set value number/low)))))
+
+			(return
+				(:or?
+					(:eq? value domain/extra)
+					(:and? (:not-lt? value domain/start) (:lt? value domain/limit))))))
 
 	(fn publish_output_calls (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
 		(@doc "After normal completion, use evaluated nullable/reference facts and finite original address loans. None publishes nothing; conditional selection joins old/new contents without claiming an unconditional write.")
@@ -586,7 +626,8 @@
 										(:not?
 											(call publish_output_destination
 												&source_bytes (&mut context) &nodes &records
-												&statements slot pending false false))
+												&statements slot pending false false
+												OutputWindow:Absent))
 										(@doc "The original input must outlive the entire state local.")
 										(then (return false))))
 								(case _ (return false)))
@@ -652,12 +693,28 @@
 						(@doc "The evaluated lender retains its exact complete readonly descriptor identity.")
 						(then (return false)))
 
+					(let-mut window OutputWindow:Absent)
+
+					(match effect/interior
+						(@doc "Only the completed selector row at this call can strengthen a conditional interior write.")
+						(case Absent)
+						(case OnWrite (set window OutputWindow:OnWrite))
+						(case When
+							(let domain)
+
+							(if
+								(call selects_window
+									&source_bytes expressions[domain/position.to-u32] domain)
+								(@doc "The bridge promises a write on every normal return for these values.")
+								(then (set window OutputWindow:Guaranteed)))))
+
 					(let-mut completed
 						(if (call is_scoped_native_value &records payload)
 							(@doc "The checked fixed native effect publishes the same opaque actual-lender substitution as a direct marked result.")
 							(then
 								(call completed_scoped_native_lender
-									(&mut context) &records source payload effect/interior))
+									(&mut context) &records source payload
+									(:ne? window OutputWindow:Absent)))
 							(else
 								(call completed_readonly_lender
 									(&mut context) &records source payload))))
@@ -706,7 +763,11 @@
 								(:not?
 									(call publish_output_destination
 										&source_bytes (&mut context) &nodes &records &statements
-										destination completed/value conditional correlated))
+										destination completed/value conditional correlated
+										(if (:or? maybe_absent (:ne? destinations.len 1u32))
+											(@doc "The selected output might not be this local. Never install a definite window for several possible addresses.")
+											(then OutputWindow:Absent)
+											(else window))))
 								(@doc "Any unsupported destination, missing write correlation or lifetime/lender failure rejects the entire publication.")
 								(then (return false)))))))
 

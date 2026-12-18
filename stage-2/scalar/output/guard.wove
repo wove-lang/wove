@@ -1,0 +1,99 @@
+(module scalar_output_guard
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Check a selector domain once at bridge registration and retain the resolved formal position.")
+
+	(use wove-lib "lib:base/base10" (only read_decimal_digits))
+	(use wove-file "../../source/c_arguments.wove" (only find_named_c_formal))
+	(use wove-file "../../source/c_markers.wove" (only matches_pragma))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/node_kind.wove" (only (type SourceNodeKind)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "./source.wove" (only (type InteriorOutput) (type OutputSelector)))
+
+	(let when_name "when")
+	(let range_name "range")
+
+	(fn read_output_guard (params (source &[]u8) (nodes &[]SourceNode) (first i32) (site i32)) (returns InteriorOutput)
+		(@doc "A written guard must select a nonempty half-open interval and may include one additional nonnegative i32 value.")
+		(body
+			(let node nodes[site.to-u32])
+
+			(if (:or? (:ne? node/kind SourceNodeKind:Form) node/next_sibling.not-ltz?)
+				(@doc "Require one complete guard after the lender.")
+				(then (return InteriorOutput:Absent)))
+
+			(let form (call form_parts &source &nodes node))
+
+			(if
+				(:or?
+					form/head.ltz?
+					form/operands.ltz?
+					form/metadata.not-ltz?
+					(:not? (call matches_pragma &source nodes[form/head.to-u32] &when_name)))
+				(@doc "The guard introduces one selector, not arbitrary conditional syntax.")
+				(then (return InteriorOutput:Absent)))
+
+			(let name nodes[form/operands.to-u32])
+
+			(if (:or? (:ne? name/kind SourceNodeKind:Atom) name/next_sibling.ltz?)
+				(@doc "Only a bare formal can supply the selector.")
+				(then (return InteriorOutput:Absent)))
+
+			(let formal (call find_named_c_formal &source &nodes first name))
+			(let interval nodes[name/next_sibling.to-u32])
+
+			(if (:or? formal/position.ltz? (:ne? interval/kind SourceNodeKind:Form))
+				(@doc "The selector must resolve in the Wove-visible signature.")
+				(then (return InteriorOutput:Absent)))
+
+			(let bounds (call form_parts &source &nodes interval))
+
+			(if
+				(:or?
+					bounds/head.ltz?
+					bounds/operands.ltz?
+					bounds/metadata.not-ltz?
+					(:not? (call matches_pragma &source nodes[bounds/head.to-u32] &range_name)))
+				(@doc "Use the same exclusive upper bound as iteration ranges.")
+				(then (return InteriorOutput:Absent)))
+
+			(let low nodes[bounds/operands.to-u32])
+
+			(if low/next_sibling.ltz?
+				(@doc "Both endpoints must be explicit.")
+				(then (return InteriorOutput:Absent)))
+
+			(let high nodes[low/next_sibling.to-u32])
+			(let start (call read_decimal_digits &source low/start low/end 214748364u32 7u32))
+			(let limit (call read_decimal_digits &source high/start high/end 214748364u32 8u32))
+
+			(if
+				(:or?
+					high/next_sibling.not-ltz?
+					start/valid.not?
+					limit/valid.not?
+					(:not-lt? start/magnitude limit/magnitude))
+				(@doc "Every admitted operand must fit the declared signed scalar.")
+				(then (return InteriorOutput:Absent)))
+
+			(let-mut extra start/magnitude)
+
+			(if interval/next_sibling.not-ltz?
+				(@doc "An isolated selector can share the guarantee without widening the contiguous range.")
+				(then
+					(let other nodes[interval/next_sibling.to-u32])
+					(let literal
+						(call read_decimal_digits &source other/start other/end 214748364u32 7u32))
+
+					(if (:or? other/next_sibling.not-ltz? literal/valid.not?)
+						(@doc "A second extra or a nonliteral cannot be part of this domain.")
+						(then (return InteriorOutput:Absent)))
+
+					(set extra literal/magnitude)))
+
+			(return
+				(InteriorOutput:When
+					(OutputSelector:new
+						(position formal/position) (start start/magnitude) (limit limit/magnitude)
+						(extra extra)))))))

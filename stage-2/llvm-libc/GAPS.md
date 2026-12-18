@@ -29,7 +29,7 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-55 spellings in 17 headers have no same-name Wove
+55 spellings in 16 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
@@ -527,13 +527,13 @@ The three floating conversions always write a present slot on normal return,
 including no-conversion and range cases, and expose their trusted original
 input relation for `native:position` and ordinary readonly parsing.
 
-The integer conversions retain `(writes maybe)` and both possible lender
-sets. Invalid-base output may remain unchanged or be unspecified; it must not
-be read or projected. A known-null prior does not certify the relation of a
-possibly written unspecified pointer. Existing generic contracts cannot express
-the required conditional output validity over the full native base/errno
-domain, and errno/return tests do not refine it. These declarations remain
-unchanged without an interior-output promise; no native argument is narrowed.
+For the six narrow integer conversions, a base literal of 0 or 2 through
+36 proves a present end slot is written into the original input on normal
+return. This includes no conversion and range errors. Use `native:position`
+against that same input. A computed or out-of-domain base still reaches the
+native function and supplies no position proof. An invalid base can leave
+the output unspecified, so do not read it. Both lender histories remain
+in force. Neither errno nor a numeric result establishes the base domain.
 
 `wcstol`, `wcstoll`, `wcstoul` and `wcstoull` likewise expose the original
 `ConstWCharCursor`, nullable initialized mutable `WCharCursor` end slot and
@@ -573,8 +573,8 @@ use the same contract through Darwin `xlocale.h` and Linux `stdlib.h` where
 native headers expose them. All four original operands remain caller supplied,
 including the full base and nullable initialized end-pointer slot. The live
 locale loan ends with the call; output retains only its prior and text lenders.
-Native no-conversion, range and errno behavior is preserved. The same invalid-base
-output restrictions apply; no conditional interior-output authority is invented.
+The same literal-base position proof and invalid-base restrictions apply.
+Native no-conversion, range and errno behavior is preserved.
 
 `strtof_l`, `strtod_l` and `strtold_l` retain original checked NUL-terminated
 text, a nullable initialized mutable `CharCursor` end slot and the caller's
