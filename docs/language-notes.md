@@ -3966,6 +3966,14 @@ passed by value. Before the call, the byte count must fit in `size_t`
 and must not exceed the size of the original record. The check uses the
 captured arguments once and makes no claim about initialized output.
 
+For a fixed function or macro, `(c-ext-record-size mask bytes)` requires
+the captured count to equal the size of the complete opaque native record.
+Both arguments retain their declared positions and types. Use one extent
+contract per call. For Linux `CPU_AND_S`, the destination and both inputs
+have the same fixed type, so the destination size also applies to the inputs.
+Initialize masks before reading them, pass valid CPU indices, and keep
+the output separate from both shared inputs.
+
 For a fixed synchronous writer, combine
 `(c-ext-record-storage address (c-type "struct sockaddr *"))` with
 `(c-ext-bounded-output address length)`. The first operand borrows an
