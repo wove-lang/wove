@@ -22,6 +22,7 @@
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 	(use wove-file "../source/c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker))
+	(use wove-file "../source/c_owners.wove" (only read_c_owner))
 	(use wove-file "../source/c_records.wove" (only (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
 	(use wove-file "../source/c_snapshots.wove" (only native_name_pair (type NativeNamePair)))
@@ -4033,12 +4034,44 @@
 					(owner found) (named (NamedLayoutRead:new (known true) (row found)))))))
 
 	(fn pointer_owner_definition (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (name SourceNode)) (returns i32)
-		(@doc "Keep by-value owner results and fields limited to the existing pointer-handle contract.")
+		(@doc "Keep ordinary by-value owner results limited to the pointer-handle contract.")
 		(body
 			(let found
 				(call find_native_owner_layout
 					&source &nodes &records (&mut bindings) file source_base name))
 			(return (call pointer_owner_from_layout &records found))))
+
+	(fn movable_storage_field (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (found i32)) (returns bool)
+		(@doc "Moving an explicitly transferable fixed storage descriptor leaves the native object at its original address.")
+		(body
+			(if (:or? found.ltz? (:ne? records[found.to-u32]/native native_storage_owner_tag))
+				(@doc "Only the defining native storage declaration can opt into field transfer.")
+				(then (return false)))
+
+			(let declaration nodes[records[found.to-u32]/first.to-u32])
+			(let marker
+				(call read_c_marker
+					&source &nodes (call form_parts &source &nodes declaration)
+					&transferable_marker))
+
+			(if (:or? marker/error.gtz? marker/present.not?)
+				(@doc "Local-only storage keeps the established ownership boundary.")
+				(then (return false)))
+
+			(let owner (call read_c_owner &source &nodes declaration))
+
+			(match owner/storage
+				(@doc "Only fixed address storage with an ordinary destructor supports this representation.")
+				(case Address
+					(return
+						(:and?
+							owner/error.eqz?
+							owner/scoped.not?
+							owner/drop.not-ltz?
+							owner/tail.ltz?
+							owner/vector.ltz?
+							owner/borrow_as.ltz?)))
+				(case _ (return false)))))
 
 	(fn pointer_owner_from_layout (params (records &[]ScalarRecord) (found i32)) (returns i32)
 		(@doc "Keep the original pointer-handle storage restriction after the same canonical owner lookup.")
@@ -6714,13 +6747,19 @@
 			(let-mut named (call no_named_layout_read))
 
 			(if (:or?.not? payload (call is_generic_template layout) layout/specialization.not-ltz?)
-				(@doc "An ordinary struct field can hold a pointer owner selected in its defining module.")
+				(@doc "Resolve the field owner in its defining module so aliases cannot change the storage contract.")
 				(then
 					(let selected
 						(call read_native_owner_layout
 							&source &nodes &records (&mut bindings) layout/file layout/source_base
 							spelling))
 					(set named selected/named)
+
+					(if (call movable_storage_field &source &nodes &records selected/owner)
+						(@doc "The field owns the stable wrapper, never an inline copy of the native object.")
+						(then
+							(return (call native_owner_type records[selected/owner.to-u32]/first))))
+
 					(let owner (call pointer_owner_from_layout &records selected/owner))
 
 					(if owner.not-ltz?

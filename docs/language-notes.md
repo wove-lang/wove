@@ -4034,6 +4034,14 @@ accepts the returned pointer only on zero status. A failed call clears
 the slot without inspecting the output. Use the bare `c-ext-init` when
 the pointer itself determines whether cleanup is required even on error.
 
+A fixed `c-ext-owned` address-storage type with a destructor can declare
+`(c-ext-transferable)` to allow a Wove record field to own its storage.
+A move transfers the storage descriptor, keeping the native object at its
+original address. The receiving record now owns cleanup. Moved fields are
+inactive. The same initialization and held-state checks apply as for local
+storage. This does not grant `Send`, `Sync` or shared mutation. The bundled
+pthread mutex and condition types opt in.
+
 For a single outstanding acquisition on local initialized storage, declare
 `(c-ext-acquire lock (statuses 0 EOWNERDEAD))` on a fixed i32 operation
 taking an exclusive storage loan. It requires idle storage and establishes
