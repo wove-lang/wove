@@ -3327,3 +3327,24 @@ unrelated evidence. JSON and human output share the captured cause and static
 repair. Collector, metadata, missing sections, empty/extra returns, body and
 selection precedence remain unchanged. Named and callable functions retain their
 existing argument/result contracts; unselected tests remain unvalidated.
+
+
+## Retained test function section evidence (#3811)
+
+Selected test discovery now carries DiagnosticContext instead of a scalar reason.
+Its shared signature reader's existing missing params, returns, both, or body
+facts and duplicate params, returns, or body facts retain the original
+`function.missing_section` / `function.duplicate_section` explanation. Source23
+signature and Source24 body primaries and rejection order remain unchanged.
+The already captured first section row is projected by function_section_context
+while the original local nodes remain alive; no search or interned provider
+supplies provenance.
+
+Early graph preparation retains these captured section facts and original
+same-file related locations, plus existing test/returns causes. Existing owned
+normalizers validate their nominal alternatives and code/interval pairings and
+clear unrelated facts. Shared params/returns guidance states the test requirement
+for empty params and literal void without adding a renderer mode or source lookup.
+Earlier metadata, collector, test-parameter, result, empty/extra returns, body and
+selection contracts remain unchanged. The source probe's intentional primary-only
+protocol and artifact writer's existing error/count consumers remain intact.
