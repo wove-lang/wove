@@ -187,6 +187,7 @@ class Record:
 	payload_variants: tuple[tuple[str, str | None], ...] | None = None
 	tag_variants: tuple[str, ...] | None = None
 	shared: bool = False
+	drop_hook: str | None = None
 
 
 NamedType = Record | NativeType
@@ -703,11 +704,13 @@ def read_record(node: Form, index: int) -> tuple[str, Record]:
 		if not IDENTIFIER.fullmatch(field.tag) or field.tag in fields:
 			raise SourceError(field.line)
 		fields[field.tag] = RecordField(kind, f"wv_field_{field_index}", kind_node.line)
-	shared = any(item.tag == "shared" for entry in node.metadata if entry.tag == "@pragma" for item in entry.operands)
+	pragmas = list(native_pragmas(node))
+	shared = any(item.tag == "shared" for item in pragmas)
+	hook = next((identifier(checked_form(item, "drop", 1).operands[0]) for item in pragmas if item.tag == "drop"), None)
 	# Shared records have exactly one retained array descriptor.
 	if shared and len(fields) != 1:
 		raise SourceError(node.line)
-	return name, Record(f"wv_seed_record_{index}", fields, shared=shared)
+	return name, Record(f"wv_seed_record_{index}", fields, shared=shared, drop_hook=hook)
 
 
 # Give each named record a distinct C type with its fields in declaration order.
@@ -2185,6 +2188,26 @@ class FunctionEmitter:
 			if typed_conversion and destination == I32 and origin == U8:
 				return self.temporary(I32, f"(int32_t){value.c}")
 			return self.convert_integer(value, kind, node.line)
+
+		# Only independent arrays support transactional replacement with empty owners.
+		if expr.tag in ("struct:try-take", "struct:replace"):
+			take = expr.tag == "struct:try-take"
+			name, *args = checked_form(expr, arity=2 if take else 3).operands
+			record = self.records.get(identifier(name))
+			# Shared handles, drop hooks and foreign layouts must retain their original storage.
+			if (not isinstance(record, Record) or record.native or record.shared or record.drop_hook
+				or not record.fields or not all(isinstance(field.kind, BufferType) and field.kind.access == OWNED
+					for field in record.fields.values())):
+				raise SourceError(name.line)
+			# Transfer the incoming owner before borrowing the destination to reject self-replacement.
+			if not take:
+				incoming = self.typed(args[0], record)
+				place = self.borrow_record(args[1], RecordRef(record, True))
+				return self.temporary(record, f"wvrt_record_replace({record.c_name}, {place.c}, {incoming.c})")
+			place = self.borrow_record(args[0], RecordRef(record, True))
+			kind = OptionalRecord(record)
+			offsets = ", ".join(f"offsetof({record.c_name}, {m.c_name})" for m in record.fields.values())
+			return self.temporary(kind, f"wvrt_record_try_take({c_type(kind)}, {place.c}, {offsets})")
 
 		# An explicit clone retains the sole array and transfers a fresh handle to the caller.
 		if expr.tag == "struct:clone":
