@@ -3392,3 +3392,21 @@ Fresh cause-only statement/body transport and owned normalization discard stale
 semantic facts. JSON and human check/format presentation share the required
 binding/source grammar and a verified range-loop repair. No loop syntax, source
 admission, count walk, record fields or renderer lookup is added.
+
+
+## Unsupported statement forms (#3841)
+
+The existing statement-kind admission guard captures `StatementFormUnsupported`
+/ `statement.form_unsupported`. Source24 and the complete original form or atom
+primary remain unchanged. The guard precedes ordinary form-metadata admission;
+it proves no expression, resolved target, type, count or metadata validity.
+Earlier lexical, sequence-selection, receiver-resolution and unreachable errors
+keep priority. Admitted call, store, growth, binding, assignment, return, control
+and loop paths keep their later operand, name, type and ownership diagnostics.
+Value-if and value-match arms remain expression contexts.
+
+Fresh cause-only statement/body transport and owned normalization discard stale
+facts. Check and format share the explanation and conditional repairs: bind or
+return a value expression, or use `call` for a function invocation. Both repairs
+are checked and executed independently. No expression-statement syntax, discarded
+result admission, resolver search, record field or renderer validation is added.
