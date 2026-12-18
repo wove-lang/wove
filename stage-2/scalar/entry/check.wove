@@ -3,15 +3,17 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check native thread entry points against the completed concrete call graph.")
 
-	(use wove-file "../../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../../c/mode.wove" (only (type CallbackBuffer) (type CallbackPair) (type CArgumentMode)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../../source/c_markers.wove" (only (value thread_input_marker) read_c_marker (value thread_local_marker) (value thread_exit_marker) (value thread_safe_marker)))
+	(use wove-file "../../source/exports.wove" (only c_export_directive))
 	(use wove-file "../../source/module.wove" (only form_parts))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/types.wove" (only is_builtin_scalar void_type))
 	(use wove-file "../array/types.wove" (only optional_byte_owner_type))
+	(use wove-file "../callables/buffers.wove" (only buffer_operation))
 	(use wove-file "../capabilities.wove" (only can_send))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
@@ -34,7 +36,96 @@
 		(@doc "Associate an incoming guarantee with the original formal and any direct text copy needing that proof.")
 		(fields
 			(source InputSource)
-			(copy i32)))
+			(copy i32)
+			(load i32)
+			(store i32)))
+
+	(fn same_pair (params (left CallbackPair) (right CallbackPair)) (returns bool)
+		(@doc "Check the actual operand positions, independently of any matching native type spelling.")
+		(body
+			(return (:and? (:eq? left/pointer right/pointer) (:eq? left/count right/count)))))
+
+	(fn combine (params (left CallbackBuffer) (right CallbackBuffer) (site i32)) (returns CallbackBuffer)
+		(@doc "Every way to enter one body must agree. Neither edge order nor an unrelated caller can restore a lost proof.")
+		(body
+			(match left
+				(@doc "Track conflicting roles even when the receiver never dereferences its buffer. A counted output must still check its return.")
+				(case Unseen (return right))
+				(case Invalid (let _) (return left))
+				(case Opaque (match right
+					(@doc "Ordinary calls carry no native byte permission.")
+					(case Opaque (return left))
+					(case _)))
+				(case Input
+					(let first)
+
+					(match right
+						(@doc "Input loans must agree on both positions.")
+						(case Input
+							(let second)
+
+							(if (call same_pair first second)
+								(@doc "The signature grants the same readable range.")
+								(then (return left))))
+						(case _)))
+				(case Output
+					(let first)
+
+					(match right
+						(@doc "A different count cannot validate the original output.")
+						(case Output
+							(let second)
+
+							(if (call same_pair first second)
+								(@doc "The same output contract can be used in several tables.")
+								(then (return left))))
+						(case _))))
+
+			(return (CallbackBuffer:Invalid site))))
+
+	(fn check_buffer (params (source &[]u8) (nodes &[]SourceNode) (child ScalarFunction) (proof CallbackBuffer) (inputs &[]InputProof) (expressions (mut []ScalarExpression))) (returns i32)
+		(@doc "Bind the original incoming buffer only after checking every access, including those in unreferenced bodies.")
+		(body
+			(let-mut readable -1i32)
+			(let-mut writable -1i32)
+
+			(match proof
+				(@doc "Only the declared callback direction grants access.")
+				(case Input (let pair) (set readable (:add child/params pair/pointer)))
+				(case Output (let pair) (set writable (:add child/params pair/pointer)))
+				(case Invalid (let _) (return child/name))
+				(case _))
+
+			(for (let index) (range child/params (:add child/params child/arity))
+				(@doc "Unrelated formals and unproved incoming edges cannot supply the checked bound.")
+				(body
+					(let need inputs[index.to-u32])
+
+					(if (:and? need/load.not-ltz? (:ne? readable index))
+						(@doc "A store-only destination contains no readable input.")
+						(then (return need/load)))
+
+					(if (:and? need/store.not-ltz? (:ne? writable index))
+						(@doc "A read-only source cannot be mutated.")
+						(then (return need/store)))))
+
+			(if (:or? readable.not-ltz? writable.not-ltz?)
+				(@doc "An exported entry also admits calls from outside the checked graph.")
+				(then
+					(if
+						(:or?
+							child/declaration.ltz?
+							(:not-ltz?
+								(call c_export_directive
+									&source &nodes nodes[child/declaration.to-u32])))
+						(@doc "Native exports do not carry the table's buffer contract.")
+						(then (return child/name)))
+
+					(let-mut body_row expressions[child/body.to-u32])
+					(set body_row/argument_mode (CArgumentMode:CallbackBytes proof))
+					(:set expressions child/body.to-u32 body_row)))
+
+			(return -1i32)))
 
 	(fn retained_input (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (callee ScalarFunction) (formal i32) (previous InputSource)) (returns InputSource)
 		(@doc "Intersect the entry's incoming guarantees. A caller without a payload promise permanently excludes reads.")
@@ -263,7 +354,7 @@
 
 			(return true)))
 
-	(fn check_thread_entries (params (source &[]u8) (bindings (mut BindingView)) (records &[]ScalarRecord) (nodes &[]SourceNode) (functions &[]ScalarFunction) (count i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns EntryFailure)
+	(fn check_thread_entries (params (source &[]u8) (bindings (mut BindingView)) (records &[]ScalarRecord) (nodes &[]SourceNode) (functions &[]ScalarFunction) (count i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression))) (returns EntryFailure)
 		(@doc "Every admitted entry needs the same proof. Check the union of their reachable bodies to completion before accepting any cycle.")
 		(body
 			(let-mut visited ([]u8:alloc records.len))
@@ -271,16 +362,38 @@
 			(let-mut pending ([]i32:alloc count.to-u32))
 			(let-mut limit 0u32)
 			(let-mut inputs ([]InputProof:alloc parameters.len))
+			(let-mut incoming ([]CallbackBuffer:alloc count.to-u32))
+
+			(for (let index) (range 0u32 count.to-u32)
+				(@doc "An unseen body cannot claim any buffer role.")
+				(body
+					(:set incoming index CallbackBuffer:Unseen)))
 
 			(for (let index) (range 0u32 parameters.len)
 				(@doc "An unreferenced function has no evidence about the origin of its pointer.")
 				(body
-					(:set inputs index (InputProof:new (source InputSource:Unseen) (copy -1i32)))))
+					(:set inputs
+						index
+						(InputProof:new
+							(source InputSource:Unseen) (copy -1i32) (load -1i32) (store -1i32)))))
 
 			(for (let index) (range 0u32 expressions.len)
 				(@doc "A direct callback reference keeps its resolved concrete definition independently of source aliases.")
 				(body
 					(let row expressions[index])
+
+					(if (call buffer_operation &records &expressions row)
+						(@doc "Collect both access requirements on the original formal before intersecting all invocation paths.")
+						(then
+							(let formal expressions[row/first.to-u32]/target)
+							(let-mut need inputs[formal.to-u32])
+
+							(if (call is_operation row/kind Operation:ArrayIndex)
+								(@doc "A single access of the wrong direction invalidates this receiver.")
+								(then (set need/load index.to-i32))
+								(else (set need/store index.to-i32)))
+
+							(:set inputs formal.to-u32 need)))
 
 					(if
 						(:and?
@@ -305,6 +418,10 @@
 						(@doc "A separate edge without an explicit text promise invalidates this guarantee in every declaration order.")
 						(then
 							(let child functions[row/target.to-u32])
+							(let combined
+								(call combine
+									incoming[row/target.to-u32] CallbackBuffer:Opaque index.to-i32))
+							(:set incoming row/target.to-u32 combined)
 
 							(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
 								(@doc "Only a single-parameter receiver can request this proof.")
@@ -336,9 +453,21 @@
 
 					(let parent nodes[index]/parent)
 					(let invoke expressions[parent.to-u32])
+					(let-mut access CallbackBuffer:Opaque)
 
 					(if (call is_operation invoke/kind Operation:RecordInitializer)
-						(@doc "A table field stores a concurrent entry with no associated readable payload. Its ordinal never names a callee.")
+						(@doc "Only the resolved field can supply byte access, regardless of the native pointer spelling.")
+						(then
+							(match invoke/argument_mode
+								(@doc "Other uses retain opaque pointer transport.")
+								(case CallbackBytes (let mode) (set access mode))
+								(case _))))
+
+					(let combined (call combine incoming[row/target.to-u32] access index.to-i32))
+					(:set incoming row/target.to-u32 combined)
+
+					(if (call is_operation invoke/kind Operation:RecordInitializer)
+						(@doc "A table field stores a concurrent entry without a static text promise. Its ordinal never names a callee.")
 						(then
 							(let receiver functions[row/target.to-u32])
 
@@ -388,6 +517,18 @@
 				(@doc "Check even unused receivers before traversing the thread closure.")
 				(body
 					(let child functions[target.to-u32])
+
+					(if child/body.not-ltz?
+						(@doc "Require all byte accesses to have compatible concrete entry paths.")
+						(then
+							(let invalid
+								(call check_buffer
+									&source &nodes child incoming[target.to-u32] &inputs
+									(&mut expressions)))
+
+							(if invalid.not-ltz?
+								(@doc "Keep the error in the original receiving body.")
+								(then (return (EntryFailure:new (function target) (site invalid)))))))
 
 					(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
 						(@doc "A direct parameter copy was restricted to this shape by expression checking.")

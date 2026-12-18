@@ -45,9 +45,11 @@ Of these 47, the Darwin SDK and x86-64 glibc extension profiles declare
 neither linkability nor a safe lifetime.
 
 Linux `fopencookie` accepts a static or null cookie and an explicit
-`cookie_io_functions_t` table. Read and write callbacks still need
-bounded access to their buffers and the seek callback needs access to
-the in-out offset. Those pointers currently remain opaque.
+`cookie_io_functions_t` table. The seek callback reads and updates the
+original `off64_t` through an exclusive reference. The read callback may initialize a
+contiguous output prefix and the write callback may inspect the original
+input bytes within its declared size. A mutable caller-owned cookie with
+retained state still needs a lifetime and synchronization proof.
 
 `pthread_atfork` accepts three independently nullable handlers. All three
 roles currently require the same restricted async-signal-safe call graph,

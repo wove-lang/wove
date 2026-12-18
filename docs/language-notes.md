@@ -2092,6 +2092,37 @@ the memory behind them. Pass the table by value directly or from an
 immutable local. Individual addresses cannot be read, replaced or called
 through the table.
 
+A callback field can borrow an initialized scalar as `(mut T)`. The native
+caller must supply an exclusive, non-null pointer to the exact scalar type
+for the duration of the invocation. The receiver can read the original
+value and assign through the parameter with `set`, including when `T` is a
+nominal native integer. The address cannot escape.
+
+A callback field may lend a single byte buffer through its original pointer
+and integer capacity parameters. Name each parameter by a bare type spelling
+that appears exactly once in the signature. For example, a field with
+`(fn-type (params Context Destination Size) (returns SSize))` can include
+`(c-ext-callback-output Destination Size) (c-ext-output-count)` alongside
+the thread and nullable markers. The bridge promises an exclusive writable
+region of that size for the invocation. Write bytes with
+`([]:set destination index value)`. Start at zero and extend the initialized
+prefix one byte at a time. Rewriting earlier bytes is allowed. Holes, writes
+past capacity and positive results greater than the initialized prefix trap.
+Short results, zero and negative errors are forwarded unchanged.
+
+Use `(c-ext-callback-input Source Size)` for a readable initialized region.
+Read a byte with `([]:get source index)`. The native caller must keep both
+kinds of storage live through return. The pointer must be a scoped alias.
+The capacity is a nonnegative native integer or u32. For a counted output,
+Wove checks that the result is i32 or a native integer alias. The bridge
+author chooses the alias and is responsible for its signedness. Use a
+signed type when the callback can return negative errors. An unsigned
+alias such as size_t can report zero or a positive count. Clang compiles
+the declared native signature. Wove does not infer signedness from C.
+Positive counts must fit uintmax_t. All uses of a receiver must agree on direction and formal
+positions. Ordinary calls, exported entries and derived pointers do not
+provide this proof.
+
 Use `(@pragma (c-ext-callback-thread run))` on a fixed C function when
 `run` may execute on another thread. Supply a direct `fn-ref` with the exact
 declared signature. The native caller can retain the code address.

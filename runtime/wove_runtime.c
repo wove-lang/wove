@@ -2680,6 +2680,40 @@ uint8_t wvrt_slice_load_u8(const void *wvrtitems, uint32_t wvrtlength, uint32_t 
 	return ((const uint8_t *)wvrtitems)[wvrt_offset];
 }
 
+// Read an initialized input byte without narrowing the supplied native capacity.
+uint8_t wvrt_callback_load(const void *items, uintmax_t limit, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end) {
+	// An empty or absent input never provides an addressable byte.
+	if (!items || index >= limit) {
+		wvrt_trap_at_span(file, start, end, "callback input index out of bounds");
+	}
+	return ((const unsigned char *)items)[index];
+}
+
+// Writes may extend the initialized range by exactly one byte or replace an earlier byte.
+void wvrt_callback_store(void *items, uintmax_t limit, uint32_t index, uint8_t value,
+	uintmax_t *prefix, int32_t file, uint32_t start, uint32_t end) {
+	// Check the exclusive destination before forming the byte address.
+	if (!items || index >= limit) {
+		wvrt_trap_at_span(file, start, end, "callback output index out of bounds");
+	}
+	// Never allow an untouched byte inside the initialized prefix.
+	if (index > *prefix) {
+		wvrt_trap_at_span(file, start, end, "callback output leaves a gap");
+	}
+	((unsigned char *)items)[index] = value;
+	if (index == *prefix) ++*prefix;
+}
+
+// The initialized prefix is bounded by the original capacity at every store.
+void wvrt_callback_report(uintmax_t count, uintmax_t prefix,
+	int32_t file, uint32_t start, uint32_t end) {
+	// A shorter successful transfer is valid. Nonpositive results require no bytes.
+	if (count > prefix) {
+		wvrt_trap_at_span(file, start, end, "callback result exceeds initialized output");
+	}
+}
+
 // Check a Stage 2 index before deriving a backing storage address.
 size_t wvrt_slice_offset_at_span(uint32_t wvrtlength, uint32_t wvrtindex,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {

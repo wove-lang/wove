@@ -1,0 +1,128 @@
+(module callback_byte_bounds
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Resolve a retained field's bounded buffer contract against its exact callback signature.")
+
+	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
+	(use wove-file "../../c/mode.wove" (only (type CallbackBuffer) (type CallbackPair)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
+	(use wove-file "../../source/c_field_scope.wove" (only (value input_bytes) (value output_bytes)))
+	(use wove-file "../../source/c_snapshots.wove" (only native_name_pair))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../records.wove" (only (type ScalarRecord) callable_leaf_type callable_leaf_next is_scoped_native_pointer is_native_integer))
+
+	(fn buffer_operation (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns bool)
+		(@doc "Identify an indexed byte operation on a direct scoped formal. The completed entry graph must establish direction and extent before emission.")
+		(body
+			(return
+				(:and?
+					(:or?
+						(call is_operation row/kind Operation:ArrayIndex)
+						(call is_operation row/kind Operation:ArrayStore))
+					row/first.not-ltz?
+					(call is_operation
+						expressions[row/first.to-u32]/kind Operation:ParameterReference)
+					(call is_scoped_native_pointer &records expressions[row/first.to-u32]/type)))))
+
+	(fn position (params (source &[]u8) (nodes &[]SourceNode) (first i32) (name SourceNode)) (returns i32)
+		(@doc "A named leaf must occur exactly once among the original parameter type expressions.")
+		(body
+			(let-mut cursor first)
+			(let-mut ordinal 0i32)
+			(let-mut found -1i32)
+
+			(while cursor.not-ltz?
+				(@doc "A later occurrence makes the relationship ambiguous regardless of alias resolution.")
+				(body
+					(let item nodes[cursor.to-u32])
+
+					(if (call same_bytes &source item/start item/end &source name/start name/end)
+						(@doc "Only the complete bare type operand can match.")
+						(then
+							(if found.not-ltz?
+								(@doc "Never select the first of several matching inputs.")
+								(then (return -1i32)))
+
+							(set found ordinal)))
+
+					(set cursor item/next_sibling)
+					(set ordinal ordinal.inc)))
+
+			(return found)))
+
+	(fn pair (params (source &[]u8) (nodes &[]SourceNode) (first i32) (name i32)) (returns CallbackPair)
+		(@doc "Translate the explicit pointer and capacity names into the native calling order.")
+		(body
+			(let item nodes[name.to-u32])
+			(return
+				(CallbackPair:new
+					(pointer (call position &source &nodes first item))
+					(count (call position &source &nodes first nodes[item/next_sibling.to-u32]))))))
+
+	(fn buffer_access (params (source &[]u8) (nodes &[]SourceNode) (member SourceNode) (first i32)) (returns CallbackBuffer)
+		(@doc "The field reader already established mutually exclusive roles and paired output-count metadata.")
+		(body
+			(let parts (call form_parts &source &nodes member))
+
+			(match (call native_name_pair &source &nodes parts &input_bytes)
+				(@doc "A readable pointer has an initialized byte extent.")
+				(case Pair
+					(let name)
+					(return (CallbackBuffer:Input (call pair &source &nodes first name))))
+				(case Invalid (let site) (return (CallbackBuffer:Invalid site)))
+				(case Absent))
+
+			(match (call native_name_pair &source &nodes parts &output_bytes)
+				(@doc "A writable pointer supplies its initialized prefix count as the result.")
+				(case Pair
+					(let name)
+					(return (CallbackBuffer:Output (call pair &source &nodes first name))))
+				(case Invalid (let site) (return (CallbackBuffer:Invalid site)))
+				(case Absent (return CallbackBuffer:Opaque)))))
+
+	(fn leaf_at (params (records &[]ScalarRecord) (first i32) (index i32)) (returns u32)
+		(@doc "Read from the checked callable leaf chain in declared order.")
+		(body
+			(let-mut cursor first)
+
+			(for (let _) (range 0i32 index)
+				(@doc "Only positions resolved against this signature enter the chain.")
+				(body
+					(set cursor (call callable_leaf_next &records cursor))))
+
+			(return (call callable_leaf_type &records cursor))))
+
+	(fn valid_pair (params (records &[]ScalarRecord) (first i32) (relation CallbackPair)) (returns bool)
+		(@doc "Require a scoped nominal pointer with an independent scalar capacity.")
+		(body
+			(if
+				(:or?
+					relation/pointer.ltz?
+					relation/count.ltz?
+					(:eq? relation/pointer relation/count))
+				(@doc "Missing, repeated or identical formal positions cannot grant access.")
+				(then (return false)))
+
+			(let limit (call leaf_at &records first relation/count))
+			(return
+				(:and?
+					(call is_scoped_native_pointer
+						&records (call leaf_at &records first relation/pointer))
+					(:or? (call is_native_integer limit) (:eq? limit 11u32))))))
+
+	(fn valid_buffer (params (records &[]ScalarRecord) (first i32) (result u32) (access CallbackBuffer)) (returns bool)
+		(@doc "Validate the relation even when callers always initialize the field to null.")
+		(body
+			(match access
+				(@doc "A counted output needs an actual integer return. Other callbacks retain their ordinary result rules.")
+				(case Input (let data) (return (call valid_pair &records first data)))
+				(case Output
+					(let data)
+					(return
+						(:and?
+							(:or? (call is_native_integer result) (:eq? result 5u32))
+							(call valid_pair &records first data))))
+				(case Opaque (return true))
+				(case _ (return false))))))

@@ -16,6 +16,7 @@
 	(use wove-file "../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../scalar/array/types.wove" (only is_array_owner optional_byte_owner_type is_optional_owner optional_owner_payload))
 	(use wove-file "../scalar/borrowed_places.wove" (only is_temporary_carrier_borrow))
+	(use wove-file "../scalar/callables/buffers.wove" (only buffer_operation))
 	(use wove-file "../scalar/descriptor/types.wove" (only descriptor_payload is_optional_descriptor))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) is_static_array_view is_indexed_record_place is_reference_element_value))
 	(use wove-file "../scalar/fields/destination.wove" (only (type NativePreparationDestination)))
@@ -70,6 +71,7 @@
 	(use wove-file "./c_storage.wove" (only write_storage_allocation write_storage_cleanup write_string_vector_view))
 	(use wove-file "./c_values.wove" (only has_c_values write_c_string_value write_typed_macro_value))
 	(use wove-file "./c_vectors.wove" (only write_c_vector_snapshot))
+	(use wove-file "./callback_bytes.wove" (only (value prefix_declaration) reports_output check_report write_buffer_access))
 	(use wove-file "./conditional.wove" (only write_conditional_edge))
 	(use wove-file "./descriptor.wove" (only write_descriptor_option))
 	(use wove-file "./drop.wove" (only (value drop_template) (value drop_initialize) (value drop_guard)))
@@ -2653,6 +2655,14 @@
 							&source &nodes &records expression (&mut output) offset &name_plan
 							writing))))
 
+			(if (call buffer_operation &records &expressions expression)
+				(@doc "An invocation buffer keeps the native address and independent count parameter.")
+				(then
+					(return
+						(call write_buffer_access
+							&source &nodes caller &parameters &expressions expression (&mut output)
+							offset &name_plan writing))))
+
 			(if
 				(:or?
 					(call is_operation kind Operation:ArrayLength)
@@ -3853,7 +3863,10 @@
 							&records &expressions (&mut output) cursor &name_plan writing))
 					(return (call c_byte (&mut output) next 59u8 writing))))
 
-			(if (:and? (:eq? kind StatementKind:Return) previous_owner.not-ltz?)
+			(if
+				(:and?
+					(:eq? kind StatementKind:Return)
+					(:or? previous_owner.not-ltz? (call reports_output caller &expressions)))
 				(@doc "Save the return value before releasing live owners.")
 				(then
 					(:set cursor
@@ -3865,6 +3878,14 @@
 							&source &nodes root tree_base caller &members &functions &parameters
 							&records &expressions (&mut output) cursor &name_plan writing))
 					(:set cursor (call c_byte (&mut output) cursor 59u8 writing))
+
+					(if (call reports_output caller &expressions)
+						(@doc "Compare the captured result with the initialized prefix before returning to native code.")
+						(then
+							(set cursor
+								(call check_report
+									caller &nodes index (&mut output) cursor &name_plan writing))))
+
 					(let-mut transferred -1i32)
 
 					(if
@@ -4099,6 +4120,12 @@
 			(let-mut index function/first_statement)
 			(let outer function/body)
 			(let-mut block outer)
+
+			(if (call reports_output function &expressions)
+				(@doc "Each invocation starts with an empty initialized prefix, including recursive native reentry.")
+				(then
+					(set cursor
+						(call c_literal_text &prefix_declaration (&mut output) cursor writing))))
 
 			(while (:or? index.not-ltz? (:ne? block outer))
 				(@doc "Continue through statements and leave nested blocks until the outer body ends.")
