@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check explicit native obligations whose transitions depend on direct status comparisons.")
 
+	(use wove-file "../../c/arguments.wove" (only requires_storage_qualification))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
@@ -16,6 +17,7 @@
 	(use wove-file "../records.wove" (only mutable_scalar_target))
 	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./calls.wove" (only (type RequestCall)))
+	(use wove-file "./retention.wove" (only local_owner))
 	(use wove-file "./state.wove" (only (type RequestPhase) request_phase set_request_phase change_phase retains_request))
 
 	(fn transition_link (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
@@ -286,13 +288,45 @@
 				(&mut context/flow/requests) binding scope (RequestPhase:ThreadFrame handle))
 			(return true)))
 
+	(fn acquire_configured (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (site i32) (handle i32)) (returns bool)
+		(@doc "Pin each configured storage input for a single acquisition. The allocation remains independently reserved even after synchronization.")
+		(body
+			(let-mut arg expressions[site.to-u32]/first)
+
+			(while arg.not-ltz?
+				(@doc "A nullable input with no address contributes no loan.")
+				(body
+					(if (call requires_storage_qualification expressions[arg.to-u32]/argument_mode)
+						(@doc "Only qualified readers can borrow configured storage for an acquisition.")
+						(then
+							(let binding (call local_owner &expressions arg))
+
+							(if binding.not-ltz?
+								(@doc "Skip explicit null, whose absence is verified separately.")
+								(then
+									(match (call request_phase &context/flow/requests/rows binding)
+										(@doc "Default storage stays reusable. A configured allocation cannot serve concurrent acquisitions.")
+										(case Idle)
+										(case Configured
+											(let _)
+											(call change_phase
+												(&mut context/flow/requests) binding
+												(RequestPhase:Running handle)))
+										(case _ (return false)))))))
+
+					(set arg nodes[arg.to-u32]/next_sibling)))
+
+			(return true)))
+
 	(fn held_by (params (phase RequestPhase) (handle i32)) (returns bool)
 		(@doc "A handle can release only its own possible frames. Incompatible associations stay pinned.")
 		(body
-			(return (match phase
-				(@doc "Only an exact binding establishes the synchronization relationship.")
-				(case ThreadFrame (let slot) (:eq? slot handle))
-				(case _ false)))))
+			(return
+				(match phase
+					(@doc "Only an exact binding establishes the synchronization relationship.")
+					(case Running (let slot) (:eq? slot handle))
+					(case ThreadFrame (let slot) (:eq? slot handle))
+					(case _ false)))))
 
 	(fn begin_obligation (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
 		(@doc "Acquire only an empty original slot and discharge only a proven live handle. No result has been tested yet.")
@@ -361,6 +395,13 @@
 				(case Observe (return true))
 				(case Acquire
 					(let _)
+
+					(if
+						(:not?
+							(call acquire_configured
+								(&mut context) &nodes &expressions request/site actual/target))
+						(@doc "Configured input storage must be free of any other acquisition.")
+						(then (return false)))
 
 					(if
 						(:not?
@@ -539,7 +580,30 @@
 							(if (call held_by row/phase binding)
 								(@doc "Leave loans belonging to other threads intact.")
 								(then
-									(set row/phase RequestPhase:Idle)
+									(match row/phase
+										(@doc "A retained receiver continues to reserve its allocation for serial reuse.")
+										(case Running
+											(let _)
+											(set row/phase RequestPhase:Uncertain)
+
+											(for (let other) &rows
+												(@doc "Find the independent loan that predates this acquisition.")
+												(body
+													(match other/phase
+														(@doc "No unrelated frame can restore the retained association.")
+														(case Reserved
+															(let owner)
+
+															(if (:eq? owner row/binding)
+																(@doc "Only the original backing remains valid.")
+																(then
+																	(set row/phase
+																		(RequestPhase:Configured
+																			other/binding))
+																	(break))))
+														(case _)))))
+										(case _ (set row/phase RequestPhase:Idle)))
+
 									(:set rows i row)))))))
 
 			(match request/effect

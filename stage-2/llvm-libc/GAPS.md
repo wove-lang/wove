@@ -35,13 +35,13 @@ only in the glibc extension profiles.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-51 spellings in 16 headers have no same-name Wove
+50 spellings in 16 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 51, the Darwin SDK and x86-64 glibc extension profiles declare
-17 on at least one target and 34 on neither. Availability alone establishes
+Of these 50, the Darwin SDK and x86-64 glibc extension profiles declare
+16 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `fopencookie` accepts a static or null cookie and an explicit
@@ -334,9 +334,12 @@ Linux `pthread_attr_getstack` accepts a local snapshot after a proven zero
 return from `pthread_getattr_np`. A successful query permits an opaque
 address presence test and a byte count. Plain `pthread_attr_init` supplies
 no stack address. Exclusive mutation invalidates the query permission.
-Darwin lacks the qualifying initializer. `pthread_attr_setstack` still needs
-retained stable storage through the created thread's lifetime. Attribute
-ownership alone grants no thread, synchronization or callback lifetime.
+Darwin lacks the qualifying initializer. `pthread_attr_setstack` accepts a
+successful `posix_memalign` allocation with its original immutable
+`<stddef.h>` byte count and a captured `getpagesize` result. The stack
+stays reserved after a failed launch or a successful join until successful
+attribute destruction. In-place replacement, detach, concurrent reuse,
+automatic guard pages and other allocation sources remain unsupported.
 
 Local POSIX and C11 mutexes, condition variables and POSIX read-write
 locks use stable initialized storage. Linux also exposes private spin

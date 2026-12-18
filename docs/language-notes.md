@@ -3910,6 +3910,42 @@ For example, `pthread_attr_init` establishes a joinable configuration for
 state loses the proof even if the caller requests a joinable thread.
 A separate query permission governs snapshots of an existing thread.
 
+A fixed native bridge can retain an aligned allocation across serial
+acquisitions. All three lifecycle operations return `i32` and succeed on
+zero. These parameter contracts use the native operands in order.
+
+* Mark the first formal of an output initializer with
+  `(c-ext-request aligned-allocation)` and declare
+  `(c-ext-init slot (statuses 0))`. The two remaining operands are the
+  native integer alignment and size. Test the result directly and keep the
+  original immutable byte count. Ordinary allocations with computed counts
+  still work but cannot establish a reusable extent.
+* Mark the first formal of a setter with
+  `(c-ext-request retain-allocation granule)` and
+  `(c-ext-preserves-qualification)`. Supply the qualified mutable storage,
+  the exclusive handle loan and the same immutable byte count.
+  `granule` names a fixed native zero-argument `i32` function. Bind its
+  positive result in an immutable local before the setter. The runtime
+  checks the actual address and positive size against that alignment
+  before entering C. No implicit query is made. On failure neither
+  owner is pinned. On success only a qualified acquisition and explicit
+  destruction can use the retaining storage.
+* Mark the consuming destructor formal with
+  `(c-ext-request end-retention)`. Directly test the status. A failed
+  destroy leaves the allocation reserved. A successful destroy ends the
+  reservation. Implicit cleanup cannot prove a successful release.
+
+For `pthread_attr_setstack`, bind `(call getpagesize)`, allocate with
+`posix_memalign` using the `Size` type from `<stddef.h>`, and pass
+`(call pthread_attr_setstack (&mut attrs) (&mut backing) size)`.
+Choose sufficient usable stack and arrange any necessary guard pages.
+The native implementation determines its own minimum and limits.
+A failed creation or successful join returns the configuration to the
+caller for serial reuse. A failed join leaves the thread live. Destroy
+the attributes successfully before freeing the allocation. Detach,
+concurrent reuse and changing the configuration in place are unsupported.
+A process exit can bound a failed cleanup path.
+
 A formal marked `(c-ext-query-origin)` on a fixed `c-ext-init` function
 certifies its exact original storage local on a directly proven zero return.
 Only a qualifying initializer for that storage type grants this permission.

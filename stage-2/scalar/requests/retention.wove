@@ -1,0 +1,155 @@
+(module scalar_request_retention
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Track the byte extent of a successful allocation and the distinct lifetimes of its retaining owner and each acquisition.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
+	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../output/states.wove" (only (type OutputValidity) output_proven))
+	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "./calls.wove" (only (type RequestCall)))
+	(use wove-file "./state.wove" (only (type RequestPhase) request_phase retains_request change_phase set_request_phase))
+
+	(fn local_owner (params (expressions &[]ScalarExpression) (site i32)) (returns i32)
+		(@doc "A handle loan must name the slot itself. A projection or parameter cannot establish a lasting local relationship.")
+		(body
+			(let operand expressions[site.to-u32]/first)
+
+			(if
+				(:or?
+					operand.ltz?
+					(:not?
+						(call is_operation
+							expressions[operand.to-u32]/kind Operation:LocalReference)))
+				(@doc "Only the original local can be pinned and released.")
+				(then (return -1i32)))
+
+			(return expressions[operand.to-u32]/target)))
+
+	(fn exact_size (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns i32)
+		(@doc "Use the declaration identity and native type of an immutable count, never equality of evaluated byte counts.")
+		(body
+			(let first nodes[site.to-u32]/next_sibling)
+			(let count expressions[nodes[first.to-u32]/next_sibling.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_operation count/kind Operation:LocalReference))
+					count/target.ltz?)
+				(@doc "Computed operands do not establish reusable capacity.")
+				(then (return -1i32)))
+
+			(let declaration nodes[count/target.to-u32]/parent)
+
+			(if (:or? declaration.ltz? (:ne? statements[declaration.to-u32]/kind StatementKind:Let))
+				(@doc "A mutable size could change before a retaining call.")
+				(then (return -1i32)))
+
+			(return count/target)))
+
+	(fn start_retention (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
+		(@doc "Keep both slots unavailable until the setter result proves which state was established.")
+		(body
+			(let owner (call local_owner &expressions request/argument))
+			(let backing
+				(call local_owner &expressions nodes[request/argument.to-u32]/next_sibling))
+			(let size (call exact_size &nodes &statements &expressions request/argument))
+
+			(if
+				(:or?
+					owner.ltz?
+					backing.ltz?
+					size.ltz?
+					(:eq? owner backing)
+					(:not?
+						(call output_proven &context/flow/outputs owner OutputValidity:Qualified))
+					(:not?
+						(call output_proven
+							&context/flow/outputs backing (OutputValidity:Allocated size)))
+					(call retains_request (call request_phase &context/flow/requests/rows owner))
+					(call retains_request (call request_phase &context/flow/requests/rows backing)))
+				(@doc "Reject an unproved allocation, lost owner qualification, or a second registration.")
+				(then (return false)))
+
+			(call set_request_phase
+				(&mut context/flow/requests) owner nodes[nodes[owner.to-u32]/parent.to-u32]/parent
+				(RequestPhase:Transition request/site))
+			(call set_request_phase
+				(&mut context/flow/requests) backing
+				nodes[nodes[backing.to-u32]/parent.to-u32]/parent (RequestPhase:Reserved owner))
+			(return true)))
+
+	(fn end_retention (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
+		(@doc "Only the consuming operation of an inactive receiver can release a configured span.")
+		(body
+			(let owner (call local_owner &expressions request/argument))
+
+			(match (call request_phase &context/flow/requests/rows owner)
+				(@doc "The ordinary unconfigured lifecycle remains independent of the status proof.")
+				(case Idle (return true))
+				(case Configured
+					(let _)
+					(call change_phase
+						(&mut context/flow/requests) owner (RequestPhase:Retiring request/site))
+					(return true))
+				(case _ (return false)))))
+
+	(fn refine_retention (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (request RequestCall) (success bool)) (returns void)
+		(@doc "Release on failed setup or successful teardown. A failed destructor cannot grant access to retained storage.")
+		(body
+			(let setup (match request/effect
+				(@doc "The setter lends storage and destruction consumes the retaining owner.")
+				(case RetainAllocation (let _) true)
+				(case _ false)))
+			(let owner (call local_owner &expressions request/argument))
+
+			(match (call request_phase &context/flow/requests/rows owner)
+				(@doc "Refine only the status of the matching in-flight transition.")
+				(case Retiring
+					(let origin)
+
+					(if (:or? setup (:ne? origin request/site))
+						(@doc "Only the consuming operation can end this loan.")
+						(then (return))))
+				(case Transition
+					(let origin)
+
+					(if (:or? setup.not? (:ne? origin request/site))
+						(@doc "An older status has no authority.")
+						(then (return))))
+				(case _ (return)))
+
+			(if (:and? setup success)
+				(@doc "Successful setup makes the receiver eligible for one acquisition at a time.")
+				(then
+					(let backing
+						(call local_owner &expressions nodes[request/argument.to-u32]/next_sibling))
+					(call change_phase
+						(&mut context/flow/requests) owner (RequestPhase:Configured backing))
+					(return)))
+
+			(if (:or? setup success)
+				(@doc "A failed release leaves both lifetimes unresolved, including automatic cleanup.")
+				(then
+					(call change_phase (&mut context/flow/requests) owner RequestPhase:Idle)
+					(let rows (&mut context/flow/requests/rows))
+
+					(for (let index) (range 0u32 rows.len)
+						(@doc "Only the original reservation for this receiver may end.")
+						(body
+							(let-mut row rows[index])
+
+							(match row/phase
+								(@doc "Keep independent loans and in-flight requests unchanged.")
+								(case Reserved
+									(let other)
+
+									(if (:eq? owner other)
+										(@doc "The original caller now has exclusive access again.")
+										(then
+											(set row/phase RequestPhase:Idle)
+											(:set rows index row))))
+								(case _)))))))))

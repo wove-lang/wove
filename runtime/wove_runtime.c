@@ -1283,6 +1283,14 @@ void wvrt_region_release(wvrt_c_storage *slot, int status) {
 	if (status == 0) slot->wvrt_active = 0;
 }
 
+// Both ends of the retained span must meet the caller's runtime alignment.
+void wvrt_allocation_alignment(const void *base, size_t count, int32_t alignment, int32_t file, uint32_t start, uint32_t end) {
+	// Test the divisor before remainder operations and avoid adding count to the address.
+	if (alignment <= 0 || !count || (uintptr_t)base % (size_t)alignment || count % (size_t)alignment) {
+		wvrt_record_capacity_trap(file, start, end);
+	}
+}
+
 // A base-address operation may cover only a prefix of the original range.
 void wvrt_region_limit(wvrt_c_storage *slot, size_t count, int32_t file, uint32_t start, uint32_t end) {
 	wvrt_c_storage_access(slot, 0, file, start, end);
