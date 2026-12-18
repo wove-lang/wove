@@ -3377,3 +3377,18 @@ Fresh cause-only statement/body transport and owned normalization discard stale
 counts, types and declarations. JSON and human check/format presentation share
 the supported at-most-one-value explanation and context-qualified repair, without
 new return syntax, type features or renderer validation.
+
+
+## Incomplete for-loop operands (#3835)
+
+The two neighboring missing-first/missing-following-source guards capture
+`IterationOperandsRequired` / `iteration.operands_required` for an already
+admitted for loop. Source24 and the whole-for primary are unchanged. The cause
+asserts neither a validated binding, a source kind/type nor a complete count.
+Existing binding-form/name, source-form, body, type and ownership diagnostics
+remain separate; lexical/metadata/cfg and unreachable errors retain priority.
+
+Fresh cause-only statement/body transport and owned normalization discard stale
+semantic facts. JSON and human check/format presentation share the required
+binding/source grammar and a verified range-loop repair. No loop syntax, source
+admission, count walk, record fields or renderer lookup is added.
