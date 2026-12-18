@@ -3233,3 +3233,22 @@ specialization, and the existing unbounded native repair is reused. All repairs
 retain strict native flags and return 42. The capability owner protects real
 argument capability rejection and composed storage; shared packet checks retain
 namespace and stale-fact behavior without adding a test scaffold.
+
+## Generic constant declaration operands (#3794)
+
+Missing constant types and extra operands after a supported annotation now
+retain distinct Wove declaration causes at the existing Source22 guards. Actual
+native context reuses its type-parameters-only explanation and legal repair.
+The original whole-form or first-extra-operand primary is unchanged. Earlier
+unsupported annotations keep Source23, and names, metadata, kinds and duplicate
+parameters keep their priority. No constant kind, type syntax, resolution or
+native compatibility proof is added; unselected native declarations stay lazy.
+
+The shared declaration transport, Source22/33 pair validation and stale-fact
+filtering are reused. Twenty-four paired JSON/human check/format observations
+cover all contexts. The evaluated-reader inventory selects 41 original
+consumers; 83 exclusion/admission observations preserve earlier unsupported
+annotation, metadata and name failures. Three exact recipes reuse existing
+fixtures, as do the existing annotated function/record and type-only native
+strict repairs returning 42. Shared packet coverage adds the two causes without
+adding a runner or test scaffold.
