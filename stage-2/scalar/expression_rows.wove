@@ -6,6 +6,7 @@
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../c/prepared_read.wove" (only (type NativeStorageReadProof)))
 	(use wove-file "../c/source_end.wove" (only (type NativeSourcePairProof)))
+	(use wove-file "../ir/expression/head.wove" (only (type HeadFact) (type ReceiverFamily) (type ReceiverDispatch)))
 	(use wove-file "../ir/expression/kinds.wove" (only (value direct_call_kind) (value fixed_owner_borrow) (value fixed_subarray_place) (value integer_literal_kind) (value module_reference_kind) (value unvisited_expression_kind)))
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
 	(use wove-file "../source/generics.wove" (only (value normalized_i32_literal) (value normalized_u32_literal)))
@@ -111,11 +112,10 @@
 		auxiliary_first. Missing count grants no constructor schema; type and target
 		retain the exact nominal instance and variant ordinal.
 		Normalized signed and unsigned 32-bit literals use word for all bits of their value.
-		A synthetic single receiver head is still unvisited as an expression.
-		Its target and start hold the resolved operation and namespace family.
-		Its first and negative slots keep the unsigned receiver type for source
-		edits, including when lowering consumes the receiver place.`)
+		A synthetic head retains its dispatch separately from the checked value.
+  Its operation does not turn the source head into an evaluated expression.`)
 		(fields
+			(head HeadFact)
 			(span FieldSpan)
 			(deferred DeferredEffect)
 			(completion NativeCompletion)
@@ -149,12 +149,12 @@
 		(body
 			(return
 				(ScalarExpression:new
-					(span FieldSpan:Absent) (completion NativeCompletion:Ordinary)
-					(deferred DeferredEffect:None) (ambient_effect AmbientEffect:Invalidate)
-					(kind kind) (type type) (target target) (first first) (start start) (end end)
-					(negative negative) (borrowed_owner false) (mutable_place false)
-					(projection -1i32) (auxiliary_first 0i32) (auxiliary_second 0i32)
-					(extent_check -1i32) (word 0u32)
+					(head HeadFact:None) (span FieldSpan:Absent)
+					(completion NativeCompletion:Ordinary) (deferred DeferredEffect:None)
+					(ambient_effect AmbientEffect:Invalidate) (kind kind) (type type)
+					(target target) (first first) (start start) (end end) (negative negative)
+					(borrowed_owner false) (mutable_place false) (projection -1i32)
+					(auxiliary_first 0i32) (auxiliary_second 0i32) (extent_check -1i32) (word 0u32)
 					(array_extent (ArrayExtent:new (known false) (value 0u32))) (bytes_start 0u32)
 					(bytes_end 0u32) (path_start 0u32) (path_end 0u32) (path_selected false)
 					(argument_mode CArgumentMode:Value)
@@ -239,35 +239,45 @@
 					bits (ArrayExtent:new (known false) (value 0u32))))))
 
 	(fn trait_call_head (params (target i32)) (returns ScalarExpression)
-		(@doc "The unevaluated head retains the ordinary call opcode and the selected function row.")
+		(@doc "Bind the function row on the synthetic head without manufacturing a call expression.")
 		(body
-			(return
-				(call expression_row unvisited_expression_kind 0u32 9i32 target 0u32 0u32 false))))
+			(let-mut row (struct:alloc ScalarExpression))
+			(:set row/head (HeadFact:TraitCall target))
+			(return row)))
 
 	(fn is_trait_call_head (params (fact ScalarExpression)) (returns bool)
-		(@doc "A direct call on a synthetic receiver uses the ordinary call opcode in the head fact.")
+		(@doc "Only an unevaluated head can provide an implicit receiver argument.")
 		(body
-			(return (:and? (:eq? fact/kind unvisited_expression_kind) (:eq? fact/target 9i32)))))
+			(match (call checked_head fact)
+				(@doc "An ordinary receiver operation does not bind a function.")
+				(case TraitCall (let _) (return true))
+				(case _ (return false)))))
 
-	(fn receiver_fact (params (operation u32) (family u32) (type u32)) (returns ScalarExpression)
-		(@doc "Record the resolved receiver type without marking the head as a value expression.")
+	(fn receiver_fact (params (operation u32) (family ReceiverFamily) (type u32)) (returns ScalarExpression)
+		(@doc "Preserve the complete receiver type independently of literal sign, source ranges and operand links.")
 		(body
-			(let low (:and type 2147483647u32))
-			(return
-				(call expression_row
-					unvisited_expression_kind 0u32 operation.to-i32 low.to-i32 family 0u32
-					(:gt? type 2147483647u32)))))
+			(let-mut row (struct:alloc ScalarExpression))
+			(:set row/head
+				(HeadFact:Receiver
+					(ReceiverDispatch:new (operation operation) (family family) (type type))))
+			(return row)))
+
+	(fn checked_head (params (fact ScalarExpression)) (returns HeadFact)
+		(@doc "A checked value or a reused pending row cannot provide authority for a source rewrite.")
+		(body
+			(if (:ne? fact/kind unvisited_expression_kind)
+				(@doc "Reject stale head evidence on a row that now has an expression operation.")
+				(then (return HeadFact:None)))
+
+			(return fact/head)))
 
 	(fn receiver_fact_type (params (fact ScalarExpression)) (returns u32)
-		(@doc "Restore the entire checked type, including the high bit of a packed owner descriptor.")
+		(@doc "Ordinary source heads supply no nominal type for inferred comparisons.")
 		(body
-			(let low fact/first.to-u32)
-
-			(if fact/negative
-				(@doc "The packed fact's sign flag restores the high bit of the complete semantic type code.")
-				(then (return (:or low 2147483648u32))))
-
-			(return low)))
+			(match (call checked_head fact)
+				(@doc "Only checked receiver dispatch retains the original type.")
+				(case Receiver (let dispatch) (return dispatch/type))
+				(case _ (return 0u32)))))
 
 	(fn borrowed_call_row (params (type u32) (callee i32) (first i32) (source i32)) (returns ScalarExpression)
 		(@doc "Retain the evaluated argument that lends storage to a call's result.")

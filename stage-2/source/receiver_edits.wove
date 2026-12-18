@@ -3,9 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Expand single checked receiver heads into explicit operations while keeping their original operands and metadata.")
 
-	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) receiver_fact_type))
+	(use wove-file "../ir/expression/head.wove" (only (type ReceiverFamily) (type ReceiverDispatch)))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) checked_head))
 	(use wove-file "../scalar/generics/workspace.wove" (only subtree_limit))
-	(use wove-file "../scalar/receivers.wove" (only (value scalar_receiver_family) (value array_receiver_family) (value owner_receiver_family) (value optional_receiver_family) (value native_receiver_family) (value record_receiver_family) (value enum_receiver_family)))
 	(use wove-file "../scalar/records.wove" (only is_record_type))
 	(use wove-file "../scalar/syntax.wove" (only entry_keyword))
 	(use wove-file "../scalar/trees.wove" (only (type ScalarTree)))
@@ -73,34 +73,20 @@
 
 			(return 0u32)))
 
-	(fn write_receiver_namespace (params (family u32) (type u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
+	(fn write_receiver_namespace (params (family ReceiverFamily) (type u32) (output (mut []u8)) (start WriteResult)) (returns WriteResult)
 		(@doc "Spell the selected operation family or the exact integer, floating, or boolean receiver type.")
 		(body
-			(if (:eq? family array_receiver_family)
-				(@doc "Array receivers use the array operation family rather than an element-type namespace.")
-				(then (return (call write_fragment (&mut output) start &array_name))))
+			(match family
+				(@doc "The scalar family needs the exact type spelling. All other namespaces have fixed names.")
+				(case Array (return (call write_fragment (&mut output) start &array_name)))
+				(case Owner (return (call write_fragment (&mut output) start &owner_name)))
+				(case Optional (return (call write_fragment (&mut output) start &optional_name)))
+				(case Native (return (call write_fragment (&mut output) start &native_name)))
+				(case Enumeration (return (call write_fragment (&mut output) start &enum_name)))
+				(case Record (return (call write_fragment (&mut output) start &struct_name)))
+				(case Scalar))
 
-			(if (:eq? family owner_receiver_family)
-				(@doc "Owning pointer receivers retain their owner operation family.")
-				(then (return (call write_fragment (&mut output) start &owner_name))))
-
-			(if (:eq? family optional_receiver_family)
-				(@doc "Optional receivers retain the optional operation family.")
-				(then (return (call write_fragment (&mut output) start &optional_name))))
-
-			(if (:eq? family native_receiver_family)
-				(@doc "Native receivers retain their native operation family.")
-				(then (return (call write_fragment (&mut output) start &native_name))))
-
-			(if (:eq? family enum_receiver_family)
-				(@doc "The checked fieldless enum comparison has a nominal namespace independent of its layout identity.")
-				(then (return (call write_fragment (&mut output) start &enum_name))))
-
-			(if (:eq? family record_receiver_family)
-				(@doc "Record receivers use the struct operation family independently of nominal layout identity.")
-				(then (return (call write_fragment (&mut output) start &struct_name))))
-
-			(if (:and? (:eq? family scalar_receiver_family) (call is_record_type type))
+			(if (call is_record_type type)
 				(@doc "A nominal signed handle has no builtin width namespace. Keep its checked sign test as an inferred operation.")
 				(then (return start)))
 
@@ -134,13 +120,13 @@
 			(let gap (call write_byte (&mut output) start 32u8))
 			(return (call write_fragment (&mut output) gap &arena[operand/start..operand/end]))))
 
-	(fn edit_receiver (params (arena &[]u8) (nodes &[]SourceNode) (head SourceNode) (fact ScalarExpression) (file i32) (base u32) (state ReceiverEdits) (probe (mut []SourceNode)) (edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
+	(fn edit_receiver (params (arena &[]u8) (nodes &[]SourceNode) (head SourceNode) (fact ReceiverDispatch) (file i32) (base u32) (state ReceiverEdits) (probe (mut []SourceNode)) (edits (mut []SourceEdit)) (output (mut []u8))) (returns ReceiverEdits)
 		(@doc "Replace the head and move its implicit receiver after any authored metadata.")
 		(body
 			(let form nodes[head/parent.to-u32])
 			(let parts (call form_parts &arena &nodes form))
 			(let receiver nodes[parts/operands.to-u32])
-			(let type (call receiver_fact_type fact))
+			(let type fact/type)
 			(let bare (:eq? form/start head/start))
 
 			(match state/result
@@ -153,7 +139,7 @@
 							(then (call write_byte (&mut output) (call written_offset first) 40u8))
 							(else (call written_offset first))))
 					(let prefix
-						(call write_receiver_namespace fact/start type (&mut output) spelling))
+						(call write_receiver_namespace fact/family type (&mut output) spelling))
 					(let colon (call write_byte (&mut output) prefix 58u8))
 					(let keyword_end
 						(call write_fragment (&mut output) colon &arena[receiver/end.inc..head/end]))
@@ -176,7 +162,7 @@
 									(if
 										(:ne?
 											(call entry_keyword &output &probe 0i32)
-											fact/target.to-u32)
+											fact/operation)
 										(@doc "Require the spelled explicit keyword to select the same operation as the checked receiver.")
 										(then
 											(return
@@ -283,12 +269,6 @@
 						(case _ (return (call receiver_edit_error keyword_end file base head)))))
 				(case _ (return state)))))
 
-	(fn has_checked_receiver (params (head SourceNode) (fact ScalarExpression)) (returns bool)
-		(@doc "Match the facts recorded on a plain receiver's compiler-only head row.")
-		(body
-			(return
-				(:and? (:eq? head/kind SourceNodeKind:ReceiverCall) fact/kind.eqz? fact/target.gtz?))))
-
 	(fn unproved_template_receiver (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (bindings &[]GraphBinding)) (returns ReceiverEdits)
 		(@doc "Find an active generic receiver whose authored type was not proved by the monomorphic plan.")
 		(body
@@ -390,18 +370,24 @@
 							(let head nodes[row.to-u32])
 							(let fact expressions[row.to-u32])
 
-							(if (call has_checked_receiver head fact)
-								(@doc "Active, checked single receivers are the only sites this rewrite visits.")
+							(if (:eq? head/kind SourceNodeKind:ReceiverCall)
+								(@doc "Only plain receiver calls can be expanded by this rewrite.")
 								(then
-									(:set state
-										(call edit_receiver
-											&arena &nodes head fact file.to-i32 input/source_start
-											state (&mut probe) (&mut pending) (&mut bytes)))
+									(match (call checked_head fact)
+										(@doc "Leave unbound heads and ordinary trait calls unchanged.")
+										(case Receiver
+											(let dispatch)
+											(:set state
+												(call edit_receiver
+													&arena &nodes head dispatch file.to-i32
+													input/source_start state (&mut probe)
+													(&mut pending) (&mut bytes)))
 
-									(match state/result
-										(@doc "Continue only with a successful write and retain its original failure otherwise.")
-										(case Written (let _))
-										(case _ (return state)))))
+											(match state/result
+												(@doc "Continue only with a successful write and retain its original failure otherwise.")
+												(case Written (let _))
+												(case _ (return state))))
+										(case _))))
 
 							(:set row row.inc)))))
 
