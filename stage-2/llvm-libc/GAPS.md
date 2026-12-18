@@ -304,6 +304,10 @@ Check status and the returned length before interpreting the result.
 Import the selectors from `netinet/in.h` to use `OptionInt` with
 `IPPROTO_IP` and `IP_TTL` or `IP_TOS`, or with `IPPROTO_IPV6` and
 `IPV6_UNICAST_HOPS`, `IPV6_MULTICAST_HOPS`, `IPV6_V6ONLY` or `IPV6_TCLASS`.
+For `setsockopt`, use the same provider for the selectors and the record.
+IPv4 add/drop membership takes `Membership4`. Source-specific add/drop
+and block/unblock take `SourceMembership4`. IPv6 join/leave takes
+`Membership6`. Indexed IPv4 and opaque variants have no typed row.
 Other options retain the explicit byte view contract.
 
 ### File status timestamps
