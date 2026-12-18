@@ -2021,6 +2021,26 @@ of a native record with `c-ext-complete-case` below. Reading or borrowing
 that field, independent union storage, returns and pointer arms remain
 unsupported.
 
+### Asynchronous native callbacks
+
+Use `(c-ext-callback-async action)` for a retained `void(void)` address
+that may run in an async-signal context. Supply a direct noncapturing
+`fn-ref`, or explicit `null` when the same parameter has
+`(c-ext-nullable action)`. Each reachable Wove definition may contain
+only direct zero-argument void calls and empty returns. The compiler rejects
+recursive calls, host entry setup, locals and implicit cleanup, indirect
+calls, control flow, and operations that might allocate or trap.
+
+A fixed native `void(void)` leaf needs both `(c-ext-thread-safe)` and
+`(c-ext-async-safe)`. These are trusted promises covering all work in
+the leaf. The native build must preserve those guarantees, including any
+instrumentation added by external compiler flags.
+
+`pthread_atfork` takes three independently nullable handlers and returns
+the native integer status. Wove conservatively applies this restricted
+subset to prepare, parent and child alike. Registration retains the code
+addresses, so keep the defining code loaded for their full lifetime.
+
 ### Concurrent native callbacks
 
 A native value record may store retained callbacks in named fields such as
