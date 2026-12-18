@@ -1368,7 +1368,9 @@ and lifetime rules; these options add no new shared-loan shortening.
 ### Caller-owned record output pointers
 
 Declare the native pointer and the record it can point to on the same bridge.
-The final mutable argument passes the address of the caller's pointer directly.
+The named mutable slot passes the address of the caller's pointer directly.
+It must follow the record it borrows. Other parameters, such as a separate
+native error output, may follow the slot. Only one record slot is allowed.
 The function returns its native integer status.
 
 ```lisp
