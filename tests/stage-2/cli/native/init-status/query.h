@@ -8,6 +8,8 @@ typedef struct { int32_t value; } sample;
 
 // Only this initializer certifies the current contents for queries.
 static inline int capture(sample *item) { item->value = 42; return 0; }
+// Observe the initialized value through a shared loan.
+static inline int read_sample(const sample *item) { return item->value; }
 // A plain initializer does not establish a captured observation.
 static inline int plain(sample *item) { item->value = 1; return 0; }
 // Clear an initialized observation without destroying the storage.

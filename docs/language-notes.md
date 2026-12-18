@@ -3746,6 +3746,21 @@ excluded. A nullable output passed as `null` establishes no proof.
 A separate `(c-ext-null request)` on a record reference requires an
 explicit null input, as in `(call sigaction SIGUSR1 null (&mut prior))`.
 
+A fixed `c-ext-init` function can establish a property of its native
+storage type. Mark the initializing formal with `(c-ext-qualified-init)`
+and a shared reader with `(c-ext-qualified-read)`. A reader needs the
+original local on a path where the caller proved a zero return. A nullable
+reader also accepts explicit null. All qualified initializers for a type
+must promise the same property. Shared access preserves it. A mutable
+formal marked `(c-ext-preserves-qualification)` promises to preserve it on
+every return, including failure, and cannot establish it. Other exclusive
+access invalidates it. The property must hold on every incoming path.
+
+For example, `pthread_attr_init` establishes a joinable configuration for
+`pthread_create`. Changing the guard size preserves it. Changing the detach
+state loses the proof even if the caller requests a joinable thread.
+A separate query permission governs snapshots of an existing thread.
+
 A formal marked `(c-ext-query-origin)` on a fixed `c-ext-init` function
 certifies its exact original storage local on a directly proven zero return.
 Only a qualifying initializer for that storage type grants this permission.

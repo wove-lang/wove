@@ -19,7 +19,14 @@
 	(use wove-file "../requests/state.wove" (only (type RequestPhase) change_phase))
 	(use wove-file "../syntax.wove" (only (value let_binding)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_calls_count output_calls_at))
-	(use wove-file "./states.wove" (only initialized_record (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
+	(use wove-file "./states.wove" (only (type OutputStates) prove_output (type OutputValidity) (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
+
+	(fn prove_initializer (params (states (mut OutputStates)) (owner ScalarExpression) (validity OutputValidity)) (returns void)
+		(@doc "A field, temporary or incoming alias cannot designate an independently qualified local slot.")
+		(body
+			(if (:and? (:eq? owner/kind local_reference_kind) owner/target.not-ltz?)
+				(@doc "Reuse the declaration identity retained through control-flow joins.")
+				(then (call prove_output (&mut states) owner/target validity)))))
 
 	(fn refine_output_formal (params (context (mut ProvenanceContext)) (formal OutputFormal) (present bool)) (returns bool)
 		(@doc "A canonical predicate or checked unwrap selects the same formal's possible presence paths. Contradiction removes an edge; missing state remains an error.")
@@ -217,24 +224,20 @@
 				(body
 					(let actual expressions[arg.to-u32])
 
-					(match actual/argument_mode
-						(@doc "A query-qualified initializer grants evidence only for the exact original local, never a field or incoming alias.")
-						(case StorageQueryInit
-							(if (:and? positive (:eq? op 61u8) actual/first.not-ltz?)
-								(@doc "Only an observed zero status proves successful qualification.")
-								(then
-									(let owner expressions[actual/first.to-u32])
-
-									(if
-										(:and?
-											(:eq? owner/kind local_reference_kind)
-											owner/target.not-ltz?
-											(:not?
-												(call initialized_record
-													&context/flow/outputs owner/target)))
-										(@doc "Use the existing intersection and exclusive-write invalidation for this binding.")
-										(then (:push context/flow/outputs/initialized owner/target))))))
-						(case _))
+					(if (:and? positive (:eq? op 61u8) actual/first.not-ltz?)
+						(@doc "Only the observed zero return of a marked initializer can certify its exact local.")
+						(then
+							(match actual/argument_mode
+								(@doc "A snapshot for native queries does not certify fresh storage for creation or the reverse.")
+								(case StorageQueryInit
+									(call prove_initializer
+										(&mut context/flow/outputs) expressions[actual/first.to-u32]
+										OutputValidity:Written))
+								(case StorageQualifiedInit
+									(call prove_initializer
+										(&mut context/flow/outputs) expressions[actual/first.to-u32]
+										OutputValidity:Qualified))
+								(case _))))
 
 					(let writes
 						(match actual/argument_mode
@@ -245,13 +248,11 @@
 							(case NullablePositiveOutput (:eq? op required))
 							(case _ false)))
 
-					(if
-						(:and?
-							writes
-							(:ne? actual/kind c_null_argument_kind)
-							(:not? (call initialized_record &context/flow/outputs actual/target)))
+					(if (:and? writes (:ne? actual/kind c_null_argument_kind))
 						(@doc "Retain a set of exact declaration identities.")
-						(then (:push context/flow/outputs/initialized actual/target)))
+						(then
+							(call prove_output
+								(&mut context/flow/outputs) actual/target OutputValidity:Written)))
 
 					(set arg nodes[arg.to-u32]/next_sibling)))))
 
