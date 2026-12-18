@@ -10,8 +10,8 @@
 // Establish the same native errno before the Wove-facing and independent native calls.
 static inline void fixture_prepare(void) { errno = EDOM; }
 
-// Search a fresh prepared input and report native presence, element position and errno independently.
-static inline bool fixture_search(const wchar_t *text, const wchar_t *needle, wchar_t character, int32_t operation, uint32_t *offset, bool *errno_match) {
+// Compare the actual pointer, absence and errno against a fresh native search of the same view.
+static inline bool fixture_search(const wchar_t *text, const wchar_t *needle, wchar_t character, int32_t operation, wchar_t *observed, bool present) {
 	const int actual_errno = errno;
 	errno = EDOM;
 	const wchar_t *result = NULL;
@@ -21,12 +21,8 @@ static inline bool fixture_search(const wchar_t *text, const wchar_t *needle, wc
 		case 1: result = wcsrchr(text, character); break;
 		case 2: result = wcspbrk(text, needle); break;
 		case 3: result = wcsstr(text, needle); break;
-		default: *errno_match = false; return false;
+		default: return false;
 	}
-	*errno_match = actual_errno == errno;
-	// Absence leaves the caller's offset canary untouched.
-	if (result == NULL) { return false; }
-	*offset = (uint32_t)(result - text);
-	return true;
+	return actual_errno == errno && observed == result && present == (result != NULL);
 }
 #endif
