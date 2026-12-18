@@ -1098,6 +1098,13 @@ const void *wvrt_require_borrow_at_span(const void *wvrt_value, int32_t wvrt_fil
 void wvrt_optional_require_present_at_span(bool present, int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_drop(wvrt_array *wvrt_buffer);
 wvrt_array *wvrt_array_retain(wvrt_array *owner);
+// Only a scoped range carries a monotone cursor beside its shared lifetime.
+typedef struct {
+	wvrt_array owner;
+	_Atomic uint32_t next;
+} wvrt_range_loan;
+bool wvrt_range_claim(wvrt_range_loan *range, uint32_t *index);
+void wvrt_array_wait_unique(const wvrt_array *owner);
 void wvrt_array_release(wvrt_array *owner);
 
 // Clone only the descriptor of a checked single-field shared record.

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
+#include <sched.h>
 #include <string.h>
 
 // Report a runtime failure at the originating Wove location and exit.
@@ -1624,6 +1625,29 @@ wvrt_array *wvrt_array_retain(wvrt_array *owner) {
 	} while (!atomic_compare_exchange_weak_explicit(&owner->wvrt_references, &count, count + 1,
 		memory_order_relaxed, memory_order_relaxed));
 	return owner;
+}
+
+// Claim an exclusive slot once. Saturation prevents wraparound after exhaustion.
+bool wvrt_range_claim(wvrt_range_loan *range, uint32_t *index) {
+	uint32_t n = atomic_load_explicit(&range->next, memory_order_relaxed);
+	// The lifetime fence publishes writes independently of cursor ordering.
+	while (n < range->owner.wvrt_length) {
+		// A failed exchange refreshes the next unclaimed position.
+		if (atomic_compare_exchange_weak_explicit(&range->next, &n, n + 1,
+				memory_order_relaxed, memory_order_relaxed)) {
+			*index = n;
+			return true;
+		}
+	}
+	return false;
+}
+
+// The lender keeps the original reference until all readers release their copies.
+void wvrt_array_wait_unique(const wvrt_array *owner) {
+	// Acquire the release sequence before returning the storage to the caller.
+	while (atomic_load_explicit(&owner->wvrt_references, memory_order_acquire) != 1) {
+		sched_yield();
+	}
 }
 
 // Pair the final release with all completed handle uses before destroying elements.
