@@ -3516,3 +3516,24 @@ their existing paths. Fresh cause-only transport and owned normalization discard
 stale facts. Help offers a value-returning call or a statement call when only its
 effect is needed. No syntax, type/value admission, ownership, resolver search or
 native bridge compatibility validation is added.
+
+
+## DiagnosticReason writer dispatch (#2672)
+
+The four existing reason matches now own their previously disjoint wildcard
+classifications directly. The original source, configuration, argv, declaration
+and other family writers still render the same captured arguments. No reason
+ordinal, predicate definition, normalizer or stateful captured-context sequence
+changes. The audited baseline has 274 alternatives and 163 former tests covering
+243 additional case arms.
+
+The reason writer retains its unchanged offset for None, InvalidIntegerSpelling
+and IntegerLiteralOutOfRange. Move-evidence and Boolean-operator help guards stay
+inside their corresponding arms, with the original no-help fallback. The shared
+packet fixture checks nonzero offsets, prior failures, untouched bytes, absent
+labels, and both false and true help guards. Existing exact JSON/human fixtures
+retain messages, reasons, source intervals and related labels.
+
+Equivalent release products and repeated early, late and fallback CLI cases
+provide byte-identity and code-size evidence. No speedup is assumed. This is only
+the DiagnosticReason slice of #2672; the other closed domains remain open.
