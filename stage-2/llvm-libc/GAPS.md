@@ -277,9 +277,11 @@ Callers must synchronize access to shared state, including `tzset`,
 `getdate_err`, locale changes and the login database cursor. Use caller
 storage with the reentrant time calls where available. Linux `getdate_r`
 reports status directly. Only success supplies a readable calendar.
-Neither staged SDK exposes the reentrant `utmpx` lookup variants. The record
-currently exposes `ut_type` and `ut_pid`. Fixed-width user, line and ID fields
-need bounded access without assuming NUL termination.
+Neither staged SDK exposes the reentrant `utmpx` lookup variants. Caller-owned
+records expose `ut_type`, `ut_pid` and the native arrays `ut_user`, `ut_line`,
+`ut_id` and `ut_host`. Their capacities come from each target field and include
+every element. None of these arrays guarantees a trailing NUL. The timestamp
+and target-specific fields remain outside this surface.
 
 ### Target-specific providers
 
@@ -343,7 +345,12 @@ need bounded access without assuming NUL termination.
 * `nl_types.h` preserves the `(nl_catd)-1` failure value. A live catalog
   and the caller's terminated fallback are both required through consumption
   of `catgets`. Use `native:copy-cstr` for text needed after close.
-* `pwd.h` supports caller-backed `getpwent_r` on glibc. Direct `getpwnam`,
+* `pwd.h` and `grp.h` expose the integer status and final caller-owned
+  pointer slot for `getpwuid_r`, `getpwnam_r`, `getgrgid_r`, `getgrnam_r`,
+  glibc `getpwent_r`, `getgrent_r`, `fgetgrent_r` and Darwin `getgruuid_r`.
+  Use a mutable `PasswdResult` or `GroupResult` and check zero status before
+  testing absence or unwrapping. Saved status values do not prove readiness.
+* Direct `getpwnam`,
   `getpwuid` and `getpwent` return nullable pointers. Darwin callers may
   explicitly copy the portable ID and text fields. Linux still needs
   exclusion for shared reads. Darwin-specific password record extensions

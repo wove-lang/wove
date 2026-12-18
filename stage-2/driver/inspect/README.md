@@ -335,9 +335,9 @@ An optional type uses `kind:"optional"` with its exact checked `payload` type.
 Supported payloads include owned arrays, ordinary nominal records, borrowed
 descriptors and native record loans. Array ownership, shared/mutable access and
 distinct nominal identities stay on the payload. Caller-backed native records
-use `kind:"buffered_record"` with their nominal `element`; the existing
-`return_origin` and `return_scratch_parameter` retain their actual lifetime
-context. A lexical fallible-slice binding reads its payload from the retained
+use `kind:"buffered_record"` with their nominal `element` after unwrapping.
+The final pointer output names its record lender. The integer status has
+no `return_origin`. The scratch ordinal identifies the output's byte storage. A lexical fallible-slice binding reads its payload from the retained
 checked initializer, preserving the original element type rather than assuming
 bytes. Without that context its type remains unavailable. No additional language
 contexts are admitted: optional array formals and the existing closed ordinary

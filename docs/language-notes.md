@@ -1277,6 +1277,43 @@ aggregate/array/heap storage, native bridge or export ABI, indirect calls,
 callbacks or worker transport. Extracted raw views retain their existing borrow
 and lifetime rules; these options add no new shared-loan shortening.
 
+### Caller-owned record output pointers
+
+Declare the native pointer and the record it can point to on the same bridge.
+The final mutable argument passes the address of the caller's pointer directly.
+The function returns its native integer status.
+
+```lisp
+(type GroupResult
+  (@pragma (c-ext-scoped pointer) (c-ext-record-slot Group))
+  (c-type "struct group *"))
+
+(fn getgrnam_r
+  (@pragma (c-ext-cstr name) (c-ext-bytes buffer length)
+           (c-ext-record-out buffer result))
+  (params (name &[]u8) (entry (mut Group)) (buffer (mut []u8))
+          (length Size) (result (mut GroupResult) (from entry) (writes maybe)))
+  (returns i32))
+```
+
+With a caller-owned record, scratch bytes and a checked length in scope,
+use a separate mutable slot for the result.
+
+```lisp
+(let-mut result (GroupResult:null))
+(if (call getgrnam_r "staff" (&mut entry) (&mut buffer) length (&mut result)).nez?
+  (then (return 1i32)))
+(if result.none? (then (return 2i32)))
+(let group result.unwrap)
+```
+
+Only a direct status comparison proving zero permits observation of the slot.
+A successful call writes either null or the address of the supplied record.
+A failed or unchecked call leaves the slot unreadable even if a previous call
+succeeded. The null initializer alone grants no read. A present view and its
+projections retain the original exclusive record and scratch loans. End their
+scope before reusing that storage. The slot cannot be copied or returned.
+
 A caller-backed native record may declare a nullable text pointer field as
 `(text (optional cstr))`. The C field remains a pointer. Reading it from a
 present `c-ext-record-out` result eagerly constructs an ordinary

@@ -766,10 +766,19 @@ typedef struct {
 	wvrt_slice wvrt_bytes;
 } wvrt_c_buffered_strings;
 
-wvrt_c_buffered_record wvrt_c_buffered_record_out(const void *wvrt_storage, const void *wvrt_result,
-	wvrt_mut_slice wvrt_scratch, size_t wvrt_extent, int32_t wvrt_status,
+// Keep the real pointer slot untouched on failure, even when the callee left it indeterminate.
+#define WVRT_RECORD_OUT(call, slot, view, record, buffer, count, file, start, end) \
+    __extension__ ({ \
+        int32_t wvrt_record_status = (call); \
+        if (wvrt_record_status == 0) \
+            (view) = wvrt_c_buffered_record_out((record), *(slot), (buffer), (count), (file), (start), (end)); \
+        wvrt_record_status; \
+    })
+
+wvrt_slice wvrt_c_buffered_record_out(const void *wvrt_storage, const void *wvrt_result,
+	wvrt_mut_slice wvrt_scratch, size_t wvrt_extent,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
-wvrt_c_buffered_record wvrt_c_buffered_record_require(wvrt_c_buffered_record wvrt_value,
+wvrt_c_buffered_record wvrt_c_buffered_record_require(const void *wvrt_pointer, wvrt_slice wvrt_bytes,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 wvrt_slice wvrt_c_buffered_string(wvrt_slice wvrt_bytes, const char *wvrt_value,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);

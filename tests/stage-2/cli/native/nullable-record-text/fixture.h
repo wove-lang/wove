@@ -12,10 +12,14 @@ struct fixture_entry { uint32_t id; char *text; };
 static inline int fixture_fill(int mode, struct fixture_entry *entry,
 	unsigned char *buffer, size_t count, struct fixture_entry **result) {
 	static char foreign[] = "foreign";
+	// Failure deliberately leaves the caller's slot untouched.
+	if (mode == 7) {
+		return 34;
+	}
 	*result = NULL;
-	// Absence of the record and a native failure remain separate from a NULL text field.
-	if (mode == 6 || mode == 7) {
-		return mode == 7 ? 34 : 0;
+	// Successful absence publishes an actual null pointer.
+	if (mode == 6) {
+		return 0;
 	}
 	// An absent text pointer needs no readable byte, even when the declared extent is zero.
 	if (mode == 10) {
