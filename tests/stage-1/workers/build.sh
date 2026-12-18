@@ -22,8 +22,7 @@ while IFS= read -r flag || [ -n "$flag" ]; do
 	esac
 done < "$fixtures/native.flags"
 
-# Instrument the header-only pool in each seed subject while keeping the oracle independent.
-"$clang" "$@" -I "$root/runtime" -c "$root/runtime/wove_runtime.c" -o "$build/runtime.o"
+# Keep the native observation ledger independent of the allocation hooks.
 "$clang" "$@" -c "$fixtures/probe.c" -o "$build/probe.o"
 while IFS= read -r flag || [ -n "$flag" ]; do
 	case "$flag" in
@@ -31,6 +30,9 @@ while IFS= read -r flag || [ -n "$flag" ]; do
 		*) set -- "$@" "$flag" ;;
 	esac
 done < "$fixtures/pool.flags"
+
+# Instrument the array allocator used by the Wove pool, including fallible submissions.
+"$clang" "$@" -I "$root/runtime" -c "$root/runtime/wove_runtime.c" -o "$build/runtime.o"
 
 # All subjects share one runtime setup while retaining independent process-local ledgers.
 for subject in retained ready map; do

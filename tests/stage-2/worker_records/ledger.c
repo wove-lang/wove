@@ -65,7 +65,8 @@ static enum scenario mode = collect;
 #endif
 static atomic_bool fault;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static void *allocations[64];
+// Include simultaneous queue, service, receipt and payload owners.
+static void *allocations[256];
 static size_t acquired;
 static size_t released;
 static bool active;

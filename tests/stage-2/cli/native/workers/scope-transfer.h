@@ -18,7 +18,6 @@ int fixture_worker_join(pthread_t thread, void **result);
 #define pthread_create fixture_worker_create
 #define pthread_join fixture_worker_join
 #ifdef OBSERVE_PIPELINE
-#include "wove_pool.h"
 /* The failure ledger verifies the injected join failure before accepting termination. */
 _Noreturn void fixture_transfer_abort(void);
 #define abort fixture_transfer_abort

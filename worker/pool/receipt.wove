@@ -5,8 +5,8 @@
 
 	(use c-header "<pthread.h>" (only pthread_setcancelstate PTHREAD_CANCEL_DISABLE (type Mutex) (type Condition) pthread_mutex_init pthread_cond_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_wait pthread_cond_signal))
 	(use c-header "<stdlib.h>" (only abort))
-	(use wove-file "./service.wove" (only (type Job)))
-	(use wove-file "./team.wove" (only (type Permit) submit))
+	(use wove-file "./service.wove" (only (type Job) (type Retirement) (type Handle) finish))
+	(use wove-file "./team.wove" (only (type Permit) enqueue))
 
 	(struct Buffer
 		(generic (type T Send))
@@ -131,6 +131,7 @@
 	(struct Envelope
 		(generic (type T Send))
 		(fields
+			(inbox Handle)
 			(ticket (specialize Ticket T))
 			(slot (specialize Buffer T))))
 
@@ -147,18 +148,22 @@
 			(call Run (&mut task))
 			([]:push inputs (move task))
 			(let-mut output (struct:new (specialize Buffer T) (items (move inputs))))
+			(let gates &item/inbox/gates)
+			(let retired (call finish &gates[0u32]))
 			(let sent (call (specialize publish T) &writers[0u32] (&mut output)))
 			(return 0i32)))
 
-	(fn package (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (ticket &(specialize Ticket T)) (batch [](specialize Envelope T)) (inputs []T)) (returns Job)
+	(fn package (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (inbox &Handle) (ticket &(specialize Ticket T)) (batch [](specialize Envelope T)) (inputs []T)) (returns Job)
 		(@doc "Only the service queue erases the job type. The producer retains the exact result type.")
 		(body
+			(let handle (struct:clone Handle &inbox))
 			(let copy (struct:clone (specialize Ticket T) &ticket))
 			(let slot (struct:new (specialize Buffer T) (items (move inputs))))
 			(let-mut jobs (move batch))
 			([]:set jobs
 				0u32
-				(struct:new (specialize Envelope T) (ticket (move copy)) (slot (move slot))))
+				(struct:new (specialize Envelope T)
+					(inbox (move handle)) (ticket (move copy)) (slot (move slot))))
 			(let job (struct:bind Job (fn-ref (specialize execute T Run)) (move jobs)))
 			(return (move job))))
 
@@ -199,8 +204,9 @@
 			(if (optional:none? saved)
 				(then (return (optional:none (specialize Task T)))))
 			([]:set inputs 0u32 (move (optional:unwrap saved)))
-			(let job (call (specialize package T Run) &ticket (move batch) (move inputs)))
-			(call submit (move permit) (move job))
+			(let job
+				(call (specialize package T Run) &permit/inbox &ticket (move batch) (move inputs)))
+			(call enqueue (move permit) (move job) Retirement:BeforePublish)
 			(let slot (struct:new (specialize Buffer T) (items (move items))))
 			(return
 				(optional:some

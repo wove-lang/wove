@@ -1,0 +1,60 @@
+(module refused_batch
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "../../../worker/pool" (only open_lazy_pool for_each_shared_on try_close))
+	(bridge c-header "./dispatch-failures.h"
+		(fn arm_fault (params (kind u8)) (returns void))
+		(fn refused (params) (returns bool))
+		(fn balance (params) (returns i32))
+		(fn on_service (@pragma (c-ext-thread-safe)) (params) (returns bool)))
+	(use c-header "./dispatch-failures.h" (only arm_fault refused balance on_service))
+	(use c-header "<stdlib.h>" (only abort))
+
+	(struct Context (fields (bias u32)))
+	(struct Row (fields (index u32) (output u32)))
+
+	(fn apply (params (context &Context) (item (mut Row))) (returns void)
+		(body
+			(if (:not? (call on_service)) (then (call abort)))
+			(set item/output (:add item/output (:add context/bias item/index)))))
+
+	(fn exercise (params (kind u8)) (returns i32)
+		(body
+			(let owner (call open_lazy_pool 2u32 2u32))
+			(let-mut pool (move owner.unwrap))
+			(let first (Context:new (bias 10u32)))
+			(let-mut rows ([]:alloc Row 19u32))
+			(for (let i) (range 0u32 rows.len)
+				(body (:set rows i (Row:new (index i) (output 0u32)))))
+			(let-mut empty ([]:alloc Row 0u32))
+			(if (:nez? (call (specialize for_each_shared_on Context Row apply) &pool &first (&mut empty) 2u32)) (then (return 3i32)))
+			(let baseline (call balance))
+			(call arm_fault kind)
+			(let count (call (specialize for_each_shared_on Context Row apply) &pool &first (&mut rows) 2u32))
+			(if (:or? count.nez? (:not? (call refused))) (then (return 5i32)))
+			(if (:ne? (call balance) baseline) (then (return 6i32)))
+			(for (let i) (range 0u32 rows.len)
+				(body
+					(let row rows[i])
+					(if row/output.nez? (then (return 7i32)))))
+			(for (let width) (range 1u32 3u32)
+				(body
+					(let context (Context:new (bias (:mul width 10u32))))
+					(let sent (call (specialize for_each_shared_on Context Row apply) &pool &context (&mut rows) width))
+					(if (:ne? sent rows.len) (then (return 8i32)))
+					(for (let i) (range 0u32 rows.len)
+						(body
+							(let row rows[i])
+							(if (:ne? row/output (:add context/bias i)) (then (return 9i32)))
+							(:set rows i (Row:new (index i) (output 0u32)))))))
+			(if (:not? (call try_close (&mut pool))) (then (return 10i32)))
+			(return 0i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let name &args[1u32])
+			(let baseline (call balance))
+			(let result (call exercise name[0u32]))
+			(if (:ne? baseline (call balance)) (then (return 11i32)))
+			(return result))))

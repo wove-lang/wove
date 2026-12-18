@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Reusable worker pools
 
-Import `worker/pool` by directory and add `--cflag=-Iworker/pool --cflag=-pthread`
+Import `worker/pool` by directory and add `--cflag=-pthread`
 when building from the repository root. Run `make test-native/pool/cases.tsv`.
 
 ```lisp
@@ -59,12 +59,11 @@ For one writable `Send` record, use
 `(call (specialize try_run_on Frame step) &pool (&mut frame))`.
 The operation takes `(mut Frame)` and returns `void`. A successful call waits
 for the service to finish. A refused call returns false and leaves the
-frame untouched. This uses a single stack slot in the same dispatcher.
+frame untouched. A scoped claim keeps the original frame in place until the service releases it.
 
 Use `(call (specialize for_each_on Item step) &pool (&mut items) 4u32)`
-to update disjoint inline records. The library measures the first record
-with a shared loan and lends each writable element to one invocation.
-The record must satisfy `Send` and `Sync` and contain no owning fields.
+to update disjoint records. Each successful claim lends one initialized
+element to a service. The record must satisfy `Send` and can own arrays.
 An empty slice or a zero window returns zero. The return value counts
 the completed prefix, so a caller can resume at the first unprocessed
 index after an admission failure. Each accepted operation finishes
@@ -97,9 +96,9 @@ observes. `pop_ready` waits for any member and returns an optional receipt,
 empty only when the collection is empty. Read `receipt_key` before joining.
 Dropping the collection waits for its remaining jobs.
 
-The POSIX scheduler and callback adapter live beside the module. Neither
-uses the built-in worker runtime. Only scalar entry functions accepted by
-`c-ext-callback-thread` can be submitted.
+The scheduler uses the pthread bindings directly. A pool can accept jobs
+of different types because each submission carries its own operation and
+owned input. Receipts retain the concrete result type.
 
 ## Owned frames
 

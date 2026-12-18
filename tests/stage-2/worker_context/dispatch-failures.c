@@ -1,98 +1,83 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#include <pthread.h>
+#undef malloc
+#undef calloc
+#undef free
+#undef pthread_create
+#undef pthread_mutex_lock
+#undef pthread_mutex_unlock
 #include <stdatomic.h>
-#include <stdlib.h>
 
-typedef enum { None, Window, Service, Start } Fault;
-static Fault fault;
+typedef enum { Idle, Window, Service, Start, Rejected } Fault;
+static _Thread_local Fault fault;
+static _Thread_local unsigned depth;
 static atomic_int allocations;
+static pthread_t coordinator;
 
-// Fail exactly one requested operation and require the caller to observe consumption.
-static int refuse(Fault operation) {
-	if (fault != operation) return 0;
-	fault = None;
-	return 1;
+// Select a coordinator-only fault after the pool and inputs have been prepared.
+void arm_fault(uint8_t kind) {
+	coordinator = pthread_self();
+	switch (kind) {
+	case 'w': fault = Window; break;
+	case 's': fault = Service; break;
+	case 't': fault = Start; break;
+	default: abort();
+	}
 }
 
-// Observe the per-window allocation independently of lazy service setup.
-static void *window(size_t count, size_t width) {
-	void *value = refuse(Window) ? NULL : calloc(count, width);
+// Require exactly one observed refusal before accepting a retry.
+bool refused(void) { return fault == Rejected; }
+
+// A successful callback must run on a service thread.
+bool on_service(void) { return !pthread_equal(coordinator, pthread_self()); }
+
+// Compare live storage before construction and after all pool owners leave scope.
+int32_t balance(void) { return atomic_load(&allocations); }
+
+// Distinguish frame storage during locked lazy service admission from batch setup.
+int tracked_lock(pthread_mutex_t *mutex) {
+	int status = pthread_mutex_lock(mutex);
+	if (!status) ++depth;
+	return status;
+}
+
+// Stop observing admission when the coordinator releases its lock.
+int tracked_unlock(pthread_mutex_t *mutex) {
+	int status = pthread_mutex_unlock(mutex);
+	if (!status) --depth;
+	return status;
+}
+
+// Refuse the selected descriptor before any service can read an item.
+void *tracked_malloc(size_t size) {
+	if (fault == Window || (fault == Service && depth)) {
+		fault = Rejected;
+		return NULL;
+	}
+	void *value = malloc(size);
 	if (value) atomic_fetch_add(&allocations, 1);
 	return value;
 }
 
-// Account for service storage even when thread creation fails.
-static void *allocate_service(size_t size) {
-	void *value = refuse(Service) ? NULL : malloc(size);
+// Count successful backing allocations independently of descriptor failures.
+void *tracked_calloc(size_t count, size_t width) {
+	void *value = calloc(count, width);
 	if (value) atomic_fetch_add(&allocations, 1);
 	return value;
 }
 
-// Every successful allocation must return through the same observer.
-static void release(void *value) {
+// Count releases from both coordinator and worker cleanup.
+void tracked_free(void *value) {
 	if (value) atomic_fetch_sub(&allocations, 1);
 	free(value);
 }
 
 // Preserve actual pthread execution on the retry path.
-static int start(pthread_t *id, const pthread_attr_t *attr, void *(*run)(void *), void *data) {
-	return refuse(Start) ? 1 : pthread_create(id, attr, run, data);
-}
-
-#define calloc window
-#define malloc allocate_service
-#define free release
-#define pthread_create start
-#include "wove_pool.h"
-#undef pthread_create
-#undef free
-#undef malloc
-#undef calloc
-
-enum { jobs = 19 };
-typedef struct {
-	pthread_t caller;
-	unsigned bias;
-	unsigned rows[jobs];
-} Context;
-static Context *expected;
-
-// Check exact identity and index even when service completion order differs.
-static void apply(void *opaque, uint32_t index) {
-	Context *context = opaque;
-	if (context != expected || pthread_equal(context->caller, pthread_self()) || index >= jobs) abort();
-	context->rows[index] += context->bias + index;
-}
-
-// A rejected batch retains every input and allows reuse with different contexts.
-int main(int argc, char **argv) {
-	if (argc != 2) return 1;
-	WovePool *pool = wove_pool_open(2, 2, false);
-	if (!pool) return 2;
-	int baseline = atomic_load(&allocations);
-	Context first = {.caller = pthread_self(), .bias = 10};
-	expected = &first;
-	if (wove_pool_dispatch(pool, 2, 0, apply, &first)) return 3;
-	// Select one precise allocation or launch boundary for each host case.
-	switch (argv[1][0]) {
-	case 'w': fault = Window; break;
-	case 's': fault = Service; break;
-	case 't': fault = Start; break;
-	default: return 4;
+int tracked_start(pthread_t *id, const pthread_attr_t *attr, void *(*run)(void *), void *data) {
+	if (fault == Start) {
+		fault = Rejected;
+		return 1;
 	}
-	if (wove_pool_dispatch(pool, 2, jobs, apply, &first) || fault != None) return 5;
-	if (atomic_load(&allocations) != baseline) return 6;
-	for (unsigned i = 0; i < jobs; ++i) if (first.rows[i]) return 7;
-	// Exercise both single-slot and multi-slot reuse with fresh stack contexts.
-	for (unsigned width = 1; width <= 2; ++width) {
-		Context context = {.caller = pthread_self(), .bias = width * 10};
-		expected = &context;
-		if (wove_pool_dispatch(pool, width, jobs, apply, &context) != jobs) return 8;
-		for (unsigned i = 0; i < jobs; ++i) if (context.rows[i] != context.bias + i) return 9;
-	}
-	if (!wove_pool_try_close(pool)) return 10;
-	wove_pool_drop(pool);
-	return atomic_load(&allocations) ? 11 : 0;
+	return pthread_create(id, attr, run, data);
 }

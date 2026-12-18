@@ -39,8 +39,8 @@ def main() -> int:
 	try:
 		path = Path(filename)
 		bridge_files = ()
-		# The fixed compiler build supplies the same bridge inventory as the native emitter.
-		if path.resolve() == root.resolve() / COMPILER_ENTRY:
+		# The compiler and its worker integration fixtures share the bundled native providers.
+		if path.resolve() == root / COMPILER_ENTRY or path.resolve().parent == root / "tests/stage-1/workers":
 			inventory, providers = bundled_provider_inputs(root)
 			bridge_files = tuple(str(root / provider) if path.is_absolute() else os.path.relpath(root / provider)
 				for provider in providers)
