@@ -12,7 +12,7 @@
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction)))
-	(use wove-file "../records.wove" (only record_receiver_type record_index is_record_type synchronized_layout (type ScalarRecord)))
+	(use wove-file "../records.wove" (only place_borrow_kind is_mutable_place_reference record_receiver_type record_index is_record_type synchronized_layout (type ScalarRecord)))
 	(use wove-file "../syntax.wove" (only (value let_binding) if_statement (value while_statement)))
 
 	(fn scoped_lock (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site ScalarExpression)) (returns bool)
@@ -223,7 +223,29 @@
 
 			(return op/first)))
 
-	(fn callback_field (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (site i32) (receiver i32)) (returns i32)
+	(enum VisitPhase
+		(@doc "Only the final operation may exchange data with the caller. A wait predicate may run repeatedly.")
+		(variants
+			(Predicate)
+			(Operation)))
+
+	(fn forwarded_input (params (argument ScalarExpression) (receiver i32) (phase VisitPhase)) (returns bool)
+		(@doc "Pass a scalar or reborrow a separate caller-owned slot without computing an address under the lock.")
+		(body
+			(if (:eq? argument/kind parameter_reference_kind)
+				(@doc "Scalar values were evaluated before acquiring the lock.")
+				(then (return (call is_builtin_scalar argument/type))))
+
+			(return
+				(:and?
+					(:eq? phase VisitPhase:Operation)
+					(:eq? argument/kind (call place_borrow_kind))
+					(call is_mutable_place_reference argument/type)
+					argument/borrowed_owner.not?
+					argument/projection.ltz?
+					(:gt? argument/target receiver)))))
+
+	(fn callback_field (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (site i32) (receiver i32) (phase VisitPhase)) (returns i32)
 		(@doc "The payload loan ends with this scalar-returning direct Wove call, before any wait or unlock.")
 		(body
 			(if site.ltz?
@@ -245,15 +267,12 @@
 			(let-mut next nodes[visit/first.to-u32]/next_sibling)
 
 			(while next.not-ltz?
-				(@doc "Forward only scalar parameters already evaluated before acquisition.")
+				(@doc "Forward only previously evaluated parameters permitted in this phase.")
 				(body
 					(let argument expressions[next.to-u32])
 
-					(if
-						(:or?
-							(:ne? argument/kind parameter_reference_kind)
-							(:not? (call is_builtin_scalar argument/type)))
-						(@doc "Reject further loans and calls that would execute while the lock is held.")
+					(if (:not? (call forwarded_input argument receiver phase))
+						(@doc "Exclude nested calls and projections that could access the protected owner.")
 						(then (return -1i32)))
 
 					(set next nodes[next.to-u32]/next_sibling)))
@@ -291,7 +310,8 @@
 					(let loop statements[middle.to-u32])
 					(let predicate
 						(call callback_field
-							&nodes &functions &expressions loop/value caller/params))
+							&nodes &functions &expressions loop/value caller/params
+							VisitPhase:Predicate))
 
 					(if (:or? predicate.ltz? loop/first.ltz?)
 						(@doc "No reference may remain live while the mutex is released.")
@@ -332,7 +352,9 @@
 				(then (return false)))
 
 			(let payload
-				(call callback_field &nodes &functions &expressions binding/value caller/params))
+				(call callback_field
+					&nodes &functions &expressions binding/value caller/params
+					VisitPhase:Operation))
 
 			(if payload.ltz?
 				(@doc "A successful visit cannot export the payload loan.")
