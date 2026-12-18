@@ -3,8 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Serialize semantic source structure with checked operation identities before applying any optional formatting rule.")
 
+	(use wove-file "../../ir/expression/head.wove" (only (type ReceiverFamily) (type ReceiverDispatch)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (value boolean_not_kind) (value optional_view_absent) (value buffered_record_absent)))
-	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression) is_trait_call_head receiver_fact_type))
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression) is_trait_call_head checked_head))
 	(use wove-file "../../scalar/receivers.wove" (only read_receiver_conversion))
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) is_record_type record_index is_enum_layout))
 	(use wove-file "../../scalar/syntax.wove" (only entry_keyword enum_operands receiver_assignment (value enum_short_kind)))
@@ -52,12 +53,12 @@
 		(body
 			(return (CanonicalResult:new (result result) (start node/start) (end node/end)))))
 
-	(fn canonical_native_conversion (params (source &[]u8) (head SourceNode) (fact ScalarExpression)) (returns NamedConversion)
+	(fn canonical_native_conversion (params (source &[]u8) (head SourceNode) (fact ReceiverDispatch)) (returns NamedConversion)
 		(@doc "Reuse the checked native integer receiver's exact conversion catalog when a builtin namespace cannot spell its declared source type.")
 		(body
 			(let absent (struct:alloc NamedConversion))
 
-			(if fact/start.nez?
+			(if (:ne? fact/family ReceiverFamily:Scalar)
 				(@doc "Only the checked native conversion marker can supply this fallback spelling.")
 				(then (return absent)))
 
@@ -68,10 +69,9 @@
 				(then (return absent)))
 
 			(let conversion
-				(call read_receiver_conversion
-					&source separator/value.inc head/end (call receiver_fact_type fact)))
+				(call read_receiver_conversion &source separator/value.inc head/end fact/type))
 
-			(if (:ne? conversion/kind.to-i32 fact/target)
+			(if (:ne? conversion/kind fact/operation)
 				(@doc "Reuse the conversion only when its opcode agrees with the checked target.")
 				(then (return absent)))
 
@@ -83,23 +83,25 @@
 			(if (call is_value_receiver_head &source head/start head/end head/kind)
 				(@doc "The namespace serializer must support the checked family; an absent mapping is a semantic capability gap rather than output exhaustion.")
 				(then
-					(if (:or? fact/kind.nez? fact/target.not-gtz?)
-						(@doc "An unresolved or non-operation receiver lacks the facts required for a typed head.")
-						(then (return false)))
+					(match (call checked_head fact)
+						(@doc "A synthetic receiver requires its own resolved operation and namespace.")
+						(case Receiver
+							(let dispatch)
+							(let-mut scratch ([]u8:alloc 32u32))
+							(let namespace
+								(call write_receiver_namespace
+									dispatch/family dispatch/type (&mut scratch)
+									(call written_offset 0u32)))
 
-					(let-mut scratch ([]u8:alloc 32u32))
-					(let namespace
-						(call write_receiver_namespace
-							fact/start (call receiver_fact_type fact) (&mut scratch)
-							(call written_offset 0u32)))
+							(match namespace
+								(@doc "A supported checked namespace needs no native conversion fallback.")
+								(case Written (let _) (return true))
+								(case _))
 
-					(match namespace
-						(@doc "A supported checked namespace needs no native conversion fallback.")
-						(case Written (let _) (return true))
-						(case _))
-
-					(let conversion (call canonical_native_conversion &source head fact))
-					(return conversion/kind.gtz?)))
+							(let conversion
+								(call canonical_native_conversion &source head dispatch))
+							(return conversion/kind.gtz?))
+						(case _ (return false)))))
 
 			(if
 				(:or?
@@ -145,37 +147,46 @@
 			(if (call is_value_receiver_head &source head/start head/end head/kind)
 				(@doc "The ordinary receiver catalog supplies the namespace; the validated operation suffix keeps its exact existing meaning.")
 				(then
-					(let separator
-						(call checked_receiver_separator &source head/start head/end head/kind))
+					(match (call checked_head fact)
+						(@doc "A synthetic receiver requires its own resolved operation and namespace.")
+						(case Receiver
+							(let dispatch)
+							(let separator
+								(call checked_receiver_separator
+									&source head/start head/end head/kind))
 
-					(if separator/known.not?
-						(@doc "A missing checked conversion separator is a rendering failure rather than a guessed spelling.")
-						(then (return (WriteResult:Failed WriteFailure:Unavailable))))
+							(if separator/known.not?
+								(@doc "A missing checked conversion separator is a rendering failure rather than a guessed spelling.")
+								(then (return (WriteResult:Failed WriteFailure:Unavailable))))
 
-					(let-mut scratch ([]u8:alloc 32u32))
-					(let namespace
-						(call write_receiver_namespace
-							fact/start (call receiver_fact_type fact) (&mut scratch)
-							(call written_offset 0u32)))
-
-					(match namespace
-						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-						(case Written
-							(let namespace_end)
-							(let prefix
-								(call write_fragment
-									(&mut output) start &scratch[0u32..namespace_end]))
-							(let colon (call write_byte (&mut output) prefix 58u8))
-							(return
-								(call write_fragment
-									(&mut output) colon &source[separator/value.inc..head/end])))
-						(case _
-							(let conversion (call canonical_native_conversion &source head fact))
-							(let prefix
-								(call write_fragment (&mut output) start &native_conversion))
-							(return
+							(let-mut scratch ([]u8:alloc 32u32))
+							(let namespace
 								(call write_receiver_namespace
-									0u32 conversion/type (&mut output) prefix))))))
+									dispatch/family dispatch/type (&mut scratch)
+									(call written_offset 0u32)))
+
+							(match namespace
+								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
+								(case Written
+									(let namespace_end)
+									(let prefix
+										(call write_fragment
+											(&mut output) start &scratch[0u32..namespace_end]))
+									(let colon (call write_byte (&mut output) prefix 58u8))
+									(return
+										(call write_fragment
+											(&mut output) colon
+											&source[separator/value.inc..head/end])))
+								(case _
+									(let conversion
+										(call canonical_native_conversion &source head dispatch))
+									(let prefix
+										(call write_fragment (&mut output) start &native_conversion))
+									(return
+										(call write_receiver_namespace
+											ReceiverFamily:Scalar conversion/type (&mut output)
+											prefix)))))
+						(case _ (return (WriteResult:Failed WriteFailure:Unavailable))))))
 
 			(return (call write_fragment (&mut output) start &source[head/start..head/end]))))
 
@@ -390,9 +401,13 @@
 
 			(if (call is_value_receiver_head &source head/start head/end head/kind)
 				(@doc "Retained checked decisions always take precedence over a parsed spelling.")
-				(then (if (:or? fact/kind.nez? fact/target.gtz?)
-					(@doc "Committed semantic facts take precedence over parsed shorthand fallback.")
-					(then (return absent))))
+				(then
+					(match fact/head
+						(@doc "Committed semantic facts take precedence over parsed shorthand fallback.")
+						(case None (if fact/kind.nez?
+							(@doc "A checked value also prevents a fallback to an inferred spelling.")
+							(then (return absent))))
+						(case _ (return absent))))
 				(else
 					(if
 						(:or?
