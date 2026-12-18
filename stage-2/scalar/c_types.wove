@@ -24,7 +24,7 @@
 	(use wove-file "../source/c_preparation.wove" (only next_c_preparation_field c_preparation_names_field))
 	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record read_c_inline_field c_pointer_field_kind))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only buffer_field bounded_field field_span (type NativeNamePair) native_walk))
+	(use wove-file "../source/c_snapshots.wove" (only bounded_as buffer_field bounded_field field_span (type NativeNamePair) native_walk))
 	(use wove-file "../source/module.wove" (only next_form_operand form_parts))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/numeric_ops.wove" (only integer_byte_width))
@@ -34,7 +34,7 @@
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "../source/types.wove" (only is_builtin_integer))
 	(use wove-file "./callable_types.wove" (only read_callable_syntax))
-	(use wove-file "./records.wove" (only is_native_record find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
+	(use wove-file "./records.wove" (only native_field_type is_native_integer is_native_record find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only scalar_type entry_at (type EntryRead) entry_span))
 	(use wove-file "./trees.wove" (only tree_owner (type ScalarTree)))
 
@@ -582,6 +582,23 @@
 
 			(return (call entry_at nodes[declaration.to-u32] -1i32 0u32))))
 
+	(fn integer_member (params (arena &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (row ScalarRecord) (name i32)) (returns i32)
+		(@doc "Resolve a direct native integer member by name after registration of its canonical field type.")
+		(body
+			(let member (call find_member &arena &nodes row/first row/count nodes[name.to-u32]))
+
+			(if member/ordinal.ltz?
+				(@doc "Do not grant access to undeclared native members.")
+				(then (return -1i32)))
+
+			(let type (call native_field_type &arena &nodes &records row member/row))
+
+			(if (:or? (call is_builtin_integer type) (call is_native_integer type))
+				(@doc "Boolean, aggregate and pointer fields cannot carry the integer guard.")
+				(then (return member/ordinal)))
+
+			(return -1i32)))
+
 	(fn register_record_dependencies (params (arena &[]u8) (nodes (mut []SourceNode)) (row ScalarRecord) (base i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns EntryRead)
 		(@doc "Resolve a native record's field types in its defining bridge and register each required representation.")
 		(body
@@ -938,5 +955,69 @@
 												(call entry_at nodes[operand.to-u32] -1i32 23u32))))))))
 
 					(:set field node/next_sibling)))
+
+			(match (call bounded_as &arena &nodes declaration_parts)
+				(@doc "Resolve the record's opt-in in its own scope, even when the caller uses a renamed pointer type.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Name
+					(let target)
+					(let name nodes[target.to-u32])
+
+					(if
+						(:or?
+							(:not? (call is_native_record row))
+							row/borrows_bytes
+							row/owns_arrays
+							next.ltz?)
+						(@doc "An adaptation requires a complete independent native object.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(let tag nodes[name/next_sibling.to-u32])
+					(let key (call integer_member &arena &nodes &records row tag/first_child))
+
+					(if key.ltz?
+						(@doc "Require the tag on this very record.")
+						(then (return (call entry_at tag -1i32 23u32))))
+
+					(if tag/next_sibling.not-ltz?
+						(@doc "An optional length field must be an independent integer member.")
+						(then
+							(let clause nodes[tag/next_sibling.to-u32])
+							(let length
+								(call integer_member
+									&arena &nodes &records row
+									nodes[clause/first_child.to-u32]/next_sibling))
+
+							(if (:or? length.ltz? (:eq? length key))
+								(@doc "One field cannot be both the discriminant and the storage length.")
+								(then (return (call entry_at clause -1i32 23u32))))))
+
+					(let type
+						(call read_c_scoped_type
+							&arena &nodes name bridge context &flags CRecordScope:Prepared
+							&no_c_record_cache 0i32))
+
+					(if
+						(:or?
+							type/error.nez?
+							type/declaration.ltz?
+							(:ne?
+								(call c_type_exact
+									&arena &nodes
+									(call read_c_type &arena &nodes nodes[type/declaration.to-u32]))
+								c_exact_scoped_pointer))
+						(@doc "No scalar alias or managed handle may receive the record address.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(let file (call tree_owner &trees type/declaration))
+					(set next
+						(call remember_native_type
+							&arena &nodes file trees[file.to-u32]/base files[file.to-u32]
+							type/declaration (&mut records) next context &flags))
+
+					(if next.not-ltz?
+						(@doc "Retain the resolved native type identity rather than its local spelling.")
+						(then (call connect_bridge_dependency (&mut nodes) target type/declaration)))))
 
 			(return (call entry_at nodes[declaration.to-u32] next 0u32)))))

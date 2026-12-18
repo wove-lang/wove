@@ -17,7 +17,7 @@
 	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed)))
 	(use wove-file "../c/arguments.wove" (only is_string_tail is_c_value_mode is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
 	(use wove-file "../c/choice.wove" (only (type NativeChoice)))
-	(use wove-file "../c/mode.wove" (only (type RuntimeDivisor) (type CArgumentMode)))
+	(use wove-file "../c/mode.wove" (only (type InputSource) input_count admits_records (type RuntimeDivisor) (type CArgumentMode)))
 	(use wove-file "../diagnostics/argument_lengths.wove" (only argument_length_context))
 	(use wove-file "../diagnostics/argv_facts.wove" (only no_argv_option_facts))
 	(use wove-file "../diagnostics/array_binding_access.wove" (only array_binding_access_context))
@@ -4692,6 +4692,47 @@
 													(set argument_type
 														(call cursor_zero_view &records param/type)))))
 										(case _))
+
+									(if
+										(:and?
+											(match mode
+												(@doc "Look for a direct address only at an explicitly widened native read.")
+												(case BoundedInput
+													(let origin)
+													(call admits_records origin))
+												(case NullableBoundedInput
+													(let origin)
+													(call admits_records origin))
+												(case _ false))
+
+											(:eq? (call place_keyword &source &nodes operand) 35u32))
+										(@doc "Resolve a shared named local without evaluating the argument. Its exact record contract is checked with the count after planning.")
+										(then
+											(let shared
+												(call read_borrow_source
+													&source &nodes operand 35u32))
+
+											(if shared/error.gtz?
+												(@doc "Require one original storage operand.")
+												(then (return shared)))
+
+											(let record
+												(call receiver_binding_type
+													&bindings/local_index &source &nodes caller
+													statement shared/operand &parameters &statements
+													&expressions))
+
+											(if
+												(:or?
+													(:not? (call is_record_type record))
+													(:not?
+														(call is_native_record
+															records[(:to-u32 (call record_index record))])))
+												(@doc "Never admit a raw pointer, scalar or ordinary Wove struct.")
+												(then (return (call entry_at operand -1i32 24u32))))
+
+											(set argument_type
+												(call place_reference_type record false))))
 
 									(match param/request
 										(@doc "Only a bare local of the exact alternate type can lend an identity at this operand.")
@@ -9633,7 +9674,7 @@
 			(return (call receiver_step_error &source &nodes node checked))))
 
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only field_span bounded_field walk_text_field native_walk borrowed_text_field))
+	(use wove-file "../source/c_snapshots.wove" (only bounded_as field_span bounded_field walk_text_field native_walk borrowed_text_field))
 
 	(fn is_method_receiver (params (source &[]u8) (nodes &[]SourceNode) (head SourceNode) (index i32)) (returns bool)
 		(@doc "Only the first ordinary operand of a dotted or inferred method call can receive an implicit loan. Associated calls take explicit arguments.")
@@ -14128,6 +14169,72 @@
 
 			(return (call native_owner_declaration statement/type))))
 
+	(fn bounded_input_reason (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions (mut []ScalarExpression)) (pointer i32) (first i32) (origin InputSource) (target u32)) (returns DiagnosticReason)
+		(@doc "Keep walk projections unchanged. A direct loan needs the canonical target and the same original binding under one checked size conversion.")
+		(body
+			(let ordinal (call input_count origin))
+			(let-mut address expressions[pointer.to-u32])
+
+			(if (:or? (:not? (call admits_records origin)) (:ne? address/kind place_borrow_kind))
+				(@doc "An ordinary scoped pointer still requires both fields of the same walk item.")
+				(then
+					(return
+						(call bounded_walk_input_reason
+							&source &nodes &statements &expressions pointer first ordinal))))
+
+			(let length (call output_operand &nodes first 0i32 ordinal))
+
+			(if
+				(:or?
+					length.ltz?
+					address/target.ltz?
+					address/projection.not-ltz?
+					address/borrowed_owner.not?
+					(call is_mutable_place_reference address/type))
+				(@doc "Only the complete original shared object may be measured.")
+				(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
+
+			(let count expressions[length.to-u32])
+
+			(if (:or? (:ne? count/kind checked_conversion_kind) count/first.ltz?)
+				(@doc "The count must explicitly narrow the measured byte size.")
+				(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
+
+			(let size expressions[count/first.to-u32])
+
+			(if (:or? (:ne? size/kind native_record_size_kind) size/first.ltz?)
+				(@doc "Neither literals nor independent count aliases carry storage provenance.")
+				(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
+
+			(let measured expressions[size/first.to-u32])
+
+			(if (:or? (:ne? measured/type address/type) (:ne? measured/target address/target))
+				(@doc "An equally sized second binding is not evidence about the supplied address.")
+				(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
+
+			(let type (call place_reference_target &records address/type))
+			(let row records[(:to-u32 (call record_index type))])
+			(let declaration nodes[row/name.to-u32]/parent)
+
+			(match
+				(call bounded_as
+					&source &nodes (call form_parts &source &nodes nodes[declaration.to-u32]))
+				(@doc "Compare the resolved target declaration instead of either import spelling.")
+				(case Name
+					(let site)
+					(let name nodes[site.to-u32])
+					(let expected records[(:to-u32 (call record_index target))])
+
+					(if (:ne? name/bridge_project nodes[expected/name.to-u32]/parent)
+						(@doc "No other pointer alias can consume this direction of the relationship.")
+						(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
+
+					(set address/argument_mode
+						(CArgumentMode:RequiredField nodes[name/next_sibling.to-u32]/first_child))
+					(:set expressions pointer.to-u32 address)
+					(return DiagnosticReason:None))
+				(case _ (return DiagnosticReason:NativeInputRecordSizeRequired)))))
+
 	(fn bounded_walk_input_reason (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (pointer i32) (first i32) (ordinal i32)) (returns DiagnosticReason)
 		(@doc "Retain the cause from the existing ordered native input proof checks, or None for the same accepted pair.")
 		(body
@@ -14931,9 +15038,11 @@
 												(@doc "Explicit nullable absence keeps its existing runtime zero-count guard and never asks for a live field proof.")
 												(then
 													(let reason
-														(call bounded_walk_input_reason
-															&source &nodes &statements &expressions
-															argument invocation/first ordinal))
+														(call bounded_input_reason
+															&source &nodes &statements &records
+															(&mut expressions) argument
+															invocation/first ordinal
+															parameter/type))
 
 													(if (:not? (call reason_is_none reason))
 														(@doc "A present optional pointer retains the same proof failure and original pointer span.")
@@ -14946,9 +15055,10 @@
 										(case BoundedInput
 											(let ordinal)
 											(let reason
-												(call bounded_walk_input_reason
-													&source &nodes &statements &expressions argument
-													invocation/first ordinal))
+												(call bounded_input_reason
+													&source &nodes &statements &records
+													(&mut expressions) argument invocation/first
+													ordinal parameter/type))
 
 											(if (:not? (call reason_is_none reason))
 												(@doc "A required native read retains the same proof failure and original pointer span without admitting absence.")
