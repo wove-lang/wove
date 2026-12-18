@@ -9,17 +9,25 @@ Import `worker/pool` by directory and add `--cflag=-Iworker/pool --cflag=-pthrea
 when building from the repository root. Run `make test-native/pool/cases.tsv`.
 
 ```lisp
-(use wove-file "./worker/pool" (only open_lazy_pool try_map_on))
+(use wove-file "./worker" (only (type Worker) (type PoolFactory)))
+(use wove-file "./worker/pool" (only (type Pool) open_pool open_lazy_pool try_map_on))
+
+(impl PoolFactory Worker
+    (type Pool Pool)
+    (fn open-pool open_pool)
+    (fn open-lazy-pool open_lazy_pool))
+
+(impl Pool (fn map (specialize try_map_on double)))
 
 (fn double (params (value i32)) (returns i32)
     (body (return (:mul value 2i32))))
 
 (fn example (params (inputs &[]i32)) (returns (optional []i32))
     (body
-        (let owner (call open_lazy_pool 4u32 2u32))
+        (let owner (Worker:open-lazy-pool 4u32 2u32))
         (if owner.none? (then (return (optional:none []i32))))
         (let pool (move owner.unwrap))
-        (return (call (specialize try_map_on double) &pool &inputs 6u32))))
+        (return (pool.map &inputs 6u32))))
 ```
 
 The example allows four running jobs and two waiting slots. The map keeps

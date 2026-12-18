@@ -4,8 +4,32 @@
 	(@doc "Run prepared object compiler commands within an existing job budget.")
 
 	(use wove-lib "lib:io/process/files.wove" (only start_process_files_in_at (type FileChild)))
-	(use wove-file "../../../worker/pool" (only open_lazy_pool completions pending_count has_ready pop_ready receipt_key join reserve_wait try_submit_on (type Pool) (type Completions)))
+	(use wove-file "../../../worker" (only (type Worker) (type PoolFactory) (type ReceiptFactory)))
+	(use wove-file "../../../worker/pool" (only (type Pool) open_pool open_lazy_pool (type (as Completions ReceiptQueue)) (type Receipt) completions pending_count has_ready pop_ready receipt_key join reserve_wait try_submit_on))
 	(use wove-file "../native/reap.wove" (only reap_object))
+
+	(impl PoolFactory Worker
+		(type Pool Pool)
+		(fn open-pool open_pool)
+		(fn open-lazy-pool open_lazy_pool))
+
+	(impl ReceiptFactory Worker
+		(type Pool Pool)
+		(type ReceiptQueue ReceiptQueue)
+		(fn receipt-queue completions))
+
+	(impl Pool
+		(fn reserve-wait reserve_wait))
+
+	(impl ReceiptQueue
+		(fn push (specialize try_submit_on reap_object))
+		(fn ready? has_ready)
+		(fn pending-count pending_count)
+		(fn pop-ready pop_ready))
+
+	(impl Receipt
+		(fn key receipt_key)
+		(fn join join))
 
 	(struct ObjectJob
 		(@doc "Own the exact arguments, environment, and stream paths for one native command. An empty stderr_path inherits stderr.")
@@ -49,13 +73,13 @@
 					(attempted 0i32) (failed_job -1i32) (status -1i32) (statuses ([]i32:alloc 0u32))
 					(pids ([]i32:alloc 0u32))))))
 
-	(fn collect_object (params (pending (mut Completions)) (statuses (mut []i32))) (returns bool)
+	(fn collect_object (params (pending (mut ReceiptQueue)) (statuses (mut []i32))) (returns bool)
 		(@doc "Consume one owned receipt from a nonempty group and preserve parent-side launch errors.")
 		(body
-			(let ready (call pop_ready (&mut pending)))
+			(let ready pending.pop-ready)
 			(let receipt (move ready.unwrap))
-			(let index (call receipt_key &receipt))
-			(let status (call join (move receipt)))
+			(let index receipt.key)
+			(let status (move receipt).join)
 
 			(if statuses[index].eqz?
 				(@doc "A parent error takes precedence over the child's exit status.")
@@ -85,7 +109,7 @@
 				(@doc "Nonempty batches require a positive budget.")
 				(then (return (call unavailable_batch))))
 
-			(let group (call completions &pool))
+			(let group (Worker:receipt-queue &pool))
 
 			(if group.none?
 				(@doc "Allocate the completion group before launching any child.")
@@ -105,11 +129,11 @@
 
 			(while
 				(:or?
-					(:gt? (call pending_count &pending) 0u32)
+					(:gt? pending.pending-count 0u32)
 					(:and? stopped.not? (:lt? attempted total.to-i32)))
 				(@doc "Accepted receipts drain even after any observed launch, admission or child failure.")
 				(body
-					(while (call has_ready &pending)
+					(while pending.ready?
 						(@doc "Drain all published completions before admitting another child; observed failure is sticky.")
 						(body
 							(let failed (call collect_object (&mut pending) (&mut statuses)))
@@ -119,10 +143,10 @@
 						(:and?
 							stopped.not?
 							(:lt? attempted total.to-i32)
-							(:lt? (call pending_count &pending) capacity))
+							(:lt? pending.pending-count capacity))
 						(@doc "One coordinator admission per iteration rechecks completions before every refill.")
 						(then
-							(let permit (call reserve_wait &pool))
+							(let permit pool.reserve-wait)
 
 							(if permit.none?
 								(@doc "Failed reservation launches nothing and keeps all previously accepted PIDs owned.")
@@ -133,7 +157,7 @@
 									(:set stopped true)
 									(continue)))
 
-							(if (call has_ready &pending)
+							(if pending.ready?
 								(@doc "Worker startup during reservation may publish a completion; return the unused permit before observing it.")
 								(then (continue)))
 
@@ -153,9 +177,7 @@
 								(then
 									(if
 										(:not?
-											(call (specialize try_submit_on reap_object)
-												(&mut pending) (move permit.unwrap) attempted.to-u32
-												pid))
+											(pending.push (move permit.unwrap) attempted.to-u32 pid))
 										(@doc "On refusal the coordinator still owns the child and must wait for it synchronously.")
 										(then
 											(let reaped (call reap_object pid))
@@ -164,7 +186,7 @@
 
 							(:set attempted attempted.inc))
 						(else
-							(if (:gt? (call pending_count &pending) 0u32)
+							(if (:gt? pending.pending-count 0u32)
 								(@doc "Wait for any owned completion without a polling loop, including with a one-worker budget.")
 								(then
 									(let failed
@@ -200,7 +222,7 @@
 				(@doc "An empty standalone job inventory needs no shared pool.")
 				(then (return (call empty_object_receipt))))
 
-			(let owner (call open_lazy_pool budget budget))
+			(let owner (Worker:open-lazy-pool budget budget))
 
 			(if owner.none?
 				(@doc "Pool allocation failure leaves every command unattempted.")
