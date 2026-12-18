@@ -3553,3 +3553,18 @@ Owned normalization clears unrelated names, counts, types and declaration
 evidence. The repair explains complete assignments before returning and optional
 presence. No particular missing output, lender, type or declaration is inferred;
 no syntax, flow rule, resolver search or native compatibility proof is added.
+
+
+## Output reads need initialized values (#3963)
+
+The existing required-output-formal and checked optional-output-payload read
+rejections retain `OutputReadValueUnavailable` / `output.read_value_unavailable`
+only when their original result is unknown. Source24, original read intervals,
+conditions and preceding operand/access/loan/presence/type/ownership order remain
+unchanged. Known-absent trapping unwraps retain no normal successor.
+
+Fresh cause-only transport and owned normalization discard unrelated evidence.
+The repair requires complete values on paths reaching the read, including optional
+outputs when present. No particular missing write, formal name, type, declaration
+or lender is inferred. Native positive-reader and unrelated unavailable-value
+checks retain their own paths. No syntax, flow rule or bridge validation is added.
