@@ -40,4 +40,10 @@ static inline int32_t zero_pair(const wchar_t *source, wchar_t *first, wchar_t *
  (void)wcscpy(first, source); (void)wcscpy(second, source);
  return first[0] == source[0] && first[1] == 0 && second[0] == source[0] && second[1] == 0 ? 42 : 2;
 }
+// Retain the original terminator as a present empty token before reporting exhaustion.
+static inline wchar_t *zero_token(wchar_t *input, wchar_t **slot) {
+ wchar_t *result = input ? input : *slot;
+ *slot = input ? input + wcslen(input) : NULL;
+ return result;
+}
 #endif

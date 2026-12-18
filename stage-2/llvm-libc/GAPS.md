@@ -123,7 +123,8 @@ The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
 until a proven null result or scope exit. A direct test or a null test on the
 immutable one-operand string copy of the latest result permits continuation
 only on the present edge. The wide input is checked in place for a whole
-zero element before starting. Wide token copying remains unsupported.
+zero element before starting. Explicit copies of first and resumed wide tokens retain the original
+WChar element identity and distinguish empty text from null.
 `strsep` retains its mutable cursor loan and distinguishes empty fields from
 null. Cursor construction checks for a NUL in the remaining bytes.
 Ambient `strtok` still needs exclusion of other users of its saved

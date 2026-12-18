@@ -2857,6 +2857,20 @@ no permission to scan for text. For example, `nl_langinfo` may return binary
 data. A destination-backed result keeps its lender through copying, and the
 owned copy remains usable after the destination changes.
 
+For a fixed immediate pointer result, `(c-ext-terminated-result input)`
+names the mutable integer view declared with `(c-ext-array input (through-zero))`
+and `(c-ext-nullable input)`. The final `c-ext-resume` slot must retain that
+same input. The bridge promises null or a pointer into this backing with
+a whole zero element before the end of the backing. The native operation
+may insert that zero. A continuation uses the same live exclusive loan.
+Wove trusts this promise and does not retain a second runtime bound.
+
+`(native:copy-cstr (call wcstok null &delimiters (&mut state)))` copies
+the elements before the zero into an optional `[]WChar`. Both start and
+resume take their exact element type from the input formal. The copy
+preserves native null, present empty text and `errno`. Stored pointers
+cannot be copied by this contract.
+
 For an immediate pointer whose representation depends on a selector,
 mark one by-value native formal `(item (@pragma (c-ext-text-selector)) Item)`.
 The bridge defining that nominal type marks each suitable constant, for
