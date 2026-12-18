@@ -3839,6 +3839,20 @@ Two optional owner declarations describe readable fields of a live walk item.
   must identify the same live binding with their exact declared types.
   `(c-ext-nullable-bounded-input address count)` additionally permits
   explicit null with a zero native count. A nonzero count traps before C.
+* Add `records` to either input directive to also admit a complete, shared
+  local record. For example, `(c-ext-bounded-input address count records)`
+  accepts `(call bind fd &addr (int:convert SockLen (native:sizeof &addr)))`
+  when the record declares `(c-ext-bounded-as SocketAddress (sin_family AF_INET))`.
+  The bridge promises the exact scoped pointer type may read this record
+  synchronously without mutation, retention or returning an alias. Only
+  the resolved target type qualifies, including through renamed imports.
+  The size conversion must name the same local directly. A copied count,
+  an equal-sized second object or a partial length does not qualify.
+  After argument evaluation the captured tag must equal the named native
+  constant. A final `(length sin_len)` clause also checks that distinct
+  integer member against the full native byte size. The caller initializes
+  both members. Invalid values stop at the checked field guard before C,
+  without producing a native status or setting a substitute errno.
 
 These declarations grant no arbitrary dereference, retention, or transfer
 of ownership. Copies of the fields and independent numeric expressions do
