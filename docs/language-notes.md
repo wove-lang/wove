@@ -3866,6 +3866,17 @@ each potentially submitted entry remains pinned. Returning from that path
 is unsupported until individual acceptance can be proved. The compiler
 never inserts a wait, cancellation, collection or failure handler.
 
+A native record marked `(c-ext-request-selector field CONSTANT)` requires
+a named native selector when used as a submission input, as a direct
+record field of that input or as its final auxiliary record. Use a direct
+constructor or an immutable binding to one. Request operations promise
+to preserve these inputs across submission, cancellation and collection.
+Other mutable loans or assignments invalidate the proof. Only active
+members in the submitted prefix are checked. An optional fifth name
+after `submit-list` identifies the leading i32 mode that ignores the
+auxiliary selector in a four-argument call. Only a direct reference
+to that native constant authorizes the exception.
+
 ### Same-frame native transfers
 
 Declare a noncopyable native environment as a fieldless bridge record with

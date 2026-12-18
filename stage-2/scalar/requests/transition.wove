@@ -9,18 +9,18 @@
 	(use wove-file "../../source/literals.wove" (only read_integer_magnitude))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer))
-	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../flow.wove" (only is_loop (type ScalarStatement)))
 	(use wove-file "../integer_literals.wove" (only checked_i32_zero))
 	(use wove-file "../provenance/access.wove" (only provenance_access provenance_access_count))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../provenance/flow.wove" (only (type ProvenanceFlow) provenance_binding))
 	(use wove-file "../provenance/grants/call_arguments.wove" (only (type CallLender) (type CallLenders) compatible_call_lenders))
 	(use wove-file "../provenance/scatter.wove" (only append_scatter_components))
-	(use wove-file "../records.wove" (only (type ScalarRecord) place_borrow_kind is_record_type is_native_record record_index is_scoped_native_record_type place_reference_target is_mutable_place_reference))
+	(use wove-file "../records.wove" (only request_selector native_field_type (type ScalarRecord) place_borrow_kind is_record_type is_native_record record_index is_scoped_native_record_type place_reference_target is_mutable_place_reference))
 	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./access.wove" (only independent_request_value valid_wait request_list))
 	(use wove-file "./calls.wove" (only (type RequestCall) request_call_count request_call_at))
-	(use wove-file "./effect.wove" (only link_effect root_effect explicit_obligation))
+	(use wove-file "./effect.wove" (only ignored_auxiliary_mode link_effect root_effect explicit_obligation))
 	(use wove-file "./obligation.wove" (only begin_region_end refine_region_end transition_link transition_root begin_obligation refine_obligation))
 	(use wove-file "./state.wove" (only resolve_list (type RequestPhase) request_phase set_request_phase retains_request))
 
@@ -68,6 +68,188 @@
 			(Ignored)
 			(Exclusive)
 			(Shared)))
+
+	(fn named_selector (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (site i32) (constant i32)) (returns bool)
+		(@doc "Compare canonical native names, including a renamed import, without guessing numeric encodings.")
+		(body
+			(if site.ltz?
+				(@doc "An omitted selector never names a native constant.")
+				(then (return false)))
+
+			(let op expressions[site.to-u32])
+			(return
+				(:and?
+					(:eq? op/kind c_value_expression)
+					op/target.not-ltz?
+					(call same_name &source nodes[op/target.to-u32] nodes[constant.to-u32])))))
+
+	(fn input_field (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (init i32) (key i32)) (returns i32)
+		(@doc "Only an explicit named constructor operand can supply submission evidence.")
+		(body
+			(if (:or? init.ltz? (:ne? expressions[init.to-u32]/kind record_constructor_kind))
+				(@doc "An indirect value cannot establish the selector.")
+				(then (return -1i32)))
+
+			(let-mut field expressions[init.to-u32]/first)
+
+			(while field.not-ltz?
+				(@doc "The constructor already resolved every field against the native layout.")
+				(body
+					(if
+						(call same_name
+							&source nodes[nodes[field.to-u32]/first_child.to-u32] nodes[key.to-u32])
+						(@doc "Return the original value expression rather than its field wrapper.")
+						(then (return expressions[field.to-u32]/first)))
+
+					(set field nodes[field.to-u32]/next_sibling)))
+
+			(return -1i32)))
+
+	(fn preserved_input (params (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (address i32) (init i32)) (returns bool)
+		(@doc "Submission, cancellation and collection preserve declared input fields. Other mutable uses lose that proof.")
+		(body
+			(let name expressions[address.to-u32]/target)
+			(let-mut parent nodes[address.to-u32]/parent)
+
+			(while (:gt? parent init)
+				(@doc "A binding outside the loop could have been replaced on a previous iteration.")
+				(body
+					(if (call is_loop statements[parent.to-u32]/kind)
+						(@doc "Require a fresh initialization on each iteration.")
+						(then (return false)))
+
+					(set parent nodes[parent.to-u32]/parent)))
+
+			(for (let index) (range init.inc address)
+				(@doc "Check each potential write to the original control block before using its initializer.")
+				(body
+					(if (:eq? statements[index.to-u32]/target name)
+						(@doc "Whole-record and field replacements invalidate the submitted configuration.")
+						(then (return false)))
+
+					(let row expressions[index.to-u32])
+
+					(if
+						(:and?
+							(:eq? row/target name)
+							(:eq? row/kind (call place_borrow_kind))
+							(call is_mutable_place_reference row/type))
+						(@doc "Only a declared request operation preserves the input across an earlier exclusive loan.")
+						(then
+							(let-mut known false)
+
+							(for (let previous) &context/requests/rows
+								(@doc "Match the exact checked argument and its declared preservation role.")
+								(body
+									(if (:eq? previous/argument index)
+										(@doc "Unrelated operations cannot authorize a mutable borrow.")
+										(then
+											(set known
+												(match previous/effect
+													(@doc "Native submission and completion may update private state only.")
+													(case SubmitShared true)
+													(case SubmitExclusive true)
+													(case Collect true)
+													(case Cancel true)
+													(case _ false)))))))
+
+							(if known.not?
+								(@doc "An unchecked loan may overwrite nested storage.")
+								(then (return false)))))))
+
+			(return true)))
+
+	(fn checked_input (params (source &[]u8) (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (address i32) (layout ScalarRecord) (key i32)) (returns bool)
+		(@doc "Check one explicitly restricted view, either the auxiliary argument or a nested field.")
+		(body
+			(match (call request_selector &source &nodes layout)
+				(@doc "Unmarked records retain their original admission rules.")
+				(case Absent (return true))
+				(case Invalid (let _) (return false))
+				(case Pair
+					(let field)
+					(let init
+						(call binding_initializer
+							&nodes &statements expressions[address.to-u32]/target address))
+
+					(if
+						(:or?
+							init.ltz?
+							(:not?
+								(call preserved_input
+									&context &nodes &statements &expressions address init)))
+						(@doc "Only a still-current original record can prove the selected case.")
+						(then (return false)))
+
+					(let-mut value init)
+
+					(if key.not-ltz?
+						(@doc "A nested view needs its own explicit field initializer.")
+						(then (set value (call input_field &source &nodes &expressions init key))))
+
+					(if
+						(:and?
+							value.not-ltz?
+							(:eq? expressions[value.to-u32]/kind local_reference_kind))
+						(@doc "A shared immutable constructor may supply several independent requests.")
+						(then
+							(let name expressions[value.to-u32]/target)
+							(set value (call binding_initializer &nodes &statements name value))
+
+							(if
+								(:or?
+									value.ltz?
+									(:ne? statements[nodes[name.to-u32]/parent.to-u32]/kind 15u32))
+								(@doc "A mutable copy source may no longer contain its initializer.")
+								(then (return false)))))
+
+					(let selected (call input_field &source &nodes &expressions value field))
+					(return
+						(call named_selector
+							&source &nodes &expressions selected
+							nodes[field.to-u32]/next_sibling))))))
+
+	(fn checked_inputs (params (source &[]u8) (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (address i32) (type u32)) (returns bool)
+		(@doc "Apply each direct native input restriction before any asynchronous storage is handed off.")
+		(body
+			(if (:not? (call is_record_type type))
+				(@doc "A scalar has no nested inputs.")
+				(then (return true)))
+
+			(let layout records[(:to-u32 (call record_index type))])
+
+			(if (:not? (call is_native_record layout))
+				(@doc "Only native layouts carry request selectors.")
+				(then (return true)))
+
+			(if
+				(:not?
+					(call checked_input
+						&source &context &nodes &statements &expressions address layout -1i32))
+				(@doc "The main view can itself declare a selector.")
+				(then (return false)))
+
+			(let-mut field layout/first)
+
+			(while field.not-ltz?
+				(@doc "Inspect only direct value members and keep pointer targets opaque.")
+				(body
+					(let nested (call native_field_type &source &nodes &records layout field))
+
+					(if
+						(:and?
+							(call is_record_type nested)
+							(:not?
+								(call checked_input
+									&source &context &nodes &statements &expressions address
+									records[(:to-u32 (call record_index nested))]
+									nodes[field.to-u32]/first_child)))
+						(@doc "A missing or unsupported nested selector prevents the entire submission.")
+						(then (return false)))
+
+					(set field nodes[field.to-u32]/next_sibling)))
+
+			(return true)))
 
 	(fn member_operation (params (source &[]u8) (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (address i32) (selector i32)) (returns MemberOperation)
 		(@doc "Require a fresh named control block with its original selector unchanged up to the exclusive address capture.")
@@ -206,6 +388,23 @@
 								(@doc "Only an independent native value with the same scope as all requests can remain pinned without additional pointee obligations.")
 								(then (return false)))
 
+							(let ignored (call ignored_auxiliary_mode &nodes selector))
+
+							(if
+								(:and?
+									(:or?
+										ignored.ltz?
+										(:not?
+											(call named_selector
+												&source &nodes &expressions
+												expressions[request/site.to-u32]/first ignored)))
+									(:not?
+										(call checked_inputs
+											&source &context &nodes &statements &records
+											&expressions auxiliary type)))
+								(@doc "Only the explicit ignored mode can bypass the supplied auxiliary selector.")
+								(then (return false)))
+
 							(call set_request_phase
 								(&mut context/flow/requests) record/target list/scope
 								RequestPhase:Attachment)))))
@@ -259,6 +458,14 @@
 										binding/type))
 								(@doc "An input operation requires a genuinely writable buffer.")
 								(then (return false)))))
+
+					(if
+						(:not?
+							(call checked_inputs
+								&source &context &nodes &statements &records &expressions
+								entry/first binding/type))
+						(@doc "Validate every active member of the submitted prefix before accepting the list.")
+						(then (return false)))
 
 					(call set_request_phase
 						(&mut context/flow/requests) address/target binding/scope
@@ -398,6 +605,10 @@
 					(if
 						(:or?
 							(call retains_request phase)
+							(:not?
+								(call checked_inputs
+									&source &context &nodes &statements &records &expressions
+									request/argument binding/type))
 							(:not? (call is_mutable_place_reference actual/type))
 							(:not? (call independent_request_value (&mut context) binding/value)))
 						(@doc "Submission requires an idle request and the caller's original exclusive control block.")
