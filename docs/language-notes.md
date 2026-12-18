@@ -808,6 +808,12 @@ follow the [move-only Carrier rules](#move-only-borrowed-carriers) below. Native
 reference fields and default/null reference values retain their separate
 boundaries. An unfilled array slot retains its existing initialization guard.
 
+Fallible allocation also accepts Wove records that own their storage and
+carry no external loans. For example, `([]Box:try-alloc 2u32)` returns
+`none` on allocation failure. On success both slots are initially unfilled.
+Storing a value makes its slot live. Replacing it drops the previous value,
+and destroying the array skips slots that were never filled.
+
 A declared native pointer owner that can occupy an ordinary struct field can
 also be a generic type argument. Substitution retains the exact defining Wove
 type and its declared move and destructor contract, including through renamed

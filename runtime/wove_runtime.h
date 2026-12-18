@@ -877,6 +877,8 @@ wvrt_array *wvrt_array_row_owner_at_span(wvrt_array *rows, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_store_row_at_span(wvrt_mut_slice wvrt_rows, uint32_t wvrt_index, wvrt_array *wvrt_row,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+wvrt_array *wvrt_array_try_new_owned(uint32_t length, size_t size, size_t alignment,
+	void (*drop)(void *));
 wvrt_array *wvrt_array_new_owned_at_span(uint32_t length, size_t size, size_t alignment,
 	void (*drop)(void *), int32_t file, uint32_t start, uint32_t end);
 const void *wvrt_array_borrow_owned_at_span(wvrt_slice view, uint32_t index,
@@ -953,6 +955,10 @@ void wvrt_array_remove_owned_at_span(wvrt_array *owner, uint32_t index, void *sl
 // Retain the same shared-header/body split as existing occupied owner slots.
 #define WVRT_DEFINE_LINKED_VALUE_SLOT_BODY(type, slot, drop) \
 	WVRT_DEFINE_VALUE_SLOT_BODY(type, slot, drop, )
+
+// Install the same occupied-slot cleanup on a successful fallible allocation.
+#define wvrt_owned_array_try_new(slot, drop, count) \
+	wvrt_array_try_new_owned((count), sizeof(slot), _Alignof(slot), (drop))
 
 // Use the slot layout and its exact destructor for the owning descriptor.
 #define wvrt_owned_array_new(slot, drop, count, file, start, end) \
