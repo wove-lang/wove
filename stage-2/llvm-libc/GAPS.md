@@ -109,10 +109,10 @@ results, limited to the submitted capacity even after truncation. Typed
 address projections, ancillary data, descriptor passing and retained or
 asynchronous payloads remain unsupported. Supply null and zero for control.
 
-POSIX and C11 thread-specific keys support explicit null destructors and
-static literal payloads. The getters allow immediate presence tests only.
-Thread-exit destructors, dynamic payload lifetimes and typed access through
-the returned pointer still require additional contracts.
+POSIX thread-specific keys support checked direct destructors or null.
+C11 keys still require null. Both accept static literal payloads and
+immediate presence tests. Dynamic payload lifetimes and typed access
+through the returned pointer still require additional contracts.
 
 Narrow and wide formatted output, including `asprintf`, `dprintf` and
 `syslog`, accepts promoted scalars and synchronous terminated copies
