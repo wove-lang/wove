@@ -1911,6 +1911,27 @@ cannot leave its scope on a returning path. There is no implicit release.
 (if (call pthread_join slot null).nez? (then (call _Exit 2i32)))
 ```
 
+### Explicit native thread termination
+
+Mark a raw launch with `(c-ext-thread-root)` alongside
+`(c-ext-callback-thread run)`. The bridge promises that terminating the
+entry thread skips no enclosing adapter or handler that needs to resume.
+A fixed void function in that same bridge may declare `(c-ext-thread-exit)`
+with one argument matching the entry result. Supply explicit null for an
+opaque pointer result or an i32 for an integer result.
+
+Every path into a terminating helper must originate in a matching raw
+entry. The check follows direct calls through recursive helpers and checks
+all references, including uses outside the entry graph. Use standalone
+calls with simple scalar arguments or the declared null operand. Finish
+owned scopes before calling. A suspended caller with pending cleanup,
+a nested argument computation, an indirect call or an exported helper
+prevents the proof. Regular return and ownership checks still apply.
+
+`(call pthread_exit null)` ends only the current POSIX thread. On Linux,
+`(call thrd_exit status)` supplies the result to a successful C11 join.
+The launching thread must still join or detach the thread.
+
 ### Intrusive list nodes
 
 Declare a fieldless native record with `(@pragma (c-ext-link-slot))` and

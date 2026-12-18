@@ -29,13 +29,13 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-57 spellings in 17 headers have no same-name Wove
+55 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 57, the Darwin SDK and x86-64 glibc extension profiles declare
-23 on at least one target and 34 on neither. Availability alone establishes
+Of these 55, the Darwin SDK and x86-64 glibc extension profiles declare
+21 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
@@ -72,6 +72,14 @@ C11 joins can write an integer result on success. Both operands of
 Successful join or detach ends this permission. Dynamic payloads, raw
 pointer results, cancellation and escaping identity conversions still
 need separate lifetime and ownership proofs.
+
+A raw entry can terminate with `pthread_exit null` or Linux `thrd_exit`
+with an integer status when all callers have finished cleanup. The joining
+thread still owns its join or detach obligation. `pthread_cancel`,
+`pthread_setcancelstate`, `pthread_setcanceltype` and `pthread_testcancel`
+need a separate proof for pending cancellation, re-enabling delivery,
+native cancellation points and cleanup handlers. Asynchronous cancellation
+also needs safety at every interruptible instruction.
 
 Socket messages use `sendmsg` and `recvmsg` on both targets and
 `sendmmsg` and `recvmmsg` under Linux extensions. Supply initialized fixed
