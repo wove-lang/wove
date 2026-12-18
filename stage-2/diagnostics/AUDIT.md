@@ -3455,7 +3455,7 @@ The original completed right-arm rejection captures
 only for two unequal nonzero type keys when no existing explanation applies.
 Source24 and its exact right-arm primary are unchanged. The builtin two-type
 facts and callable-signature explanation retain priority. Earlier operand and
-left-arm admission errors, zero/no-result keys, and equal-type unavailable owners
+left-arm admission errors, unvisited zero keys, and equal-type unavailable owners
 retain their existing paths.
 
 Fresh cause-only body transport and owned normalization discard stale names,
@@ -3464,3 +3464,21 @@ same type in both branches without inventing a conversion, enclosing expected
 contract, native compatibility fact or declaration/provider provenance. The two
 same-record repair selections retain distinct observable native results. No
 syntax, type/value admission or ownership rule changes.
+
+
+## Void calls in value-if arms (#3876)
+
+The selected direct/indirect call result check captures
+`ControlBranchCallValueRequired` / `control.branch_call_value_required`
+only for canonical `void_type` and an exact retained then/else operand identity,
+after existing result adapters decline. This is a call-result rejection before
+arguments and the completed join. Zero marks unvisited rows, not void. Earlier
+wording conflating these keys is corrected without changing the prior join fix.
+
+Source24 and the whole-call primary remain unchanged. The void-result failure
+continues to precede arguments and later-arm resolution; unresolved targets still
+fail before their result is known. Non-arm and nested call results retain their
+current paths. Fresh cause-only transport and owned normalization discard stale
+names, signatures, counts and declaration evidence. Help offers a value-returning
+call or a statement if for void calls. No syntax, type/value admission, ownership,
+resolver lookup or native compatibility proof changes.
