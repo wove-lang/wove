@@ -83,14 +83,6 @@
 								T)) (returns void))) (window u32)) (returns u32)
 			(@pragma (c-ext-array items count) (c-ext-callback-thread run) (c-ext-callback-source run (object context) (indexed items))))
 
-		(fn wove_pool_elements (generic (type T)) (params (pool &PoolHandle) (items (mut []T)) (count u32) (run (fn-type (params (mut
-								(@pragma (c-ext-void-ptr))
-								T)) (returns void))) (window u32)) (returns u32)
-			(@pragma (c-ext-array items count) (c-ext-callback-thread run) (c-ext-callback-source run (indexed items))))
-
-		(fn wove_pool_map (params (pool &PoolHandle) (run (fn-type (params i32) (returns i32))) (inputs &[]i32) (results (mut []i32)) (count u32) (width u32)) (returns bool)
-			(@pragma (c-ext-callback-thread run) (c-ext-array inputs count) (c-ext-array results count)))
-
 		(fn wove_pool_map_shared (generic (type T)) (params (pool &PoolHandle) (context (&
 						(@pragma (c-ext-void-ptr))
 						T)) (run (fn-type (params (&
@@ -118,7 +110,7 @@
 
 		(fn wove_receipt_key (params (receipt &ReceiptHandle)) (returns u32)))
 
-	(use c-header "./wove_pool.h" (only (type GroupHandle) wove_owned_group wove_owned_take wove_owned_ready wove_owned_count wove_owned_submit (type TaskHandle) wove_owned_spawn wove_owned_join (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_pool_elements_shared wove_pool_elements wove_pool_invoke wove_pool_map wove_pool_map_shared wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
+	(use c-header "./wove_pool.h" (only (type GroupHandle) wove_owned_group wove_owned_take wove_owned_ready wove_owned_count wove_owned_submit (type TaskHandle) wove_owned_spawn wove_owned_join (type PoolHandle) (type PermitHandle) (type ReceiptHandle) (type CompletionsHandle) wove_pool_open wove_pool_try_close wove_pool_reserve wove_pool_elements_shared wove_pool_invoke wove_pool_map_shared wove_pool_spawn wove_receipt_join wove_completions_new wove_completions_submit wove_completions_ready wove_completions_take wove_completions_count wove_receipt_key))
 
 	(struct Pool
 		(@doc "Keep the native pool handle under one Wove owner.")
@@ -258,25 +250,21 @@
 
 			(return ([]i32:try-alloc count))))
 
+	(struct Plain
+		(fields))
+
+	(fn apply_scalar (generic (fn Run (fn-type (params i32) (returns i32)))) (params (context &Plain) (value i32)) (returns i32)
+		(@doc "Forward the input to the statically selected operation without storing a native function pointer.")
+		(body
+			(return (call Run value))))
+
 	(fn try_map_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pool &Pool) (inputs &[]i32) (width u32)) (returns (optional []i32))
 		(@doc "Refill on any completion and preserve input order within the requested width.")
 		(body
-			(let storage (call batch_storage ([]:len inputs) width))
-
-			(if (bool:or? (optional:none? storage) (u32:eqz? ([]:len inputs)))
-				(@doc "An empty mapping or failed allocation requires no worker.")
-				(then (return (move storage))))
-
-			(let-mut results (move (optional:unwrap storage)))
-
-			(if
-				(bool:not?
-					(call wove_pool_map
-						&pool/handle (fn-ref Run) &inputs (&mut results) ([]:len inputs) width))
-				(@doc "Every admitted writer has finished before a partial output is released.")
-				(then (return (optional:none ([] i32)))))
-
-			(return (optional:some (move results)))))
+			(let context (struct:new Plain))
+			(return
+				(call (specialize try_map_shared_on Plain (fn-ref (specialize apply_scalar Run)))
+					&pool &context &inputs width))))
 
 	(fn try_map_shared_on (generic (type T Sync) (fn Run (fn-type (params &T i32) (returns i32)))) (params (pool &Pool) (context &T) (inputs &[]i32) (width u32)) (returns (optional []i32))
 		(@doc "Lend one immutable context to the entire batch and drain every reader before returning.")
@@ -304,18 +292,23 @@
 		(body
 			(return (call (specialize wove_pool_invoke T) &pool/handle (fn-ref Run) (&mut frame)))))
 
+	(fn apply_element (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (context &Plain) (item (mut T))) (returns void)
+		(@doc "Forward the input to the statically selected operation without storing a native function pointer.")
+		(body
+			(call Run (&mut item))))
+
 	(fn for_each_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pool &Pool) (items (mut []T)) (window u32)) (returns u32)
 		(@doc "Update disjoint records and return the completed prefix, including after a partial refusal.")
 		(body
-			(let count ([]:len items))
-
-			(if (bool:or? (u32:eqz? count) (u32:eqz? window))
-				(@doc "An empty batch needs no element address and a zero-width window cannot make progress.")
-				(then (return 0u32)))
-
+			(let context (struct:new Plain))
 			(return
-				(call (specialize wove_pool_elements T)
-					&pool/handle (&mut items) count (fn-ref Run) window))))
+				(call
+					(specialize
+						for_each_shared_on
+						Plain
+						T
+						(fn-ref (specialize apply_element T Run)))
+					&pool &context (&mut items) window))))
 
 	(fn for_each_shared_on (generic (type C Sync) (type T Send) (fn Run (fn-type (params &C (mut T)) (returns void)))) (params (pool &Pool) (context &C) (items (mut []T)) (window u32)) (returns u32)
 		(@doc "Lend the same read-only configuration to each disjoint update and wait for every reader before returning.")

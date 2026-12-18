@@ -278,18 +278,6 @@ static inline bool wove_pool_map_shared(WovePool *pool, const void *shared, int3
 	return wove_pool_dispatch(pool, width, count, wove_batch_apply, &batch) == count;
 }
 
-/* A plain scalar handler uses the address of its original function pointer as the shared object. */
-static inline int32_t wove_scalar_apply(const void *context, int32_t value) {
-	int32_t (*const *run)(int32_t) = context;
-	return (*run)(value);
-}
-
-/* Both mapping forms drain the same indexed batch before the stack context expires. */
-static inline bool wove_pool_map(WovePool *pool, int32_t (*run)(int32_t), const int32_t *inputs,
-		int32_t *results, uint32_t count, uint32_t width) {
-	return wove_pool_map_shared(pool, &run, wove_scalar_apply, inputs, results, count, width);
-}
-
 /* Dispatch holds the entire exclusive loan until every admitted element is retired. */
 typedef struct {
 	void *items;
@@ -308,18 +296,6 @@ static inline uint32_t wove_pool_elements_shared(WovePool *pool, const void *sha
 		uint32_t count, void (*run)(const void *, void *, uint32_t), uint32_t window) {
 	WoveElements elements = {items, shared, run};
 	return wove_pool_dispatch(pool, window, count, wove_element_apply, &elements);
-}
-
-/* The plain operation uses its own stable function pointer for the shared object. */
-static inline void wove_plain_element(const void *shared, void *items, uint32_t index) {
-	void (*const *run)(void *, uint32_t) = shared;
-	(*run)(items, index);
-}
-
-/* Both operations use the same opaque view and drain the same bounded window. */
-static inline uint32_t wove_pool_elements(WovePool *pool, void *items, uint32_t count,
-		void (*run)(void *, uint32_t), uint32_t window) {
-	return wove_pool_elements_shared(pool, &run, items, count, wove_plain_element, window);
 }
 
 /* Each service owns only the retained exchange until publishing its completion. */
