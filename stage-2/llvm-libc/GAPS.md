@@ -352,8 +352,15 @@ enumeration and close its shared cursor even when the lookup fails.
 
 `getnetent_r`, `getnetbyname_r` and `getnetbyaddr_r` additionally require
 a mutable resolver error after the `NetworkResult` slot. Network numbers
-use host byte order. Host address lists still need element widths tied
-to the record.
+use host byte order.
+
+On glibc, `gethostent_r`, `gethostbyname_r`, `gethostbyname2_r` and
+`gethostbyaddr_r` use the same trailing resolver error and a separate
+`HostResult`. Check the status and the result before reading the canonical
+name, address family or byte length. The binary address input uses the
+caller's `SockLen`, independently of the scratch capacity. The address and
+alias lists remain inaccessible. Address rows need bounds from `h_length`
+and a loan of the original record and buffer.
 
 ### Recycled calendar, locale and login records
 
