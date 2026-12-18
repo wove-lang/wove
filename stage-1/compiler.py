@@ -2223,16 +2223,21 @@ class FunctionEmitter:
 			requested = self.array_u32(capacity)
 			return self.temporary(BOOL, f"wvrt_array_try_reserve({owner.c}, {requested.c})")
 
-		# A fallible allocation uses the native layout of a copyable element.
+		# A successful allocation must retain the same slot layout and cleanup as []:alloc.
 		if expr.tag == "[]:try-alloc":
 			element_node, length = form(expr, arity=2).operands
 			element = read_owned_element(element_node, self.records)
-			# Owning elements require an initialized-slot allocator.
+			size = self.array_u32(length)
+			kind = OptionalOwner(BufferType(OWNED, element))
+			# Record slots begin inactive. The descriptor releases only initialized members.
+			if isinstance(element, Record) and owns(element):
+				self.owned_slots.add(element)
+				slot = f"{element.c_name}_slot"
+				return self.temporary(kind, f"wvrt_owned_array_try_new({slot}, {slot}_drop, {size.c})")
+			# Rows require a different destructor.
 			if not copyable(element):
 				raise SourceError(element_node.line)
-			size = self.array_u32(length)
 			native = c_type(element)
-			kind = OptionalOwner(BufferType(OWNED, element))
 			return self.temporary(kind, f"wvrt_array_try_new({size.c}, sizeof({native}), _Alignof({native}))")
 
 		# Borrowed absence has its own presence bit; owners retain their null-pointer ABI.
