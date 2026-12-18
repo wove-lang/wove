@@ -1697,10 +1697,12 @@ For example, `(call consume (Choice:new (large 42i64)))` initializes
 The caller must choose the arm expected by the native function. Wove adds
 no tag. Use a payload enum for tagged alternatives in Wove.
 
-Only fixed native function inputs accept these constructors. The integer
+Fixed native function inputs accept these constructors. The integer
 expression is evaluated once. There is no separate ownership or cleanup
-for the overlapping members. Storing, reading, borrowing, nesting or
-returning the union, and declaring pointer arms, are unsupported.
+for the overlapping members. A single-arm view may also initialize a field
+of a native record with `c-ext-complete-case` below. Reading or borrowing
+that field, independent union storage, returns and pointer arms remain
+unsupported.
 
 ### Concurrent native callbacks
 
@@ -2152,6 +2154,23 @@ A native record reference formal may declare
 `i32` member must equal the native constant before the call. The check uses
 the captured address and leaves the record unchanged. With explicit
 `c-ext-nullable`, a literal null passes through without reading any field.
+
+A native record can declare `(@pragma (c-ext-complete-case sigev_notify SIGEV_SIGNAL))`.
+For a guarded reference to that same member, a directly constructed local
+with every field explicitly initialized selects this alternate constant.
+The selector must be an `i32`. Other fields may be integers or single-arm
+integer input unions. Omitted fields never establish the alternate case.
+A mutable binding requires a fresh constructor with no intervening access
+and no loop back-edge across the borrow. Otherwise the original guard
+applies. Clang resolves both native constants.
+
+```wove
+(let event (TimerEvent:new
+    (sigev_notify SIGEV_SIGNAL)
+    (sigev_signo SIGUSR1)
+    (sigev_value (TimerValue:new (sival_int 0i32)))))
+(let status (call mq_notify queue &event))
+```
 
 A managed native storage type may declare one initializer predicate:
 

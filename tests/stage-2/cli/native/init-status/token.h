@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 typedef int token;
-typedef struct { int kind; } options;
-enum { SUPPORTED = 1 };
+typedef union { int number; void *pointer; } payload;
+typedef struct { int kind, code; payload data; } options;
+enum { SUPPORTED = 1, SELECTED = 2 };
 static int released;
 
 // Leave failed output untouched and deliberately issue zero on success.
 static inline int acquire(token *item, int status, options *config) {
-	if (config && config->kind != SUPPORTED) __builtin_trap();
+	// Inspect the union only for an explicitly selected integer payload.
+	if (config && config->kind != SUPPORTED) {
+		if (config->kind != SELECTED || config->code != 7 || config->data.number != 42) __builtin_trap();
+	}
 	if (!status) *item = 0;
 	return status;
 }
