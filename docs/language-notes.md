@@ -1206,6 +1206,11 @@ local or by-value parameter. This calls the hook before returning the
 array. Later cleanup skips the consumed hook. Borrowing or reading the
 array while it is retained is rejected.
 
+After a successful join, the hook can read a copyable result directly
+with `(let result pending/frames[0u32])`. This lets cleanup verify callback
+completion for collection and abandonment alike. The hook cannot write
+through the array or lend it to another function.
+
 The fields stay private to the cleanup protocol. Only the drop hook can
 present the right directly to a join. It must prove success before returning.
 A failed join leaves the right live for retry or a nonreturning failure path.
