@@ -28,6 +28,15 @@ typedef struct WvrtArray {
 } wvrt_array;
 typedef struct { const void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_slice;
 typedef struct { void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_mut_slice;
+// All arguments name captured temporaries. Only the selected branch subtracts
+// pointers, using the original element type and the bridge's same-array proof.
+#define wvrt_native_position(T, cursor, source, present) \
+	(wvrt_position_ready((cursor), (source), (present)) ? \
+		wvrt_position_distance((const T *)(cursor) - (const T *)(source).wvrt_items, \
+			(source).wvrt_length, (present)) : 0u)
+bool wvrt_position_ready(const void *cursor, wvrt_slice source, bool *present);
+uint32_t wvrt_position_distance(ptrdiff_t distance, uint32_t length, bool *present);
+
 // A trusted original-window projection reports presence separately from every u32 position.
 uint32_t wvrt_native_byte_position(const void *cursor, wvrt_slice source, bool *present);
 uint32_t wvrt_native_char_position(const void *cursor, wvrt_slice source, bool *present);
