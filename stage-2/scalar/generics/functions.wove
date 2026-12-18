@@ -8,18 +8,19 @@
 	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_generic_constant_argument_required reason_is_generic_operation_argument_required reason_is_generic_boolean_argument_required reason_is_generic_u32_argument_required reason_is_generic_enum_argument_required reason_is_enum_unknown_variant reason_is_generic_type_argument_required reason_is_none))
 	(use wove-file "../../diagnostics/scalars.wove" (only (type BuiltinName)))
 	(use wove-file "../../emit/names.wove" (only function_identity))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value fn_ref_kind)))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView) binding_view_row find_view_binding_use))
 	(use wove-file "../../source/failure.wove" (only selection_reason_context admission_reason_context))
-	(use wove-file "../../source/generics.wove" (only (type GenericParameterContext) function_generic_list with_generic_operand (value checked_function_operand)))
+	(use wove-file "../../source/generics.wove" (only (value checked_operation_operand) (value checked_operation_identity) generic_argument_kind (value generic_operation_kind) has_specialization_head (type GenericParameterContext) function_generic_list with_generic_operand (value checked_function_operand)))
 	(use wove-file "../../source/graph.wove" (only (type BindingOrigin) (type GraphModule)))
 	(use wove-file "../../source/imports.wove" (only import_keyword (type ImportKeyword)))
 	(use wove-file "../../source/module.wove" (only form_parts (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../../source/namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
-	(use wove-file "../records.wove" (only scope_at declaration_kind read_checked_template_parameters next_layout_node is_disabled_statement read_specialization_arguments same_specialization_arguments (type ScalarRecord) (type TypeScope)))
+	(use wove-file "../records.wove" (only specialization_first scope_at declaration_kind read_checked_template_parameters next_layout_node is_disabled_statement read_specialization_arguments same_specialization_arguments (type ScalarRecord) (type TypeScope)))
 	(use wove-file "../specializations.wove" (only register_clone_type_layouts))
-	(use wove-file "../syntax.wove" (only is_scalar_name))
+	(use wove-file "../syntax.wove" (only entry_keyword is_scalar_name))
 	(use wove-file "../trees.wove" (only (type ScalarTree)))
 	(use wove-file "./carriers.wove" (only advance_instantiation_nodes advance_instantiation_records (type InstantiationCursor)))
 	(use wove-file "./clone.wove" (only generic_parameter_count collect_concrete_operands clone_function_nodes (type ConcreteOperand)))
@@ -187,6 +188,62 @@
 					(return rejected)))
 
 			(let formal declared/operand)
+			(let-mut expanded previous)
+			(let-mut parameter formal)
+			(let-mut actual (call specialization_first &arena &nodes site))
+
+			(while (:and? parameter.not-ltz? actual.not-ltz?)
+				(@doc "Resolve explicit operation specializations before the outer key needs their concrete identity.")
+				(body
+					(let operand nodes[actual.to-u32])
+
+					(if
+						(:and?
+							operand/first_child.not-ltz?
+							(:eq?
+								(call generic_argument_kind &arena &nodes nodes[parameter.to-u32])
+								generic_operation_kind)
+							(:eq?
+								(call entry_keyword &arena &nodes operand/first_child)
+								fn_ref_kind))
+						(@doc "Only the exact single-target form can supply a Wove function declaration.")
+						(then
+							(let inner (:get (call form_parts &arena &nodes operand) operands))
+
+							(if
+								(:or?
+									inner.ltz?
+									nodes[inner.to-u32]/next_sibling.not-ltz?
+									(:not?
+										(call has_specialization_head
+											&arena &nodes nodes[inner.to-u32])))
+								(@doc "Bare operations retain their existing unwrapped spelling.")
+								(then (return (call application_failure scope operand 23u32))))
+
+							(let nested
+								(call request_function
+									(&mut directory) &arena (&mut nodes) (&mut records)
+									(&mut bindings) &files &trees &views entry_file scope inner
+									(&mut instances) expanded (&mut instantiation)))
+
+							(if nested/error.gtz?
+								(@doc "Preserve the inner argument failure at its authored site.")
+								(then (return nested)))
+
+							(set expanded nested)
+							(let target nodes[inner.to-u32]/generic_value)
+
+							(if (:ne? nodes[target]/generic_kind checked_operation_identity)
+								(@doc "Only a concrete Wove body supplies an operation, never a native bridge.")
+								(then (return (call application_failure scope operand 23u32))))
+
+							(:set nodes
+								actual.to-u32
+								(call with_generic_operand operand checked_operation_operand target))))
+
+					(set parameter nodes[parameter.to-u32]/next_sibling)
+					(set actual operand/next_sibling)))
+
 			(call resolve_function_operations
 				&arena (&mut nodes) (&mut bindings) &trees &views scope entry_file site formal)
 			(let original_parts (call form_parts &arena &nodes template))
@@ -195,7 +252,7 @@
 				(call function_identity &arena original_name/start original_name/end tree/module_id))
 			(let operands
 				(call prepare_argument_layouts
-					&arena &nodes (&mut records) (&mut bindings) scope site previous/records))
+					&arena &nodes (&mut records) (&mut bindings) scope site expanded/records))
 
 			(if operands/error.gtz?
 				(@doc "Required composite dependencies retain their original operand span on capacity or extent failure.")
@@ -264,7 +321,7 @@
 					(return rejected)))
 
 			(let id key/identity)
-			(let count previous/count)
+			(let count expanded/count)
 			(let known
 				(call find_function_specialization
 					&arena &nodes &records (&mut bindings) scope site decl formal definition_scope
@@ -274,7 +331,7 @@
 				(@doc "Repeated requests and recursion with the same arguments reuse the original clone.")
 				(then
 					(call mark_application_target (&mut nodes) site known)
-					(return (call expansion_progress previous/rows previous/count next_record))))
+					(return (call expansion_progress expanded/rows expanded/count next_record))))
 
 			(let end (call subtree_limit &nodes decl (:add tree/base tree/rows)))
 			(let size (:sub end decl))
@@ -290,6 +347,15 @@
 				&arena &nodes &records (&mut bindings) scope site formal definition_scope
 				(&mut arguments) false)
 			(call clone_function_nodes &arena (&mut nodes) decl end generic cursor &arguments)
+
+			(if (:eq? binding/origin BindingOrigin:Wove)
+				(@doc "A concrete Wove clone can itself be passed as an operation. Its identity includes all specialization arguments.")
+				(then
+					(let cloned nodes[cursor.to-u32])
+					(:set nodes
+						cursor.to-u32
+						(call with_generic_operand cloned checked_operation_identity id))))
+
 			(let limit (:add cursor size))
 			(call advance_instantiation_nodes (&mut instantiation) limit)
 			(call advance_instantiation_records (&mut instantiation) next_record)
@@ -352,7 +418,10 @@
 				(body
 					(let node nodes[index.to-u32])
 
-					(if (call is_function_request &arena &nodes node index)
+					(if
+						(:and?
+							(:ne? node/generic_kind checked_function_operand)
+							(call is_function_request &arena &nodes node index))
 						(@doc "Instantiated type operands already have their checked values.")
 						(then
 							(let checked
