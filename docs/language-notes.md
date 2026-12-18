@@ -232,6 +232,12 @@ must match the callback signature in both modes. Both `c-ext-callback-thread` an
 a named thread entry. A specialized reference cannot be stored as an ordinary
 function value.
 
+Pass a concrete specialization to a compile-time operation parameter
+with `(call (specialize apply (fn-ref (specialize offset 1i32))) value)`.
+The inner application selects a Wove function in the caller's scope.
+Its declaration and arguments identify the operation. Ordinary functions
+still use their bare name.
+
 Every typed operation is checked against its supplied concrete Wove function
 when the enclosing function is specialized, including operations its body does
 not call. Ordered parameter types, arity, nominal identity, ownership, access,

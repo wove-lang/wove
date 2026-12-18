@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Order authoritative declaration and specialization facts directly, using no serialized identity, resolver or symbol hash.")
 
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) find_function_instance))
 	(use wove-file "../../scalar/records.wove" (only callable_leaf_type callable_leaf_next (type ScalarRecord) is_record_type record_index callable_layout_shape specialization_first))
 	(use wove-file "../../scalar/trees.wove" (only tree_owner (type ScalarTree)))
 	(use wove-file "../../source/generics.wove" (only (value checked_type_operand) (value checked_i32_operand) (value checked_u32_operand) (value checked_bool_operand) (value checked_enum_operand) (value checked_operation_operand)))
@@ -321,7 +322,35 @@
 
 			(return false)))
 
-	(fn compare_arguments (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames) (left i32) (right i32) (budget u32)) (returns i32)
+	(struct OperationKey
+		(@doc "Identify an operation by its original declaration and any concrete specialization.")
+		(fields
+			(file i32)
+			(origin i32)
+			(site i32)))
+
+	(fn operation_key (params (trees &[]ScalarTree) (functions &[]ScalarFunction) (target i32)) (returns OperationKey)
+		(@doc "Ordinary declarations live in a source tree. Generated bodies retain their definition and arguments on the concrete signature.")
+		(body
+			(let file (call tree_owner &trees target))
+
+			(if file.ltz?
+				(@doc "Only generated declarations require the signature lookup.")
+				(then
+					(let index (call find_function_instance &functions target))
+
+					(if index.not-ltz?
+						(@doc "Never use the temporary clone position as part of the ordering.")
+						(then
+							(let row functions[index.to-u32])
+							(return
+								(OperationKey:new
+									(file row/file) (origin row/origin)
+									(site row/specialization)))))))
+
+			(return (OperationKey:new (file file) (origin target) (site -1i32)))))
+
+	(fn compare_arguments (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames) (functions &[]ScalarFunction) (left i32) (right i32) (budget u32)) (returns i32)
 		(@doc "Compare normalized generic tags, exact types and scalar/enum/operation facts directly, including unused formals.")
 		(body
 			(if budget.eqz?
@@ -384,19 +413,39 @@
 						(then
 							(let x first/generic_value.to-i32)
 							(let y second/generic_value.to-i32)
-							(let order
-								(call compare_declaration
-									&arena &nodes &modules (call tree_owner &trees x) x
-									(call tree_owner &trees y) y budget.dec))
 
-							(if order.nez?
-								(@doc "Original operation declaration order precedes later generic operands.")
-								(then (return order))))
+							(if (:ne? x y)
+								(@doc "Repeated references to a single registered body share its full key.")
+								(then
+									(let x_key (call operation_key &trees &functions x))
+									(let y_key (call operation_key &trees &functions y))
+
+									(if (:or? x_key/file.ltz? y_key/file.ltz?)
+										(@doc "A missing instance cannot establish a stable order.")
+										(then (return 2i32)))
+
+									(let order
+										(call compare_declaration
+											&arena &nodes &modules x_key/file x_key/origin
+											y_key/file y_key/origin budget.dec))
+
+									(if order.nez?
+										(@doc "Different operation declarations precede any specialization facts.")
+										(then (return order)))
+
+									(let nested
+										(call compare_arguments
+											&arena &nodes &trees &records &modules &functions
+											x_key/site y_key/site budget.dec))
+
+									(if nested.nez?
+										(@doc "Distinct arguments of the same operation must retain distinct names.")
+										(then (return nested))))))
 						(else
 							(let type
 								(call compare_type
-									&arena &nodes &trees &records &modules first/generic_type
-									second/generic_type budget.dec))
+									&arena &nodes &trees &records &modules &functions
+									first/generic_type second/generic_type budget.dec))
 
 							(if type.nez?
 								(@doc "Exact argument type order precedes normalized scalar values.")
@@ -444,7 +493,7 @@
 
 			(return 0i32)))
 
-	(fn compare_type (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames) (left u32) (right u32) (budget u32)) (returns i32)
+	(fn compare_type (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames) (functions &[]ScalarFunction) (left u32) (right u32) (budget u32)) (returns i32)
 		(@doc "Compare exact checked structural and nominal facts recursively without encoding any tuple into a name or hidden key.")
 		(body
 			(if budget.eqz?
@@ -453,9 +502,11 @@
 
 			(let a (call type_name_fact &records left budget))
 			(let b (call type_name_fact &records right budget))
-			(return (call compare_type_facts &arena &nodes &trees &records &modules a b budget))))
+			(return
+				(call compare_type_facts
+					&arena &nodes &trees &records &modules &functions a b budget))))
 
-	(fn compare_type_facts (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames) (left NameTypeFact) (right NameTypeFact) (budget u32)) (returns i32)
+	(fn compare_type_facts (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (modules &ModuleNames) (functions &[]ScalarFunction) (left NameTypeFact) (right NameTypeFact) (budget u32)) (returns i32)
 		(@doc "Order constructor categories before their exact payloads; aliases were already decoded into authoritative facts.")
 		(body
 			(if (:or? budget.eqz? left/kind.eqz? right/kind.eqz?)
@@ -494,8 +545,8 @@
 
 					(return
 						(call compare_arguments
-							&arena &nodes &trees &records &modules a/specialization b/specialization
-							budget.dec))))
+							&arena &nodes &trees &records &modules &functions a/specialization
+							b/specialization budget.dec))))
 
 			(if (:eq? left/kind 12u32)
 				(@doc "Native owners use their original checked defining declarations rather than a numeric type code.")
@@ -516,7 +567,8 @@
 
 			(let payload
 				(call compare_type
-					&arena &nodes &trees &records &modules left/value right/value budget.dec))
+					&arena &nodes &trees &records &modules &functions left/value right/value
+					budget.dec))
 
 			(if payload.nez?
 				(@doc "Different wrapped payload types determine structural type order.")
@@ -546,7 +598,7 @@
 
 							(let parameter
 								(call compare_type
-									&arena &nodes &trees &records &modules
+									&arena &nodes &trees &records &modules &functions
 									(call callable_leaf_type &records x)
 									(call callable_leaf_type &records y) budget.dec))
 
