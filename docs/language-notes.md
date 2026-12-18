@@ -2054,6 +2054,32 @@ the native integer status. Wove conservatively applies this restricted
 subset to prepare, parent and child alike. Registration retains the code
 addresses, so keep the defining code loaded for their full lifetime.
 
+### Native process storage
+
+In an executable's unexported entry function,
+`(let state (native:static ([] i32 32)))` declares a private aligned object
+with 128 bytes of capacity. It has one address for the process lifetime,
+including when execution revisits the declaration. Each declaration has
+its own identity. The binding is opaque. It cannot be copied, indexed,
+borrowed, returned or passed as an ordinary array.
+
+On a fixed native function with an immediate presence-only pointer result,
+`(state (@pragma (c-ext-state-init size 8)) CharCursor)` names a count
+formal and a positive minimum in bytes. Wove evaluates the actuals once,
+then checks the captured size against the minimum and storage capacity.
+Before native entry it marks that object spent. A second attempt traps at
+the new call, even if the first call failed. The bridge promises a non-null
+result means successful initialization throughout the checked size range.
+
+A selector in the same bridge declares
+`(state (@pragma (c-ext-state-select initstate)) ConstCharCursor)`.
+It accepts only the original object on paths where the named initializer
+returned non-null. Neither operation makes the returned pointer readable.
+The bridge must support later reselection of successfully initialized objects
+and preserve their validity on failed switches. Callers must externally
+serialize all access, including foreign calls and callbacks. The attempt
+guard does not provide synchronization.
+
 ### Concurrent native callbacks
 
 A native value record may store retained callbacks in named fields such as

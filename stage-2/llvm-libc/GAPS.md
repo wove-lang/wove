@@ -35,13 +35,13 @@ only in the glibc extension profiles.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-49 spellings in 16 headers have no same-name Wove
+47 spellings in 16 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 49, the Darwin SDK and x86-64 glibc extension profiles declare
-15 on at least one target and 34 on neither. Availability alone establishes
+Of these 47, the Darwin SDK and x86-64 glibc extension profiles declare
+13 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `fopencookie` accepts a static or null cookie and an explicit
@@ -242,11 +242,17 @@ both expose `getsubopt`, `initstate` and `setstate`. Linux `getsubopt` lends
 the value from the incoming option storage. Clear the output and all its
 aliases before advancing again. An unknown option on glibc returns the
 whole token through the value slot. Darwin can retain a pointer in
-`suboptarg` and needs a loan for that global beyond the call. The state pair
-requires retained writable storage and provenance for returned state
-addresses. Neither the origin nor the lifetime of an arbitrary previous
-state is known. A failed switch must keep the active storage pinned and a
-successful switch must exclude competing users until restoration.
+`suboptarg` and needs a loan for that global beyond the call.
+
+Use `initstate` once per executable-entry process object. Its caller supplies
+at least eight bytes within the aligned array. Linux can return a non-null
+previous state on a size error, so the bound is checked before native entry.
+Only a non-null result for that object permits `setstate`. Both calls preserve
+the previous pointer for direct presence tests. Its provenance and remaining
+lifetime are unknown, so reading or restoring arbitrary foreign state through
+that pointer remains unsupported. Serialize all generator users including
+foreign code. None of these objects can be freed or unloaded before process exit.
+
 Darwin `setkey` requires a readable array of at least 64 native
 characters containing individual zero or one values. Serialize access to
 its global key state.

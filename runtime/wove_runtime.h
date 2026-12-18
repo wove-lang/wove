@@ -316,6 +316,17 @@ void wvrt_copy_c_array_snapshot_at_span(void *wvrt_destination, const void *wvrt
    WVRT_INTEGER_LESS_EQUAL(wvrt_domain_count, wvrt_domain_maximum); \
  })
 
+// Keep the fixed element alignment and one attempt flag in the same private static object.
+#define WVRT_PROCESS_STORAGE(Type, name) static struct { Type data; bool attempted; } name; (void)&(name)
+
+// Check the captured extent and spend the object before exposing its native address.
+void *wvrt_start_storage(void *data, size_t capacity, bool *attempted, uintmax_t bytes,
+	uint32_t minimum, int32_t file, uint32_t start, uint32_t end);
+
+#define WVRT_START_STORAGE(slot, count, minimum, file, start, end) \
+	wvrt_start_storage((slot).data.wvrt_items, sizeof((slot).data.wvrt_items), \
+		&(slot).attempted, (uintmax_t)(count), (minimum), (file), (start), (end))
+
 void wvrt_check_c_field(int valid, int32_t file, uint32_t start, uint32_t end);
 _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end);
 
