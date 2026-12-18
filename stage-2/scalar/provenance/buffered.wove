@@ -3,13 +3,13 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Complete caller-backed native records only from their checked address, scratch and declared-count constructor; field values retain both original lender obligations.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value borrowed_record_unwrap_kind) (value native_cstrs_load_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value buffered_record_borrow_kind) (value borrowed_record_unwrap_kind) (value native_cstrs_load_kind)))
 	(use wove-file "../calls/shapes.wove" (only call_result_shape (value native_buffered_result_shape)))
-	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) returned_call_argument returned_call_scratch))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../loans.wove" (only is_buffered_field_projection (value indirect_local_place)))
 	(use wove-file "../optional/types.wove" (only optional_record_payload))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_native_record is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind is_optional_buffered_record is_buffered_record buffered_record_layout is_writable_slice slice_element_type is_optional_readonly_view is_scoped_native_record_layout))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_native_record is_place_reference is_mutable_place_reference place_reference_target place_borrow_kind record_slot_layout is_buffered_record buffered_record_layout is_writable_slice slice_element_type is_optional_readonly_view is_scoped_native_record_layout))
 	(use wove-file "../syntax.wove" (only (value buffered_cstrs_type)))
 	(use wove-file "./capture.wove" (only capture_value_loans attach_value_obligations))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
@@ -77,7 +77,7 @@
 			(let checked (call retain_checked_shape (&mut context/values) address true))
 			(return (call known_origin_transfer &context checked))))
 
-	(fn complete_buffered_constructor (params (context (mut ProvenanceContext)) (row ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+	(fn complete_buffered_constructor (params (context (mut ProvenanceContext)) (payload u32) (site i32)) (returns ProvenanceTransfer)
 		(@doc "Only this exact native record-out site publishes the opaque record plus its captured runtime byte bound; all three initialized evaluated operands must match the canonical schema.")
 		(body
 			(let schema (call call_result_shape &context/call_shapes site))
@@ -86,9 +86,7 @@
 				(:or?
 					(:ne? schema/site site)
 					(:ne? schema/kind native_buffered_result_shape)
-					(:ne? schema/result row/type)
-					(:ne? schema/argument (call returned_call_argument row))
-					(:ne? schema/scratch (call returned_call_scratch row)))
+					(:ne? schema/result payload))
 				(@doc "A raw reference, ordinary declared-from call or different source association has no bounded-record representation authority.")
 				(then (return (call unknown_provenance_transfer))))
 
@@ -121,7 +119,7 @@
 			(:push fields (ValueComponent:new (key 2i32) (value (EnumCaseValue:Payload extent))))
 			(let value
 				(call intern_provenance_value
-					(&mut context/values) row/type scratch_loans
+					(&mut context/values) schema/result scratch_loans
 					(StorageOrigins:new (identity 0u32)) &fields))
 			(let checked (call retain_checked_shape (&mut context/values) value true))
 			(return (call known_origin_transfer &context checked))))
@@ -136,7 +134,7 @@
 					fact/checked_shape.not?
 					(:ne? fact/count 3u32)
 					(:or?.not?
-						(call is_optional_buffered_record fact/type)
+						(:gtz? (call record_slot_layout &records fact/type))
 						(call is_buffered_record fact/type)))
 				(@doc "Only the existing optional/present buffered carrier has this constructor schema.")
 				(then (return false)))
@@ -192,7 +190,11 @@
 
 									(return
 										(:eq?
-											(call buffered_record_layout fact/type)
+											(if (call is_buffered_record fact/type)
+												(@doc "After unwrapping the view directly carries its layout.")
+												(then (call buffered_record_layout fact/type))
+												(else (call record_slot_layout &records fact/type)))
+
 											(call place_reference_target &records address/type))))
 								(case _ (return false))))
 						(case _ (return false))))
@@ -208,10 +210,6 @@
 				(then
 					(return (call checked_native_record_address (&mut context) &records row site))))
 
-			(if (:and? (:eq? row/kind 3u32) (call is_optional_buffered_record row/type))
-				(@doc "The native result's recorded constructor establishes the actual captured count association before any later nullable field can be projected.")
-				(then (return (call complete_buffered_constructor (&mut context) row site))))
-
 			(if row/first.ltz?
 				(@doc "A buffered operation requires its original receiver row.")
 				(then (return (call unknown_provenance_transfer))))
@@ -223,10 +221,10 @@
 				(:and?
 					(:eq? row/kind borrowed_record_unwrap_kind)
 					(call is_buffered_record row/type)
-					(call is_optional_buffered_record fact/type)
+					(:gtz? (call record_slot_layout &records fact/type))
 					(:eq?
 						(call buffered_record_layout row/type)
-						(call buffered_record_layout fact/type)))
+						(call record_slot_layout &records fact/type)))
 				(@doc "A guarded unwrap changes only presence classification of the same complete bounded native carrier.")
 				(then
 					(if (:not? (call complete_buffered_shape &context &records receiver))
@@ -247,6 +245,32 @@
 							(&mut context/values) row/type fact/direct_loans fact/direct_storage
 							&fields))
 					(let checked (call retain_checked_shape (&mut context/values) value true))
+					(return (call known_origin_transfer &context checked))))
+
+			(if (:eq? row/kind buffered_record_borrow_kind)
+				(@doc "A synchronous native reader borrowing a present view holds both backing stores through all later arguments.")
+				(then
+					(if
+						(:or?
+							(:not? (call is_buffered_record fact/type))
+							(:not? (call complete_buffered_shape &context &records receiver))
+							(:not? (call is_place_reference row/type))
+							(call is_mutable_place_reference row/type)
+							(:ne?
+								(call place_reference_target &records row/type)
+								(call buffered_record_layout fact/type)))
+						(@doc "Only the original layout can be lent read-only.")
+						(then (return (call unknown_provenance_transfer))))
+
+					(let held
+						(call capture_value_loans
+							(&mut context/values) &context/flow receiver
+							(LoanOrigins:new (identity 0u32))))
+					(let fields ([]ValueComponent:alloc 0u32))
+					(let loan
+						(call intern_provenance_value
+							(&mut context/values) row/type held fact/storage &fields))
+					(let checked (call retain_checked_shape (&mut context/values) loan true))
 					(return (call known_origin_transfer &context checked))))
 
 			(let field (call is_buffered_field_projection row))
@@ -280,8 +304,7 @@
 				(@doc "The bounded table constructor remains an opaque nonowning carrier whose existing runtime validates every pointer slot and row.")
 				(then
 					(let fields ([]ValueComponent:alloc 0u32))
-					(set
-						value
+					(set value
 						(call intern_provenance_value
 							(&mut context/values) row/type loans fact/storage &fields))
 					(set value (call retain_checked_shape (&mut context/values) value true)))
@@ -295,8 +318,7 @@
 						(@doc "Native text projects only the canonical byte view or its ordinary nullable form; nonbyte ordinary optional values retain their separate generic transport.")
 						(then (return (call unknown_provenance_transfer))))
 
-					(set
-						value
+					(set value
 						(call checked_formal_view_shape (&mut context) &records row/type loans))))
 
 			(let retained
