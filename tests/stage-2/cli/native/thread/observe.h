@@ -16,6 +16,12 @@ int32_t finished(void);
 int observe_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 int observe_join(pthread_t, void **);
 
+/* Return from the native thread without returning through the Wove callback. */
+static inline void exit_worker(void) {
+	pthread_exit(NULL);
+}
+
+#ifndef OBSERVE_COMPLETION
 /* Instrument only the library's native boundary, leaving callback bodies pure. */
 #define pthread_create observe_create
 #define pthread_join observe_join
@@ -23,9 +29,7 @@ int observe_join(pthread_t, void **);
 #include "transfer/wove_transfer.h"
 #undef pthread_join
 #undef pthread_create
-#else
-/* Include both scalar handle calls and the Wove coordinator in the observation. */
-#include "thread/wove_thread.h"
+#endif
 #endif
 
 #endif
