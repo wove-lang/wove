@@ -109,8 +109,7 @@ finish before the call returns and their partial results are discarded.
 
 ## Asynchronous owned frames
 
-Import `worker/transfer` and compile with `--cflag=-Iworker/transfer`,
-`--cflag=-Iworker/thread` and `--cflag=-pthread`.
+Import `worker/transfer` by directory and compile with `--cflag=-pthread`.
 Define a `Send` record with only owned dynamic array fields and a handler
 taking that record by mutable reference and returning void.
 

@@ -25,11 +25,6 @@ static inline void exit_worker(void) {
 /* Instrument only the library's native boundary, leaving callback bodies pure. */
 #define pthread_create observe_create
 #define pthread_join observe_join
-#ifdef OBSERVE_TRANSFER
-#include "transfer/wove_transfer.h"
-#undef pthread_join
-#undef pthread_create
-#endif
 #endif
 
 #endif
