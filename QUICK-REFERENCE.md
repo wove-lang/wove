@@ -304,7 +304,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
 | Copy a thread-local native record | `(native:copy-record (call getgrnam &name))` uses the declared `c-ext-thread-local-record` layout and outcome. |
 | Native static control | Module-level `(let ready (native:static PTHREAD_ONCE_INIT))` lends `&ready` to synchronized native calls. |
-| Copy typed text | `(c-ext-terminated-result input)` on a borrowed suffix, resumable token or independent native owner gives `native:copy-cstr` the input view’s element type. |
+| Copy typed text | `(c-ext-terminated-result input)` on a borrowed suffix, terminated destination, resumable token or independent native owner gives `native:copy-cstr` the named view’s element type. |
 | Copy terminated native text | `(@pragma (c-ext-cstr-result))` permits `(native:copy-cstr (call getenv &key))`. |
 | Copy a selected text result | Pair a `c-ext-text-selector` formal with a `c-ext-text-choice` constant for `(native:copy-cstr (call nl_langinfo RADIXCHAR))`. |
 | Copy inline text from a borrowed record | `(@pragma (c-ext-cstr-field d_name d_reclen))` grants `(native:copy-cstr (call readdir (&mut directory)) d_name)`. |

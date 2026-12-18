@@ -2858,12 +2858,17 @@ data. A destination-backed result keeps its lender through copying, and the
 owned copy remains usable after the destination changes.
 
 For a fixed scoped pointer with `(from text)`, `(c-ext-terminated-result text)`
-requires that same original `(c-ext-array text (through-zero))` view.
+requires the same original view as the lender. It can be a checked
+`(through-zero)` input or a writable `(through-zero source)`,
+`(append-zero source)` or `(append-zero source count)` destination.
 The bridge promises null or an alias into the view with a whole zero
 element remaining. The cursor keeps the original loan. An explicit
 `(native:copy-cstr (call wcsstr &text &needle))` copies the matching
 suffix into an optional `[]WChar` and ends the call's loans. A match at
-the original zero produces a present empty copy. An independent offset
+the original zero produces a present empty copy. For a writer, copying starts
+at the actual returned pointer after the write. For example, `wcpcpy` returns
+the final zero and gives a present empty copy. A plain count bound such as
+that on `wcsncpy` cannot establish termination. An independent offset
 remains available to project declarations via `c-ext-return-offset`.
 
 For a fixed immediate pointer result, `(c-ext-terminated-result input)`
