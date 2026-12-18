@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check explicit native obligations whose transitions depend on direct status comparisons.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value array_index_kind) (value indexed_record_loan) (value local_reference_kind) (value c_null_argument_kind) (value c_value_expression)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value field_projection_kind) (value array_index_kind) (value indexed_record_loan) (value local_reference_kind) (value c_null_argument_kind) (value c_value_expression)))
 	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
 	(use wove-file "../../source/module.wove" (only sequence_parent))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -281,6 +281,24 @@
 		(body
 			(let actual expressions[request/argument.to-u32])
 
+			(if (:eq? actual/kind field_projection_kind)
+				(@doc "Frame checking has proved this is the unique formal handle of the retained owner.")
+				(then
+					(match request/effect
+						(@doc "Only joining the live right can consume its storage obligation.")
+						(case Join (let _))
+						(case _ (return false)))
+
+					(match (call request_phase &context/flow/requests/rows context/function_body)
+						(@doc "An earlier successful or uncertain join cannot be repeated.")
+						(case Sealed)
+						(case _ (return false)))
+
+					(call change_phase
+						(&mut context/flow/requests) context/function_body
+						(RequestPhase:Joining request/site))
+					(return true)))
+
 			(if actual/target.ltz?
 				(@doc "A computed value cannot identify a live obligation.")
 				(then (return false)))
@@ -420,12 +438,24 @@
 		(@doc "Refine only the status edge of this exact transition and its associated output.")
 		(body
 			(let actual expressions[request/argument.to-u32])
+			(let projected (:eq? actual/kind field_projection_kind))
+			(let binding (if projected
+				(@doc "Retained release calls carry their right in the original function frame.")
+				(then context/function_body)
+				(else actual/target)))
 
-			(match (call request_phase &context/flow/requests/rows actual/target)
+			(match (call request_phase &context/flow/requests/rows binding)
 				(@doc "A stale result cannot revive a previous obligation.")
-				(case Transition (let origin)
+				(case Joining
+					(let origin)
 
-					(if (:ne? origin request/site)
+					(if (:or? projected.not? (:ne? origin request/site))
+						(@doc "Only the original projected join may release the sealed owner.")
+						(then (return))))
+				(case Transition
+					(let origin)
+
+					(if (:or? projected (:ne? origin request/site))
 						(@doc "Another call intervened.")
 						(then (return))))
 				(case _ (return)))
@@ -481,7 +511,7 @@
 						(body
 							(let-mut row rows[i])
 
-							(if (call held_by row/phase actual/target)
+							(if (call held_by row/phase binding)
 								(@doc "Leave loans belonging to other threads intact.")
 								(then
 									(set row/phase RequestPhase:Idle)
@@ -502,9 +532,20 @@
 								nodes[destination.to-u32]/parent RequestPhase:Idle))))
 				(case _))
 
-			(let declaration nodes[actual/target.to-u32]/parent)
+			(if projected
+				(@doc "The existing outer scope remains responsible until a successful join.")
+				(then
+					(call change_phase
+						(&mut context/flow/requests) binding
+						(if live
+							(@doc "Failure keeps the underlying storage pinned.")
+							(then RequestPhase:Sealed)
+							(else RequestPhase:Idle)))
+					(return)))
+
+			(let declaration nodes[binding.to-u32]/parent)
 			(call set_request_phase
-				(&mut context/flow/requests) actual/target nodes[declaration.to-u32]/parent
+				(&mut context/flow/requests) binding nodes[declaration.to-u32]/parent
 				(if live
 					(@doc "Only known active handles may be discharged.")
 					(then RequestPhase:Live)

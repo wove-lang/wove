@@ -1180,6 +1180,34 @@ fields. Generic records, generic hooks, and transfer through `Send` or
 `Sync` are outside this contract. Cleanup may block, so release any locks
 needed by the operation before the owner leaves scope.
 
+### Retaining a native operation and its storage
+
+A concrete two-field owner can transfer a live join right and the array
+borrowed by its operation together.
+
+```wove
+(struct Pending
+    (@pragma (drop dispose) (retain id frames))
+    (fields (id Joinable) (frames []Frame)))
+```
+
+The native handle must declare both `c-ext-obligation` and
+`c-ext-transferable`. The latter promises that moving the handle value
+preserves the operation's identity. Address-sensitive native objects must
+stay in their original slots.
+
+After a successful launch with `(&mut frames[0u32])`, construct the owner
+with `(Pending:new (id id) (frames (move frames)))`. The two direct locals
+must identify the same operation on every incoming path. Moving the array
+descriptor keeps the elements at their original addresses.
+
+The fields stay private to the cleanup protocol. Only the drop hook can
+present the right directly to a join. It must prove success before returning.
+A failed join leaves the right live for retry or a nonreturning failure path.
+Explicit calls and function references to this hook are rejected. Dropping
+an array of pending operations joins each live element before releasing
+its storage.
+
 ## Record options
 
 `optional:none?` and `optional:some?` inspect presence and return `bool` without
