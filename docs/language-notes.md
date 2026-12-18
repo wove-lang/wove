@@ -4063,13 +4063,33 @@ capability before the enclosing record can cross a thread boundary.
         (return result)))
 ```
 
-The first three statements form the checked scope. Each lock operation
+The acquisition, callback and release form the checked scope. Each lock operation
 must test for a nonzero result and terminate the process on failure.
-The middle binding calls one Wove operation with the protected payload
+The callback binding calls one Wove operation with the protected payload
 and receives a scalar. An early return from that operation resumes at
 the unlock. Direct field access outside this sequence is rejected.
 This contract covers ordinary returns. Avoid reentrancy, nonlocal
 transfers and thread termination while holding a lock.
+
+A synchronized record can include condition variables after the payload.
+Their stable native storage declares `(c-ext-condition)`. Between
+acquisition and the callback, a visitor can wait in a predicate loop.
+
+```wove
+(while (call waiting (&mut owner/data))
+    (body
+        (if (call pthread_cond_wait (&mut owner/changed) (&mut owner/lock)).nez?
+            (then (call abort)))))
+```
+
+The predicate's loan ends before the wait releases the mutex. Success
+reacquires the same mutex before the predicate runs again, including
+after a spurious wakeup. After the callback, the visitor may signal or
+broadcast before releasing the mutex. Every synchronization failure
+must terminate the process. The trusted bridge marks the two-argument
+wait with `(c-ext-condition-wait)` and the one-argument notification with
+`(c-ext-condition-notify)`. The lock, payload and every condition must
+come directly from the same receiver.
 
 For a single outstanding acquisition on local initialized storage, declare
 `(c-ext-acquire lock (statuses 0 EOWNERDEAD))` on a fixed i32 operation

@@ -7791,9 +7791,10 @@
 	(let transferable_marker "c-ext-transferable")
 	(let synchronized_marker "synchronized")
 	(let mutex_marker "c-ext-mutex")
+	(let condition_marker "c-ext-condition")
 
-	(fn mutex_storage (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
-		(@doc "Only a bridge promising mutual exclusion on successful acquisition may protect shared data.")
+	(fn synchronization_storage (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32) (role &[]u8)) (returns bool)
+		(@doc "Only a bridge declaring the exact synchronization role may supply this stable field.")
 		(body
 			(if (:not? (call is_native_storage_owner &records type))
 				(@doc "An ordinary owner cannot provide a stable synchronization object.")
@@ -7803,7 +7804,7 @@
 			(let declaration nodes[records[index.to-u32]/first.to-u32])
 			(let marker
 				(call read_c_marker
-					&source &nodes (call form_parts &source &nodes declaration) &mutex_marker))
+					&source &nodes (call form_parts &source &nodes declaration) &role))
 			(return (:and? marker/error.eqz? marker/present))))
 
 	(fn owner_pair (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (marker &[]u8)) (returns NativeNamePair)
@@ -7990,7 +7991,7 @@
 					(let site)
 					(let name nodes[site.to-u32])
 
-					(if (:or? (:ne? layout/count 2i32) retained.not-ltz? layout/drop_name.not-ltz?)
+					(if (:or? (:lt? layout/count 2i32) retained.not-ltz? layout/drop_name.not-ltz?)
 						(@doc "The lock and data move together without an independent cleanup hook.")
 						(then (return (call layout_error_at layout name 23u32))))
 
@@ -8022,6 +8023,13 @@
 				(body
 					(let member nodes[field.to-u32])
 
+					(if
+						(:and?
+							lock_field.not-ltz?
+							(call is_array_descriptor_member &source &nodes layout member))
+						(@doc "An array cannot stand in for any synchronization field.")
+						(then (return (call layout_error &source &nodes layout member 23u32))))
+
 					(if (:not? (call is_array_descriptor_member &source &nodes layout member))
 						(@doc "Aggregate array descriptors are already marked owning and validated after their exact row identities are interned.")
 						(then
@@ -8047,21 +8055,38 @@
 										&nodes &records (&mut bindings) layout/file
 										layout/source_base parts/operands type field 3u32)))
 
-							(if
-								(:and?
-									lock_field.not-ltz?
-									(if (:eq? field lock_field)
-										(@doc "The mutex descriptor must remain stable when its owner moves.")
-										(then
-											(:not?
-												(call mutex_storage &source &nodes &records type)))
-										(else
-											(:or?
-												(:not? (call is_record_type type))
-												(call is_scoped_record &records type)))))
-								(@doc "The payload must be an independent record with no borrowed storage.")
+							(if lock_field.not-ltz?
+								(@doc "Only typed condition variables can follow the mutex and protected payload.")
 								(then
-									(return (call layout_error &source &nodes layout member 23u32))))
+									(let valid
+										(if (:eq? field lock_field)
+											(@doc "The first field provides mutual exclusion for every wait.")
+											(then
+												(call synchronization_storage
+													&source &nodes &records type &mutex_marker))
+											(else
+												(if
+													(:eq?
+														field
+														nodes[lock_field.to-u32]/next_sibling)
+													(@doc "The callback receives only the independent second field.")
+													(then
+														(:and?
+															(call is_record_type type)
+															(:not?
+																(call is_scoped_record
+																	&records type))))
+													(else
+														(call synchronization_storage
+															&source &nodes &records type
+															&condition_marker))))))
+
+									(if valid.not?
+										(@doc "Reject an invalid role at the authored field.")
+										(then
+											(return
+												(call layout_error
+													&source &nodes layout member 23u32))))))
 
 							(if (if (:eq? field retained)
 								(@doc "The native declaration must permit transfer of the identity after a successful acquisition.")
