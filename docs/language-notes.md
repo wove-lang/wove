@@ -1887,6 +1887,7 @@ a fixed native function returning `i32` carries a request marker.
 | --- | --- | --- |
 | `(slot (@pragma (c-ext-request acquire 0)) (mut Handle))` | Live, even for a zero handle | Empty |
 | `(slot (@pragma (c-ext-request discharge 0)) Handle)` | Empty | Still live |
+| `(slot (@pragma (c-ext-request join 0)) Handle)` | Empty, frame released | Still live, frame exclusive |
 | `(slot (@pragma (c-ext-request discharge-output OK)) Handle)` | Empty, result readable | Still live, result unreadable |
 
 A fixed native observer returning `i32` can accept either its ordinary
@@ -1910,6 +1911,26 @@ cannot leave its scope on a returning path. There is no implicit release.
 (if (call pthread_equal slot (call pthread_self)).nez? (then (call _Exit 3i32)))
 (if (call pthread_join slot null).nez? (then (call _Exit 2i32)))
 ```
+
+A raw thread root with an acquiring first parameter and a trailing
+`c-ext-thread-input` may also accept a direct void receiver over a mutable
+`Send` record. The callback must take and return the same opaque pointer
+type at the native boundary. The adapter passes the original record address
+to the Wove function and returns null. The bridge must invoke the callback
+once on success and never use its input after a successful `join`.
+
+```wove
+(let-mut frame (Frame:new (value 41i32)))
+(if (call pthread_create (&mut slot) null (fn-ref increment) (&mut frame)).nez?
+    (then (return 1i32)))
+(if (call pthread_join slot null).nez? (then (call _Exit 2i32)))
+(return frame/value)
+```
+
+Here `increment` takes `(mut Frame)` and returns `void`. Supply a whole
+mutable local. Failed creation leaves it available. Until successful join,
+the caller cannot read, move or overwrite the frame, detach the thread,
+or leave the scope of either local. A failed join retains both obligations.
 
 ### Explicit native thread termination
 

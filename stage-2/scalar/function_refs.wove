@@ -16,6 +16,7 @@
 	(use wove-file "./callback_types.wove" (only callback_formal_shape))
 	(use wove-file "./calls/reference.wove" (only unresolved_function_reference_at))
 	(use wove-file "./entry/check.wove" (only concurrent))
+	(use wove-file "./entry/context.wove" (only invocation_context))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) expression_row))
 	(use wove-file "./foreign_calls.wove" (only foreign_scalar_with_facts native_reference_signature))
 	(use wove-file "./function_rows.wove" (only checked_function_count find_function_instance resolve_call_target (type ScalarFunction) (type ScalarParameter)))
@@ -455,6 +456,62 @@
 						(:eq? shape/result input/type)
 						(call foreign_scalar_with_facts &records shape/result true)
 						(:eq? shape/result (call void_type)))))))
+
+	(fn plan_frame_entry (params (source &[]u8) (nodes &[]SourceNode) (operand SourceNode) (caller ScalarFunction) (index i32) (formal i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns bool)
+		(@doc "Specialize the opaque pointer pair to one mutable Send record. The native entry returns null and never publishes a borrowed pointer.")
+		(body
+			(let expected parameters[formal.to-u32]/type)
+			(let shape
+				(call callable_layout_shape records[(:to-u32 (call callable_index expected))]))
+			(let input (call callable_leaf &records shape/leaves))
+
+			(if
+				(:or?
+					(:ne? input/type shape/result)
+					(:not? (call is_scoped_native_pointer &records input/type)))
+				(@doc "An integer-returning entry has a distinct native completion contract.")
+				(then (return false)))
+
+			(let reference
+				(call read_function_reference
+					&source &nodes operand caller true &functions &parameters &records
+					(&mut bindings)))
+
+			(if reference/error.gtz?
+				(@doc "An indirect or unresolved function cannot establish the receiver type.")
+				(then (return false)))
+
+			(let function functions[reference/operand.to-u32])
+
+			(if
+				(:or?
+					function/body.ltz?
+					(:ne? function/arity 1i32)
+					(:ne? function/result (call void_type)))
+				(@doc "Only an ordinary Wove body can supply the concurrent effect proof.")
+				(then (return false)))
+
+			(let frame parameters[function/params.to-u32]/type)
+
+			(if
+				(:or?
+					(:not? (call is_mutable_place_reference frame))
+					(:not? (call invocation_context &source &nodes &records (&mut bindings) frame)))
+				(@doc "The granted storage must contain no borrowed or thread-local state.")
+				(then (return false)))
+
+			(let-mut row
+				(call expression_row
+					c_adapted_callback_argument 0u32 reference/operand -1i32
+					(:add view_start (:sub operand/start caller/source_base))
+					(:add view_start (:sub operand/end caller/source_base)) false))
+			(set row/auxiliary_first caller/file)
+			(set row/auxiliary_second formal)
+			(:set expressions index.to-u32 row)
+			(:set expressions
+				operand/next_sibling.to-u32
+				(call expression_row 0u32 frame -1i32 -1i32 0u32 0u32 false))
+			(return true)))
 
 	(fn plan_function_reference (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (caller ScalarFunction) (index i32) (expected u32) (mode CArgumentMode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (expressions (mut []ScalarExpression))) (returns EntryRead)
 		(@doc "Produce a copyable value with the defining Wove function's exact signature.")
