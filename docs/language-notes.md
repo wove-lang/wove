@@ -1447,6 +1447,34 @@ specialized handler and its reachable helpers. Jobs and results must satisfy
 indirect call or implicit native cleanup reports `thread.entry_effect` at
 the offending operation.
 
+### Deferred operations
+
+Use a deferred record to put different kinds of work into a single
+move-only collection. The handler takes ownership of an array of
+`Send` elements and returns an `i32` status. Each binding checks the
+handler's reachable operations under the concurrent callback rules.
+
+```wove
+(struct Job (@pragma (deferred)) (fields (input []u8)))
+
+(fn sum (params (numbers []i32)) (returns i32)
+    (body (return (:add numbers[0u32] numbers[1u32]))))
+
+(fn run (params (numbers []i32)) (returns i32)
+    (body
+        (let job (struct:bind Job (fn-ref sum) (move numbers)))
+        (return (struct:invoke Job (move job)))))
+```
+
+The single `[]u8` field reserves an opaque array descriptor. Its element
+type at binding must match the handler exactly. The array keeps its original
+storage and element cleanup. Only the handler receives it, with its original
+type. Direct construction, field access, cloning and exchange are rejected.
+
+Invocation consumes the job and calls its handler once on the current thread.
+Dropping a job before invocation releases its input without running the
+handler. Binding and invoking introduce no scheduler or additional allocation.
+
 ### Dedicated threads
 
 Use `spawn` for a moved job or `spawn_copy` for a copyable value. Check
