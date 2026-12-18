@@ -1873,6 +1873,7 @@ joint table of two earlier integer arguments, in signature order.
   (c-ext-array value length)
   (c-ext-array-selects level name value
     ("<netinet/in.h>" IPPROTO_IP IP_TTL OptionInt)
+    ("<netinet/in.h>" IPPROTO_IP IP_ADD_MEMBERSHIP (type Membership4))
     (SOL_SOCKET SO_REUSEADDR OptionInt)
     (SOL_SOCKET SO_LINGER Linger)
     (SOL_SOCKET SO_RCVTIMEO Timeval)
@@ -1886,6 +1887,12 @@ aliases. The row creates no import, include or prerequisite. Module-relative
 keys such as `"./options.h"` cannot establish provider identity across
 directories and are excluded here. Unqualified rows continue to resolve
 through the bridge declaring the function.
+
+In a qualified row, a bare storage name still resolves in the function's
+bridge. Use `(type Name)` to require the named type from the same provider
+as the two selectors. The caller supplies the actual native integer or
+plain native record. An identical declaration in another provider does
+not match, even if it uses the same C spelling.
 
 For a direct loan, both constants and the nominal native record or
 integer alias must match the same row. A different alias with the same
