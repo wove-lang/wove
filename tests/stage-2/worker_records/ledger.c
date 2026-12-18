@@ -1,6 +1,9 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+/* The instrumentation itself must reach the real POSIX functions. */
+#undef pthread_create
+#undef pthread_join
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>

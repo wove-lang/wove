@@ -12,6 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support.source_probe.providers import provider_files
 from support.source_probe.names import checked_name_facts, selected_private_symbol
 
 
@@ -231,6 +232,9 @@ def main():
 	settings = json.loads("\n".join(line for line in contents if not line.startswith("//")))
 	# Each graph supplies its own file rows, output partition and native expectations.
 	for case in settings["cases"]:
+		# Both the name probe and native emission require the same bundled sources.
+		if "providers" in case:
+			case["files"].extend(provider_files(len(case["files"]), case["providers"]))
 		check_case(probe, case, options.names)
 
 

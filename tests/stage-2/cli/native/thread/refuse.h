@@ -41,6 +41,6 @@ static inline void release_frame(void *frame) {
 #include "thread/wove_thread.h"
 #undef free
 #undef malloc
-#undef pthread_create
+/* Keep the launch fault active for direct Wove calls in this translation unit. */
 
 #endif
