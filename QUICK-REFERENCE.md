@@ -139,6 +139,7 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Required output descriptor | `(out (mut &[]u8) (from input) (writes always))`; pass `(&mut window)` to a direct Wove helper. |
 | Optional output descriptor | `(out (optional (mut &[]u8)) (from input) (writes always))`; pass `(optional:none (mut &[]u8))` or `(optional:some (&mut window))`; write with `(set out.unwrap &input)`. |
 | Transfer ownership | `(move data)` invalidates the original place; scope exit drops remaining owners. |
+| [Record cleanup](docs/language-notes.md#record-cleanup) | `(@pragma (drop dispose))` on a move-only record calls `dispose` with an exclusive reference before field cleanup. |
 | Loan lifetime | Direct call borrow: through the call. A named borrow: through its block; overlapping mutation/move conflicts. |
 | Optional owner | `(optional:none []u8)`, `(optional:some (move data))`, `result.is-null`, `(move result.unwrap)`. |
 | Optional value | `(optional i32)`, `(optional Item)`, `(optional:some value)`, `value.none?`, `value.some?`, `value.unwrap`; locals, direct parameters/results, fields and array elements. [Limits](docs/language-notes.md#record-options). |
