@@ -2857,6 +2857,15 @@ no permission to scan for text. For example, `nl_langinfo` may return binary
 data. A destination-backed result keeps its lender through copying, and the
 owned copy remains usable after the destination changes.
 
+For a fixed scoped pointer with `(from text)`, `(c-ext-terminated-result text)`
+requires that same original `(c-ext-array text (through-zero))` view.
+The bridge promises null or an alias into the view with a whole zero
+element remaining. The cursor keeps the original loan. An explicit
+`(native:copy-cstr (call wcsstr &text &needle))` copies the matching
+suffix into an optional `[]WChar` and ends the call's loans. A match at
+the original zero produces a present empty copy. An independent offset
+remains available to project declarations via `c-ext-return-offset`.
+
 For a fixed immediate pointer result, `(c-ext-terminated-result input)`
 names the mutable integer view declared with `(c-ext-array input (through-zero))`
 and `(c-ext-nullable input)`. The final `c-ext-resume` slot must retain that
