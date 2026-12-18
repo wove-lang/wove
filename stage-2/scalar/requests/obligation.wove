@@ -10,6 +10,7 @@
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
+	(use wove-file "../provenance/grants/raw_formals.wove" (only incoming_raw_parameter))
 	(use wove-file "../records.wove" (only place_borrow_kind mutable_scalar_target))
 	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./calls.wove" (only (type RequestCall)))
@@ -191,7 +192,7 @@
 				(case _))))
 
 	(fn retain_frame (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall) (handle i32)) (returns bool)
-		(@doc "Only the original mutable local may supply a retained invocation. Its independent scope must survive every exit until the handle joins.")
+		(@doc "Pin the original mutable local or incoming exclusive parameter. Its independent scope must survive every exit until the handle joins.")
 		(body
 			(if request/region.ltz?
 				(@doc "An ordinary acquisition retains no caller address.")
@@ -202,24 +203,42 @@
 			(if
 				(:or?
 					(:ne? frame/kind (call place_borrow_kind))
-					frame/borrowed_owner.not?
 					(:ne? frame/projection -1i32)
-					frame/target.ltz?
-					(:eq? frame/target handle)
-					(call retains_request
-						(call request_phase &context/flow/requests/rows frame/target)))
-				(@doc "A projected, borrowed or already active object cannot be lent as an independent local.")
+					frame/target.ltz?)
+				(@doc "Require a direct whole-place address. A projection or an indirect local cannot prove exclusive ownership of the enclosing record.")
 				(then (return false)))
 
-			(let declaration nodes[frame/target.to-u32]/parent)
+			(let-mut binding frame/target)
+			(let-mut scope context/function_body)
 
-			(if (:or? declaration.ltz? (:ne? statements[declaration.to-u32]/kind 16u32))
+			(if frame/borrowed_owner
 				(@doc "The owning declaration determines the lifetime, even across nested scopes.")
+				(then
+					(let declaration nodes[binding.to-u32]/parent)
+
+					(if (:or? declaration.ltz? (:ne? statements[declaration.to-u32]/kind 16u32))
+						(@doc "Only an original mutable local may surrender access.")
+						(then (return false)))
+
+					(set scope nodes[declaration.to-u32]/parent))
+				(else
+					(let incoming (call incoming_raw_parameter &context/raw_formals frame/target))
+
+					(if (:or? incoming/binding.ltz? (:ne? incoming/type frame/type))
+						(@doc "Reborrow only the caller's exact exclusive parameter for the current function lifetime.")
+						(then (return false)))
+
+					(set binding incoming/binding)))
+
+			(if
+				(:or?
+					(:eq? binding handle)
+					(call retains_request (call request_phase &context/flow/requests/rows binding)))
+				(@doc "A second acquisition must never replace a live frame association.")
 				(then (return false)))
 
 			(call set_request_phase
-				(&mut context/flow/requests) frame/target nodes[declaration.to-u32]/parent
-				(RequestPhase:ThreadFrame handle))
+				(&mut context/flow/requests) binding scope (RequestPhase:ThreadFrame handle))
 			(return true)))
 
 	(fn held_by (params (phase RequestPhase) (handle i32)) (returns bool)

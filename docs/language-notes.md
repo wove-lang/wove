@@ -1928,7 +1928,7 @@ once on success and never use its input after a successful `join`.
 ```
 
 Here `increment` takes `(mut Frame)` and returns `void`. Supply a whole
-mutable local. Failed creation leaves it available. Until successful join,
+mutable local or directly reborrow an exclusive record parameter. Failed creation leaves it available. Until successful join,
 the caller cannot read, move or overwrite the frame, detach the thread,
 or leave the scope of either local. A failed join retains both obligations.
 
