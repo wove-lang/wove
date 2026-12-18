@@ -3348,3 +3348,16 @@ for empty params and literal void without adding a renderer mode or source looku
 Earlier metadata, collector, test-parameter, result, empty/extra returns, body and
 selection contracts remain unchanged. The source probe's intentional primary-only
 protocol and artifact writer's existing error/count consumers remain intact.
+
+
+## Empty value-returning bodies (#3820)
+
+The shared signature reader captures the existing `FunctionMissingReturn` /
+`function.missing_return` cause when a resolved nonvoid result has no active
+body statements. Source24 and the whole authored body primary are unchanged.
+The rejection still precedes parameter-shape and result-origin resolution;
+missing/duplicate sections and result-type errors retain their earlier priority.
+Signature registration forwards only that captured cause and the actual selected
+function's optional original name. JSON and human check/format presentation reuse
+the owned missing-return message and repair, with no second flow analysis,
+renderer lookup, new syntax or change to valid void bodies and inactive statements.
