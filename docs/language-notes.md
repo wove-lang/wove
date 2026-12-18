@@ -819,8 +819,9 @@ A helper accepting `(row (& Row))` can borrow `(& rows[index])` from a heap
 array, readable view, or eligible fixed array when `Row` supports the same
 reference as a named value. This lends the original checked element address;
 the index runs once and keeps its bounds check. Ordinary reads such as
-`(let item rows[index])` still copy copyable values. Indexed mutable record
-references retain their existing admission rules.
+`(let item rows[index])` still copy copyable values. For a mutable local heap array of ordinary unscoped Wove records,
+`(&mut rows[index])` lends the original element to a mutable parameter.
+A shared view of the same array cannot supply this exclusive loan.
 
 A shared indexed record loan can continue through its fields, for example
 `(call inspect (& rows[index]/leaf))` or `(& rows[index]/leaf/bytes)`.
