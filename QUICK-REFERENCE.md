@@ -286,6 +286,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Terminated cursor | `(type Cursor (@pragma (c-ext-scoped pointer) (c-ext-cstr-cursor)) (c-type "char *"))` checks the suffix at `(Cursor:at (&mut bytes) index)`. Copy a live cursor with `(native:copy-cstr value)`. |
 | Original byte cursor | `(type Cursor (@pragma (c-ext-scoped pointer) (c-ext-byte-cursor)) (c-type "const char *"))`; `(Cursor:at &input index)` or `(Cursor:at (&mut input) index)` constructs an original byte/character boundary at a `u32` index in `0..=input.len`. Mutable sources retain an exclusive loan. |
 | Native interior position | `(@pragma (c-ext-interior-result input))` or `(c-ext-interior-output out input)` promises an original shared byte/character window. Direct results also support checked shared `(through-zero)` integer views. `(native:position cursor &input)` returns `(optional u32)`. |
+| Conditional cursor output | `(c-ext-interior-output end text (when base (range 2 37) 0))` proves a write to a present slot for literal bases 2 through 36 or 0. |
 | Native inline field | `(struct Record (c-type "NativeRecord") (fields (words ([] Sample 4))))`; immediate `len`/`get`/`set`, no escaping view. |
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
 | Non-null byte backing | `(c-ext-nonnull buffer)` or `(c-ext-nonnull left right)` requires original bounded `u8` backing even at zero count; extent and permissions stay unchanged. |
