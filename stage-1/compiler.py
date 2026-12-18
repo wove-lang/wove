@@ -3594,6 +3594,17 @@ class NativeDeclarations:
 		filename, node = selected
 		# Type and record fields are checked in the defining provider.
 		with source_file(filename):
+			# Forward a private selection without creating a second native type or record layout.
+			if node.tag == "type" and len(node.operands) == 1 and isinstance(node.operands[0], Atom):
+				target = identifier(node.operands[0])
+				# Reserve the unresolved identity so a cycle fails at its referring declaration.
+				self.types[identity] = None
+				kind = self.local_type(key, target)
+				# A forward must end at an active native declaration.
+				if kind is None:
+					raise SourceError(node.line)
+				self.types[identity] = kind
+				return kind
 			spelling, fields = read_native_type(node)
 			# A typedef takes its representation and pointer-owner marker from the bridge.
 			if fields is None:
