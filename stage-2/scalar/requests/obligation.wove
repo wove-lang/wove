@@ -190,6 +190,56 @@
 								(&mut context/flow/requests) key (RequestPhase:PinnedKey owner)))))
 				(case _))))
 
+	(fn retain_frame (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall) (handle i32)) (returns bool)
+		(@doc "Only the original mutable local may supply a retained invocation. Its independent scope must survive every exit until the handle joins.")
+		(body
+			(if request/region.ltz?
+				(@doc "An ordinary acquisition retains no caller address.")
+				(then (return true)))
+
+			(let frame expressions[request/region.to-u32])
+
+			(if
+				(:or?
+					(:ne? frame/kind (call place_borrow_kind))
+					frame/borrowed_owner.not?
+					frame/projection.not-ltz?
+					frame/target.ltz?
+					(:eq? frame/target handle)
+					(call retains_request
+						(call request_phase &context/flow/requests/rows frame/target)))
+				(@doc "A projected, borrowed or already active object cannot be lent as an independent local.")
+				(then (return false)))
+
+			(let declaration nodes[frame/target.to-u32]/parent)
+
+			(if (:or? declaration.ltz? (:ne? statements[declaration.to-u32]/kind 16u32))
+				(@doc "The owning declaration determines the lifetime, even across nested scopes.")
+				(then (return false)))
+
+			(call set_request_phase
+				(&mut context/flow/requests) frame/target nodes[declaration.to-u32]/parent
+				(RequestPhase:ThreadFrame handle))
+			(return true)))
+
+	(fn associated_frame (params (context &ProvenanceContext) (handle i32)) (returns i32)
+		(@doc "The original handle alone can release its frame on a proven status edge.")
+		(body
+			(for (let row) &context/flow/requests/rows
+				(@doc "A second live thread can hold a different frame at the same time.")
+				(body
+					(match row/phase
+						(@doc "An uncertain merged lifetime remains pinned without authority to release it.")
+						(case ThreadFrame
+							(let slot)
+
+							(if (:eq? slot handle)
+								(@doc "There is at most one frame per acquisition.")
+								(then (return row/binding))))
+						(case _))))
+
+			(return -1i32)))
+
 	(fn begin_obligation (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall)) (returns bool)
 		(@doc "Acquire only an empty original slot and discharge only a proven live handle. No result has been tested yet.")
 		(body
@@ -237,6 +287,22 @@
 			(match request/effect
 				(@doc "Only the explicitly paired output may become unreadable. An absent destination has no binding.")
 				(case Observe (return true))
+				(case Acquire
+					(let _)
+
+					(if
+						(:not?
+							(call retain_frame
+								(&mut context) &nodes &statements &expressions request
+								actual/target))
+						(@doc "Refuse a launch without a stable, exclusive payload.")
+						(then (return false))))
+				(case Discharge
+					(let _)
+
+					(if (:not-ltz? (call associated_frame &context actual/target))
+						(@doc "Detach ends the join right without waiting for the last access.")
+						(then (return false))))
 				(case RetainRegion
 					(let place expressions[request/region.to-u32]/first)
 
@@ -330,6 +396,7 @@
 					(@doc "Only explicit obligations carry a success predicate.")
 					(case Acquire (let status) status)
 					(case Discharge (let status) status)
+					(case Join (let status) status)
 					(case DischargeOutput (let status) status)
 					(case _ -1i32)))
 
@@ -364,6 +431,16 @@
 				(@doc "Failed discharge retains the handle. Failed creation leaves no obligation.")
 				(case Acquire (let _) equal)
 				(case _ equal.not?)))
+
+			(if live.not?
+				(@doc "Failed creation never published the address. Successful join has finished all thread accesses.")
+				(then
+					(let frame (call associated_frame &context actual/target))
+
+					(if frame.not-ltz?
+						(@doc "Static input and null launches have no corresponding local.")
+						(then
+							(call change_phase (&mut context/flow/requests) frame RequestPhase:Idle)))))
 
 			(match request/effect
 				(@doc "A proven successful discharge alone publishes its paired output.")

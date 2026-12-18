@@ -1,6 +1,13 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+@opaque-result@void *@opaque-result-end@
+@opaque-input@(void *arg) {
+    @opaque-input-end@
+@opaque-call@(arg);
+    return NULL;
+}
+@opaque-call-end@
 @index@, uint32_t wvrt_index@index-end@
 @shared@*(const wvrt_slice *)@shared-end@
 @view@(*(const wvrt_mut_slice *)@view-end@
