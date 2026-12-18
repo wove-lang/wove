@@ -9,28 +9,24 @@
 
 	(use wove-lib "lib:collections/capacity" (only capacity_u32 capacity_i32))
 	(use wove-file "../../vendor/wove-lib/bytes/bytes.wove" (only bytes_copy))
-	(use wove-file "../diagnostics/context.wove" (only no_diagnostic_context))
-	(use wove-file "../diagnostics/import_reads.wove" (only import_read_message import_library_context import_unavailable_message (value import_unavailable_fallback)))
-	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_library reason_is_import_source_unavailable))
 	(use wove-file "../scalar/tests.wove" (only (type TestScope)))
-	(use wove-file "../source/graph.wove" (only graph_diagnostic_context resolve_loader_disk_graph_with_libraries graph_recoverable (type GraphModule) (type GraphUse) (type GraphSelector) (type GraphBinding) (type GraphResult) (type DiskEdge) (type GraphProgress)))
-	(use wove-file "../source/library_paths.wove" (only (type LibraryPaths) empty_library_paths))
+	(use wove-file "../source/graph.wove" (only resolve_loader_disk_graph_with_libraries graph_recoverable (type GraphModule) (type GraphUse) (type GraphSelector) (type GraphBinding) (type GraphResult) (type DiskEdge) (type GraphProgress)))
+	(use wove-file "../source/library_paths.wove" (only (type LibraryPaths)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile) file_with_source_kind (value disk_source_kind)))
 	(use wove-file "../source/prepared.wove" (only grow_file_facts new_source_facts (type SourceFacts)))
 	(use wove-file "../source/target.wove" (only (type SelectionContext) (value unresolved_target)))
 	(use wove-file "./bundled.wove" (only measure_bundled_sources write_bundled_sources))
 	(use wove-file "./check_graph.wove" (only check_resolved_disk_graph))
 	(use wove-file "./check_reports.wove" (only report_capacity copy_graph_reports remember_graph_report))
-	(use wove-file "./diagnostics.wove" (only report_source (value invalid_source) (value unreadable_file)))
-	(use wove-file "./disk_files.wove" (only disk_index remember_disk_failure failed_disk_edge load_disk_edge_with_libraries disk_failures (type DiskFailures) duplicate_disk_failure disk_space (type DiskFile) (type DiskSpace)))
+	(use wove-file "./diagnostics.wove" (only report_source (value invalid_source)))
+	(use wove-file "./disk_files.wove" (only disk_index remember_disk_failure failed_disk_edge load_disk_edge_with_libraries disk_failures disk_space (type DiskFile) (type DiskSpace)))
 	(use wove-file "./emission/result.wove" (only (type EntryEmission) entry_status entry_selection_status))
 	(use wove-file "./files.wove" (only invalid_file_stamp (type FileStamp)))
-	(use wove-file "./graph.wove" (only report_graph_source compile_resolved_graph))
-	(use wove-file "./graph_locations.wove" (only report_graph_location report_graph_context))
+	(use wove-file "./graph.wove" (only compile_resolved_graph))
+	(use wove-file "./graph_reports.wove" (only report_disk_diagnostic report_graph_failure_with_libraries))
 	(use wove-file "./graph_storage.wove" (only copy_disk_edges copy_graph_modules copy_graph_imports))
 	(use wove-file "./protection.wove" (only (type BuildProtection)))
 	(use wove-file "./published.wove" (only publish_bundled_files publish_disk_paths (type PublishedFiles)))
-	(use wove-file "./selector_reports.wove" (only report_missing_export))
 	(use wove-file "./timing.wove" (only (type CommandTiming)))
 
 	(struct DiskStorage
@@ -178,155 +174,6 @@
 					&library_paths &arena[0u32..length] &files 0i32 context (&mut modules)
 					(&mut bindings) (&mut uses) (&mut selectors) &targets[0u32..edge_count.to-u32]
 					(&mut progress) (&mut facts) recover &flags))))
-
-	(fn report_disk_diagnostic (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32) (error u32) (start u32) (end u32) (path_start u32) (path_end u32) (read_path_start u32) (read_path_end u32) (human bool) (reason DiagnosticReason)) (returns i32)
-		(@doc "Keep unreadable imports distinct from syntax and selection errors.")
-		(body
-			(if (call reason_is_import_library reason)
-				(@doc "The alias rejector keeps its original literal and captured Source26 cause before generic import reporting.")
-				(then
-					(let context (call import_library_context error reason))
-					(return
-						(call report_graph_context
-							&path &arena &files file error start end &invalid_source context
-							human))))
-
-			(if (:and? (:eq? error 27u32) (call reason_is_import_source_unavailable reason))
-				(@doc "Only the original loader guard supplies this cause; retain the validated authored spelling without a second decode or path lookup.")
-				(then
-					(let-mut context (call no_diagnostic_context))
-					(:set context/reason DiagnosticReason:ImportSourceUnavailable)
-
-					(if (:and? file.not-ltz? (:lt? file.to-u32 files.len))
-						(@doc "An absent optional request view keeps the neutral proven explanation rather than inventing a filename.")
-						(then
-							(let owner files[file.to-u32])
-
-							(if
-								(:and?
-									(:lte? owner/source_start owner/source_end)
-									(:lte? owner/source_end arena.len)
-									(:lte? start path_start)
-									(:lt? path_start path_end)
-									(:lte? path_end end)
-									(:lte? end (:sub owner/source_end owner/source_start)))
-								(@doc "The retained key must belong to this exact original importing use within the initialized owner.")
-								(then
-									(let source &arena[owner/source_start..owner/source_end])
-									(let message
-										(call import_unavailable_message
-											&source[path_start..path_end]))
-
-									(if message.len.gtz?
-										(@doc "A complete optional message is copied into the shared owned packet before its source storage is released.")
-										(then
-											(return
-												(call report_graph_context
-													&path &arena &files file error start end
-													&message context human))))))))
-
-					(return
-						(call report_graph_context
-							&path &arena &files file error start end &import_unavailable_fallback
-							context human))))
-
-			(if
-				(:and?
-					(:eq? error 27u32)
-					(:lt? read_path_start read_path_end)
-					(:lte? read_path_end arena.len))
-				(@doc "Only the failed verified-read guard supplies this retained canonical path; no lookup or second filesystem operation is performed.")
-				(then
-					(let message (call import_read_message &arena[read_path_start..read_path_end]))
-
-					(if message.len.gtz?
-						(@doc "An unavailable optional message retains the original generic read diagnostic and status.")
-						(then
-							(let-mut context (call no_diagnostic_context))
-							(:set context/reason DiagnosticReason:ImportSourceReadFailed)
-							(return
-								(call report_graph_context
-									&path &arena &files file error start end &message context
-									human))))))
-
-			(if (:eq? error 27u32)
-				(@doc "An unavailable provider is a file read error at the importing use.")
-				(then
-					(return
-						(call report_graph_location
-							&path &arena &files file error start end &unreadable_file human))))
-
-			(return (call report_graph_source &path &arena &files file error start end human))))
-
-	(fn report_graph_failure (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (all_edges &[]DiskEdge) (edge_count i32) (uses &[]GraphUse) (result GraphResult) (human bool)) (returns i32)
-		(@doc "Standalone graph reports reuse the same diagnostics without configured library aliases.")
-		(body
-			(let-mut failures (call disk_failures))
-			(let library_paths (call empty_library_paths))
-			(return
-				(call report_graph_failure_with_libraries
-					(&mut failures) &library_paths &path &arena &files &all_edges edge_count &uses
-					result human))))
-
-	(fn report_graph_failure_with_libraries (params (failures (mut DiskFailures)) (library_paths &LibraryPaths) (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (all_edges &[]DiskEdge) (edge_count i32) (uses &[]GraphUse) (result GraphResult) (human bool)) (returns i32)
-		(@doc "Render the reason retained by a complete or checkpointed resolver failure.")
-		(body
-			(let edges &all_edges[0u32..edge_count.to-u32])
-			(let file result/file)
-			(let error result/error)
-			(let start result/start)
-			(let end result/end)
-			(let captured_context (call graph_diagnostic_context result))
-
-			(if (:not? (call reason_is_none captured_context/reason))
-				(@doc "A provider failure retains its captured explanation and original evidence before recovery releases the graph.")
-				(then
-					(return
-						(call report_graph_context
-							&path &arena &files file error start end &invalid_source
-							captured_context human))))
-
-			(if result/provider_use.not-ltz?
-				(@doc "The requested provider spelling shares the importing file's checked source view.")
-				(then
-					(return
-						(call report_missing_export
-							&path &arena &files result uses[result/provider_use.to-u32] human))))
-
-			(if (:eq? error 27u32)
-				(@doc "Other graph failures with the same code keep their ordinary source diagnostic.")
-				(then
-					(let-mut index 0i32)
-
-					(while (:lt? index edges.len.to-i32)
-						(@doc "The read cache keeps the importing file and original operand or use span.")
-						(body
-							(let edge edges[index.to-u32])
-
-							(if
-								(:and?
-									(:eq? edge/error error)
-									(:eq? edge/file file)
-									(:eq? edge/error_start start)
-									(:eq? edge/error_end end))
-								(@doc "A matching cached read error retains the host message.")
-								(then
-									(if
-										(call duplicate_disk_failure
-											(&mut failures) &library_paths &arena &files &edges
-											index)
-										(@doc "Two importers can encounter the same unavailable path before it has a file identity.")
-										(then (return 1i32)))
-
-									(return
-										(call report_disk_diagnostic
-											&path &arena &files file error start end edge/path_start
-											edge/path_end edge/read_path_start edge/read_path_end
-											human edge/reason))))
-
-							(:set index index.inc)))))
-
-			(return (call report_graph_source &path &arena &files file error start end human))))
 
 	(fn disk_binding_active (params (progress &[]GraphProgress)) (returns bool)
 		(@doc "Read the resolver phase without extending its field loan into report publication or growth.")
