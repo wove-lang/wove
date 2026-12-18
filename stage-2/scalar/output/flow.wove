@@ -11,6 +11,7 @@
 	(use wove-file "../integer_literals.wove" (only checked_i32_word))
 	(use wove-file "../owners.wove" (only native_storage_mut_borrow_kind native_handle_borrow_kind))
 	(use wove-file "../places.wove" (only (type PlaceOrigin) same_binding))
+	(use wove-file "../provenance/buffered.wove" (only complete_buffered_constructor))
 	(use wove-file "../provenance/call.wove" (only completed_readonly_lender))
 	(use wove-file "../provenance/capture.wove" (only capture_value_loans))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
@@ -466,87 +467,115 @@
 						(case Storage
 							(let publication)
 							(let slot destinations[0u32])
-							(let input
-								(match publication
-									(@doc "Use only the actual owner operand selected by this checked output.")
-									(case Nonzero (let selected) selected)
-									(case QueryPair (let selected) selected)))
-							(let owner expressions[input.to-u32])
-							(let operation
-								(match publication
-									(@doc "Paired queries use the shared storage operation, ordinary nonzero writes use exclusive storage.")
-									(case Nonzero (let _) (call native_storage_mut_borrow_kind))
-									(case QueryPair (let _) (call native_handle_borrow_kind))))
-							(let origin
-								(call native_handle_operation_origin
-									&expressions &records input owner/type operation))
 
 							(if
 								(:or?
 									slot/local.not?
 									(:ne? destinations.len 1u32)
-									(:ne? slot/target expressions[effect/argument.to-u32]/target)
-									(:ne? origin/status DescriptorSource:Owner)
-									origin/local.not?
-									origin/place.not-ltz?)
-								(@doc "Require one original local pointer destination and a whole named owner.")
+									(:ne? slot/target expressions[effect/argument.to-u32]/target))
+								(@doc "Restrict the publication and its metadata to a whole local.")
 								(then (return false)))
+
+							(let-mut checked 0u32)
+							(let-mut input -1i32)
+							(let-mut operation (call native_storage_mut_borrow_kind))
 
 							(match publication
-								(@doc "Invalidate the paired count before observing success, including after a prior successful query.")
+								(@doc "Record pointers capture both caller loans. Other status outputs borrow a single owner.")
+								(case Nonzero (let selected) (set input selected))
 								(case QueryPair
+									(let selected)
+									(set input selected)
+									(set operation (call native_handle_borrow_kind)))
+								(case Buffered
 									(let _)
-									(let next nodes[effect/argument.to-u32]/next_sibling)
+									(let view
+										(call complete_buffered_constructor
+											(&mut context) payload site))
+
+									(if view/known.not?
+										(@doc "Only evaluated record, scratch and count operands can establish the view.")
+										(then (return false)))
+
+									(set checked view/value)))
+
+							(if input.not-ltz?
+								(@doc "An owner-backed result needs a fresh grant from its original storage address.")
+								(then
+									(let owner expressions[input.to-u32])
+									(let origin
+										(call native_handle_operation_origin
+											&expressions &records input owner/type operation))
 
 									(if
 										(:or?
-											next.ltz?
-											(:not?
-												(call initialized_record
-													&context/flow/outputs origin/target)))
-										(@doc "The source must still carry the initializer's qualification on every path.")
+											(:ne? origin/status DescriptorSource:Owner)
+											origin/local.not?
+											origin/place.not-ltz?)
+										(@doc "Require one original local pointer destination and a whole named owner.")
 										(then (return false)))
 
-									(let output expressions[next.to-u32])
+									(match publication
+										(@doc "Invalidate the paired count before observing success, including after a prior successful query.")
+										(case QueryPair
+											(let _)
+											(let next nodes[effect/argument.to-u32]/next_sibling)
+
+											(if
+												(:or?
+													next.ltz?
+													(:not?
+														(call initialized_record
+															&context/flow/outputs origin/target)))
+												(@doc "The source must still carry the initializer's qualification on every path.")
+												(then (return false)))
+
+											(let output expressions[next.to-u32])
+
+											(if
+												(:or?
+													(:ne? output/kind (call place_borrow_kind))
+													output/borrowed_owner.not?
+													output/projection.not-ltz?
+													output/target.ltz?)
+												(@doc "Only the address of a whole local can identify the pending count.")
+												(then (return false)))
+
+											(let declaration nodes[output/target.to-u32]/parent)
+
+											(if
+												(:or?
+													declaration.ltz?
+													(:ne? statements[declaration.to-u32]/kind 16u32))
+												(@doc "A caller reference cannot become a locally gated output.")
+												(then (return false)))
+
+											(call set_request_phase
+												(&mut context/flow/requests) output/target
+												nodes[declaration.to-u32]/parent
+												RequestPhase:Unreadable))
+										(case Buffered (let _))
+										(case Nonzero (let _)))
+
+									(let identity site.to-u32.inc)
 
 									(if
-										(:or?
-											(:ne? output/kind (call place_borrow_kind))
-											output/borrowed_owner.not?
-											output/projection.not-ltz?
-											output/target.ltz?)
-										(@doc "Only the address of a whole local can identify the pending count.")
+										(:not?
+											(call register_provenance_loan
+												(&mut context/loans) identity site
+												(PlaceOrigin:new
+													(target origin/target) (local true)
+													(path origin/place))
+												false))
+										(@doc "The returned address retains its original storage independently of the temporary call loan.")
 										(then (return false)))
 
-									(let declaration nodes[output/target.to-u32]/parent)
+									(let leaf
+										(call loan_leaf_value
+											(&mut context/values) payload identity))
+									(set checked
+										(call retain_checked_shape (&mut context/values) leaf true))))
 
-									(if
-										(:or?
-											declaration.ltz?
-											(:ne? statements[declaration.to-u32]/kind 16u32))
-										(@doc "A caller reference cannot become a locally gated output.")
-										(then (return false)))
-
-									(call set_request_phase
-										(&mut context/flow/requests) output/target
-										nodes[declaration.to-u32]/parent RequestPhase:Unreadable))
-								(case Nonzero (let _)))
-
-							(let identity site.to-u32.inc)
-
-							(if
-								(:not?
-									(call register_provenance_loan
-										(&mut context/loans) identity site
-										(PlaceOrigin:new
-											(target origin/target) (local true) (path origin/place))
-										false))
-								(@doc "The returned address retains its original storage independently of the temporary call loan.")
-								(then (return false)))
-
-							(let leaf (call loan_leaf_value (&mut context/values) payload identity))
-							(let checked
-								(call retain_checked_shape (&mut context/values) leaf true))
 							(let-mut pending
 								(call provenance_binding &context/flow slot/target.to-u32.inc))
 							(let captured

@@ -3,8 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Lower a C status and typed nullable record out slot to one bounded Wove view.")
 
-	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression) returned_call_argument returned_call_scratch))
+	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../scalar/output/source.wove" (only buffered_lender))
 	(use wove-file "../scalar/records.wove" (only record_index place_reference_target (type ScalarRecord) is_optional_readonly_view))
 	(use wove-file "../scalar/syntax.wove" (only (value buffered_cstrs_type)))
 	(use wove-file "../source/c_records.wove" (only c_pointer_field_kind (value cstrs_field_kind) (value nullable_cstr_field_kind)))
@@ -17,25 +18,24 @@
 	(use wove-file "./runtime.wove" (only close_runtime_call))
 	(use wove-file "./text.wove" (only c_byte c_literal_text c_span write_temporary_name write_local_name))
 
-	(let record_out_open "__extension__ ({__typeof__(")
-	(let record_status_start ") wvrt_record_out=NULL;int32_t wvrt_record_status=")
-	(let store_status ");*")
-	(let record_out_finish "=wvrt_record_status;wvrt_c_buffered_record_out(")
-	(let out_actual ",wvrt_record_out,")
-	(let status_actual ",wvrt_record_status")
-	(let compound_close ";})")
+	(let record_out_open "WVRT_RECORD_OUT(")
+	(let record_arguments "),")
+	(let view_prefix "wvrt_view_")
 
-	(fn open_record_out (params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
-		(@doc "Declare the native out slot using the type of the original captured record pointer.")
+	(fn write_record_metadata (params (source &[]u8) (nodes &[]SourceNode) (target i32) (tree_base i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Associate the scratch descriptor with the exact lexical pointer slot across repeated calls and shadowing.")
 		(body
-			(let open (call c_literal_text &record_out_open (&mut output) offset writing))
-			(let record
-				(call write_temporary_name
-					&nodes (call returned_call_argument expression) (&mut output) open &name_plan
-					writing))
-			(return (call c_literal_text &record_status_start (&mut output) record writing))))
+			(let prefix (call c_literal_text &view_prefix (&mut output) offset writing))
+			(return
+				(call write_local_name
+					&source &nodes target tree_base (&mut output) prefix &name_plan writing))))
 
-	(fn close_record_out (params (nodes &[]SourceNode) (parameters &[]ScalarParameter) (expression ScalarExpression) (caller ScalarFunction) (callee ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn open_record_out (params (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+		(@doc "Capture the original native status once before accessing the output pointer.")
+		(body
+			(return (call c_literal_text &record_out_open (&mut output) offset writing))))
+
+	(fn close_record_out (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (parameters &[]ScalarParameter) (expression ScalarExpression) (caller ScalarFunction) (callee ScalarFunction) (index i32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Copy the untouched C status and publish a view restricted to the originally supplied byte count.")
 		(body
 			(let first callee/params)
@@ -44,32 +44,37 @@
 			(call map_c_actuals &nodes expression/first &parameters first (&mut actuals))
 			(let scratch parameters[callee/return_scratch.to-u32])
 			(let count actuals[scratch/c_count.to-u32])
-			(let status actuals[arity.dec.to-u32])
-			(let start (call c_literal_text &store_status (&mut output) offset writing))
-			(let status_place
-				(call write_temporary_name
-					&nodes status/node (&mut output) start &name_plan writing))
-			(let finish (call c_literal_text &record_out_finish (&mut output) status_place writing))
+			(let lender
+				(call buffered_lender parameters[(:add.to-u32 first arity.dec)]/output_source))
+			(let slot actuals[arity.dec.to-u32]/node)
+			(let start (call c_literal_text &record_arguments (&mut output) offset writing))
+			(let pointer
+				(call write_temporary_name &nodes slot (&mut output) start &name_plan writing))
+			(let next (call c_byte (&mut output) pointer 44u8 writing))
+			(let view
+				(call write_record_metadata
+					&source &nodes expressions[slot.to-u32]/target caller/name_base (&mut output)
+					next &name_plan writing))
+			(let finish (call c_byte (&mut output) view 44u8 writing))
 			(let record
 				(call write_temporary_name
-					&nodes (call returned_call_argument expression) (&mut output) finish &name_plan
+					&nodes actuals[(:sub.to-u32 lender first)]/node (&mut output) finish &name_plan
 					writing))
-			(let out (call c_literal_text &out_actual (&mut output) record writing))
+			(let out (call c_byte (&mut output) record 44u8 writing))
 			(let buffer
 				(call write_temporary_name
-					&nodes (call returned_call_scratch expression) (&mut output) out &name_plan
-					writing))
+					&nodes actuals[(:sub.to-u32 callee/return_scratch first)]/node (&mut output) out
+					&name_plan writing))
 			(let comma (call c_byte (&mut output) buffer 44u8 writing))
 			(let extent
 				(call write_temporary_name &nodes count/node (&mut output) comma &name_plan writing))
-			(let args (call c_literal_text &status_actual (&mut output) extent writing))
 			(let site nodes[index.to-u32])
 			(let source_base caller/source_base)
 			(let call_end
 				(call close_runtime_call
-					(&mut output) args caller/file (:sub site/start source_base)
+					(&mut output) extent caller/file (:sub site/start source_base)
 					(:sub site/end source_base) writing))
-			(return (call c_literal_text &compound_close (&mut output) call_end writing))))
+			(return call_end)))
 
 	(let buffered_string_call "wvrt_c_buffered_string(")
 	(let buffered_nullable_string_call "wvrt_c_buffered_nullable_string(")
@@ -84,21 +89,18 @@
 			(if (call is_optional_readonly_view &records field/type)
 				(@doc "The nullable field helper evaluates its pointer once and validates every present interval before publishing an ordinary option.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call c_literal_text
 							&buffered_nullable_string_call (&mut output) cursor writing)))
 				(else
 					(if (:eq? field/type buffered_cstrs_type)
 						(@doc "A string table has its own checked layout and cannot use a raw native vector descriptor.")
 						(then
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text
 									&buffered_table_call (&mut output) cursor writing)))
 						(else
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text
 									&buffered_string_call (&mut output) cursor writing))))))
 
@@ -152,46 +154,38 @@
 							(if (:eq? mode cstrs_field_kind)
 								(@doc "A raw C consumer needs an aligned table. Wove reads already handle unaligned slots.")
 								(then
-									(:set
-										cursor
+									(:set cursor
 										(call c_literal_text
 											&verify_table_open (&mut output) cursor writing)))
 								(else
 									(if (:eq? mode nullable_cstr_field_kind)
 										(@doc "A nullable member still validates every present interval before lending the complete native record.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_literal_text
 													&verify_nullable_string_open (&mut output)
 													cursor writing)))
 										(else
-											(:set
-												cursor
+											(:set cursor
 												(call c_literal_text
 													&verify_string_open (&mut output) cursor
 													writing))))))
 
-							(:set
-								cursor
+							(:set cursor
 								(call write_temporary_name
 									&nodes expression/first (&mut output) cursor &name_plan
 									writing))
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text
 									&record_byte_argument (&mut output) cursor writing))
-							(:set
-								cursor
+							(:set cursor
 								(call c_literal_text
 									&native_record_field (&mut output) cursor writing))
 							(let member nodes[node/first_child.to-u32])
-							(:set
-								cursor
+							(:set cursor
 								(call c_span
 									&source member/start member/end (&mut output) cursor writing))
-							(:set
-								cursor
+							(:set cursor
 								(call close_runtime_call
 									(&mut output) cursor expression/target expression/start
 									expression/end writing))

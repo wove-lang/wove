@@ -265,26 +265,26 @@ wvrt_slice wvrt_borrow_callback_path(const char *wvrt_path, int32_t wvrt_file,
 }
 
 // Publish a nullable typed out pointer only when it names the original caller record.
-wvrt_c_buffered_record wvrt_c_buffered_record_out(const void *wvrt_storage, const void *wvrt_result,
-	wvrt_mut_slice wvrt_scratch, size_t wvrt_extent, int32_t wvrt_status,
+wvrt_slice wvrt_c_buffered_record_out(const void *wvrt_storage, const void *wvrt_result,
+	wvrt_mut_slice wvrt_scratch, size_t wvrt_extent,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
 	// The C buffer length may cover only a prefix of the mutable input view.
 	if (wvrt_scratch.wvrt_element_size != 1 ||
 		wvrt_extent > (size_t)wvrt_scratch.wvrt_length || (wvrt_extent != 0 && wvrt_scratch.wvrt_items == NULL)) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C record byte extent out of bounds");
 	}
-	// A C error must leave the nullable result absent.
-	if (wvrt_result != NULL && (wvrt_result != wvrt_storage || wvrt_status != 0)) {
+	// Only a successful call reaches this check. Reject a pointer into unrelated storage.
+	if (wvrt_result != NULL && wvrt_result != wvrt_storage) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "invalid caller-backed C record result");
 	}
-	return (wvrt_c_buffered_record){wvrt_result, {wvrt_scratch.wvrt_items, (uint32_t)wvrt_extent, 1}};
+	return (wvrt_slice){wvrt_scratch.wvrt_items, (uint32_t)wvrt_extent, 1};
 }
 
 // Unwrapping keeps the original range and record address in the same descriptor.
-wvrt_c_buffered_record wvrt_c_buffered_record_require(wvrt_c_buffered_record wvrt_value,
+wvrt_c_buffered_record wvrt_c_buffered_record_require(const void *wvrt_pointer, wvrt_slice wvrt_bytes,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
-	(void)wvrt_require_borrow_at_span(wvrt_value.wvrt_record, wvrt_file, wvrt_start, wvrt_end);
-	return wvrt_value;
+	(void)wvrt_require_borrow_at_span(wvrt_pointer, wvrt_file, wvrt_start, wvrt_end);
+	return (wvrt_c_buffered_record){wvrt_pointer, wvrt_bytes};
 }
 
 // Reconstruct an in-bounds address from the original byte view without comparing unrelated pointers.
