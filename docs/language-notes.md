@@ -3678,6 +3678,11 @@ Two optional owner declarations describe readable fields of a live walk item.
   `(native:copy-cstr item name)` copies it before advancing. Null stays absent,
   an empty string produces a present empty array, and allocation failure
   follows the checked copy operation's failure path.
+* `(native:sizeof &record)` measures a named local native record through a
+  shared borrow. It returns a `u64` byte count including native padding.
+  The record must have independent storage. Its fields are never read.
+  Use an explicit checked integer conversion for a narrower native count.
+  The size excludes any separately allocated storage and variable tail.
 * `(c-ext-bounded-field data length)` pairs a scoped pointer field with
   the native integer field giving its valid byte count. A synchronous
   reader declares `(c-ext-bounded-input address count)` on its two original
