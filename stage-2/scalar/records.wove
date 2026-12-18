@@ -7872,10 +7872,11 @@
 
 	(let retention_marker "retain")
 	(let transferable_marker "c-ext-transferable")
+	(let deferred_marker "deferred")
 	(let shared_marker "shared")
 
-	(fn shared_declaration (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns CMarker)
-		(@doc "Only a declared Wove owner can opt into immutable sharing.")
+	(fn sealed_declaration (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (marker &[]u8)) (returns CMarker)
+		(@doc "Only a declared Wove owner can seal its storage.")
 		(body
 			(if
 				(:or?
@@ -7892,12 +7893,18 @@
 			(let declaration nodes[nodes[layout/name.to-u32]/parent.to-u32])
 			(return
 				(call read_c_marker
-					&source &nodes (call form_parts &source &nodes declaration) &shared_marker))))
+					&source &nodes (call form_parts &source &nodes declaration) &marker))))
+
+	(fn deferred_layout (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns bool)
+		(@doc "The sealed descriptor can only be transferred to its original typed operation.")
+		(body
+			(let marker (call sealed_declaration &source &nodes layout &deferred_marker))
+			(return marker/present)))
 
 	(fn shared_layout (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns bool)
 		(@doc "Use the same validated declaration for access checks and final release.")
 		(body
-			(let marker (call shared_declaration &source &nodes layout))
+			(let marker (call sealed_declaration &source &nodes layout &shared_marker))
 			(return marker/present)))
 
 	(let synchronized_marker "synchronized")
@@ -8057,7 +8064,12 @@
 						(@doc "A selector is an independent signed integer outside any nested input union.")
 						(then (return (call layout_error_at layout selector 23u32))))))
 
-			(let sharing (call shared_declaration &source &nodes layout))
+			(let sharing (call sealed_declaration &source &nodes layout &shared_marker))
+			(let deferred (call sealed_declaration &source &nodes layout &deferred_marker))
+
+			(if (:or? deferred/error.nez? (:and? deferred/present sharing/present))
+				(@doc "Deferred inputs cannot also be shared through a clone.")
+				(then (return (call layout_error_at layout nodes[layout/name.to-u32] 23u32))))
 
 			(if sharing/error.nez?
 				(@doc "A malformed marker must never fall back to an exclusive owner.")
@@ -8069,8 +8081,8 @@
 					(set failure/error sharing/error)
 					(return failure)))
 
-			(if sharing/present
-				(@doc "A handle seals one owned array. Its only cleanup releases that reference.")
+			(if (:or? sharing/present deferred/present)
+				(@doc "An opaque handle has a single descriptor and automatic cleanup.")
 				(then
 					(if
 						(:or?
@@ -8083,6 +8095,18 @@
 						(@doc "There is no independent value or borrowed field to copy with the descriptor.")
 						(then
 							(return (call layout_error_at layout nodes[layout/name.to-u32] 23u32))))))
+
+			(if deferred/present
+				(@doc "The opaque slot names byte storage. Its actual element destructor travels with the descriptor.")
+				(then
+					(let member nodes[layout/first.to-u32])
+					(let slot
+						(call member_value_type
+							&source &nodes &records (&mut bindings) layout member))
+
+					(if (:ne? slot (call array_owner_type 10u32))
+						(@doc "No other declared element shape may provide a second interpretation of the payload.")
+						(then (return (call layout_error_at layout member 23u32))))))
 
 			(let-mut retained -1i32)
 

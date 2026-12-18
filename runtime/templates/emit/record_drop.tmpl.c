@@ -9,3 +9,4 @@ if (wvrt_value->wvrt_drop_live) {
 }
 @end@
 @take@__extension__({__auto_type wvrt_value=&@local@;@result@;})@done@
+@operation@int32_t (*wvrt_invoke)(wvrt_array *);@operation-end@
