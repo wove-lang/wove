@@ -18,13 +18,15 @@
 
 	(use wove-file "../../../../stage-2/emit/ordinals.wove" (only assign_local_ordinals))
 
-	(use wove-file "../../../../stage-2/emit/modules/interfaces.wove" (only prepare_unit_layouts (type UnitLayouts)))
-	(use wove-file "../../../../stage-2/emit/modules/imports.wove" (only prepare_unit_imports (type UnitImports)))
-
-	(use wove-file "../../../../stage-2/emit/modules/set.wove" (only prepare_module_artifacts write_module_artifact (type ModuleArtifact) (type ModuleArtifacts)))
+	(use wove-file "../../../../stage-2/emit/graph.wove" (only (type GraphCPreparation)))
+	(use wove-file "../../../../stage-2/emit/modules/batch.wove" (only (type RenderContext) (type ModuleGraph) (type ArtifactTarget) (type Reservation) (type Endpoints)))
+	(use wove-file "../../../../stage-2/emit/modules/origin.wove" (only origin_paths))
+	(use wove-file "../../../../stage-2/emit/modules/set.wove" (only prepare_render_plan write_module_artifact (type ModuleArtifact) (type ModuleArtifacts)))
+	(use wove-file "../../../../stage-2/emit/modules/schedule.wove" (only prepare_module_artifacts render_on reserve_outputs (value output_limit)))
+	(use wove-file "../../../../worker/pool" (only open_lazy_pool try_close))
 	(use wove-file "../../../../stage-2/emit/headers.wove" (only include_capacity prepare_includes_indexed (type CInclude)))
 	(use wove-file "../../../../stage-2/emit/text.wove" (only c_literal_text))
-	(use wove-file "../../../../stage-2/text/write_result.wove" (only written_offset))
+	(use wove-file "../../../../stage-2/text/write_result.wove" (only written_offset (type WriteResult) (type WriteFailure)))
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-file "../../../../stage-2/io/stdio.wove" (only write_stdout))
 	(use wove-file "../../../../stage-2/source/paths.wove" (only (type SuppliedFile)))
@@ -62,7 +64,38 @@
 
 	(use wove-file "../../../../stage-2/emit/prepared/includes.wove" (only prepare_native_includes))
 
-	(use wove-file "../../../../stage-2/emit/modules/types/plan.wove" (only prepare_type_header_plan))
+	(fn node_count (params (nodes &[]SourceNode)) (returns u32) (body (return nodes.len)))
+
+	(fn check_reservations (params) (returns i32)
+		(body
+			(let-mut sizes ([]Endpoints:alloc 2u32))
+			(let-mut jobs ([]Reservation:alloc 2u32))
+			(let gib 1073741824u32)
+			(let width (call written_offset 1u32))
+			(:set sizes 0u32 (Endpoints:new (target (ArtifactTarget:Body 0u32)) (name width)
+				(content (call written_offset gib.dec.dec)) (prefix width)))
+			(:set sizes 1u32 (Endpoints:new (target (ArtifactTarget:Auxiliary 0u32)) (name width)
+				(content width) (prefix (call written_offset 0u32))))
+			(match (call reserve_outputs &sizes (&mut jobs) output_limit)
+				(case Ready) (case Failed (let _) (return 83i32)))
+			(:set sizes 0u32 (Endpoints:new (target (ArtifactTarget:Body 0u32)) (name width)
+				(content (call written_offset gib.dec)) (prefix width)))
+			(match (call reserve_outputs &sizes (&mut jobs) output_limit)
+				(case Ready (return 84i32))
+				(case Failed (let why) (match why (case OutputCapacity) (case _ (return 84i32)))))
+			(:set sizes 0u32 (Endpoints:new (target (ArtifactTarget:Body 0u32)) (name width)
+				(content (call written_offset gib)) (prefix width)))
+			(:set sizes 1u32 (Endpoints:new (target (ArtifactTarget:Auxiliary 0u32)) (name width)
+				(content (WriteResult:Failed WriteFailure:InvalidUtf8)) (prefix (call written_offset 0u32))))
+			(match (call reserve_outputs &sizes (&mut jobs) output_limit)
+				(case Ready (return 90i32))
+				(case Failed (let why) (match why (case OutputCapacity) (case _ (return 90i32)))))
+			(:set sizes 0u32 (Endpoints:new (target (ArtifactTarget:Body 0u32)) (name width)
+				(content width) (prefix width)))
+			(match (call reserve_outputs &sizes (&mut jobs) output_limit)
+				(case Ready (return 85i32))
+				(case Failed (let why) (match why (case InvalidUtf8) (case _ (return 85i32)))))
+			(return 0i32)))
 
 	(fn load_fixture_graph (params (paths &[][]u8) (order &[]i32) (options &[]u8) (flags &[]u8) (test bool)) (returns InspectGraph)
 		(body
@@ -126,6 +159,13 @@
 			(if (:not? (call same_bytes &actual_bytes 0u32 actual_bytes.len &original_bytes 0u32 original_bytes.len)) (then (return false)))
 			(return (call same_bytes &actual_native_prefix 0u32 actual_native_prefix.len &original_native_prefix 0u32 original_native_prefix.len))))
 
+	(fn compare_artifacts (params (left &[]ModuleArtifact) (right &[]ModuleArtifact)) (returns i32)
+		(body
+			(if (:or? left.len.eqz? (:ne? left.len right.len)) (then (return 81i32)))
+			(for (let index) (range 0u32 right.len)
+				(body (if (:not? (call same_artifact &left[index] &right[index])) (then (return 82i32)))))
+			(return 0i32)))
+
 	(fn main (params (args &[]&[]u8)) (returns i32)
 		(body
 			(if (args.len.lt? 4u32) (then (return 1i32)))
@@ -144,7 +184,7 @@
  (@doc "Continue only with a successful write and retain its original failure otherwise.")
  (case Written (let _))
  (case _ (return 2i32)))
-			(let graph (call load_fixture_graph &paths &order &options &flags test)) (let snapshot &graph/snapshot)
+			(let graph (call load_fixture_graph &paths &order &options &flags test)) (let snapshot (move graph/snapshot))
 			(let-mut scalars (call create_inspect_scalars))
 			(let-mut checked (call check_function_plan_with_scalars &snapshot &flags (bool true) &options &graph/target (&mut scalars)))
 			(if (checked/signatures_valid.not?.or? checked/bodies_valid.not?)
@@ -170,20 +210,21 @@
 					(return 3i32))
  (case _ (return 3i32)))))
 			(call assign_local_ordinals (&mut checked/nodes) &checked/functions)
-			(let storage &(snapshot/workspace.get arena)) (let source &(storage.range 0u32 snapshot/length))
-			(call select_fixture_entry &source &checked/nodes (&mut checked/functions))
+			(let-mut arena (move snapshot/workspace/arena))
+			(:truncate arena snapshot/length)
+			(call select_fixture_entry &arena &checked/nodes (&mut checked/functions))
 			(if library
 				(then
-					(let exports (call check_library_exports &source &checked/nodes &checked/functions &checked/parameters))
+					(let exports (call check_library_exports &arena &checked/nodes &checked/functions &checked/parameters))
 					(if exports/error.not-eqz? (then (return 22i32)))))
-			(let helpers (call prepare_helpers &source &checked/nodes &checked/records &checked/functions
+			(let helpers (call prepare_helpers &arena &checked/nodes &checked/records &checked/functions
 				&checked/parameters &checked/statements &checked/expressions (&mut checked/bindings)))
-			(let-mut names (call prepare_module_name_plan &source &snapshot/files &checked/trees &checked/nodes
+			(let-mut names (call prepare_module_name_plan &arena &snapshot/files &checked/trees &checked/nodes
 				&checked/functions &checked/parameters &checked/records &checked/statements &checked/expressions &helpers))
-			(call check_native_names &source &snapshot/files &checked/trees &checked/nodes &checked/bindings &checked/functions
+			(call check_native_names &arena &snapshot/files &checked/trees &checked/nodes &checked/bindings &checked/functions
 				&checked/records &checked/statements &checked/expressions &helpers (&mut names) library)
 			(if names/error.not-eqz? (then (return 4i32)))
-			(let catalog (call prepare_module_ownership &source &checked/trees &checked/nodes &checked/functions
+			(let catalog (call prepare_module_ownership &arena &checked/trees &checked/nodes &checked/functions
 				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 test library))
 			(if catalog/complete.not? (then (return 5i32)))
 			(let sections (call prepare_module_sections &catalog &checked/nodes &checked/functions &checked/statements &checked/records &helpers))
@@ -195,70 +236,92 @@
 			(if capacity/valid.not? (then (return 12i32)))
 			(let-mut include_bytes ([]:alloc u8 capacity/bytes)) (let-mut headers ([]:alloc CInclude capacity/rows.to-u32))
 			(let-mut indices ([]:alloc i32 (call binding_view_len &bindings)))
-			(let includes (call prepare_includes_indexed &source &snapshot/files &bindings/rows 0i32 (call binding_view_len &bindings).to-i32 (&mut include_bytes) (&mut headers) (&mut indices)))
+			(let includes (call prepare_includes_indexed &arena &snapshot/files &bindings/rows 0i32 (call binding_view_len &bindings).to-i32 (&mut include_bytes) (&mut headers) (&mut indices)))
 			(if includes/error.not-eqz? (then (return 13i32)))
 			(let native (call prepare_native_includes &bindings/rows &indices &checked/trees &checked/nodes &checked/records includes/count.to-u32 &include_bytes &headers))
-			(let targets &names/native/targets) (let-mut selected_native (bool false))
-			(for (let bit) &targets (body (if bit.not-eqz? (then (set selected_native (bool true))))))
+			(let-mut selected_native (bool false))
+			(for (let bit) &names/native/targets (body (if bit.not-eqz? (then (set selected_native (bool true))))))
 			(if selected_native
 				(then
-					(let combined_names (call prepare_name_plan &source &snapshot/files &checked/trees &checked/nodes
+					(let combined_names (call prepare_name_plan &arena &snapshot/files &checked/trees &checked/nodes
 						&checked/functions &checked/records &checked/statements &checked/expressions &helpers))
-					(let rejected (call prepare_module_artifacts &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-						&checked/statements &checked/expressions &catalog &sections &helpers &combined_names &include_bytes &headers includes &native))
+					(let rejected (call prepare_render_plan &arena &checked/nodes &checked/records &checked/functions &checked/parameters
+						&checked/statements &checked/expressions &catalog &sections &helpers &combined_names &include_bytes &headers &native))
 					(match rejected/preparation (case Failed (let failure) (match failure (case Unavailable) (case _ (return 21i32)))) (case Ready (return 21i32)))))
-			(let-mut artifacts (call prepare_module_artifacts &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-				&checked/statements &checked/expressions &catalog &sections &helpers &names &include_bytes &headers includes &native))
-			(match artifacts/preparation (case Ready) (case Failed (let _) (return 14i32)))
-			(let checked_nodes &checked/nodes) (let-mut tests ([]:alloc DiscoveredTest checked_nodes.len)) (let-mut test_count -1i32)
+			(let layout (call prepare_render_plan &arena &checked/nodes &checked/records &checked/functions &checked/parameters
+				&checked/statements &checked/expressions &catalog &sections &helpers &names &include_bytes &headers &native))
+			(let-mut tests ([]:alloc DiscoveredTest (call node_count &checked/nodes))) (let-mut test_count -1i32)
 			(if test
 				(then
 					(let modules &(snapshot/workspace.get modules))
-					(let discovered (call discover_graph_tests &source &snapshot/files &modules snapshot/resolved TestScope:Recursive (&mut tests) &flags))
+					(let discovered (call discover_graph_tests &arena &snapshot/files &modules snapshot/resolved TestScope:Recursive (&mut tests) &flags))
 					(if (bool:or? discovered/error.not-eqz? (discovered/count.not-eq? 2i32)) (then (return 26i32)))
 					(set test_count discovered/count)))
+			(let files (move snapshot/files))
+			(let prepared (GraphCPreparation:new (helpers (move helpers)) (names (move names))
+				(paths (move include_bytes)) (include_rows (move headers)) (native_includes (move native)) (headers includes)))
+			(let payload (ModuleGraph:new (source (move arena)) (nodes (move checked/nodes))
+				(records (move checked/records)) (functions (move checked/functions)) (parameters (move checked/parameters))
+				(statements (move checked/statements)) (expressions (move checked/expressions)) (prepared (move prepared))))
+			(let ctx (RenderContext:new (graph (move payload)) (paths (call origin_paths &files)) (catalog (move catalog))
+				(sections (move sections)) (plan (move layout))))
+			(return (call check_artifacts &ctx &files &root &tests test_count test library))))
+
+	(fn check_artifacts (params (ctx &RenderContext) (files &[]SuppliedFile) (root &[]u8) (tests &[]DiscoveredTest)
+		(test_count i32) (test bool) (library bool)) (returns i32)
+		(body
+			(let limit_check (call check_reservations))
+			(if limit_check.nez? (then (return limit_check)))
+			(let checked &ctx/graph)
+			(let source &checked/source)
+			(let names &checked/prepared/names)
+			(let helpers &checked/prepared/helpers)
+			(let include_bytes &checked/prepared/paths)
+			(let headers &checked/prepared/include_rows)
+			(let includes checked/prepared/headers)
+			(let native &checked/prepared/native_includes)
+			(let catalog &ctx/catalog)
+			(let sections &ctx/sections)
+			(let-mut artifacts (call prepare_module_artifacts &ctx 2u32))
+			(match artifacts/preparation (case Ready) (case Failed (let _) (return 14i32)))
+			(let owner (call open_lazy_pool 2u32 2u32))
+			(if owner.none? (then (return 86i32)))
+			(let-mut pool (move owner.unwrap))
+			(if (:not? (call try_close (&mut pool))) (then (return 87i32)))
+			(let refused (call render_on &pool &ctx 2u32))
+			(match refused/preparation
+				(case Ready (return 88i32))
+				(case Failed (let why) (match why (case Unavailable) (case _ (return 88i32)))))
+			(let partial &refused/files)
+			(if partial.len.nez? (then (return 89i32)))
+			(let-mut failed_products (call prepare_module_artifacts &ctx 1u32))
+			(match failed_products/preparation (case Ready) (case Failed (let _) (return 77i32)))
 			(if (:or? library test)
 				(then
-					(let-mut failed_products (call prepare_module_artifacts &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
-						&checked/statements &checked/expressions &catalog &sections &helpers &names &include_bytes &headers includes &native))
-					(match failed_products/preparation (case Ready) (case Failed (let _) (return 77i32)))
-					(match (call prepare_module_products &source &snapshot/files &checked/nodes &checked/functions &checked/parameters
+					(match (call prepare_module_products &source &files &checked/nodes &checked/functions &checked/parameters
 						&tests tests.len.to-i32.inc library &catalog &sections &names (&mut failed_products))
 						(case Failed (let failure) (match failure (case Unavailable) (case _ (return 78i32))))
 						(case Ready (return 78i32)))
 					(match failed_products/preparation
 						(case Failed (let failure) (match failure (case Unavailable) (case _ (return 79i32))))
 						(case Ready (return 79i32)))
-					(match (call prepare_module_products &source &snapshot/files &checked/nodes &checked/functions &checked/parameters
+					(match (call prepare_module_products &source &files &checked/nodes &checked/functions &checked/parameters
 						&tests test_count library &catalog &sections &names (&mut failed_products))
 						(case Failed (let failure) (match failure (case Unavailable) (case _ (return 80i32))))
-						(case Ready (return 80i32)))
-					(let rejected_files &failed_products/files)
-					(let original_files &artifacts/files)
-					(if (:or? rejected_files.len.eqz? (:ne? rejected_files.len original_files.len)) (then (return 81i32)))
-					(for (let index) (range 0u32 original_files.len)
-						(body (if (:not? (call same_artifact &rejected_files[index] &original_files[index])) (then (return 82i32)))))))
-			(match (call prepare_module_products &source &snapshot/files &checked/nodes &checked/functions &checked/parameters
+						(case Ready (return 80i32)))))
+			(let comparison (call compare_artifacts &failed_products/files &artifacts/files))
+			(if comparison.nez? (then (return comparison)))
+			(match (call prepare_module_products &source &files &checked/nodes &checked/functions &checked/parameters
 				&tests test_count library &catalog &sections &names (&mut artifacts)) (case Ready) (case Failed (let _) (return 27i32)))
 			(call append_support_artifact (&mut artifacts) &runtime_header (call copy_argument &native_runtime_header) runtime_support (bool false))
 			(call append_support_artifact (&mut artifacts) &runtime_name (call copy_argument &native_runtime_source) runtime_support (bool true))
-			(if (bool:not? (call verify_origins &artifacts &catalog &names &source &snapshot/files)) (then (return 40i32)))
-			(let-mut all_layouts ([]:alloc UnitLayouts sections/count))
-			(let-mut all_imports ([]:alloc UnitImports sections/count))
-			(for (let unit) (range 0u32 sections/count)
-				(body
-					(let layouts (call prepare_unit_layouts &source &checked/nodes &checked/records &checked/functions &checked/parameters
-						&checked/statements &checked/expressions &catalog &sections &helpers unit))
-					(let imports (call prepare_unit_imports &sections &checked/expressions &checked/statements &checked/records
-						&checked/functions &checked/parameters &catalog &layouts &helpers &names unit))
-					(all_layouts.set unit (move layouts)) (all_imports.set unit (move imports))))
-			(let type_plan (call prepare_type_header_plan &checked/records &helpers &checked/functions &checked/parameters &checked/statements &checked/expressions &catalog &sections &names &all_layouts &all_imports &native &include_bytes &headers))
-			(if type_plan/complete.not? (then (return 48i32)))
-			(let import_rows &all_imports)
+			(if (bool:not? (call verify_origins &artifacts &catalog &names &source &files)) (then (return 40i32)))
+			(let type_plan &ctx/plan/types)
+			(let import_rows &ctx/plan/imports)
 			(for (let kind) (range 0u32 2u32)
 				(body
 					(let-mut empty ([]:alloc u8 0u32))
-					(let measured (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+					(let measured (call write_module_artifact &source &ctx/paths &checked/nodes &checked/records &checked/functions &checked/parameters
 						&checked/statements &checked/expressions &catalog &sections &type_plan &import_rows[0u32] &helpers &names 0u32 kind.eqz?
 						&include_bytes &headers includes &native (&mut empty) (bool false)))
 					(match measured
@@ -266,7 +329,7 @@
  (case Written (let measured_size)
 (if measured_size.eqz? (then (return 44i32)))
 					(let-mut output ([]:alloc u8 measured_size))
-					(let exact (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+					(let exact (call write_module_artifact &source &ctx/paths &checked/nodes &checked/records &checked/functions &checked/parameters
 						&checked/statements &checked/expressions &catalog &sections &type_plan &import_rows[0u32] &helpers &names 0u32 kind.eqz?
 						&include_bytes &headers includes &native (&mut output) (bool true)))
 					(if (match exact (case Written (let next) (:ne? next measured_size)) (case Failed (let _) true)) (then (return 45i32)))
@@ -274,7 +337,7 @@
 					(let expected &artifact_files[kind]/bytes)
 					(if (bool:not? (call same_bytes &output 0u32 output.len &expected 0u32 expected.len)) (then (return 46i32)))
 					(let short_end output.len.dec)
-					(let short (call write_module_artifact &source &snapshot/files &checked/nodes &checked/records &checked/functions &checked/parameters
+					(let short (call write_module_artifact &source &ctx/paths &checked/nodes &checked/records &checked/functions &checked/parameters
 						&checked/statements &checked/expressions &catalog &sections &type_plan &import_rows[0u32] &helpers &names 0u32 kind.eqz?
 						&include_bytes &headers includes &native (&mut (output.range 0u32 short_end)) (bool true)))
 					(match short (case Failed (let failure) (match failure (case OutputCapacity) (case _ (return 47i32)))) (case Written (let _) (return 47i32))))

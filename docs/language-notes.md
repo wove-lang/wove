@@ -4275,7 +4275,8 @@ includes, response files and foreign inputs resolve there without rewriting.
 Generated probe sources, compilation-unit sources, objects and output paths
 remain qualified private paths; each compilation receives an explicit `-o`.
 
-The effective jobs count also bounds native compilation units. Jobs=0 selects
+The effective jobs count bounds concurrent module rendering and native
+compilation units. Checking, shared planning and staging run serially. Jobs=0 selects
 twice the detected logical CPU count, bounded by actual inputs. Positive
 explicit counts are used unchanged. Each generated
 `unit-N.c` includes its assigned module C files and produces one `unit-N.o`.
@@ -4291,7 +4292,8 @@ report phase and total wall time on stderr. Named profiles inherit omitted
 settings from the default profile. An explicit `--time` enables the same report
 even when the selected profile sets false. Timing follows the effective human
 diagnostic setting; otherwise it uses JSON. Help and version bypass project
-configuration and accept explicit `--time`.
+configuration and accept explicit `--time`. The `emit` phase includes module
+planning, rendering and staging for native builds.
 
 
 ### Formatter layout

@@ -7,7 +7,6 @@
 	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord) layout_count))
-	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../text/write_result.wove" (only written_offset (type WriteResult) (type WriteFailure)))
 	(use wove-file "../headers.wove" (only (type CInclude) (type Includes)))
@@ -17,16 +16,13 @@
 	(use wove-file "./imports.wove" (only prepare_unit_imports (type UnitImports)))
 	(use wove-file "./includes.wove" (only append_selected_includes))
 	(use wove-file "./interfaces.wove" (only prepare_unit_layouts_with_scratch (type UnitLayouts)))
-	(use wove-file "./origin.wove" (only write_module_origin))
-	(use wove-file "./paths.wove" (only write_module_filename))
+	(use wove-file "./origin.wove" (only write_module_origin (type OriginPath)))
 	(use wove-file "./render.wove" (only write_module_body))
 	(use wove-file "./scratch.wove" (only new_layout_scratch))
 	(use wove-file "./sections.wove" (only (type ModuleSections)))
 	(use wove-file "./surface.wove" (only write_module_surface))
-	(use wove-file "./types.wove" (only (type ModuleOwnership) (value module_support) (value structural_support)))
-	(use wove-file "./types/header.wove" (only write_type_header))
-	(use wove-file "./types/paths.wove" (only write_type_header_filename))
-	(use wove-file "./types/plan.wove" (only prepare_type_header_plan (type TypeHeaderPlan)))
+	(use wove-file "./types.wove" (only (type ModuleOwnership)))
+	(use wove-file "./types/plan.wove" (only empty_type_header_plan prepare_type_header_plan (type TypeHeaderPlan)))
 
 	(struct ModuleArtifact
 		(@doc "Own one complete generated filename, output buffer and explicit selected native prefix. Module identifies the existing authored owner, or is explicitly absent for structural/product support; neither position nor role invents a module identity.")
@@ -63,7 +59,7 @@
 		(body
 			(return (:mul module 2u32))))
 
-	(fn write_module_artifact (params (source &[]u8) (source_files &[]SuppliedFile) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (catalog &ModuleOwnership) (sections &ModuleSections) (plan &TypeHeaderPlan) (imports &UnitImports) (helpers &PreparedHelpers) (names &NamePlan) (unit u32) (header bool) (include_bytes &[]u8) (headers &[]CInclude) (includes Includes) (native &NativeIncludes) (output (mut []u8)) (writing bool)) (returns WriteResult)
+	(fn write_module_artifact (params (source &[]u8) (source_files &[]OriginPath) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (catalog &ModuleOwnership) (sections &ModuleSections) (plan &TypeHeaderPlan) (imports &UnitImports) (helpers &PreparedHelpers) (names &NamePlan) (unit u32) (header bool) (include_bytes &[]u8) (headers &[]CInclude) (includes Includes) (native &NativeIncludes) (output (mut []u8)) (writing bool)) (returns WriteResult)
 		(@doc "Use the same immutable preparation for measuring and writing each ordinary C input or selective header.")
 		(body
 			(let origin
@@ -104,8 +100,23 @@
 					&bytes &headers &native (& bodies[unit]/context) (&mut output) offset
 					writing))))
 
-	(fn prepare_module_artifacts (params (source &[]u8) (source_files &[]SuppliedFile) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (catalog &ModuleOwnership) (sections &ModuleSections) (helpers &PreparedHelpers) (names &NamePlan) (include_bytes &[]u8) (headers &[]CInclude) (includes Includes) (native &NativeIncludes)) (returns ModuleArtifacts)
-		(@doc "Finish each module pair with one type/import preparation and a sizing traversal and one output write; publication never receives incomplete bytes or invented fallback C.")
+	(struct RenderPlan
+		(@doc "Retain the complete serial interface plan and each module's original imports across both passes.")
+		(fields
+			(imports []UnitImports)
+			(types TypeHeaderPlan)
+			(preparation ArtifactPreparation)))
+
+	(fn failed_render_plan (params (failure WriteFailure)) (returns RenderPlan)
+		(@doc "Release partial planning state without constructing worker jobs.")
+		(body
+			(return
+				(RenderPlan:new
+					(imports ([]UnitImports:alloc 0u32)) (types (call empty_type_header_plan))
+					(preparation (ArtifactPreparation:Failed failure))))))
+
+	(fn prepare_render_plan (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (catalog &ModuleOwnership) (sections &ModuleSections) (helpers &PreparedHelpers) (names &NamePlan) (include_bytes &[]u8) (headers &[]CInclude) (native &NativeIncludes)) (returns RenderPlan)
+		(@doc "Complete layouts, imports and physical type ownership once using a single serial scratch owner.")
 		(body
 			(if
 				(:or?
@@ -114,24 +125,24 @@
 					sections/complete.not?
 					catalog/complete.not?)
 				(@doc "Artifact preparation requires complete native names, sections and ownership facts.")
-				(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
+				(then (return (call failed_render_plan WriteFailure:Unavailable))))
 
 			(if (:gt? sections/count (:shr u32:MAX 1i32))
 				(@doc "The complete C/header pair count must fit before allocating any artifact slots.")
-				(then (return (call empty_module_artifacts WriteFailure:OutputCapacity))))
+				(then (return (call failed_render_plan WriteFailure:OutputCapacity))))
 
 			(let sites &names/native/sites)
 			(let targets &names/native/targets)
 
 			(if (:or? (:ne? sites.len expressions.len) (:ne? targets.len functions.len))
 				(@doc "A combined-unit or mismatched name plan cannot silently fall back to per-input native identities during module publication.")
-				(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
+				(then (return (call failed_render_plan WriteFailure:Unavailable))))
 
 			(let layout_capacity (call layout_count &records))
 
 			(if layout_capacity.ltz?
 				(@doc "An unavailable checked layout count cannot size the shared scratch.")
-				(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
+				(then (return (call failed_render_plan WriteFailure:Unavailable))))
 
 			(let-mut layout_scratch (call new_layout_scratch layout_capacity.to-u32))
 			(let-mut all_layouts ([]UnitLayouts:alloc sections/count))
@@ -151,7 +162,7 @@
 
 					(if (:or? layouts/complete.not? imports/complete.not?)
 						(@doc "Every unit requires both complete layout and import closures.")
-						(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
+						(then (return (call failed_render_plan WriteFailure:Unavailable))))
 
 					(:set all_layouts unit (move layouts))
 					(:set all_imports unit (move imports))))
@@ -163,296 +174,9 @@
 
 			(if plan/complete.not?
 				(@doc "Incomplete physical type planning cannot reach artifact rendering.")
-				(then (return (call empty_module_artifacts WriteFailure:Unavailable))))
-
-			(let import_rows &all_imports)
-			(let-mut files ([]ModuleArtifact:alloc (:mul sections/count 2u32)))
-			(let-mut total 0u64)
-
-			(for (let unit) (range 0u32 sections/count)
-				(@doc "Every reached module, including a type-only module, owns exactly one C/header pair; explicit structural support retains a separate section when needed.")
-				(body
-					(for (let kind) (range 0u32 2u32)
-						(@doc "Reserve each filename and output bound once, then retain only the bytes actually written.")
-						(body
-							(let header kind.eqz?)
-							(let-mut empty ([]u8:alloc 0u32))
-							(let name_size
-								(call write_module_filename
-									&catalog &sections &names unit header (&mut empty)
-									(call written_offset 0u32) false))
-							(let size
-								(call write_module_artifact
-									&source &source_files &nodes &records &functions &parameters
-									&statements &expressions &catalog &sections &plan
-									&import_rows[unit] &helpers &names unit header &include_bytes
-									&headers includes &native (&mut empty) false))
-
-							(match name_size
-								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-								(case Written
-									(let name_width)
-
-									(match size
-										(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-										(case Written
-											(let artifact_size)
-											(set total (:add total artifact_size.to-u64))
-
-											(if (:gt? total 1073741824u64)
-												(@doc "Preserve the existing disk emitter's one-GiB resource limit across the complete generated module set.")
-												(then
-													(return
-														(call empty_module_artifacts
-															WriteFailure:OutputCapacity))))
-
-											(let context_size
-												(call write_module_native_context
-													&plan unit header &include_bytes &headers
-													&native (&mut empty) (call written_offset 0u32)
-													false))
-
-											(match context_size
-												(@doc "Only a successful write publishes its endpoint; preserve the existing failure behavior before consuming any output range.")
-												(case Written
-													(let write_position_context_size)
-													(:set
-														total
-														(:add
-															total
-															write_position_context_size.to-u64))
-
-													(if (:gt? total 1073741824u64)
-														(@doc "The complete module pair output must fit the shared artifact budget.")
-														(then
-															(return
-																(call empty_module_artifacts
-																	WriteFailure:OutputCapacity))))
-
-													(let-mut context
-														([]u8:alloc write_position_context_size))
-													(let contextual
-														(call write_module_native_context
-															&plan unit header &include_bytes
-															&headers &native (&mut context)
-															(call written_offset 0u32) true))
-
-													(match contextual
-														(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-														(case Written
-															(let context_written)
-
-															(if
-																(:ne?
-																	context_written
-																	write_position_context_size)
-																(@doc "Successful sizing and writing must retain their exact existing capacity and boundary agreement.")
-																(then
-																	(return
-																		(call empty_module_artifacts
-																			WriteFailure:Unavailable))))
-
-															(let-mut name ([]u8:alloc name_width))
-															(let named
-																(call write_module_filename
-																	&catalog &sections &names unit
-																	header (&mut name)
-																	(call written_offset 0u32)
-																	true))
-															(let-mut output
-																([]u8:alloc artifact_size))
-															(let written
-																(call write_module_artifact
-																	&source &source_files &nodes
-																	&records &functions &parameters
-																	&statements &expressions
-																	&catalog &sections &plan
-																	&import_rows[unit] &helpers
-																	&names unit header
-																	&include_bytes &headers includes
-																	&native (&mut output) true))
-
-															(match named
-																(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-																(case Written
-																	(let name_written)
-
-																	(match written
-																		(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-																		(case Written
-																			(let artifact_written)
-
-																			(if
-																				(:or?
-																					(:ne?
-																						name_written
-																						name_width)
-																					(:gt?
-																						artifact_written
-																						artifact_size))
-																				(@doc "Names retain their exact width; generated contents must stay inside the reserved output bound.")
-																				(then
-																					(return
-																						(call empty_module_artifacts
-																							WriteFailure:Unavailable))))
-
-																			(:truncate
-																				output
-																				artifact_written)
-																			(:set
-																				files
-																				(:add
-																					(call primary_module_header_index
-																						unit)
-																					kind)
-																				(ModuleArtifact:new
-																					(module (if
-																						(:eq?
-																							unit.to-i32
-																							sections/structural)
-																						(@doc "Structural support has no authored module identity.")
-																						(then -1i32)
-																						(else
-																							unit.to-i32)))
-																					(support (if
-																						(:eq?
-																							unit.to-i32
-																							sections/structural)
-																						(@doc "Preserve the distinct structural support role on its rendered artifact pair.")
-																						(then
-																							structural_support)
-																						(else
-																							module_support)))
-																					(input header.not?)
-																					(name
-																						(move
-																							name))
-																					(bytes
-																						(move
-																							output))
-																					(native_prefix
-																						(move
-																							context)))))
-																		(case Failed
-																			(let failure)
-																			(return
-																				(call empty_module_artifacts
-																					failure)))))
-																(case Failed
-																	(let failure)
-																	(return
-																		(call empty_module_artifacts
-																			failure)))))
-														(case Failed
-															(let failure)
-															(return
-																(call empty_module_artifacts
-																	failure)))))
-												(case Failed
-													(let failure)
-													(return (call empty_module_artifacts failure)))))
-										(case Failed
-											(let failure)
-											(return (call empty_module_artifacts failure)))))
-								(case Failed
-									(let failure)
-									(return (call empty_module_artifacts failure))))))))
-
-			(let active &plan/graph/context/active)
-			(let owners &plan/owners/nodes)
-
-			(for (let owner) (range 0u32 plan/owners/count)
-				(@doc "Publish one auxiliary header per nonempty physical type owner; grouping never moves functions or introduces another C compilation input.")
-				(body
-					(if active[owner].eqz?
-						(@doc "Only owners with actual declarations publish auxiliary type headers.")
-						(then (continue)))
-
-					(let-mut empty ([]u8:alloc 0u32))
-					(let name_size
-						(call write_type_header_filename
-							&source &nodes &records &helpers &catalog &sections &names &plan/owners
-							owner (&mut empty) (call written_offset 0u32) false))
-					(let size
-						(call write_type_header
-							&source &source_files &nodes &records &helpers &catalog &sections &names
-							&plan owner &include_bytes &headers &native (&mut empty)
-							(call written_offset 0u32) false))
-
-					(match name_size
-						(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-						(case Written
-							(let name_width)
-
-							(match size
-								(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-								(case Written
-									(let artifact_size)
-									(set total (:add total artifact_size.to-u64))
-
-									(if (:gt? total 1073741824u64)
-										(@doc "Additional type headers must fit the complete artifact output budget.")
-										(then
-											(return
-												(call empty_module_artifacts
-													WriteFailure:OutputCapacity))))
-
-									(let-mut name ([]u8:alloc name_width))
-									(let named
-										(call write_type_header_filename
-											&source &nodes &records &helpers &catalog &sections
-											&names &plan/owners owner (&mut name)
-											(call written_offset 0u32) true))
-									(let-mut output ([]u8:alloc artifact_size))
-									(let written
-										(call write_type_header
-											&source &source_files &nodes &records &helpers &catalog
-											&sections &names &plan owner &include_bytes &headers
-											&native (&mut output) (call written_offset 0u32) true))
-
-									(match named
-										(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-										(case Written
-											(let name_written)
-
-											(match written
-												(@doc "Only the successful result publishes its endpoint; preserve the actual failure before using any cursor or replacement bytes.")
-												(case Written
-													(let artifact_written)
-
-													(if
-														(:or?
-															(:ne? name_written name_width)
-															(:gt? artifact_written artifact_size))
-														(@doc "Names retain their exact width; generated contents must stay inside the reserved output bound.")
-														(then
-															(return
-																(call empty_module_artifacts
-																	WriteFailure:Unavailable))))
-
-													(:truncate output artifact_written)
-													(let module owners[owner]/module)
-													(:push
-														files
-														(ModuleArtifact:new
-															(module module)
-															(support (if module.ltz?
-																(@doc "A header without an authored module retains structural support provenance.")
-																(then structural_support)
-																(else module_support)))
-															(input false) (name (move name))
-															(bytes (move output))
-															(native_prefix ([]u8:alloc 0u32)))))
-												(case Failed
-													(let failure)
-													(return (call empty_module_artifacts failure)))))
-										(case Failed
-											(let failure)
-											(return (call empty_module_artifacts failure)))))
-								(case Failed
-									(let failure)
-									(return (call empty_module_artifacts failure)))))
-						(case Failed (let failure) (return (call empty_module_artifacts failure))))))
+				(then (return (call failed_render_plan WriteFailure:Unavailable))))
 
 			(return
-				(ModuleArtifacts:new (files (move files)) (preparation ArtifactPreparation:Ready))))))
+				(RenderPlan:new
+					(imports (move all_imports)) (types (move plan))
+					(preparation ArtifactPreparation:Ready))))))

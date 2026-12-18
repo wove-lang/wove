@@ -1,0 +1,143 @@
+(module module_render_batch
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Render canonical module and auxiliary headers from one frozen set of owners.")
+
+	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../text/write_result.wove" (only written_offset (type WriteResult)))
+	(use wove-file "../graph.wove" (only (type GraphCPreparation)))
+	(use wove-file "./origin.wove" (only (type OriginPath)))
+	(use wove-file "./paths.wove" (only write_module_filename))
+	(use wove-file "./sections.wove" (only (type ModuleSections)))
+	(use wove-file "./set.wove" (only write_module_artifact write_module_native_context (type RenderPlan)))
+	(use wove-file "./types.wove" (only (type ModuleOwnership)))
+	(use wove-file "./types/header.wove" (only write_type_header))
+	(use wove-file "./types/paths.wove" (only write_type_header_filename))
+
+	(struct ModuleGraph
+		(@doc "Take the checked tables and selected source arena from the completed entry without retaining a caller loan.")
+		(fields
+			(source []u8)
+			(nodes []SourceNode)
+			(records []ScalarRecord)
+			(functions []ScalarFunction)
+			(parameters []ScalarParameter)
+			(statements []ScalarStatement)
+			(expressions []ScalarExpression)
+			(prepared GraphCPreparation)))
+
+	(struct RenderContext
+		(@doc "The coordinator lends all owners together until every submitted range has drained.")
+		(fields
+			(graph ModuleGraph)
+			(paths []OriginPath)
+			(catalog ModuleOwnership)
+			(sections ModuleSections)
+			(plan RenderPlan)))
+
+	(enum ArtifactTarget
+		(@doc "Primary files name a module section. Auxiliary headers name a physical type owner.")
+		(variants
+			(Header u32)
+			(Body u32)
+			(Auxiliary u32)))
+
+	(struct RenderJob
+		(@doc "Keep one canonical target per position in the ordered map.")
+		(fields
+			(target ArtifactTarget)))
+
+	(struct Endpoints
+		(@doc "Keep each writer's exact result until the coordinator checks the complete row in order.")
+		(fields
+			(target ArtifactTarget)
+			(name WriteResult)
+			(content WriteResult)
+			(prefix WriteResult)))
+
+	(struct Reservation
+		(@doc "Only the coordinator creates reservations after admitting every measured endpoint.")
+		(fields
+			(target ArtifactTarget)
+			(name u32)
+			(content u32)
+			(prefix u32)))
+
+	(struct Rendered
+		(@doc "Own only this invocation's private buffers, including any incomplete output on failure.")
+		(fields
+			(ends Endpoints)
+			(name []u8)
+			(content []u8)
+			(prefix []u8)))
+
+	(fn render (params (ctx &RenderContext) (target ArtifactTarget) (name (mut []u8)) (content (mut []u8)) (prefix (mut []u8)) (writing bool)) (returns Endpoints)
+		(@doc "Use the same canonical writer for measurement and output, independently of lane assignment.")
+		(body
+			(let g &ctx/graph)
+			(let p &g/prepared)
+			(let-mut unit 0u32)
+			(let-mut header false)
+
+			(match target
+				(@doc "Only primary files need a module section and a separate native prefix.")
+				(case Header (let id) (set unit id) (set header true))
+				(case Body (let id) (set unit id))
+				(case Auxiliary
+					(let owner)
+					(let named
+						(call write_type_header_filename
+							&g/source &g/nodes &g/records &p/helpers &ctx/catalog &ctx/sections
+							&p/names &ctx/plan/types/owners owner (&mut name)
+							(call written_offset 0u32) writing))
+					(let written
+						(call write_type_header
+							&g/source &ctx/paths &g/nodes &g/records &p/helpers &ctx/catalog
+							&ctx/sections &p/names &ctx/plan/types owner &p/paths &p/include_rows
+							&p/native_includes (&mut content) (call written_offset 0u32) writing))
+					(return
+						(Endpoints:new
+							(target target) (name named) (content written)
+							(prefix (call written_offset 0u32))))))
+
+			(let imports &ctx/plan/imports)
+			(let named
+				(call write_module_filename
+					&ctx/catalog &ctx/sections &p/names unit header (&mut name)
+					(call written_offset 0u32) writing))
+			(let written
+				(call write_module_artifact
+					&g/source &ctx/paths &g/nodes &g/records &g/functions &g/parameters
+					&g/statements &g/expressions &ctx/catalog &ctx/sections &ctx/plan/types
+					&imports[unit] &p/helpers &p/names unit header &p/paths &p/include_rows
+					p/headers &p/native_includes (&mut content) writing))
+			(let contextual
+				(call write_module_native_context
+					&ctx/plan/types unit header &p/paths &p/include_rows &p/native_includes
+					(&mut prefix) (call written_offset 0u32) writing))
+			(return
+				(Endpoints:new (target target) (name named) (content written) (prefix contextual)))))
+
+	(fn measure (params (ctx &RenderContext) (job RenderJob)) (returns Endpoints)
+		(@doc "Use empty sinks until the aggregate resource limit has been checked.")
+		(body
+			(let-mut name ([]u8:alloc 0u32))
+			(let-mut content ([]u8:alloc 0u32))
+			(let-mut prefix ([]u8:alloc 0u32))
+			(return (call render &ctx job/target (&mut name) (&mut content) (&mut prefix) false))))
+
+	(fn write (params (ctx &RenderContext) (job Reservation)) (returns Rendered)
+		(@doc "Allocate from a checked reservation and return the actual endpoints with their owners.")
+		(body
+			(let-mut name ([]u8:alloc job/name))
+			(let-mut content ([]u8:alloc job/content))
+			(let-mut prefix ([]u8:alloc job/prefix))
+			(let ends (call render &ctx job/target (&mut name) (&mut content) (&mut prefix) true))
+			(return
+				(Rendered:new
+					(ends ends) (name (move name)) (content (move content))
+					(prefix (move prefix)))))))

@@ -5,18 +5,18 @@
 
 	(use wove-lib "lib:bytes/packed" (only copy_argument))
 	(use wove-file "../../emit/aggregation/plan.wove" (only prepare_aggregation))
-	(use wove-file "../../emit/graph.wove" (only graph_name_failure graph_output (type GraphOutput) (type GraphOutcome) (type GraphPlan) (type GraphCPreparation)))
+	(use wove-file "../../emit/graph.wove" (only graph_name_failure graph_output (type GraphOutput) (type GraphOutcome) (type GraphPlan)))
+	(use wove-file "../../emit/modules/batch.wove" (only (type ModuleGraph) (type RenderContext)))
 	(use wove-file "../../emit/modules/manifest.wove" (only prepare_manifest_units))
+	(use wove-file "../../emit/modules/origin.wove" (only origin_paths))
 	(use wove-file "../../emit/modules/plan.wove" (only prepare_module_ownership))
 	(use wove-file "../../emit/modules/products.wove" (only prepare_module_products append_support_artifact))
+	(use wove-file "../../emit/modules/schedule.wove" (only prepare_module_artifacts))
 	(use wove-file "../../emit/modules/sections.wove" (only prepare_module_sections))
-	(use wove-file "../../emit/modules/set.wove" (only prepare_module_artifacts (type ModuleArtifact)))
+	(use wove-file "../../emit/modules/set.wove" (only prepare_render_plan (type ModuleArtifact)))
 	(use wove-file "../../emit/modules/types.wove" (only (value runtime_support) (value library_support)))
 	(use wove-file "../../emit/naming/plan.wove" (only (type NamePlan)))
-	(use wove-file "../../scalar/expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../../scalar/flow.wove" (only (type ScalarStatement)))
-	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
-	(use wove-file "../../scalar/records.wove" (only (type ScalarRecord)))
+	(use wove-file "../../scalar/function_rows.wove" (only (type ScalarFunction)))
 	(use wove-file "../../scalar/tests.wove" (only (type DiscoveredTest)))
 	(use wove-file "../../scalar/trees.wove" (only (type ScalarTree)))
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
@@ -24,6 +24,7 @@
 	(use wove-file "../../text/write_result.wove" (only (type WriteFailure)))
 	(use wove-file "../bin/header.wove" (only check_module_library_header))
 	(use wove-file "../bin/library.wove" (only stage_library_exports))
+	(use wove-file "../emission/workspace.wove" (only (type EntryPreparation)))
 	(use wove-file "../output.wove" (only (value native_runtime_header) (value native_runtime_source)))
 	(use wove-file "../timing.wove" (only (type CommandTiming) time_phase (value probe_phase) (value emit_phase)))
 	(use wove-file "./debug.wove" (only stage_debug_module_set))
@@ -37,12 +38,36 @@
 		(body
 			(return (call graph_output result 0i32 trees[0u32]/start trees[0u32]/end))))
 
-	(fn emit_checked_modules (params (anchor &[]u8) (debug &[]u8) (source &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (tests &[]DiscoveredTest) (plan GraphPlan) (prepared &GraphCPreparation) (budget u32) (probe_options &[]u8) (timer (mut []CommandTiming))) (returns GraphOutput)
-		(@doc "Prepare every immutable render fact and complete C/header buffer before staging the inventory marker last.")
+	(fn emit_checked_modules (params (anchor &[]u8) (debug &[]u8) (files &[]SuppliedFile) (entry EntryPreparation) (budget u32) (probe_options &[]u8) (timer (mut []CommandTiming))) (returns GraphOutput)
+		(@doc "Transfer only the completed checked tables and effective arena to the renderer. The original source inventory remains with the caller.")
 		(body
-			(let library plan/library_os.nez?)
+			(let plan entry/workspace/graph)
+			(let-mut source ([]u8:alloc 0u32))
+
+			(if entry/workspace/assets/embeds.eqz?
+				(@doc "The selected owner contains all source and embedded spans used by the writers.")
+				(then (set source (move entry/workspace/values/arena)))
+				(else (set source (move entry/workspace/assets/extended))))
+
+			(let graph
+				(ModuleGraph:new
+					(source (move source)) (nodes (move entry/workspace/nodes))
+					(records (move entry/workspace/records))
+					(functions (move entry/workspace/functions))
+					(parameters (move entry/workspace/parameters))
+					(statements (move entry/workspace/statements))
+					(expressions (move entry/workspace/expressions))
+					(prepared (move entry/workspace/assets/prepared))))
+			(return
+				(call prepare_generation
+					&anchor &debug &files &entry/trees &entry/workspace/tests plan (move graph)
+					budget &probe_options (&mut timer)))))
+
+	(fn prepare_generation (params (anchor &[]u8) (debug &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (tests &[]DiscoveredTest) (plan GraphPlan) (graph ModuleGraph) (budget u32) (probe_options &[]u8) (timer (mut []CommandTiming))) (returns GraphOutput)
+		(@doc "Finish global ownership and dependency planning before lending the immutable render context.")
+		(body
 			(let test plan/test_count.not-ltz?)
-			(let headers prepared/headers)
+			(let headers graph/prepared/headers)
 
 			(if headers/error.nez?
 				(@doc "Preserve native-header errors before constructing any module artifacts.")
@@ -52,14 +77,16 @@
 							(GraphOutcome:Failed (WriteFailure:SourceDiagnostic headers/error))
 							headers/file headers/start headers/end))))
 
-			(if prepared/names/error.nez?
+			(if graph/prepared/names/error.nez?
 				(@doc "A rejected name plan cannot supply native symbol spellings.")
-				(then (return (call graph_name_failure &prepared/names &files 0i32 trees[0u32]))))
+				(then
+					(return (call graph_name_failure &graph/prepared/names &files 0i32 trees[0u32]))))
 
 			(let catalog
 				(call prepare_module_ownership
-					&source &trees &nodes &functions &records &statements &expressions
-					&prepared/names &prepared/helpers 0i32 test library))
+					&graph/source &trees &graph/nodes &graph/functions &graph/records
+					&graph/statements &graph/expressions &graph/prepared/names
+					&graph/prepared/helpers 0i32 test plan/library_os.nez?))
 
 			(if catalog/complete.not?
 				(@doc "Do not render an incomplete module ownership catalog.")
@@ -70,7 +97,8 @@
 
 			(let sections
 				(call prepare_module_sections
-					&catalog &nodes &functions &statements &records &prepared/helpers))
+					&catalog &graph/nodes &graph/functions &graph/statements &graph/records
+					&graph/prepared/helpers))
 
 			(if sections/complete.not?
 				(@doc "An incomplete section plan cannot define an ordered module set.")
@@ -79,11 +107,33 @@
 						(call module_generation_failure
 							&trees (GraphOutcome:Failed WriteFailure:Unavailable)))))
 
-			(let-mut artifacts
-				(call prepare_module_artifacts
-					&source &files &nodes &records &functions &parameters &statements &expressions
-					&catalog &sections &prepared/helpers &prepared/names &prepared/paths
-					&prepared/include_rows headers &prepared/native_includes))
+			(let layout
+				(call prepare_render_plan
+					&graph/source &graph/nodes &graph/records &graph/functions &graph/parameters
+					&graph/statements &graph/expressions &catalog &sections &graph/prepared/helpers
+					&graph/prepared/names &graph/prepared/paths &graph/prepared/include_rows
+					&graph/prepared/native_includes))
+			(let ctx
+				(RenderContext:new
+					(graph (move graph)) (paths (call origin_paths &files)) (catalog (move catalog))
+					(sections (move sections)) (plan (move layout))))
+			(return
+				(call stage_generation
+					&anchor &debug &files &trees &tests plan &ctx budget &probe_options
+					(&mut timer)))))
+
+	(fn stage_generation (params (anchor &[]u8) (debug &[]u8) (files &[]SuppliedFile) (trees &[]ScalarTree) (tests &[]DiscoveredTest) (plan GraphPlan) (ctx &RenderContext) (budget u32) (probe_options &[]u8) (timer (mut []CommandTiming))) (returns GraphOutput)
+		(@doc "Complete the worker maps before serial product assembly, aggregation and transactional staging.")
+		(body
+			(let source &ctx/graph/source)
+			(let nodes &ctx/graph/nodes)
+			(let functions &ctx/graph/functions)
+			(let parameters &ctx/graph/parameters)
+			(let prepared &ctx/graph/prepared)
+			(let catalog &ctx/catalog)
+			(let sections &ctx/sections)
+			(let library plan/library_os.nez?)
+			(let-mut artifacts (call prepare_module_artifacts &ctx budget))
 
 			(match artifacts/preparation
 				(@doc "Only complete module buffers can leave preparation; each actual writer failure reaches the driver unchanged.")
