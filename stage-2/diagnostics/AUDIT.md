@@ -3446,3 +3446,21 @@ Fresh cause-only body transport and owned normalization clear stale semantic
 facts. Both selected repair paths use matching function parameters/results and
 retain distinct native results. No branch syntax, value admission, type feature,
 resolver search or native compatibility proof is added.
+
+
+## Remaining completed value-if result types (#3870)
+
+The original completed right-arm rejection captures
+`ControlBranchResultTypeMismatch` / `control.branch_result_type_mismatch`
+only for two unequal nonzero type keys when no existing explanation applies.
+Source24 and its exact right-arm primary are unchanged. The builtin two-type
+facts and callable-signature explanation retain priority. Earlier operand and
+left-arm admission errors, zero/no-result keys, and equal-type unavailable owners
+retain their existing paths.
+
+Fresh cause-only body transport and owned normalization discard stale names,
+counts, type spellings and declaration evidence. Help asks for values of the
+same type in both branches without inventing a conversion, enclosing expected
+contract, native compatibility fact or declaration/provider provenance. The two
+same-record repair selections retain distinct observable native results. No
+syntax, type/value admission or ownership rule changes.
