@@ -4,12 +4,13 @@
 	(@doc "Check native thread entry points against the completed concrete call graph.")
 
 	(use wove-file "../../c/mode.wove" (only (type CArgumentMode)))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value module_reference_kind) (value owned_aggregate_take_kind) (value owned_field_loan_kind) (value local_slice_view) (value native_copy_record_kind) (value mutable_view_loan_kind) (value shared_view_loan_kind) (value array_alloc_kind) (value array_push_kind) (value array_remove_kind) (value array_length_kind) (value array_index_kind) (value array_store_kind) (value owned_array_take_kind) (value record_constructor_kind) (value record_initializer_kind) (value field_projection_kind) (value c_value_expression) (value place_borrow_kind) (value c_null_argument_kind) (value scoped_native_null_kind) (value c_adapted_callback_argument) (value c_retained_callback_argument) (value direct_call_kind) (value fn_ref_kind) (value integer_literal_kind) (value parameter_reference_kind) (value local_reference_kind) (value true_literal_kind) (value false_literal_kind) (value boolean_not_kind) (value boolean_and_kind) (value boolean_or_kind) (value boolean_equal_kind) (value boolean_not_equal_kind) (value checked_conversion_kind) (value typed_integer_conversion) (value comparison_base) (value comparison_limit) (value arithmetic_base) (value arithmetic_limit) (value word_base) (value word_limit) (value division_base) (value division_limit) (value bit_count_base) (value bit_count_limit) (value conditional_value) (value conditional_then) (value conditional_else)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value native_copy_cstr_kind) (value owner_is_null_kind) (value optional_unwrap_kind) (value module_reference_kind) (value owned_aggregate_take_kind) (value owned_field_loan_kind) (value local_slice_view) (value native_copy_record_kind) (value mutable_view_loan_kind) (value shared_view_loan_kind) (value array_alloc_kind) (value array_push_kind) (value array_remove_kind) (value array_length_kind) (value array_index_kind) (value array_store_kind) (value owned_array_take_kind) (value record_constructor_kind) (value record_initializer_kind) (value field_projection_kind) (value c_value_expression) (value place_borrow_kind) (value c_null_argument_kind) (value scoped_native_null_kind) (value c_adapted_callback_argument) (value c_retained_callback_argument) (value direct_call_kind) (value fn_ref_kind) (value integer_literal_kind) (value parameter_reference_kind) (value local_reference_kind) (value true_literal_kind) (value false_literal_kind) (value boolean_not_kind) (value boolean_and_kind) (value boolean_or_kind) (value boolean_equal_kind) (value boolean_not_equal_kind) (value checked_conversion_kind) (value typed_integer_conversion) (value comparison_base) (value comparison_limit) (value arithmetic_base) (value arithmetic_limit) (value word_base) (value word_limit) (value division_base) (value division_limit) (value bit_count_base) (value bit_count_limit) (value conditional_value) (value conditional_then) (value conditional_else)))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
-	(use wove-file "../../source/c_markers.wove" (only read_c_marker (value thread_local_marker) (value thread_safe_marker)))
+	(use wove-file "../../source/c_markers.wove" (only (value thread_input_marker) read_c_marker (value thread_local_marker) (value thread_safe_marker)))
 	(use wove-file "../../source/module.wove" (only form_parts))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../source/types.wove" (only is_builtin_scalar void_type))
+	(use wove-file "../array/types.wove" (only optional_byte_owner_type))
 	(use wove-file "../capabilities.wove" (only can_send))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (value c_constant_binding) (value c_writable_binding) (type ScalarStatement) (value c_value_assignment) (value owner_assignment) (value owner_field_assignment)))
@@ -23,6 +24,49 @@
 		(fields
 			(function i32)
 			(site i32)))
+
+	(enum InputSource
+		(@doc "Every potential caller must provide the same nullable static string guarantee.")
+		(variants
+			(Unseen)
+			(StaticText)
+			(Unproved)))
+
+	(struct InputProof
+		(@doc "Associate an incoming guarantee with the original formal and any direct text copy needing that proof.")
+		(fields
+			(source InputSource)
+			(copy i32)))
+
+	(fn retained_input (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (callee ScalarFunction) (formal i32) (previous InputSource)) (returns InputSource)
+		(@doc "Intersect the entry's incoming guarantees. A caller without a payload promise permanently excludes reads.")
+		(body
+			(match previous
+				(@doc "A later marked caller cannot repair a different unproved use.")
+				(case Unproved (return InputSource:Unproved))
+				(case _))
+
+			(match parameters[formal.to-u32]/c_mode
+				(@doc "Ordinary retained callbacks have no checked thread entry contract.")
+				(case ThreadCallback)
+				(case _ (return InputSource:Unproved)))
+
+			(if (:not-lt? formal.inc (:add callee/params callee/arity))
+				(@doc "The final parameter cannot have an adjacent payload.")
+				(then (return InputSource:Unproved)))
+
+			(let payload parameters[formal.inc.to-u32])
+			(let site nodes[payload/name.to-u32]/parent)
+			(let marker
+				(call read_c_marker
+					&source &nodes (call form_parts &source &nodes nodes[site.to-u32])
+					&thread_input_marker))
+
+			(if (:and? marker/present marker/error.eqz?)
+				(@doc "The bridge promises unchanged read-only forwarding of the private literal or native null.")
+				(then (return InputSource:StaticText)))
+
+			(return InputSource:Unproved)))
 
 	(fn concurrent (params (mode CArgumentMode)) (returns bool)
 		(@doc "Ordinary retained callbacks make no thread admission claim.")
@@ -172,11 +216,47 @@
 			(let-mut seen ([]bool:alloc count.to-u32))
 			(let-mut pending ([]i32:alloc count.to-u32))
 			(let-mut limit 0u32)
+			(let-mut inputs ([]InputProof:alloc parameters.len))
+
+			(for (let index) (range 0u32 parameters.len)
+				(@doc "An unreferenced function has no evidence about the origin of its pointer.")
+				(body
+					(:set inputs index (InputProof:new (source InputSource:Unseen) (copy -1i32)))))
 
 			(for (let index) (range 0u32 expressions.len)
 				(@doc "A direct callback reference keeps its resolved concrete definition independently of source aliases.")
 				(body
 					(let row expressions[index])
+
+					(if
+						(:and?
+							(:eq? row/kind native_copy_cstr_kind)
+							(:eq? expressions[row/first.to-u32]/kind parameter_reference_kind))
+						(@doc "Defer only a direct single-formal copy until all original callers are known.")
+						(then
+							(let formal expressions[row/first.to-u32]/target)
+							(let-mut proof inputs[formal.to-u32])
+							(set proof/copy index.to-i32)
+							(:set inputs formal.to-u32 proof)))
+
+					(if
+						(:and?
+							(:or?
+								(:eq? row/kind direct_call_kind)
+								(:eq? row/kind fn_ref_kind)
+								(:eq? row/kind c_adapted_callback_argument))
+							row/target.not-ltz?
+							(:lt? row/target count))
+						(@doc "A separate edge without an explicit text promise invalidates this guarantee in every declaration order.")
+						(then
+							(let child functions[row/target.to-u32])
+
+							(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
+								(@doc "Only a single-parameter receiver can request this proof.")
+								(then
+									(let-mut proof inputs[child/params.to-u32])
+									(set proof/source InputSource:Unproved)
+									(:set inputs child/params.to-u32 proof)))))
 
 					(if (:eq? row/kind c_adapted_callback_argument)
 						(@doc "The generated trampoline records its exact native formal. Check the original Wove receiver when it runs concurrently.")
@@ -204,6 +284,18 @@
 							(if (:eq? arg.to-u32 index)
 								(@doc "Only the selected thread callback contributes a root.")
 								(then
+									(let child functions[row/target.to-u32])
+
+									(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
+										(@doc "Only a trusted adjacent payload can grant a retained callback a readable string.")
+										(then
+											(let-mut proof inputs[child/params.to-u32])
+											(set proof/source
+												(call retained_input
+													&source &nodes &parameters callee formal
+													proof/source))
+											(:set inputs child/params.to-u32 proof)))
+
 									(if (call concurrent parameters[formal.to-u32]/c_mode)
 										(@doc "The retained callback checker has resolved a direct Wove target.")
 										(then
@@ -214,6 +306,27 @@
 									(break)))
 
 							(set arg nodes[arg.to-u32]/next_sibling)))))
+
+			(for (let target) (range 0i32 count)
+				(@doc "Check even unused receivers before traversing the thread closure.")
+				(body
+					(let child functions[target.to-u32])
+
+					(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
+						(@doc "A direct parameter copy was restricted to this shape by expression checking.")
+						(then
+							(let proof inputs[child/params.to-u32])
+
+							(if proof/copy.not-ltz?
+								(@doc "No ordinary or external invocation may provide an arbitrary address.")
+								(then
+									(match proof/source
+										(@doc "Null remains a valid absent input even on a proven edge.")
+										(case StaticText)
+										(case _
+											(return
+												(EntryFailure:new
+													(function target) (site proof/copy)))))))))))
 
 			(let-mut next 0u32)
 
@@ -258,6 +371,7 @@
 											(call local_value
 												&source &nodes &records (&mut bindings)
 												(&mut visited) stmt/type)
+											(:eq? stmt/type (call optional_byte_owner_type))
 											(call is_callable_type stmt/type))))
 								(@doc "A global write or a local with an implicit destructor can invoke an external effect without an explicit call.")
 								(then (return (EntryFailure:new (function target) (site site)))))
@@ -313,6 +427,29 @@
 										(then (continue)))
 
 									(return (EntryFailure:new (function target) (site site)))))
+
+							(if
+								(:and?
+									(:eq? op/kind native_copy_cstr_kind)
+									(:eq?
+										expressions[op/first.to-u32]/kind
+										parameter_reference_kind))
+								(@doc "Every caller proved the static payload and the copy creates independent nullable bytes.")
+								(then (continue)))
+
+							(if
+								(:or?
+									(:and?
+										(:eq? op/kind owner_is_null_kind)
+										(:eq? op/word (call optional_byte_owner_type)))
+									(:and?
+										(:eq? op/kind optional_unwrap_kind)
+										op/first.not-ltz?
+										(:eq?
+											expressions[op/first.to-u32]/type
+											(call optional_byte_owner_type))))
+								(@doc "Presence and consuming unwrap remain local to the checked byte owner.")
+								(then (continue)))
 
 							(if (:eq? op/kind native_copy_record_kind)
 								(@doc "Immediate copies own their complete snapshot. The producing native call must independently promise concurrent use.")
