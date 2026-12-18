@@ -35,13 +35,13 @@ only in the glibc extension profiles.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-50 spellings in 16 headers have no same-name Wove
+49 spellings in 16 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 50, the Darwin SDK and x86-64 glibc extension profiles declare
-16 on at least one target and 34 on neither. Availability alone establishes
+Of these 49, the Darwin SDK and x86-64 glibc extension profiles declare
+15 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `fopencookie` accepts a static or null cookie and an explicit
@@ -172,9 +172,12 @@ zero element before starting. Explicit copies of first and resumed wide tokens r
 WChar element identity and distinguish empty text from null.
 `strsep` retains its mutable cursor loan and distinguishes empty fields from
 null. Cursor construction checks for a NUL in the remaining bytes.
-Ambient `strtok` still needs exclusion of other users of its saved
-position and a stable input loan across calls. Exhausting the tokens does
-not prove that native state has dropped the last pointer. Select exactly one `strerror_r` contract with `--define strerror_r_posix`
+Ambient `strtok` accepts a private writable static literal and explicit null
+continuations after a present result. Repeated visits reuse mutated storage.
+Callers must exclude concurrent and reentrant users of the saved position.
+Transient inputs and escaping token pointers remain unsupported.
+
+Select exactly one `strerror_r` contract with `--define strerror_r_posix`
 or `--define strerror_r_gnu` and matching native feature flags. POSIX returns
 status. GNU requires positive capacity and the actual pointer keeps the buffer
 borrowed even when the message uses static storage. Automatic signature
