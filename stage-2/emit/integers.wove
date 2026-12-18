@@ -4,15 +4,17 @@
 	(@doc "Write integer values, arithmetic, and bit counts in C.")
 
 	(use wove-lib "lib:base/base16" (only (value base16_alphabet)))
-	(use wove-file "../ir/expression/kinds.wove" (only (type BitCount)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type BitCount) (type ExpressionKind)))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../source/generics.wove" (only generic_i32_value (value normalized_i32_literal) (value normalized_u32_literal)))
+	(use wove-file "../source/integer_ops.wove" (only is_integer_product is_integer_sum is_checked_integer_operator))
 	(use wove-file "../source/literals.wove" (only read_integer_magnitude integer_bound_digits))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_128bit_integer is_256bit_integer (value i64_type) (value i128_type) (value u128_type) (value u256_type)))
 	(use wove-file "../text/integer_limits.wove" (only (value decimal_bounds)))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./operators.wove" (only write_operator_token))
 	(use wove-file "./runtime.wove" (only write_word_width close_runtime_call write_c_number write_c_count))
 	(use wove-file "./text.wove" (only c_byte c_literal_text c_type_text c_cast c_hex_byte write_temporary_name))
 
@@ -39,10 +41,11 @@
 	(let bitint_mul_overflow "wvrt_int256_mul_overflow,")
 	(let bitint_wrapping_mul "wvrt_int256_wrapping_mul(")
 
-	(fn open_integer_arithmetic (params (type u32) (symbol u8) (checked bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+	(fn open_integer_arithmetic (params (type u32) (kind ExpressionKind) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Choose the C operation for the exact operand width, including wide multiplication.")
 		(body
-			(let wide_product (:and? (:eq? symbol 42u8) (call is_256bit_integer type)))
+			(let checked (call is_checked_integer_operator kind))
+			(let wide_product (:and? (call is_integer_product kind) (call is_256bit_integer type)))
 
 			(if (:and? wide_product checked.not?)
 				(@doc "The wrapping wide product needs only unsigned arithmetic.")
@@ -58,11 +61,11 @@
 				(else
 					(:set cursor (call c_literal_text &wrapping_open (&mut output) cursor writing))))
 
-			(if (:eq? symbol 43u8)
+			(if (call is_integer_sum kind)
 				(@doc "Clang's addition builtin checks the exact destination.")
 				(then (return (call c_literal_text &add_builtin (&mut output) cursor writing))))
 
-			(if (:eq? symbol 45u8)
+			(if (:not? (call is_integer_product kind))
 				(@doc "Subtraction uses its matching overflow builtin.")
 				(then (return (call c_literal_text &sub_builtin (&mut output) cursor writing))))
 
@@ -73,12 +76,12 @@
 
 			(return (call c_literal_text &mul_builtin (&mut output) cursor writing))))
 
-	(fn write_integer_arithmetic (params (nodes &[]SourceNode) (expression ScalarExpression) (symbol u8) (checked bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_integer_arithmetic (params (nodes &[]SourceNode) (expression ScalarExpression) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Write exact-result arithmetic from captured operands or an implicit one for a unary step.")
 		(body
 			(let-mut cursor
 				(call open_integer_arithmetic
-					expression/type symbol checked (&mut output) offset writing))
+					expression/type expression/kind (&mut output) offset writing))
 			(:set cursor (call c_type_text (&mut output) cursor expression/type writing))
 			(:set cursor (call c_byte (&mut output) cursor 44u8 writing))
 			(let left expression/first)
@@ -95,7 +98,7 @@
 						(call write_temporary_name
 							&nodes right (&mut output) cursor &name_plan writing))))
 
-			(if checked
+			(if (call is_checked_integer_operator expression/kind)
 				(@doc "Report overflow at the original file and operation head.")
 				(then
 					(return
@@ -105,19 +108,19 @@
 
 			(return (call c_byte (&mut output) cursor 41u8 writing))))
 
-	(fn write_i64_wrapping (params (nodes &[]SourceNode) (first i32) (second i32) (symbol u8) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_i64_wrapping (params (nodes &[]SourceNode) (first i32) (second i32) (kind ExpressionKind) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Perform the operation on unsigned bits and recover the corresponding signed word.")
 		(body
 			(let open (call c_literal_text &i64_wrap_open (&mut output) offset writing))
 			(let left
 				(call write_temporary_name &nodes first (&mut output) open &name_plan writing))
-			(let operator (call c_byte (&mut output) left symbol writing))
+			(let operator (call write_operator_token kind (&mut output) left writing))
 			(let cast (call c_literal_text &u64_operand (&mut output) operator writing))
 			(let right
 				(call write_temporary_name &nodes second (&mut output) cast &name_plan writing))
 			(return (call c_byte (&mut output) right 41u8 writing))))
 
-	(fn write_16bit_wrapping (params (nodes &[]SourceNode) (first i32) (second i32) (symbol u8) (signed bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_16bit_wrapping (params (nodes &[]SourceNode) (first i32) (second i32) (kind ExpressionKind) (signed bool) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc `Wrap captured operands modulo 2^16 using unsigned C arithmetic.
 
 		Signed results use a bias before reducing to 16 bits. Subtracting it
@@ -134,7 +137,7 @@
 
 			(:set cursor
 				(call write_temporary_name &nodes first (&mut output) cursor &name_plan writing))
-			(:set cursor (call c_byte (&mut output) cursor symbol writing))
+			(:set cursor (call write_operator_token kind (&mut output) cursor writing))
 			(:set cursor (call c_literal_text &unsigned_operand (&mut output) cursor writing))
 			(:set cursor
 				(call write_temporary_name &nodes second (&mut output) cursor &name_plan writing))

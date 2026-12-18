@@ -12,7 +12,7 @@
 	(use wove-file "../diagnostics/emission_names.wove" (only (value generated_name_error)))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none))
 	(use wove-file "../ir/expression/boolean.wove" (only (type BooleanOperator) short_circuits))
-	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Comparison) (type Operation) is_operation))
 	(use wove-file "../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../scalar/array/types.wove" (only is_array_owner optional_byte_owner_type is_optional_owner optional_owner_payload))
 	(use wove-file "../scalar/borrowed_places.wove" (only is_temporary_carrier_borrow))
@@ -46,8 +46,8 @@
 	(use wove-file "../source/imports.wove" (only (type ImportKeyword)))
 	(use wove-file "../source/integer_bits.wove" (only word_count_type word_rotates word_moves_right word_mask_type))
 	(use wove-file "../source/integer_checks.wove" (only is_integer_check))
-	(use wove-file "../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated))
-	(use wove-file "../source/integer_ops.wove" (only is_integer_arithmetic is_checked_integer_operator is_integer_step is_integer_division is_integer_remainder))
+	(use wove-file "../source/integer_compare.wove" (only has_integer_predicate comparison_is_zero comparison_is_negated))
+	(use wove-file "../source/integer_ops.wove" (only is_integer_product is_integer_arithmetic is_checked_integer_operator is_integer_step is_integer_division is_integer_remainder))
 	(use wove-file "../source/module.wove" (only first_sequence_statement next_sequence_statement (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../source/numeric_ops.wove" (only is_integer_byte_conversion is_integer_byte_encoder))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
@@ -91,6 +91,7 @@
 	(use wove-file "./naming/types.wove" (only (value module_token_collision) (value declaration_name_collision)))
 	(use wove-file "./native_cursor.wove" (only write_checked_span write_native_array_cursor write_vector_address))
 	(use wove-file "./native_position.wove" (only write_native_position_capture))
+	(use wove-file "./operators.wove" (only write_operator_token))
 	(use wove-file "./optional.wove" (only write_record_option write_output_reference))
 	(use wove-file "./ordinals.wove" (only assign_global_ordinals assign_local_ordinals defines_break_label))
 	(use wove-file "./owned_aggregates.wove" (only write_aggregate_take write_aggregate_drop open_owned_slot_call open_owned_slot_drop_call write_owning_layout_helpers_mode))
@@ -605,7 +606,6 @@
 		Binary operations on unsigned words keep their declared width.
 		An integer predicate can supply typed zero or negate the comparison.`)
 		(body
-			(let symbol operator/symbol)
 			(let result operator/result)
 			(let kind expression/kind)
 
@@ -636,8 +636,7 @@
 				(then
 					(return
 						(call write_integer_arithmetic
-							&nodes expression symbol trapping (&mut output) offset &name_plan
-							writing))))
+							&nodes expression (&mut output) offset &name_plan writing))))
 
 			(let signed (:eq? result 5u32))
 			(let signed_mask (:and? signed (:gtz? (call word_mask_type kind))))
@@ -650,12 +649,7 @@
 			(if (:and? zero.not? (:eq? operator/arity 1i32))
 				(@doc "Emit the single checked operand after its negation or complement operator.")
 				(then
-					(let unary
-						(if (:eq? operator/boolean_operator BooleanOperator:Not)
-							(@doc "Negation supplies its C token only at the unary emission site.")
-							(then 33u8)
-							(else symbol)))
-					(let cursor (call c_byte (&mut output) offset unary writing))
+					(let cursor (call write_operator_token kind (&mut output) offset writing))
 					(return
 						(call write_temporary_name
 							&nodes first (&mut output) cursor &name_plan writing))))
@@ -666,10 +660,12 @@
 				(:and?
 					zero
 					(:not? (call is_signed_integer_value operand_type))
-					(:or? (:eq? symbol 60u8) (:eq? symbol 71u8)))
+					(:or?
+						(call has_integer_predicate kind Comparison:Less)
+						(call has_integer_predicate kind Comparison:GreaterEqual)))
 				(@doc "Use the already evaluated value even when unsigned ordering has a constant result.")
 				(then
-					(let-mut truth (:eq? symbol 71u8))
+					(let-mut truth (call has_integer_predicate kind Comparison:GreaterEqual))
 
 					(if negate
 						(@doc "Invert the retained truth value for the negated predicate.")
@@ -698,14 +694,14 @@
 				(then
 					(return
 						(call write_i64_wrapping
-							&nodes first second symbol (&mut output) offset &name_plan writing))))
+							&nodes first second kind (&mut output) offset &name_plan writing))))
 
 			(if (:and? (call is_16bit_integer result) (call is_integer_arithmetic kind))
 				(@doc "Use unsigned arithmetic before narrowing back to the requested 16-bit type.")
 				(then
 					(return
 						(call write_16bit_wrapping
-							&nodes first second symbol (call is_signed_builtin_integer result)
+							&nodes first second kind (call is_signed_builtin_integer result)
 							(&mut output) offset &name_plan writing))))
 
 			(let-mut cursor offset)
@@ -726,7 +722,7 @@
 					(:set cursor (call c_i32_bias (&mut output) cursor writing))
 					(:set cursor (call c_byte (&mut output) cursor 43u8 writing))
 
-					(if (:eq? symbol 42u8)
+					(if (call is_integer_product kind)
 						(@doc "Widen the multiply before applying the signed bias to its product.")
 						(then
 							(:set cursor
@@ -750,21 +746,7 @@
 
 			(:set cursor
 				(call write_temporary_name &nodes first (&mut output) cursor &name_plan writing))
-			(let-mut operator_byte symbol)
-
-			(if (:eq? symbol 76u8)
-				(@doc "Expand the compound comparison with its less-than prefix.")
-				(then (:set operator_byte 60u8)))
-
-			(if (:eq? symbol 71u8)
-				(@doc "Expand the compound comparison with its greater-than prefix.")
-				(then (:set operator_byte 62u8)))
-
-			(:set cursor (call c_byte (&mut output) cursor operator_byte writing))
-
-			(if (:or? (:ne? operator_byte symbol) (:eq? symbol 61u8) (:eq? symbol 33u8))
-				(@doc "Equality, inequality, and inclusive comparisons all end in an equals byte.")
-				(then (:set cursor (call c_byte (&mut output) cursor 61u8 writing))))
+			(:set cursor (call write_operator_token kind (&mut output) cursor writing))
 
 			(if signed_mask
 				(@doc "Use the checked unsigned cast for the signed-mask expression.")
