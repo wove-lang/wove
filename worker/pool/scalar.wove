@@ -1,0 +1,109 @@
+(module scalar_receipt
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use wove-file "./completion.wove" (only (type TaskGroup) task_group submit_frame task_count task_ready take_task))
+	(use wove-file "./receipt.wove" (only (type Task) start_on (as join wait_for_result)))
+	(use wove-file "./team.wove" (only (type Pool) (type Permit)))
+
+	(struct Value
+		(fields
+			(key u32)
+			(number i32)))
+
+	(struct Frame
+		(fields
+			(items []Value)))
+
+	(struct Receipt
+		(fields
+			(task (specialize Task Frame))))
+
+	(struct Completions
+		(fields
+			(group (specialize TaskGroup Frame))))
+
+	(fn make_frame (params (key u32) (input i32)) (returns (optional Frame))
+		(body
+			(let storage ([]Value:try-alloc 1u32))
+			(if storage.none?
+				(then (return (optional:none Frame))))
+			(let-mut items (move storage.unwrap))
+			(:set items 0u32 (Value:new (key key) (number input)))
+			(return (optional:some (Frame:new (items (move items)))))))
+
+	(fn apply (generic (fn Run (fn-type (params i32) (returns i32)))) (params (frame (mut Frame))) (returns void)
+		(@doc "Keep the full key with its input when operations finish out of order.")
+		(body
+			(let input ([]:remove frame/items 0u32))
+			(let output (call Run input/number))
+			([]:push frame/items (struct:new Value (key input/key) (number output)))))
+
+	(fn wrap (params (started (optional (specialize Task Frame)))) (returns (optional Receipt))
+		(body
+			(if started.none?
+				(then (return (optional:none Receipt))))
+			(return (optional:some (Receipt:new (task (move started.unwrap)))))))
+
+	(fn try_spawn_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (permit Permit) (input i32)) (returns (optional Receipt))
+		(body
+			(let storage (call make_frame 0u32 input))
+			(if (optional:none? storage)
+				(then (return (optional:none Receipt))))
+			(let-mut frame (move (optional:unwrap storage)))
+			(let started
+				(call (specialize start_on Frame (fn-ref (specialize apply Run)))
+					(move permit) (&mut frame)))
+			(return (call wrap (move started)))))
+
+	(fn join (params (receipt Receipt)) (returns i32)
+		(body
+			(let-mut task (move receipt/task))
+			(call (specialize wait_for_result Frame) (&mut task))
+			(let-mut frame (:remove task/slot/items 0u32))
+			(let item (:remove frame/items 0u32))
+			(return item/number)))
+
+	(fn completions (params (pool &Pool)) (returns (optional Completions))
+		(body
+			(let created (call (specialize task_group Frame) &pool))
+			(if created.none?
+				(then (return (optional:none Completions))))
+			(return (optional:some (Completions:new (group (move created.unwrap)))))))
+
+	(fn try_submit_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pending (mut Completions)) (permit Permit) (key u32) (input i32)) (returns bool)
+		(body
+			(let storage (call make_frame key input))
+			(if (optional:none? storage)
+				(then (return false)))
+			(let-mut frame (move (optional:unwrap storage)))
+			(return
+				(call (specialize submit_frame Frame (fn-ref (specialize apply Run)))
+					(&mut pending/group) (move permit) (&mut frame)))))
+
+	(fn has_ready (params (pending &Completions)) (returns bool)
+		(body
+			(return (call (specialize task_ready Frame) &pending/group))))
+
+	(fn pending_count (params (pending &Completions)) (returns u32)
+		(body
+			(return (call (specialize task_count Frame) &pending/group))))
+
+	(fn pop_ready (params (pending (mut Completions))) (returns (optional Receipt))
+		(body
+			(let ready (call (specialize take_task Frame) (&mut pending/group)))
+			(return (call wrap (move ready)))))
+
+	(fn receipt_key (params (receipt &Receipt)) (returns u32)
+		(@doc "Single receipts have key zero. A receipt taken from a group has already received its frame.")
+		(body
+			(let slots &receipt/task/slot/items)
+			(if (:eq? slots.len 0u32)
+				(then (return 0u32)))
+			(return (call key &slots[0u32]))))
+
+	(fn key (params (frame &Frame)) (returns u32)
+		(body
+			(let items &frame/items)
+			(let item items[0u32])
+			(return item/key))))

@@ -1,0 +1,217 @@
+(module receipt
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Publish typed results to a single receiver or a completion group in the order producers acquire the lock.")
+
+	(use c-header "<pthread.h>" (only pthread_setcancelstate PTHREAD_CANCEL_DISABLE (type Mutex) (type Condition) pthread_mutex_init pthread_cond_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_wait pthread_cond_signal))
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "./service.wove" (only (type Job)))
+	(use wove-file "./team.wove" (only (type Permit) submit))
+
+	(struct Buffer
+		(generic (type T Send))
+		(fields
+			(items []T)))
+
+	(struct Cell
+		(@pragma (synchronized lock data))
+		(generic (type T Send))
+		(fields
+			(lock Mutex)
+			(data (specialize Buffer T))
+			(changed Condition)))
+
+	(struct Ticket
+		(@pragma (shared))
+		(generic (type T Send))
+		(fields
+			(cells [](specialize Cell T))))
+
+	(fn transfer (generic (type T Send)) (params (data (mut (specialize Buffer T))) (input (mut (specialize Buffer T)))) (returns bool)
+		(body
+			(let item ([]:remove input/items 0u32))
+			([]:push data/items (move item))
+			(return true)))
+
+	(fn take (generic (type T Send)) (params (data (mut (specialize Buffer T))) (output (mut (specialize Buffer T)))) (returns bool)
+		(body
+			(return (call (specialize transfer T) (&mut output) (&mut data)))))
+
+	(fn waiting (generic (type T Send)) (params (data (mut (specialize Buffer T)))) (returns bool)
+		(body
+			(let items &data/items)
+			(return (u32:eq? ([]:len items) 0u32))))
+
+	(fn publish (generic (type T Send)) (params (cell &(specialize Cell T)) (slot (mut (specialize Buffer T)))) (returns bool)
+		(body
+			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(then (call abort)))
+			(let ok (call (specialize transfer T) (&mut cell/data) (&mut slot)))
+			(if (i32:not-eqz? (call pthread_cond_signal (&mut cell/changed)))
+				(then (call abort)))
+			(if (i32:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(then (call abort)))
+			(return ok)))
+
+	(fn receive (generic (type T Send)) (params (cell &(specialize Cell T)) (slot (mut (specialize Buffer T)))) (returns bool)
+		(body
+			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(then (call abort)))
+			(while (call (specialize waiting T) (&mut cell/data))
+				(body
+					(if (i32:not-eqz? (call pthread_cond_wait (&mut cell/changed) (&mut cell/lock)))
+						(then (call abort)))))
+			(let ok (call (specialize take T) (&mut cell/data) (&mut slot)))
+			(if (i32:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(then (call abort)))
+			(return ok)))
+
+	(struct Task
+		(@pragma (drop dispose))
+		(generic (type T Send))
+		(fields
+			(ticket (specialize Ticket T))
+			(slot (specialize Buffer T))
+			(received bool)))
+
+	(fn wait_for (generic (type T Send)) (params (task (mut (specialize Task T)))) (returns bool)
+		(body
+			(let readers &task/ticket/cells)
+			(return (call (specialize receive T) &readers[0u32] (&mut task/slot)))))
+
+	(fn join (generic (type T Send)) (params (task (mut (specialize Task T)))) (returns void)
+		(@doc "Keep cancellation disabled while the calling thread owns the lock or waits on the condition.")
+		(body
+			(if task/received
+				(then (return)))
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(then (call abort)))
+			(let received (call (specialize wait_for T) (&mut task)))
+			(set task/received received)
+			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(then (call abort)))))
+
+	(fn dispose (generic (type T Send)) (params (task (mut (specialize Task T)))) (returns void)
+		(@doc "An abandoned receipt waits for its producer and releases the returned frame with the slot.")
+		(body
+			(call (specialize join T) (&mut task))))
+
+	(fn create (generic (type T Send)) (params) (returns (optional (specialize Ticket T)))
+		(@doc "Reserve the first result and initialize both native owners before exposing the shared cell.")
+		(body
+			(let storage ([]:try-alloc (specialize Cell T) 1u32))
+			(if (optional:none? storage)
+				(then (return (optional:none (specialize Ticket T)))))
+			(let-mut cells (move (optional:unwrap storage)))
+			(let buffer ([]:try-alloc T 0u32))
+			(if (optional:none? buffer)
+				(then (return (optional:none (specialize Ticket T)))))
+			(let-mut items (move (optional:unwrap buffer)))
+			(if (bool:not? ([]:try-reserve items 1u32))
+				(then (return (optional:none (specialize Ticket T)))))
+			(let-mut lock (native:try-alloc Mutex))
+			(if (owner:is-null lock)
+				(then (return (optional:none (specialize Ticket T)))))
+			(let-mut changed (native:try-alloc Condition))
+			(if (owner:is-null changed)
+				(then (return (optional:none (specialize Ticket T)))))
+			(if (i32:not-eqz? (call pthread_mutex_init (&mut lock) null))
+				(then (return (optional:none (specialize Ticket T)))))
+			(if (i32:not-eqz? (call pthread_cond_init (&mut changed) null))
+				(then (return (optional:none (specialize Ticket T)))))
+			(let data (struct:new (specialize Buffer T) (items (move items))))
+			(let cell
+				(struct:new (specialize Cell T)
+					(lock (move lock)) (data (move data)) (changed (move changed))))
+			([]:set cells 0u32 (move cell))
+			(return (optional:some (struct:new (specialize Ticket T) (cells (move cells)))))))
+
+	(struct Envelope
+		(generic (type T Send))
+		(fields
+			(ticket (specialize Ticket T))
+			(slot (specialize Buffer T))))
+
+	(fn execute (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (batch [](specialize Envelope T))) (returns i32)
+		(@doc "Run the operation outside the result lock and transfer the completed frame into the reserved cell.")
+		(body
+			(let-mut slots (move batch))
+			(let-mut item ([]:remove slots 0u32))
+			(let-mut frame (move item/slot))
+			(let ticket (move item/ticket))
+			(let writers &ticket/cells)
+			(let-mut inputs (move frame/items))
+			(let-mut task ([]:remove inputs 0u32))
+			(call Run (&mut task))
+			([]:push inputs (move task))
+			(let-mut output (struct:new (specialize Buffer T) (items (move inputs))))
+			(let sent (call (specialize publish T) &writers[0u32] (&mut output)))
+			(return 0i32)))
+
+	(fn package (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (ticket &(specialize Ticket T)) (batch [](specialize Envelope T)) (inputs []T)) (returns Job)
+		(@doc "Only the service queue erases the job type. The producer retains the exact result type.")
+		(body
+			(let copy (struct:clone (specialize Ticket T) &ticket))
+			(let slot (struct:new (specialize Buffer T) (items (move inputs))))
+			(let-mut jobs (move batch))
+			([]:set jobs
+				0u32
+				(struct:new (specialize Envelope T) (ticket (move copy)) (slot (move slot))))
+			(let job (struct:bind Job (fn-ref (specialize execute T Run)) (move jobs)))
+			(return (move job))))
+
+	(fn capture (generic (type T Send)) (params (frame (mut T))) (returns (optional T))
+		(@doc "Exchange the caller’s arrays only after every allocation needed for dispatch and collection has succeeded.")
+		(body
+			(let saved (struct:try-take T (&mut frame)))
+			(if (optional:none? saved)
+				(then (return (optional:none T))))
+			(let original (move (optional:unwrap saved)))
+			(return (optional:some (move original)))))
+
+	(fn start_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (permit Permit) (frame (mut T))) (returns (optional (specialize Task T)))
+		(body
+			(let created (call (specialize create T)))
+			(if (optional:none? created)
+				(then (return (optional:none (specialize Task T)))))
+			(let ticket (move (optional:unwrap created)))
+			(return (call (specialize dispatch T Run) (move ticket) (move permit) (&mut frame)))))
+
+	(fn dispatch (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (ticket (specialize Ticket T)) (permit Permit) (frame (mut T))) (returns (optional (specialize Task T)))
+		(body
+			(let storage ([]:try-alloc (specialize Envelope T) 1u32))
+			(if (optional:none? storage)
+				(then (return (optional:none (specialize Task T)))))
+			(let batch (move (optional:unwrap storage)))
+			(let buffer ([]:try-alloc T 1u32))
+			(if (optional:none? buffer)
+				(then (return (optional:none (specialize Task T)))))
+			(let-mut inputs (move (optional:unwrap buffer)))
+			(let output ([]:try-alloc T 0u32))
+			(if (optional:none? output)
+				(then (return (optional:none (specialize Task T)))))
+			(let-mut items (move (optional:unwrap output)))
+			(if (bool:not? ([]:try-reserve items 1u32))
+				(then (return (optional:none (specialize Task T)))))
+			(let saved (call (specialize capture T) (&mut frame)))
+			(if (optional:none? saved)
+				(then (return (optional:none (specialize Task T)))))
+			([]:set inputs 0u32 (move (optional:unwrap saved)))
+			(let job (call (specialize package T Run) &ticket (move batch) (move inputs)))
+			(call submit (move permit) (move job))
+			(let slot (struct:new (specialize Buffer T) (items (move items))))
+			(return
+				(optional:some
+					(struct:new (specialize Task T)
+						(ticket (move ticket)) (slot (move slot)) (received false))))))
+
+	(fn collect (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pending (specialize Task T)) (frame (mut T))) (returns bool)
+		(@doc "Replace the destination only after receiving the completed frame. The displaced arrays drop here.")
+		(body
+			(let-mut task (move pending))
+			(call (specialize join T) (&mut task))
+			(let item ([]:remove task/slot/items 0u32))
+			(let old (struct:replace T (move item) (&mut frame)))
+			(return true))))
