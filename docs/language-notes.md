@@ -4212,7 +4212,10 @@ The callback binding calls one Wove operation with the protected payload
 and receives a scalar. Both the callback and a wait predicate may take
 additional scalar parameters from the visitor after the payload. Pass
 them directly so evaluating arguments under the lock introduces no
-additional calls or loans. An early return from that operation resumes at
+additional calls or loans. The final callback may also reborrow a separate
+mutable parameter directly, for example to move an item from the queue
+into a waiting caller’s slot. The predicate cannot use this form because
+it may run repeatedly before the transfer. An early return resumes at
 the unlock. Direct field access outside this sequence is rejected.
 This contract covers ordinary returns. Avoid reentrancy, nonlocal
 transfers and thread termination while holding a lock.
