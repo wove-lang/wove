@@ -2511,10 +2511,10 @@ a handle on a worker still require their own `c-ext-thread-safe` contract.
 ### Thread-specific storage
 
 Create an empty key with `(native:alloc SpecificKey)`. Pass its mutable
-address to `pthread_key_create` with `null` or a direct `fn-ref` taking one
+address to `pthread_key_create` or `tss_create` with `null` or a direct `fn-ref` taking one
 `SpecificPointer` and returning `void`. The callback and its callees must
 meet the concurrent entry rules. The pointer carries no permission to
-read a payload. C11 `tss_create` still takes explicit `null`. Success
+read a payload. Success
 activates either kind of key even when its native value is zero.
 An inline callback with one opaque scoped input and a void result may
 declare `(c-ext-null destroy)` to admit only an absent function pointer.
