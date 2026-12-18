@@ -2074,25 +2074,64 @@ void wvrt_exchange_drop(wvrt_exchange *owner, const size_t *fields, size_t count
 	*owner = (wvrt_exchange){0};
 }
 
+// Build fresh descriptors without publishing a partial replacement.
+static bool wvrt_prepare_fields(void *destination, const void *source,
+		const size_t *fields, size_t count) {
+	// Only the initialized prefix belongs to the new storage until every allocation succeeds.
+	for (size_t i = 0; i < count; ++i) {
+		wvrt_array *old = wvrt_exchange_field(source, fields[i]);
+		wvrt_array *empty = old ? wvrt_array_try_new_owned(0, old->wvrt_element_size,
+				old->wvrt_element_alignment, old->wvrt_drop_element) : NULL;
+		// The outstanding suffix is still owned by the original caller.
+		if (!empty) {
+			// Retire the prepared prefix and leave no dangling descriptor in an absent value.
+			while (i) {
+				size_t offset = fields[--i];
+				wvrt_array_drop(wvrt_exchange_field(destination, offset));
+				memcpy((unsigned char *)destination + offset, &empty, sizeof empty);
+			}
+			return false;
+		}
+		memcpy((unsigned char *)destination + fields[i], &empty, sizeof empty);
+	}
+	return true;
+}
+
+// Exchange two disjoint initialized representations without a fallible allocation.
+void *wvrt_record_exchange(void *place, void *incoming, size_t size) {
+	unsigned char *left = place, *right = incoming;
+	// Character access preserves every field representation, including over-aligned records.
+	for (size_t i = 0; i < size; ++i) {
+		unsigned char byte = left[i];
+		left[i] = right[i];
+		right[i] = byte;
+	}
+	return incoming;
+}
+
+// The option owns the original descriptors only after preparation succeeds in full.
+void *wvrt_record_take(void *place, void *result, size_t present, size_t payload,
+		const size_t *fields, size_t count) {
+	unsigned char *value = (unsigned char *)result + payload;
+	if (!wvrt_prepare_fields(value, place, fields, count)) return result;
+	// Only direct array descriptors are eligible for a fallible take.
+	for (size_t i = 0; i < count; ++i) {
+		wvrt_record_exchange((unsigned char *)place + fields[i], value + fields[i], sizeof(wvrt_array *));
+	}
+	*(_Bool *)((unsigned char *)result + present) = true;
+	return result;
+}
+
 // Create the replacement before transferring any array. A failed preparation never mutates source.
 bool wvrt_exchange_prepare(wvrt_exchange *owner, const void *source, size_t size,
 		const size_t *fields, size_t count) {
 	owner->storage = malloc(size);
 	if (!owner->storage) return false;
 	memcpy(owner->storage, source, size);
-	// Only the initialized prefix belongs to the new storage until every allocation succeeds.
-	for (size_t i = 0; i < count; ++i) {
-		wvrt_array *old = wvrt_exchange_field(source, fields[i]);
-		wvrt_array *empty = old ? wvrt_array_try_new(0, old->wvrt_element_size, old->wvrt_element_alignment) : NULL;
-		// The outstanding suffix is still owned by the original caller.
-		if (!empty) {
-			wvrt_exchange_drop(owner, fields, i);
-			return false;
-		}
-		empty->wvrt_drop_element = old->wvrt_drop_element;
-		memcpy((unsigned char *)owner->storage + fields[i], &empty, sizeof empty);
-	}
-	return true;
+	if (wvrt_prepare_fields(owner->storage, source, fields, count)) return true;
+	free(owner->storage);
+	*owner = (wvrt_exchange){0};
+	return false;
 }
 
 // Release each owned element before its containing storage and descriptor.
