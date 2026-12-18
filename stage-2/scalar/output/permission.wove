@@ -1,0 +1,157 @@
+(module scanner_permissions
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Intersect process scanner permissions without confusing reset, continuation and result validity.")
+
+	(struct ResetSites
+		(@doc "Only consecutive explicit native assignments can prove a scanner reset.")
+		(fields
+			(prior i32)
+			(latest i32)))
+
+	(enum Progress
+		(@doc "A nonterminal result and a specific successful option grant distinct permissions.")
+		(variants
+			(Pending)
+			(Continuing)
+			(Matched)))
+
+	(struct ScanProof
+		(@doc "Carry the initial writes through backedges. A merged continuation has no testable result site.")
+		(fields
+			(origin ResetSites)
+			(table i32)
+			(producer i32)
+			(spec i32)
+			(site i32)
+			(progress Progress)))
+
+	(enum AmbientSequence
+		(@doc "A body has one implicit continuation. Explicit global writes displace any earlier permission.")
+		(variants
+			(Absent)
+			(Pending i32)
+			(Ready i32)
+			(Writes ResetSites)
+			(Scan ScanProof)))
+
+	(fn same_writes (params (left ResetSites) (right ResetSites)) (returns bool)
+		(@doc "Both compound reset steps must originate at the same assignments.")
+		(body
+			(return (:and? (:eq? left/prior right/prior) (:eq? left/latest right/latest)))))
+
+	(fn same_domain (params (a ScanProof) (b ScanProof)) (returns bool)
+		(@doc "Loop predecessors can carry different tests of the same stable scan.")
+		(body
+			(return
+				(:and?
+					(call same_writes a/origin b/origin)
+					(:eq? a/producer b/producer)
+					(:eq? a/table b/table)
+					(:eq? a/spec b/spec)))))
+
+	(fn same_sequence (params (left AmbientSequence) (right AmbientSequence)) (returns bool)
+		(@doc "Fixed point equality includes the complete permission and its supporting witnesses.")
+		(body
+			(return
+				(match left
+					(@doc "Never equate a permission with evidence for a different protocol.")
+					(case Absent (match right
+						(@doc "Both paths lack a continuation.")
+						(case Absent true)
+						(case _ false)))
+					(case Pending
+						(let site)
+
+						(match right
+							(@doc "Only the original token test can refine a pending call.")
+							(case Pending (let other) (:eq? site other))
+							(case _ false)))
+					(case Ready
+						(let producer)
+
+						(match right
+							(@doc "Aliases of a single declaration share the token continuation.")
+							(case Ready (let other) (:eq? producer other))
+							(case _ false)))
+					(case Writes
+						(let a)
+
+						(match right
+							(@doc "Require the same recent writes.")
+							(case Writes (let b) (call same_writes a b))
+							(case _ false)))
+					(case Scan
+						(let a)
+
+						(match right
+							(@doc "Keep the latest test distinct from the ability to advance.")
+							(case Scan
+								(let b)
+								(:and?
+									(call same_domain a b)
+									(:eq? a/site b/site)
+									(:eq? a/progress b/progress)))
+							(case _ false)))))))
+
+	(fn meet_scan (params (proof ScanProof) (other AmbientSequence)) (returns AmbientSequence)
+		(@doc "Join reset with its own proven backedge, or merge compatible continuations without leaking a branch-specific option.")
+		(body
+			(if (:eq? proof/progress Progress:Pending)
+				(@doc "Mixed unchecked and resumable paths cannot grant a step.")
+				(then (return AmbientSequence:Absent)))
+
+			(let-mut joined proof)
+			(set joined/progress Progress:Continuing)
+			(set joined/site -1i32)
+
+			(match other
+				(@doc "Only the original reset and compatible scanner progress can meet.")
+				(case Writes
+					(let reset)
+
+					(if (:not? (call same_writes proof/origin reset))
+						(@doc "Unrelated writes convey no permission.")
+						(then (return AmbientSequence:Absent))))
+				(case Scan
+					(let previous)
+
+					(if
+						(:or?
+							(:eq? previous/progress Progress:Pending)
+							(:not? (call same_domain proof previous)))
+						(@doc "A different table, declaration or specification terminates the common proof.")
+						(then (return AmbientSequence:Absent)))
+
+					(if (:eq? proof/site previous/site)
+						(@doc "The same result can still be tested after joining a matched and a nonterminal arm.")
+						(then (set joined/site proof/site))))
+				(case _ (return AmbientSequence:Absent)))
+
+			(return (AmbientSequence:Scan joined))))
+
+	(fn join_sequence (params (a AmbientSequence) (b AmbientSequence)) (returns AmbientSequence)
+		(@doc "Equal paths retain every fact. Otherwise intersect only compatible scan permissions.")
+		(body
+			(if (call same_sequence a b)
+				(@doc "Preserve exact pending sites and matched results only when identical.")
+				(then (return a)))
+
+			(match a
+				(@doc "Either order of the loop predecessors must yield the same result.")
+				(case Scan (let proof) (return (call meet_scan proof b)))
+				(case _))
+
+			(match b
+				(@doc "Try the reset predecessor on the left.")
+				(case Scan (let proof) (return (call meet_scan proof a)))
+				(case _ (return AmbientSequence:Absent)))))
+
+	(fn record_write (params (previous AmbientSequence) (site i32)) (returns AmbientSequence)
+		(@doc "Retain only the most recent pair of stores for declaration-specific validation.")
+		(body
+			(let prior (match previous
+				(@doc "No reset prefix survives an intervening call.")
+				(case Writes (let pair) pair/latest)
+				(case _ -1i32)))
+			(return (AmbientSequence:Writes (ResetSites:new (prior prior) (latest site)))))))

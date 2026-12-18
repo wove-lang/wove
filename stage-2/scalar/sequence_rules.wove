@@ -1,0 +1,163 @@
+(module sequence_rules
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Resolve an explicit native scanner relationship from named operands and status groups.")
+
+	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
+	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
+	(use wove-file "../c/sequence.wove" (only (type ResetPair) (type ResetPlan) (type ResetWrite) (type SequenceSpec)))
+	(use wove-file "../source/c_markers.wove" (only matches_pragma))
+	(use wove-file "../source/c_owners.wove" (only is_native_name))
+	(use wove-file "../source/generics.wove" (only read_i32_constant))
+	(use wove-file "../source/module.wove" (only form_parts))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "./function_rows.wove" (only find_parameter (type ScalarParameter)))
+
+	(let permutation_marker "c-ext-permuted-sequence")
+	(let reset_tag "reset")
+	(let end_tag "end")
+	(let errors_tag "errors")
+
+	(fn clause (params (source &[]u8) (nodes &[]SourceNode) (site i32) (tag &[]u8) (arity i32)) (returns i32)
+		(@doc "Each ordered clause supplies exactly its declared number of metadata-free operands.")
+		(body
+			(if site.ltz?
+				(@doc "A missing clause cannot grant a transition.")
+				(then (return -1i32)))
+
+			(let parts (call form_parts &source &nodes nodes[site.to-u32]))
+
+			(if
+				(:or?
+					parts/head.ltz?
+					parts/metadata.not-ltz?
+					(:not? (call matches_pragma &source nodes[parts/head.to-u32] &tag)))
+				(@doc "Reject an unknown or misplaced status group.")
+				(then (return -1i32)))
+
+			(let-mut index parts/operands)
+
+			(for (let _) (range 0i32 arity)
+				(@doc "Reject missing operands before advancing to the next.")
+				(body
+					(if index.ltz?
+						(@doc "The clause is incomplete.")
+						(then (return -1i32)))
+
+					(set index nodes[index.to-u32]/next_sibling)))
+
+			(if index.not-ltz?
+				(@doc "Extra statuses cannot silently disappear.")
+				(then (return -1i32)))
+
+			(return parts/operands)))
+
+	(fn read_reset (params (source &[]u8) (nodes &[]SourceNode) (site i32)) (returns ResetWrite)
+		(@doc "A reset is a named native global and the specific literal i32 required by this scanner.")
+		(body
+			(let name (call clause &source &nodes site &reset_tag 2i32))
+			(let invalid (ResetWrite:new (name -1i32) (word 0u32)))
+
+			(if (:or? name.ltz? (:not? (call is_native_name &source nodes[name.to-u32])))
+				(@doc "Each reset target must be one bare name.")
+				(then (return invalid)))
+
+			(let word
+				(call read_i32_constant
+					&source &nodes nodes[nodes[name.to-u32]/next_sibling.to-u32] true))
+
+			(if word/error.nez?
+				(@doc "Computed and out-of-range reset values provide no proof.")
+				(then (return invalid)))
+
+			(return (ResetWrite:new (name name) (word word/value)))))
+
+	(fn sequence_role (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (start i32) (limit i32) (count i32)) (returns CArgumentMode)
+		(@doc "Return the table contract only if all actuals, resets and status partitions agree.")
+		(body
+			(let spec nodes[count.to-u32]/next_sibling)
+
+			(if spec.ltz?
+				(@doc "Always require a stable option specification.")
+				(then (return CArgumentMode:Value)))
+
+			(let n (call find_parameter &source &nodes nodes[count.to-u32] &parameters start limit))
+			(let s (call find_parameter &source &nodes nodes[spec.to-u32] &parameters start limit))
+
+			(if
+				(:or?
+					n.ltz?
+					s.ltz?
+					(:ne? parameters[n.to-u32]/type 5u32)
+
+					(match parameters[n.to-u32]/c_mode
+						(@doc "Count comparisons require the exact by-value integer.")
+						(case Value false)
+						(case _ true))
+
+					(match parameters[s.to-u32]/c_mode
+						(@doc "Ordinary scratch or mutable strings cannot preserve the scanner specification.")
+						(case StaticString false)
+						(case _ true)))
+				(@doc "Resolve each companion by its actual declared name and role.")
+				(then (return CArgumentMode:Value)))
+
+			(let first nodes[spec.to-u32]/next_sibling)
+			(let reset (call read_reset &source &nodes first))
+
+			(if reset/name.ltz?
+				(@doc "There is no assumed initial position.")
+				(then (return CArgumentMode:Value)))
+
+			(let-mut plan (ResetPlan:One reset))
+			(let-mut end nodes[first.to-u32]/next_sibling)
+			(let second (call read_reset &source &nodes end))
+
+			(if second/name.not-ltz?
+				(@doc "Some targets require a second explicit store to discard a partial scan.")
+				(then
+					(let a nodes[reset/name.to-u32])
+					(let b nodes[second/name.to-u32])
+
+					(if (call same_bytes &source a/start a/end &source b/start b/end)
+						(@doc "A compound reset describes two distinct globals.")
+						(then (return CArgumentMode:Value)))
+
+					(set plan (ResetPlan:Two (ResetPair:new (first reset) (second second))))
+					(set end nodes[end.to-u32]/next_sibling)))
+
+			(let stop (call clause &source &nodes end &end_tag 1i32))
+
+			(if stop.ltz?
+				(@doc "The terminating return is always explicit.")
+				(then (return CArgumentMode:Value)))
+
+			(let errors nodes[end.to-u32]/next_sibling)
+			(let failure (call clause &source &nodes errors &errors_tag 2i32))
+
+			(if (:or? failure.ltz? nodes[errors.to-u32]/next_sibling.not-ltz?)
+				(@doc "Errors can allow a later step but never grant access to text.")
+				(then (return CArgumentMode:Value)))
+
+			(let finish (call read_i32_constant &source &nodes nodes[stop.to-u32] true))
+			(let one (call read_i32_constant &source &nodes nodes[failure.to-u32] true))
+			(let two
+				(call read_i32_constant
+					&source &nodes nodes[nodes[failure.to-u32]/next_sibling.to-u32] true))
+
+			(if
+				(:or?
+					finish/error.nez?
+					one/error.nez?
+					two/error.nez?
+					(:eq? finish/value one/value)
+					(:eq? finish/value two/value)
+					(:eq? one/value two/value))
+				(@doc "Require three distinct representable statuses.")
+				(then (return CArgumentMode:Value)))
+
+			(return
+				(CArgumentMode:PermutedTable
+					(SequenceSpec:new
+						(count (:sub n start)) (spec (:sub s start)) (reset plan)
+						(finish finish/value) (error one/value) (alternate two/value)))))))

@@ -951,6 +951,73 @@ char *const *wvrt_cstrs_prepare(wvrt_slice wvrtrows, int32_t wvrtfile, uint32_t 
 }
 
 // Release a generated table and its adjacent bytes while preserving the native errno.
+// The entry argument consists of nested borrowed views, not heap-owned array handles.
+void wvrt_retain_table(wvrt_retained_table *object, wvrt_slice input, int32_t file, uint32_t start, uint32_t end) {
+	const int saved = errno;
+	const size_t count = input.wvrt_length;
+	// Never replace live retained storage on reentry.
+	if (object->table || !count || count > INT32_MAX || input.wvrt_element_size != sizeof(wvrt_slice) ||
+		!input.wvrt_items || count >= SIZE_MAX / (2 * sizeof(char *))) {
+		wvrt_trap_at_span(file, start, end, "invalid retained argument table");
+	}
+	const wvrt_slice *rows = input.wvrt_items;
+	size_t total = 2 * (count + 1) * sizeof(char *);
+	// Include every row's terminator even for an empty argument.
+	for (size_t i = 0; i < count; ++i) {
+		const size_t n = rows[i].wvrt_length;
+		// Argument views must preserve every byte of the original strings.
+		if (rows[i].wvrt_element_size != 1 || n >= SIZE_MAX - total ||
+			(n && (!rows[i].wvrt_items || memchr(rows[i].wvrt_items, 0, n)))) {
+			wvrt_trap_at_span(file, start, end, "invalid retained argument");
+		}
+		total += n + 1;
+	}
+	char **table = malloc(total);
+	if (!table) { wvrt_trap_at_span(file, start, end, "could not retain argument table"); }
+	char **bounds = table + count + 1;
+	char *cursor = (char *)(bounds + count + 1);
+	// The rows remain contiguous in original order while the native code permutes only pointers.
+	for (size_t i = 0; i < count; ++i) {
+		const size_t n = rows[i].wvrt_length;
+		table[i] = bounds[i] = cursor;
+		if (n) { memcpy(cursor, rows[i].wvrt_items, n); }
+		cursor[n] = 0;
+		cursor += n + 1;
+	}
+	table[count] = NULL;
+	bounds[count] = cursor;
+	*object = (wvrt_retained_table){table, bounds, (uint32_t)count};
+	errno = saved;
+}
+
+// Keep the caller's count and check its relationship to the original table on each use.
+char **wvrt_table_for_count(wvrt_retained_table *object, int32_t count, int32_t file, uint32_t start, uint32_t end) {
+	if (count < 1 || (uint32_t)count != object->count) {
+		wvrt_trap_at_span(file, start, end, "retained argument count mismatch");
+	}
+	return object->table;
+}
+
+// Locate the single original argument containing the pointer, without dereferencing a foreign address.
+wvrt_array *wvrt_copy_table_suffix(const wvrt_retained_table *object, const char *text, int32_t file, uint32_t start, uint32_t end) {
+	if (!text) { return NULL; }
+	const uintptr_t address = (uintptr_t)text;
+	char **bounds = object->bounds;
+	size_t low = 0, high = object->count;
+	// Reject outside pointers before deriving a byte offset, including one past the last terminator.
+	if (!bounds || address < (uintptr_t)bounds[0] || address >= (uintptr_t)bounds[high]) {
+		wvrt_trap_at_span(file, start, end, "result outside retained arguments");
+	}
+	// Find the original row by its private interval even if the table has been permuted.
+	while (high - low > 1) {
+		const size_t middle = low + (high - low) / 2;
+		if ((uintptr_t)bounds[middle] <= address) { low = middle; }
+		else { high = middle; }
+	}
+	const char *suffix = bounds[low] + (address - (uintptr_t)bounds[low]);
+	return wvrt_snapshot_bounded_cstr_at_span(suffix, (uintptr_t)bounds[high] - address, file, start, end);
+}
+
 void wvrt_cstrs_drop(char *const *wvrt_table) {
 	wvrt_cstr_drop((char *)wvrt_table);
 }
