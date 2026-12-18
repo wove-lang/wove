@@ -769,6 +769,47 @@ an explicit move. A clone can outlive its source.
 `bool`. Clones share their allocation. Two independently allocated handles
 compare false even when both arrays are empty or their contents are equal.
 
+A shared record marked `(scoped-loan)` lends a single `Sync` record. Its
+array field declares the referent type and cannot be projected or constructed
+directly. The caller retains the original storage.
+
+```wove
+(struct Lease (@pragma (shared) (scoped-loan)) (fields (items []Config)))
+(let count (struct:scope Lease (fn-ref dispatch) &executor &config))
+```
+
+The dispatcher takes `&Executor` and `&Lease` and returns `u32`. It can clone
+the lease for independent operations. A reader uses
+`(struct:visit Lease (fn-ref read) &lease (&mut state))` to call a Wove
+function taking `&Config` and `(mut State)` and returning `u32`. Both calls
+keep their references local. The scope waits for every clone to drop before
+returning the dispatcher's result, including after a partial refusal. Always
+allow submitted work to finish independently. Keeping a clone until after
+the scope returns would prevent that return.
+
+Use `(scoped-items)` instead of `(scoped-loan)` to lend a mutable slice of
+`Send` records. The dispatcher can give copies of its handle to different
+operations. A successful claim calls the visitor with the supplied context
+and exclusive access to the next element. Claims advance in index order
+and never repeat an element. Completion order may differ.
+
+```wove
+(struct Range (@pragma (shared) (scoped-items)) (fields (items []Item)))
+(let count (struct:scope Range (fn-ref dispatch) &executor (&mut items)))
+```
+
+Inside the dispatcher or a deferred operation,
+`(struct:claim Range (fn-ref update) &range &config)` calls a Wove function
+taking `&Config` and `(mut Item)` and returning `void`. The claim returns
+`false` on exhaustion without calling the visitor. The dispatcher chooses
+its own result. Dropping the last handle restores access to the entire
+slice, including any unclaimed suffix.
+
+For a standalone `(mut Item)`, declare `(scoped-item)` and pass
+`(&mut item)` as the final scope operand. Exactly one claim can succeed
+across all copies of the handle. If no claim succeeds, the original
+record remains untouched. The handle never owns or drops the record.
+
 A handle lends a read-only view. Moving out, replacing or mutably borrowing
 the field is rejected, even on a mutable binding. A synchronized element
 can still be visited under its own checked mutex. Cloning and releasing

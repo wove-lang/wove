@@ -129,6 +129,8 @@ need exact `u32` types; element values and function arguments keep their own typ
 | Write | `(data.set i value)` = `([]:set data i value)`. |
 | Clone a shared owner | `(struct:clone Handle &owner)` retains the read-only array of a single-field `(@pragma (shared))` record. |
 | Shared identity | `(struct:same? Handle &left &right)` tests whether two handles share one allocation. |
+| Scoped loan | `(struct:scope Lease (fn-ref dispatch) &executor &config)` waits for every clone of a `(@pragma (shared) (scoped-loan))` handle. Read with `(struct:visit Lease (fn-ref read) &lease (&mut state))`. |
+| Disjoint loans | `(struct:scope Range (fn-ref dispatch) &executor (&mut items))` lends a slice through `(@pragma (shared) (scoped-items))`. `(struct:claim Range (fn-ref update) &range &config)` returns false on exhaustion. Use `(scoped-item)` for one mutable record. |
 | Take an array-owning record | `(struct:try-take T (&mut frame))` returns an optional owner and installs empty arrays on success. |
 | Restore or replace a record | `(struct:replace T (move value) (&mut frame))` returns the displaced owner. |
 | Replace / return old | `(data.replace i value)` = `([]:replace data i value)`; keeps the same live slot. |
