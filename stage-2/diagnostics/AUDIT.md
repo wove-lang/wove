@@ -3291,3 +3291,19 @@ signature collector and section/body failures retain priority. Later function
 parameter kind restrictions, optional requirements and truly unselected native
 declarations retain their existing behavior. Existing owned returns packet
 normalization checks retain namespace, bounds, warning and stale-fact controls.
+
+
+## Empty returns in callable and discovered-test signatures (#3805)
+
+The completed empty-result guard in `read_signature_head` now captures the
+existing `ReturnsMissingType` cause for callable and discovered-test modes as
+well as named functions. Source23 and the complete returns-form primary remain
+unchanged. The renamed `retained_returns_form_reason` accepts only missing/extra
+returns causes with Source23 through callable shapes, record preparation and
+test discovery. Earlier collector, missing-section, metadata and test-parameter
+failures retain precedence, and unselected tests remain unvalidated.
+
+Shared help qualifies result-origin clauses for named functions (#3803), while
+keeping the single-result and void repairs for unnamed signatures. No syntax,
+type lookup, result-kind admission or rendering validation changes. Existing
+owned normalization and stale-fact controls remain in the shared packet.
