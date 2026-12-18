@@ -72,7 +72,8 @@ do not enable retained callbacks or cancellation.
 POSIX and Linux C11 create, join and detach require explicit discharge of
 each successful launch. Use default joinable attributes and either null or a direct
 static string literal for a raw receiver. POSIX also accepts a mutable local
-or an exclusive parameter of a Send record with a void receiver. Its address remains exclusive until a
+or an exclusive parameter of a Send record with a void receiver. An indexed
+loan from a mutable local heap array pins the entire owner. The address remains exclusive until a
 failed create or successful join. Such a launch cannot detach. An entry reached exclusively through checked payload
 edges can copy its nullable input with `native:copy-cstr`. POSIX entries return null and joins take a null result pointer.
 C11 joins can write an integer result on success. Both operands of

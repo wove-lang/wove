@@ -3,10 +3,11 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Check explicit native obligations whose transitions depend on direct status comparisons.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value c_null_argument_kind) (value c_value_expression)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value indexed_record_loan) (value local_reference_kind) (value c_null_argument_kind) (value c_value_expression)))
 	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
 	(use wove-file "../../source/module.wove" (only sequence_parent))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../array/types.wove" (only is_array_owner))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
@@ -192,7 +193,7 @@
 				(case _))))
 
 	(fn retain_frame (params (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (request RequestCall) (handle i32)) (returns bool)
-		(@doc "Pin the original mutable local or incoming exclusive parameter. Its independent scope must survive every exit until the handle joins.")
+		(@doc "Pin the entire owning local or incoming exclusive parameter. Its independent scope must survive every exit until the handle joins.")
 		(body
 			(if request/region.ltz?
 				(@doc "An ordinary acquisition retains no caller address.")
@@ -202,11 +203,37 @@
 
 			(if
 				(:or?
-					(:ne? frame/kind (call place_borrow_kind))
+					(:and?
+						(:ne? frame/kind (call place_borrow_kind))
+						(:ne? frame/kind indexed_record_loan))
 					(:ne? frame/projection -1i32)
 					frame/target.ltz?)
-				(@doc "Require a direct whole-place address. A projection or an indirect local cannot prove exclusive ownership of the enclosing record.")
+				(@doc "A field projection lacks independent storage for the retained address.")
 				(then (return false)))
+
+			(if (:eq? frame/kind indexed_record_loan)
+				(@doc "Only a direct heap array owner can keep a selected element stable by suspending access to its entire allocation.")
+				(then
+					(let element expressions[frame/first.to-u32])
+
+					(if
+						(:or?
+							frame/borrowed_owner.not?
+							(:ne? element/kind 37u32)
+							element/first.ltz?)
+						(@doc "Exclude inline buffers, borrowed parameters and indirect references.")
+						(then (return false)))
+
+					(let base expressions[element/first.to-u32])
+					(let declaration nodes[frame/target.to-u32]/parent)
+
+					(if
+						(:or?
+							declaration.ltz?
+							(:ne? base/target frame/target)
+							(:not? (call is_array_owner statements[declaration.to-u32]/type)))
+						(@doc "A named view cannot extend the loan beyond its own lifetime or pin its underlying allocation.")
+						(then (return false)))))
 
 			(let-mut binding frame/target)
 			(let-mut scope context/function_body)
