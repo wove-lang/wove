@@ -96,9 +96,9 @@ static inline bool fixture_darwin(int32_t sigemt,
 
 #if defined(__linux__)
 // Compare the selected signal constants with the native header.
-static inline bool fixture_poll(int32_t sigpoll)
+static inline bool fixture_poll(int32_t sigpoll, int32_t low, int32_t high)
 {
-	return sigpoll == SIGPOLL;
+	return sigpoll == SIGPOLL && low == SIGRTMIN && high == SIGRTMAX;
 }
 #endif
 

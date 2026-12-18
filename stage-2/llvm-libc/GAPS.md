@@ -162,8 +162,9 @@ identifier. `SHM_LOCK` and `SHM_UNLOCK` take a segment identifier and
 explicit null. The `SHM_INFO` payload requires a different native record.
 Semaphore command constants do not supply a `union semun` operand.
 The tested SDKs do not expose the `SHM_HUGE_*` size selectors through
-`sys/shm.h`. `SHMLBA` needs a target-dependent expression, and `MAP_FAILED`
-is recognized as a mapping failure and is unavailable as a standalone value.
+`sys/shm.h`. Read `SHMLBA` as a losslessly converted native expression
+on each target. `MAP_FAILED` is recognized as a mapping failure and is
+unavailable as a standalone value.
 The `shmat` and `shmdt` bindings keep attachment cleanup separate from
 segment removal. Explicit null selects a system-chosen address. Linux
 `SHM_REMAP` is refused before entry.
