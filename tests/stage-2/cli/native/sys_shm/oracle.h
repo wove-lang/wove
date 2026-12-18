@@ -6,9 +6,9 @@
 #include <stddef.h>
 
 // Inspect the actual kernel object created by the Wove shmget call.
-static inline _Bool fixture_inspect(int identifier, size_t size) {
+static inline _Bool fixture_inspect(int identifier, size_t size, int64_t boundary) {
     struct shmid_ds record;
-    return shmctl(identifier, IPC_STAT, &record) == 0 && record.shm_segsz >= size;
+    return boundary == (int64_t)SHMLBA && shmctl(identifier, IPC_STAT, &record) == 0 && record.shm_segsz >= size;
 }
 // Remove the fixture object on every path after successful creation.
 static inline int fixture_remove(int identifier) { return shmctl(identifier, IPC_RMID, NULL); }
