@@ -1,0 +1,175 @@
+(module scalar_async_entry
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Check signal-safe retained addresses against the concrete post-specialization call graph.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (value c_retained_callback_argument) (value direct_call_kind)))
+	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
+	(use wove-file "../../source/c_markers.wove" (only read_c_marker (value async_safe_marker)))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/types.wove" (only void_type))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../flow.wove" (only (type ScalarStatement)))
+	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
+	(use wove-file "../provenance/order.wove" (only source_contains_site))
+	(use wove-file "./exits.wove" (only (type EntryFailure)))
+
+	(enum Visit
+		(@doc "Only completed bodies may be shared across roots. Active paths cannot be entered recursively.")
+		(variants
+			(New)
+			(Active)
+			(Complete)))
+
+	(struct Frame
+		(@doc "Resume the parent immediately after the direct call that introduced this helper.")
+		(fields
+			(function i32)
+			(next i32)))
+
+	(fn async_reference (params (op ScalarExpression)) (returns bool)
+		(@doc "Only a retained address in a resolved asynchronous operand starts the proof.")
+		(body
+			(if (:ne? op/kind c_retained_callback_argument)
+				(@doc "An explicit native null supplies no code address.")
+				(then (return false)))
+
+			(match op/argument_mode
+				(@doc "The nullable and required forms agree when an address is present.")
+				(case AsyncCallback (return true))
+				(case NullableAsyncCallback (return true))
+				(case _ (return false)))))
+
+	(fn safe_leaf (params (source &[]u8) (nodes &[]SourceNode) (callee ScalarFunction)) (returns bool)
+		(@doc "The declaration checker already required a concrete thread-safe native void operation with no adaptations.")
+		(body
+			(if callee/declaration.ltz?
+				(@doc "A generated operation cannot supply a native trust promise.")
+				(then (return false)))
+
+			(let parts (call form_parts &source &nodes nodes[callee/declaration.to-u32]))
+			(let promise (call read_c_marker &source &nodes parts &async_safe_marker))
+			(return (:and? promise/present promise/error.eqz?))))
+
+	(fn needs_async_proof (params (parameters &[]ScalarParameter)) (returns bool)
+		(@doc "Avoid allocating traversal state and scanning the expression graph for ordinary programs.")
+		(body
+			(for (let formal) &parameters
+				(@doc "Only the resolved native parameter contract can require an asynchronous entry.")
+				(body
+					(match formal/c_mode
+						(@doc "Both required and nullable addresses need a proof when supplied.")
+						(case AsyncCallback (return true))
+						(case NullableAsyncCallback (return true))
+						(case _))))
+
+			(return false)))
+
+	(fn check_async_entries (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (count i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns EntryFailure)
+		(@doc "Visit each reachable body once. No parameters, values, runtime instrumentation, implicit cleanup or potentially trapping operations enter the native callback.")
+		(body
+			(if (:not? (call needs_async_proof &parameters))
+				(@doc "A graph with no asynchronous declarations has no asynchronous roots.")
+				(then (return (EntryFailure:new (function -1i32) (site -1i32)))))
+
+			(let-mut seen ([]Visit:alloc count.to-u32))
+			(let-mut stack ([]Frame:alloc count.to-u32))
+
+			(for (let index) (range 0u32 count.to-u32)
+				(@doc "No body has been proved in this specialization graph yet.")
+				(body
+					(:set seen index Visit:New)))
+
+			(for (let op) &expressions
+				(@doc "Every direct asynchronous reference is a separate root, even if the same receiver occurs in other roles.")
+				(body
+					(if (:not? (call async_reference op))
+						(@doc "Ordinary calls retain their own admission rules.")
+						(then (continue)))
+
+					(match seen[op/target.to-u32]
+						(@doc "A previously completed receiver needs no repeated traversal.")
+						(case Complete (continue))
+						(case _))
+
+					(let-mut depth 1u32)
+					(:set stack
+						0u32
+						(Frame:new (function op/target) (next functions[op/target.to-u32]/body)))
+					(:set seen op/target.to-u32 Visit:Active)
+
+					(while depth.gtz?
+						(@doc "Explicit frames bound compiler stack usage and expose back edges without trusting cycles.")
+						(body
+							(let frame stack[depth.dec])
+							(let target frame/function)
+							(let caller functions[target.to-u32])
+							(let site frame/next)
+
+							(if
+								(:or?
+									caller/body.ltz?
+									caller/entry
+									caller/arity.nez?
+									(:ne? caller/result (call void_type)))
+								(@doc "Exclude host entry setup and every argument, result or ownership transfer.")
+								(then
+									(return (EntryFailure:new (function target) (site caller/name)))))
+
+							(if
+								(:or?
+									(:not-lt? site caller/tree_limit)
+									(:not? (call source_contains_site &nodes caller/body site)))
+								(@doc "Only classify a body as complete after all its direct callees finish.")
+								(then
+									(:set seen target.to-u32 Visit:Complete)
+									(set depth depth.dec)
+									(continue)))
+
+							(:set stack depth.dec (Frame:new (function target) (next site.inc)))
+							(let stmt statements[site.to-u32])
+							(let row expressions[site.to-u32])
+							(let failure (EntryFailure:new (function target) (site site)))
+
+							(if
+								(:or?
+									(:and?
+										(:ne? stmt/kind StatementKind:Empty)
+										(:ne? stmt/kind StatementKind:Call)
+										(:ne? stmt/kind StatementKind:Return))
+									(:and? row/kind.nez? (:ne? row/kind direct_call_kind)))
+								(@doc "Only plain call statements and empty returns can avoid storage, traps and runtime effects.")
+								(then (return failure)))
+
+							(if row/kind.eqz?
+								(@doc "A structural source node contributes no evaluated operation.")
+								(then (continue)))
+
+							(let child functions[row/target.to-u32])
+
+							(if (:or? child/arity.nez? (:ne? child/result (call void_type)))
+								(@doc "The complete closure uses only direct void calls without operands.")
+								(then (return failure)))
+
+							(if child/body.ltz?
+								(@doc "Only an explicit trust declaration can end the proof at a foreign operation.")
+								(then
+									(if (:not? (call safe_leaf &source &nodes child))
+										(@doc "Thread safety alone does not establish asynchronous safety.")
+										(then (return failure)))
+
+									(continue)))
+
+							(match seen[row/target.to-u32]
+								(@doc "Reject recursion at the actual back edge. Completed helpers may occur in multiple roots.")
+								(case Active (return failure))
+								(case Complete (continue))
+								(case New
+									(:set seen row/target.to-u32 Visit:Active)
+									(:set stack
+										depth
+										(Frame:new (function row/target) (next child/body)))
+									(set depth depth.inc)))))))
+
+			(return (EntryFailure:new (function -1i32) (site -1i32))))))

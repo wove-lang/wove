@@ -303,6 +303,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Native scalar outputs | Pair `(c-ext-variadic ...)` and `(c-ext-scalar-outputs)`. Pass distinct initialized scalar locals, as in `(call sscanf "42" "%d" (&mut number))`. Match every conversion to its exact native destination. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
 | Concurrent native access | [`(c-ext-thread-safe)` on a fixed function and `(c-ext-thread-local)` on a scalar lvalue](docs/language-notes.md#concurrent-native-callbacks). |
+| Asynchronous callback | `(c-ext-callback-async action)` requires a direct `void(void)` receiver with a restricted [call graph](docs/language-notes.md#asynchronous-native-callbacks). Add `(c-ext-nullable action)` to allow `null`. |
 | Concurrent callback | `(c-ext-callback-thread run)` accepts a direct `(fn-ref work)` whose reachable Wove helpers pass the thread entry check. |
 | Raw thread termination | Pair `(c-ext-thread-root)` on a concurrent launch with `(c-ext-thread-exit)` in the same bridge. [Caller restrictions](docs/language-notes.md#explicit-native-thread-termination) |
 | Intrusive list | Declare opaque `(c-ext-link-slot)` storage. Pair `(c-ext-request link)` with `(c-ext-request predecessor)` and remove each member with `(c-ext-request unlink)`. |
