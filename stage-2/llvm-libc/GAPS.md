@@ -90,8 +90,9 @@ do not enable retained callbacks or cancellation.
 
 POSIX and Linux C11 create, join and detach require explicit discharge of
 each successful launch. Pass null or proven joinable attributes for POSIX creation.
-Use null or a direct static string literal for a raw receiver. POSIX also accepts a mutable local
-or an exclusive parameter of a Send record with a void receiver. An indexed
+Use null or a direct static string literal for a raw receiver. Both also accept a mutable local
+or an exclusive parameter of a Send record. The receiver returns `void`
+for POSIX or `i32` for C11. An indexed
 loan from a mutable local heap array pins the entire owner. The address remains exclusive until a
 failed create or successful join. Such a launch cannot detach.
 A successful launch into a local heap array can also transfer the right and its
