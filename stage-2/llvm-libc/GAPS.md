@@ -1102,14 +1102,14 @@ live and unmutated through the call, while scalar results and caller-owned outpu
 retain no locale loan. Numeric end pointers retain only their existing original
 input lenders and write policies. Linux declarations remain present-only.
 
-Four Darwin descriptor calls (`wctype_l`, `wctrans_l`, `iswctype_l`,
-`towctrans_l`) still require a present locale: the current descriptor `from
-locale` contract cannot represent the static C provenance of an absent owner
-loan. Preserve the producing-owner association rather than fabricating a locale.
+Darwin `wctype_l`, `wctrans_l`, `iswctype_l` and `towctrans_l` accept
+explicit null for the fixed C locale. A descriptor from null requires
+null at the paired reader. A present locale still requires its original
+owner, and ambient descriptors remain separate. Linux requires a live owner.
 Variadic `strfmon_l` separately needs nullable owner borrowing in its fixed prefix;
 existing support admits fixed native functions only. A direct Darwin SDK
 probe with a null locale succeeded with literal text, but numeric formatting
-failed under AddressSanitizer. Native validation remains outstanding. Neither gap changes these
+failed under AddressSanitizer. Native validation remains outstanding. The remaining gap does not change these
 native APIs' documented null/C behavior. The [per-function nullability audit](https://github.com/wove-lang/wove/issues/318#issuecomment-7716717274)
 records the 78 bindings examined at that time, the 77 fixed-function native
 comparisons and the separate incomplete monetary control. Acquisition/release exceptions remain distinct.

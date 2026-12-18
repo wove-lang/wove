@@ -40,7 +40,7 @@ none; missing locales, embedded NUL and absent unwrap have runtime controls.
 Each positive program also produces through the bundled bridge and consumes
 through the project bridge, then reverses those origins using the same Class.
 Source rejection cases cover mismatched owners, moving a borrowed owner,
-escaping a local owner, optional/integer/forged descriptors, null locale and
+escaping a local owner, optional/integer/forged descriptors, mismatched default locale and
 wrong input type. No invalid descriptor reaches libc.
 
 The explicit C11/C17/C23 matrix retains strict warnings, O3 and ASan/UBSan,
