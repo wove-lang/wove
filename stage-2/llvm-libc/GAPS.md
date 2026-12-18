@@ -29,13 +29,13 @@ and the partial member contracts below still limit coverage.
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
-58 spellings in 17 headers have no same-name Wove
+57 spellings in 17 headers have no same-name Wove
 function in any provider. This is a work list. It includes conditional APIs,
 and excludes missing types, constants, signatures and lifetime guarantees.
 A match in one target branch does not establish support in another.
 
-Of these 58, the Darwin SDK and x86-64 glibc extension profiles declare
-24 on at least one target and 34 on neither. Availability alone establishes
+Of these 57, the Darwin SDK and x86-64 glibc extension profiles declare
+23 on at least one target and 34 on neither. Availability alone establishes
 neither linkability nor a safe lifetime.
 
 Linux `pkey_alloc`, `pkey_get`, `pkey_set` and `pkey_free` use a local
@@ -232,8 +232,12 @@ noncopyable native storage. Linux also exposes barrier attributes,
 `pthread_getattr_np`, condition clock selection, mutex robustness and
 read-write lock preference. Only successful initialization permits access
 and destruction. The scalar guard and stack sizes do not transfer storage.
-`pthread_attr_getstack` and `pthread_attr_setstack` still need a retained
-stack address, a proven extent and the created thread's lifetime. Attribute
+Linux `pthread_attr_getstack` accepts a local snapshot after a proven zero
+return from `pthread_getattr_np`. A successful query permits an opaque
+address presence test and a byte count. Plain `pthread_attr_init` supplies
+no stack address. Exclusive mutation invalidates the query permission.
+Darwin lacks the qualifying initializer. `pthread_attr_setstack` still needs
+retained stable storage through the created thread's lifetime. Attribute
 ownership alone grants no thread, synchronization or callback lifetime.
 
 Local POSIX and C11 mutexes, condition variables and POSIX read-write

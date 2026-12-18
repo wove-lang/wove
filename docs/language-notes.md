@@ -3395,6 +3395,21 @@ excluded. A nullable output passed as `null` establishes no proof.
 A separate `(c-ext-null request)` on a record reference requires an
 explicit null input, as in `(call sigaction SIGUSR1 null (&mut prior))`.
 
+A formal marked `(c-ext-query-origin)` on a fixed `c-ext-init` function
+certifies its exact original storage local on a directly proven zero return.
+Only a qualifying initializer for that storage type grants this permission.
+Shared reads preserve it. Exclusive access, replacement and reinitialization
+invalidate it. Joins require evidence on every incoming path.
+
+For a fixed function returning `i32`, a shared borrow of that storage can
+lend a paired result. Write `(address (@pragma (c-ext-query-pair))
+(mut Address) (from item) (writes maybe))` followed by a required mutable
+native integer count. Pass distinct whole locals. A zero return promises
+both outputs were written. A direct zero test grants the count and an opaque
+pointer loan from the storage. A failed or unchecked query makes both
+destinations unreadable, including values from a prior successful call.
+This contract grants no access to the pointed-to memory.
+
 For a fixed immediate pointer producer, a final output parameter may declare
 `(state (@pragma (c-ext-resume)) (mut State) (from input) (writes always))`.
 The earlier input is a nullable mutable string view or original array. Start
