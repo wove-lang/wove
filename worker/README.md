@@ -72,7 +72,9 @@ outcome. Dropping it releases whichever value it holds.
 
 For a single result, import `try_spawn_join` from `worker/thread`.
 `(call (specialize try_spawn_join double) 21i32)` waits for the thread and
-returns `some(42)`. A failed launch returns `none`.
+returns `some(42)`. A failed launch returns `none`. The caller lends a stack
+slot to the thread through `try_run` until the join completes. This path
+requires no heap allocation for a thread handle.
 
 Import `worker/queue` for several outstanding jobs. Each submission can
 choose a different operation with the same scalar signature.
