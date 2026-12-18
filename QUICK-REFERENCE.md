@@ -306,6 +306,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Readonly record callback | A `c-ext-callback-sync` input can use `(fn-type (params &Pair &Pair) (returns i32))` for a complete independent native record; direct `fn-ref` receiver, exact readonly type, ordinary native field reads. |
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
 | Copy a thread-local native record | `(native:copy-record (call getgrnam &name))` uses the declared `c-ext-thread-local-record` layout and outcome. |
+| Native record size | `(native:sizeof &record)` gives the complete native local’s size in bytes as `u64`. |
 | Native static control | Module-level `(let ready (native:static PTHREAD_ONCE_INIT))` lends `&ready` to synchronized native calls. |
 | Copy typed text | `(c-ext-terminated-result input)` on a borrowed suffix, terminated destination, resumable token or independent native owner gives `native:copy-cstr` the named view’s element type. |
 | Copy terminated native text | `(@pragma (c-ext-cstr-result))` permits `(native:copy-cstr (call getenv &key))`. |
