@@ -535,7 +535,14 @@ native function and supplies no position proof. An invalid base can leave
 the output unspecified, so do not read it. Both lender histories remain
 in force. Neither errno nor a numeric result establishes the base domain.
 
-`wcstol`, `wcstoll`, `wcstoul` and `wcstoull` likewise expose the original
+All sixteen wide numeric conversions below accept an explicit shared
+`WChar` view in addition to the original cursor. The compiler checks the
+view through the first wide NUL before native entry. A written end slot
+supports `native:position` in elements against that window for floating
+conversions and for integer conversions with literal base 0 or 2 through 36.
+Raw cursor inputs and unproved bases supply no position proof.
+
+`wcstol`, `wcstoll`, `wcstoul` and `wcstoull` expose the original
 `ConstWCharCursor`, nullable initialized mutable `WCharCursor` end slot and
 native base. The input must remain readable through a genuine native wide NUL;
 a cursor does not certify that precondition. No copy, appended terminator,
