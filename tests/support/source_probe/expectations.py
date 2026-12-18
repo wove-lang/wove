@@ -117,6 +117,17 @@ def expand_provider_expectations(probe, arguments, expected):
 		if isinstance(row, str):
 			expanded.append(row)
 			continue
+		# Private dependencies identify a selector in the importing bridge, not a declaration in its provider.
+		if "selector" in row:
+			owner = row["owner"]
+			# Reuse the same semantic tree for every private selector in this bridge.
+			if owner not in trees:
+				trees[owner] = provider_tree(probe, files[owner])
+			source, nodes = trees[owner]
+			matches = [node[0] for node in nodes if node[1] == "form" and spelling(source, node) == row["selector"]]
+			assert len(matches) == 1, (row, matches)
+			expanded.append(f'type-binding {owner}  {row["file"]} {matches[0]} -1 -1')
+			continue
 		# Only direct bindings have a selector in the importing source.
 		if row.get("native_type") != "reference":
 			owner = files[row["owner"]].read_bytes()
