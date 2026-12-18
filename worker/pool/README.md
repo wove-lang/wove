@@ -36,6 +36,18 @@ gets a copy of one input. Results retain input order. Zero width or failed
 admission returns `none` after draining accepted work. Empty input with
 positive width starts no service.
 
+## Keyed completions
+
+Bind `Worker:receipt-queue` to `completions` using `ReceiptFactory`.
+A queue belongs to one pool. Its `push` operation binds a specialization of
+`try_submit_on` and accepts a moved permit, a caller-supplied key and an
+input. A rejected submission leaves the queue unchanged.
+
+Bind `join-all` to `join_all` to drain a keyed queue in completion order.
+Each `Completion` holds the original `key` and its result in `value`.
+Draining an empty queue returns an empty array. Use the ordered map or
+the [dedicated thread queue](../queue/queue.wove) for submission order.
+
 ## Lending records
 
 Use `(call (specialize try_map_shared_on Config add_bias) &pool &config &inputs 4u32)`
