@@ -341,6 +341,12 @@ Struct operations may use array names such as `len`. The names `new`,
 `alloc`, `get` and `set` remain reserved. A call such as `(p.set value)`
 assigns to the place `p`.
 
+A method with a receiver accepts either `(map.insert key value)` or
+`(:insert map key value)`. Both select the method from the first operand's
+type and apply the same borrowing rules. The formatter uses the dotted
+spelling for resolved methods. Associated functions without a receiver
+still require a type qualifier.
+
 ## Compile-time traits
 
 A `trait` declares signatures and associated type names. An `impl` names the
