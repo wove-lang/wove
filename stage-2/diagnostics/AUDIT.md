@@ -3307,3 +3307,23 @@ Shared help qualifies result-origin clauses for named functions (#3803), while
 keeping the single-result and void repairs for unnamed signatures. No syntax,
 type lookup, result-kind admission or rendering validation changes. Existing
 owned normalization and stale-fact controls remain in the shared packet.
+
+
+## Selected test signature contracts (#3808)
+
+The existing nonempty-test-params guard captures
+`TestParametersUnsupported` / `test.parameters_unsupported`, preserving Source23
+and the whole params-section primary before reading returns operands or types.
+The literal-void test result rejection captures `TestResultTypeRequired` /
+`test.result_type_required`, preserving Source23 and the authored type operand.
+`complete_signature` receives the caller's nominal result cause; the ordinary
+function caller passes None and keeps its existing resolved-result diagnostics.
+No alias resolution, actual-type classification or parameter count is invented.
+
+Test discovery retains these two causes and the existing missing/extra returns
+causes under their original Source23 pairing. Closed owned normalization rejects
+warnings, argv locations, missing files and unusable intervals while clearing
+unrelated evidence. JSON and human output share the captured cause and static
+repair. Collector, metadata, missing sections, empty/extra returns, body and
+selection precedence remain unchanged. Named and callable functions retain their
+existing argument/result contracts; unselected tests remain unvalidated.
