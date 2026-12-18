@@ -769,9 +769,11 @@ an explicit move. A clone can outlive its source.
 `bool`. Clones share their allocation. Two independently allocated handles
 compare false even when both arrays are empty or their contents are equal.
 
-A shared record marked `(scoped-loan)` lends a single `Sync` record. Its
+A shared record marked `(scoped-loan)` lends a `Sync` record or a shared slice. Its
 array field declares the referent type and cannot be projected or constructed
-directly. The caller retains the original storage.
+directly. The caller retains the original storage. A field declared as
+`(items [][]u32)` lends an `&[]u32` view with the original bounds, even
+when the caller supplies a subrange.
 
 ```wove
 (struct Lease (@pragma (shared) (scoped-loan)) (fields (items []Config)))
