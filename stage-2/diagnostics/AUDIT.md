@@ -3190,3 +3190,24 @@ exact recipes reuse existing fixtures. Existing Wove function/record repairs
 and a selected two-type-parameter native repair keep names distinct and return
 42 under strict native flags. No new syntax, ownership feature or test scaffold
 is introduced.
+
+## Reserved generic parameter names (#3787)
+
+`generic.parameter_name_reserved` explains only the existing primitive/capability
+name reservation and the Boolean literal-name guard for const/fn parameters.
+The latter still excludes type parameters. Original Source22 name spans and
+metadata/kind precedence remain unchanged. The lexical name guard retains its
+existing failure, and already explained missing/quoted names retain
+`declaration.name_required` / `declaration.invalid_name`, including their
+parse-phase file conventions. Duplicate generic names remain Source33.
+
+The declaration transport, Source22/33 pair validation and stale-fact filtering
+are reused. Eighteen paired public fallback observations cover all three
+contexts; eighteen already explained missing/quoted-name observations and 69
+exclusion/admission controls preserve earlier errors, duplicates and Boolean
+type-name acceptance. The evaluated-reader inventory selects 34 existing
+Source22/generic consumers for actual boundary checks and precise expectation
+adoption only where the new cause is observed. Four exact public recipes reuse
+existing fixtures; three existing strict native declaration repairs return 42.
+The Boolean-literal owner gains one check-only type-name admission control, and
+the shared packet gains the new reason without adding a test scaffold.
