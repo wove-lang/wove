@@ -38,7 +38,7 @@ static inline void release_frame(void *frame) {
 #define pthread_create refuse_thread
 #define malloc allocate_frame
 #define free release_frame
-#include "wove_thread.h"
+#include "thread/wove_thread.h"
 #undef free
 #undef malloc
 #undef pthread_create

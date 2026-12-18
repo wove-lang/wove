@@ -23,7 +23,7 @@ int32_t check_batch_refusal(void);
 #define malloc observed_allocate
 #define pthread_create observed_start
 #define pthread_join observed_join
-#include "wove_pool.h"
+#include "pool/wove_pool.h"
 #undef pthread_join
 #undef pthread_create
 #undef malloc

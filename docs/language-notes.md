@@ -1260,8 +1260,8 @@ transport.
 
 The [worker library](https://github.com/wove-lang/lib/tree/master/worker) provides
 POSIX threads, queues, owned transfers and reusable pools. With `lib` mapped
-to `vendor/wove-lib`, compile the pool example with
-`--cflag=-Ivendor/wove-lib/worker/pool --cflag=-pthread`.
+to `vendor/wove-lib`, import the pool directly. Its headers resolve beside the
+module. Use `--cflag=-pthread` when required by the native toolchain.
 
 ```lisp
 (use wove-lib "lib:worker/pool" (only open_lazy_pool try_map_owned_on try_close))
@@ -4092,6 +4092,12 @@ incoming/outgoing inventories. Aggregate `coverage.providers` is
 Source spans and authored paths retain their original bytes after expansion.
 
 ## Native build paths
+
+In a Wove file on disk, an explicit `./` header path in a `bridge c-header`
+or `use c-header` resolves beside the file that declares it. For example,
+`"./helper.h"` can travel with a library module without a caller-supplied
+include directory. Separate modules can use the same local filename.
+Bare names and angle-bracket headers retain the native include search rules.
 
 `build` retains generated C, headers and objects together in a flat `modules`
 directory. Toolchain queries, header and type probes, compilation and linking

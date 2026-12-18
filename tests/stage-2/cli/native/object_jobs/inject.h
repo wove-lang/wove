@@ -6,7 +6,7 @@
 
 /* Limit the allocation fault to the pool and arm it at the selected submission. */
 #define malloc object_fixture_malloc
-#include "wove_pool.h"
+#include "../../../../../vendor/wove-lib/worker/pool/wove_pool.h"
 #undef malloc
 
 /* Select the coordinator's allocation before passing the original submission through. */

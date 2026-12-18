@@ -7,10 +7,11 @@
 	and keep one row per emitted include operand in selection order.`)
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes) (as is_byte_at is_head_byte) is_three_bytes))
-	(use wove-file "../c/headers.wove" (only c_header_form))
+	(use wove-lib "lib:path/posix" (only join_file_path directory_width))
+	(use wove-file "../c/headers.wove" (only c_header_form module_relative_header))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../source/graph.wove" (only includes_c_header (type GraphBinding)))
-	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile) (value disk_source_kind)))
 	(use wove-file "../source/scan.wove" (only (type Token)))
 	(use wove-file "../source/strings.wove" (only decode_string))
 	(use wove-file "../source/token_kind.wove" (only (type TokenKind)))
@@ -75,8 +76,8 @@
 					(call includes_c_header binding)
 					(:eq? index (call first_header_index &bindings first index binding))))))
 
-	(fn include_capacity (params (bindings &[]GraphBinding) (first i32) (limit i32)) (returns IncludeCapacity)
-		(@doc "Size the includes for a binding range and bound decoded storage by the original literal widths.")
+	(fn include_capacity (params (files &[]SuppliedFile) (bindings &[]GraphBinding) (first i32) (limit i32)) (returns IncludeCapacity)
+		(@doc "Bound decoded include storage by literal widths and defining disk paths.")
 		(body
 			(let-mut length 0u32)
 			(let-mut count 0i32)
@@ -88,17 +89,24 @@
 					(let row bindings[index.to-u32])
 
 					(if (call first_header_binding &bindings first index row)
-						(@doc "Decoded path bytes always fit in the literal's original byte width.")
+						(@doc "Reserve the literal and the defining file path before decoding potential module-local includes.")
 						(then
-							(let width (:sub row/header_end row/header_start))
+							(let file files[row/header_file.to-u32])
+							(let-mut width (:sub.to-u64 row/header_end row/header_start))
 
-							(if (:lt? (:sub u32:MAX length) width)
+							(if (:eq? file/source_kind disk_source_kind)
+								(@doc "Only real source directories can supply a native include prefix.")
+								(then
+									(:set width
+										(:add width (:sub.to-u64 file/path_end file/path_start)))))
+
+							(if (:lt? (:sub.to-u64 u32:MAX length) width)
 								(@doc "Overlapping supplied views may exceed the unsigned byte arena.")
 								(then
 									(return
 										(IncludeCapacity:new (bytes 0u32) (rows 0i32) (valid false)))))
 
-							(:set length (:add length width))
+							(:set length (:add length width.to-u32))
 							(:set count count.inc)))
 
 					(:set index index.inc)))
@@ -187,12 +195,33 @@
 									(error 16u32) (stdint false) (runtime false)))
 							(row -1i32)))))))
 
-	(fn add_decoded_include (params (path &[]u8) (binding GraphBinding) (previous Includes) (bytes (mut []u8)) (headers (mut []CInclude))) (returns IncludeAddition)
+	(fn valid_include_directory (params (file &[]u8)) (returns bool)
+		(@doc "Filesystem directories may contain spaces but cannot terminate the quoted include or its line.")
+		(body
+			(for (let i) (range 0u32 (call directory_width &file))
+				(@doc "The checked literal alphabet already covers the bytes after this prefix.")
+				(body
+					(let b file[i])
+
+					(if (:or? (:eq? b 34u8) (:eq? b 10u8) (:eq? b 13u8) b.eqz?)
+						(@doc "Report the original header span before emitting an unsafe directive.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn add_decoded_include (params (file &[]u8) (path &[]u8) (binding GraphBinding) (previous Includes) (bytes (mut []u8)) (headers (mut []CInclude))) (returns IncludeAddition)
 		(@doc "Check and trim the delimiters off a decoded header before recording its path.")
 		(body
 			(let form (call c_header_form &path))
+			(let-mut first 0u32)
 
-			(if form.eqz?
+			(if (:eq? form 2u32)
+				(@doc "Check the path after any explicit opening delimiter.")
+				(then (:set first 1u32)))
+
+			(let relative (:and? file.len.gtz? (call module_relative_header &path)))
+
+			(if (:or? form.eqz? (:and? relative (:not? (call valid_include_directory &file))))
 				(@doc "A malformed operand points at the original declaring literal.")
 				(then
 					(return
@@ -204,7 +233,6 @@
 									(error 26u32) (stdint false) (runtime false)))
 							(row -1i32)))))
 
-			(let-mut start 0u32)
 			(let-mut end path.len)
 			(let-mut delimiter 34u8)
 
@@ -214,12 +242,19 @@
 
 			(if (:eq? form 2u32)
 				(@doc "The include writer will add the checked form's delimiters.")
+				(then (:set end end.dec)))
+
+			(if relative
+				(@doc "Resolve before deduplication so two modules can own different headers with the same spelling.")
 				(then
-					(:set start 1u32)
-					(:set end end.dec)))
+					(let resolved (call join_file_path &file &path[first..end]))
+					(return
+						(call add_include
+							&resolved 0u32 resolved.len delimiter previous (&mut bytes)
+							(&mut headers)))))
 
 			(return
-				(call add_include &path start end delimiter previous (&mut bytes) (&mut headers)))))
+				(call add_include &path first end delimiter previous (&mut bytes) (&mut headers)))))
 
 	(fn include_plan (params (count i32) (length u32) (stdint bool) (runtime bool)) (returns Includes)
 		(@doc "Package the initialized include prefix and the compiler headers it already contains.")
@@ -258,7 +293,14 @@
 					(if (:eq? prior index)
 						(@doc "Use the key in the defining file, independent of import and alias spelling.")
 						(then
-							(let base files[row/header_file.to-u32]/source_start)
+							(let origin files[row/header_file.to-u32])
+							(let base origin/source_start)
+							(let-mut path_end origin/path_start)
+
+							(if (:eq? origin/source_kind disk_source_kind)
+								(@doc "Supplied graphs and bundled providers retain their virtual include search rules.")
+								(then (:set path_end origin/path_end)))
+
 							(let start (:add base row/header_start))
 							(let end (:add base row/header_end))
 							(let-mut path ([]u8:alloc (:sub end start)))
@@ -272,8 +314,8 @@
 							(let previous (call include_plan count length stdint runtime))
 							(let added
 								(call add_decoded_include
-									&path[0u32..decoded/written] row previous (&mut bytes)
-									(&mut headers)))
+									&arena[origin/path_start..path_end] &path[0u32..decoded/written]
+									row previous (&mut bytes) (&mut headers)))
 							(let plan added/plan)
 
 							(if indices.len.gtz?
