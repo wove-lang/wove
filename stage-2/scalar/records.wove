@@ -24,6 +24,7 @@
 	(use wove-file "../source/c_markers.wove" (only read_c_marker))
 	(use wove-file "../source/c_records.wove" (only (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
+	(use wove-file "../source/c_snapshots.wove" (only native_name_pair (type NativeNamePair)))
 	(use wove-file "../source/enum_forms.wove" (only (value enum_declaration) (value variants_list) (value match_case)))
 	(use wove-file "../source/failure.wove" (only selection_reason_context))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
@@ -1469,6 +1470,21 @@
 		(@doc "Resolve equality permission on the canonical fieldless native declaration.")
 		(body
 			(return (call native_record_marker &source &nodes &records type &equatable_marker true))))
+
+	(let complete_case_marker "c-ext-complete-case")
+
+	(fn complete_case (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns NativeNamePair)
+		(@doc "An explicitly marked native input record permits another selector only with all members supplied.")
+		(body
+			(if (:or? (:not? (call is_native_record layout)) layout/name.ltz?)
+				(@doc "Check even an empty native view so selection cannot bypass the required member count.")
+				(then (return NativeNamePair:Absent)))
+
+			(let definition nodes[layout/name.to-u32]/parent)
+			(return
+				(call native_name_pair
+					&source &nodes (call form_parts &source &nodes nodes[definition.to-u32])
+					&complete_case_marker))))
 
 	(fn union_input (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
 		(@doc "Resolve input-only union identity at the defining native view, including renamed imports.")
@@ -7429,7 +7445,11 @@
 		(@doc "Point a layout error at the exact field's type in its original file.")
 		(body
 			(let parts (call form_parts &source &nodes member))
-			(let spelling nodes[parts/operands.to-u32])
+			(return (call layout_error_at layout nodes[parts/operands.to-u32] error))))
+
+	(fn layout_error_at (params (layout ScalarRecord) (spelling SourceNode) (error u32)) (returns LayoutCheck)
+		(@doc "Report the original member type or contract token in its declaring file.")
+		(body
 			(let base layout/source_base)
 			(return
 				(LayoutCheck:new
@@ -7706,6 +7726,32 @@
 				(@doc "Only declared value-member layouts propagate retained contents; opaque native aliases and storage owners keep their separate roles.")
 				(then (return ok)))
 
+			(let selection (call complete_case &source &nodes layout))
+
+			(match selection
+				(@doc "Reject malformed selector relationships even without a consuming function.")
+				(case Absent)
+				(case Invalid
+					(let site)
+					(return (call layout_error_at layout nodes[site.to-u32] 23u32)))
+				(case Pair
+					(let site)
+					(let selector nodes[site.to-u32])
+					(let member
+						(call find_member &source &nodes layout/first layout/count selector))
+
+					(if
+						(:or?
+							(:lt? layout/count 2i32)
+							member/ordinal.ltz?
+							(:ne?
+								(call native_field_type &source &nodes &records layout member/row)
+								5u32)
+							(call union_input &source &nodes &records (call record_type row))
+							(call query_record &source &nodes &records (call record_type row)))
+						(@doc "A selector is an independent signed integer outside any nested input union.")
+						(then (return (call layout_error_at layout selector 23u32))))))
+
 			(let-mut owns layout/owns_arrays)
 			(let-mut borrows layout/borrows_bytes)
 			(let-mut nested layout/nested_borrows)
@@ -7742,13 +7788,39 @@
 										&nodes &records (&mut bindings) layout/file
 										layout/source_base parts/operands type field 3u32)))
 
-							(if
-								(:or?
-									(call fixed_location &source &nodes &records type)
-									(call union_input &source &nodes &records type))
-								(@doc "Reject a fixed-location object at the innermost field so no enclosing value can copy it.")
+							(if (call fixed_location &source &nodes &records type)
+								(@doc "Reject fixed-location objects at the innermost field so no enclosing value can copy them.")
 								(then
 									(return (call layout_error &source &nodes layout member 23u32))))
+
+							(let arm (call union_input &source &nodes &records type))
+
+							(match selection
+								(@doc "Complete cases admit only integers and a direct, single-arm integer union. No pointer retention is implied.")
+								(case Pair
+									(let _)
+
+									(if
+										(:or?.not?
+											(call is_builtin_integer type)
+											(call is_native_integer type)
+											(:and?
+												arm
+												(:eq?
+													records[(:to-u32 (call record_index type))]/count
+													1i32)))
+										(@doc "A different union arm or an unproved field cannot supply the payload.")
+										(then
+											(return
+												(call layout_error
+													&source &nodes layout member 23u32)))))
+								(case _
+									(if arm
+										(@doc "Ordinary records still cannot store input unions.")
+										(then
+											(return
+												(call layout_error
+													&source &nodes layout member 23u32))))))
 
 							(if (:and? type.eqz? (call is_native_record layout))
 								(@doc "Legacy native inline or buffered field roles keep their separate representation; absence of an ordinary value type adds no retention or ABI claim.")
