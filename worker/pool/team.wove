@@ -5,7 +5,7 @@
 
 	(use c-header "<pthread.h>" (only (type Mutex) pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_setcancelstate PTHREAD_CANCEL_DISABLE))
 	(use c-header "<stdlib.h>" (only abort))
-	(use wove-file "./service.wove" (only (type Job) (type Slot) (type Service) (type Handle) open_inbox admit publish_job close start_service))
+	(use wove-file "./service.wove" (only (type Job) (type Work) (type Retirement) (type Slot) (type Service) (type Handle) open_inbox admit publish_job close start_service))
 
 	(struct Team
 		(fields
@@ -27,12 +27,14 @@
 	(struct Pool
 		(@pragma (drop dispose))
 		(fields
-			(directory Directory)))
+			(directory Directory)
+			(inbox Handle)))
 
 	(struct Permit
 		(@pragma (drop release))
 		(fields
 			(directory Directory)
+			(inbox Handle)
 			(slot Slot)))
 
 	(fn count (params (services &[]Service)) (returns u32)
@@ -130,10 +132,15 @@
 				(then (call abort)))))
 
 	(fn submit (params (permit Permit) (job Job)) (returns void)
+		(body
+			(call enqueue (move permit) (move job) Retirement:AfterInvoke)))
+
+	(fn enqueue (params (permit Permit) (job Job) (retirement Retirement)) (returns void)
 		(@doc "The permit has a reserved slot. Its destructor publishes the moved job before returning.")
 		(body
 			(let-mut pending (move permit))
-			(:push pending/slot/jobs (move job))))
+			(let work (Work:new (retirement retirement) (job (move job))))
+			(:push pending/slot/jobs (move work))))
 
 	(fn close_team (params (pool (mut Pool)) (force bool)) (returns bool)
 		(body
@@ -194,9 +201,9 @@
 				(then (call abort)))
 			(return ok)))
 
-	(fn reserve_from (params (pool &Directory) (wait bool)) (returns (optional Permit))
+	(fn reserve_from (params (pool &Directory) (inbox &Handle) (wait bool)) (returns (optional Permit))
 		(body
-			(let buffer ([]Job:try-alloc 0u32))
+			(let buffer ([]Work:try-alloc 0u32))
 			(if buffer.none?
 				(then (return (optional:none Permit))))
 			(let-mut jobs (move buffer.unwrap))
@@ -206,12 +213,16 @@
 			(let ok (call protected_request &pool wait (&mut slot)))
 			(if ok.not?
 				(then (return (optional:none Permit))))
+			(let handle (struct:clone Handle &inbox))
 			(let directory (struct:clone Directory &pool))
-			(return (optional:some (Permit:new (directory (move directory)) (slot (move slot)))))))
+			(return
+				(optional:some
+					(Permit:new
+						(directory (move directory)) (inbox (move handle)) (slot (move slot)))))))
 
 	(fn reserve (params (pool &Pool) (wait bool)) (returns (optional Permit))
 		(body
-			(return (call reserve_from &pool/directory wait))))
+			(return (call reserve_from &pool/directory &pool/inbox wait))))
 
 	(fn open_team (params (limit u32) (capacity u32) (eager bool)) (returns (optional Pool))
 		(body
@@ -220,6 +231,10 @@
 			(let opened (call open_inbox capacity))
 			(if opened.none?
 				(then (return (optional:none Pool))))
+			(return (call launch limit eager (move opened.unwrap)))))
+
+	(fn launch (params (limit u32) (eager bool) (source Handle)) (returns (optional Pool))
+		(body
 			(let allocated ([]Control:try-alloc 1u32))
 			(if allocated.none?
 				(then (return (optional:none Pool))))
@@ -232,9 +247,9 @@
 			(let storage ([]Service:try-alloc 0u32))
 			(if storage.none?
 				(then (return (optional:none Pool))))
-			(let-mut team
-				(Team:new
-					(inbox (move opened.unwrap)) (services (move storage.unwrap)) (limit limit)))
+			(let services (move storage.unwrap))
+			(let inbox (struct:clone Handle &source))
+			(let-mut team (Team:new (inbox (move source)) (services (move services)) (limit limit)))
 			(if eager
 				(then
 					(for (let i) (range 0u32 limit)
@@ -245,4 +260,4 @@
 									(return (optional:none Pool))))))))
 			(:set controls 0u32 (Control:new (lock (move lock)) (data (move team))))
 			(let directory (Directory:new (controls (move controls))))
-			(return (optional:some (Pool:new (directory (move directory))))))))
+			(return (optional:some (Pool:new (directory (move directory)) (inbox (move inbox))))))))

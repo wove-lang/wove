@@ -220,7 +220,7 @@ class RecordRef:
 
 @dataclass(frozen=True)
 class NativeCallback:
-	params: tuple[str | RecordRef | NativeType, ...]
+	params: tuple[str | NativeType, ...]
 	result: str | NativeType
 
 
@@ -1148,7 +1148,6 @@ class FunctionEmitter:
 		self.source = c_string(module.filename)
 		self.fixed_arrays = fixed_arrays
 		self.owned_slots = owned_slots
-		self.indexed_callbacks = {}
 		self.thread_callbacks = set()
 		self.optional_values = optional_values if optional_values is not None else set()
 		self.imports = imports
@@ -1334,7 +1333,7 @@ class FunctionEmitter:
 		if operation in ("has-ready", "pop-ready"):
 			kind = self.binding(receiver, read=True).value.kind
 		# Array observations and mutation retain the existing named-place and ownership checks.
-		elif operation in ("len", "set", "push", "remove", "truncate"):
+		elif operation in ("len", "set", "push", "remove", "try-reserve", "truncate"):
 			_, value = self.project(receiver, named=True)
 			kind = value.kind
 		# Optional binding receivers reuse their declared type without reading or consuming the owner.
@@ -1814,17 +1813,7 @@ class FunctionEmitter:
 				if (self.find_binding(target) or not isinstance(function, Function) or function.is_entry
 					or tuple(t for _, t in function.params) != kind.params or function.result != kind.result):
 					raise SourceError(argument.line)
-				# Indexed callbacks receive an opaque descriptor and a checked position.
-				if isinstance(kind.params[0], RecordRef):
-					lane = kind.params[1].record
-					# The shared map owns its lane arrays and requires occupied-slot storage.
-					if not owns(lane):
-						raise SourceError(argument.line)
-					self.owned_slots.add(lane)
-					self.indexed_callbacks[function.c_name] = lane, argument.line
-					values.append(f"{function.c_name}_indexed")
-				else:
-					values.append(function.c_name)
+				values.append(function.c_name)
 				continue
 			# Ordinary owned byte parameters consume the same move or fresh result as other owners.
 			if native is None and isinstance(kind, BufferType) and kind.access == OWNED:
@@ -1897,13 +1886,6 @@ class FunctionEmitter:
 			mutable = kind.access == MUT
 			view = f"wvrt_share_mut_slice({values[buffer]})" if mutable else values[buffer]
 			length = values[count] if isinstance(count, int) else count
-			# The indexed callback receives the bounded descriptor, not a raw element pointer.
-			if isinstance(kind.element, Record):
-				slot = f"{kind.element.c_name}_slot"
-				self.emit_line(f"wvrt_check_c_array_native({view}, sizeof({slot}), {length}, {site});")
-				bounded = self.temporary(kind, f"wvrt_mut_slice_range_at_span({values[buffer]}, 0, {length}, {site})")
-				actuals[buffer] = f"&{bounded.c}"
-				continue
 			element = c_type(kind.element)
 			self.emit_line(f"wvrt_check_c_array_native({view}, sizeof({element}), {length}, {site});")
 			actuals[buffer] = f"{values[buffer]}.wvrt_items"
@@ -3937,21 +3919,6 @@ def native_declaration_index(modules: Iterator[tuple[str, Form]]):
 	return index
 
 
-# Resolve a void-erased Wove record loan without losing its actual type.
-def erased_record(node, records, access):
-	ref = form(node, access, 1)
-	pragmas = list(native_pragmas(ref))
-	# Erasure is explicit at each end of the callback.
-	if len(pragmas) != 1:
-		raise SourceError(node.line)
-	form(pragmas[0], "c-ext-void-ptr", 0)
-	kind = parameter_type(replace(ref, metadata=()), records)
-	# This adapter cannot borrow a scalar or a native handle.
-	if not isinstance(kind, RecordRef):
-		raise SourceError(node.line)
-	return kind
-
-
 class NativeDeclarations:
 	# Share selected type identities across every use of the same bridge.
 	def __init__(self, index, headers):
@@ -4101,7 +4068,7 @@ class NativeDeclarations:
 		return self.scalar(key, node)
 
 	# Resolve the C signature and adapt only the contracts admitted by the seed.
-	def function(self, key: str, node: Form, records=None) -> NativeFunction:
+	def function(self, key: str, node: Form) -> NativeFunction:
 		symbol, operands, constants, result_node = read_native_function(node)
 		effect = None
 		# A condition wait may also declare the native result that releases a held lock.
@@ -4122,15 +4089,6 @@ class NativeDeclarations:
 		# Keep named formal order and distinguish borrowed handles from byte descriptors.
 		for name, operand in operands.items():
 			operand = type_prefix_form(operand)
-			# Typed indexed dispatch borrows the shared context and a single exclusive lane.
-			if records is not None and isinstance(operand, Form) and operand.tag == "fn-type":
-				params, result = checked_form(operand, arity=2).operands
-				context, lane = checked_form(params, "params", 2).operands
-				# The dispatcher has no result slot.
-				if identifier(checked_form(result, "returns", 1).operands[0]) != VOID:
-					raise SourceError(result.line)
-				parameters[name] = NativeCallback((erased_record(context, records, "&"), erased_record(lane, records, "mut")), VOID)
-				continue
 			# Direct scalar callbacks use the original ABI.
 			if isinstance(operand, Form) and operand.tag == "fn-type":
 				params, result = checked_form(operand, arity=2).operands
@@ -4156,18 +4114,11 @@ class NativeDeclarations:
 			view = array_view_operand(operand)
 			# A named native borrow retains its handle or caller-place representation.
 			if isinstance(operand, Form) and operand.tag in ("&", "mut") and view is None:
-				# Context erasure differs from a native pool handle.
-				if records is not None and operand.metadata:
-					kind = erased_record(operand, records, "&")
-				else:
-					kind = self.reference(key, operand)
+				kind = self.reference(key, operand)
 			# Byte descriptors need a checked extent or C-string adaptation.
 			elif view is not None:
 				access, element = view
-				# A specialized indexed callback retains the nominal lane element.
-				if records is not None and access == MUT:
-					kind = parameter_type(operand, records)
-				elif access == SHARED and isinstance(element, Form):
+				if access == SHARED and isinstance(element, Form):
 					if read_owned_element(element, {}) != _OWNED_BYTE_ROW:
 						raise SourceError(element.line)
 					kind = _C_STRING_ROWS
@@ -4202,26 +4153,11 @@ class NativeDeclarations:
 		macro = False
 		variadic_start = None
 		selected_tail = None
-		indexed = {}
 		callbacks = {name for name, kind in parameters.items() if isinstance(kind, NativeCallback)}
 		# Recover adaptation contracts using the names in the original signature.
 		for pragma in native_pragmas(node):
 			# Selection was applied before the declaration was resolved.
 			if pragma.tag == "cfg":
-				continue
-			# Keep the indexed source tied to the exact shared object and lane layout.
-			if pragma.tag == "c-ext-callback-source" and records is not None:
-				run, shared, items = form(pragma, arity=3).operands
-				callback = parameters.get(identifier(run))
-				context = parameters.get(identifier(form(shared, "object", 1).operands[0]))
-				array = identifier(form(items, "indexed", 1).operands[0])
-				view = parameters.get(array)
-				# A single indexed source describes exactly one operation on an exclusive record.
-				if (indexed or not isinstance(view, BufferType) or view.access != MUT or not isinstance(view.element, Record)
-					or not isinstance(context, RecordRef)
-					or callback != NativeCallback((context, RecordRef(view.element, True)), VOID)):
-					raise SourceError(pragma.line)
-				indexed[identifier(run)] = array
 				continue
 			# Stage 2 proves the transitive effects. The seed retains the exact callback signature.
 			if pragma.tag == "c-ext-callback-thread":
@@ -4455,10 +4391,6 @@ class NativeDeclarations:
 		# Reject a function slot without a matching, explicit concurrent lifetime.
 		if callbacks:
 			raise SourceError(node.line)
-		# Every generic indexed array must have exactly the declared checked extent.
-		if records is not None and (len(indexed) != 1 or set(indexed.values()) != set(arrays)
-				or len([v for v in parameters.values() if isinstance(v, NativeCallback)]) != 1):
-			raise SourceError(node.line)
 		# Macros in this subset operate on scalar captures without per-call adapters.
 		if macro and (snapshot or variadic_start is not None or any(isinstance(kind, (NativeCallback, BufferType, NativeRef, NativePlaceRef, NativePointerOwner))
 			for kind in parameters.values())):
@@ -4674,9 +4606,7 @@ class SeedInstances:
 	"""Expand explicit named types and function arguments in the defining module."""
 
 	# Keep imported aliases tied to their original declarations through nested applications.
-	def __init__(self, modules, pending, native):
-		self.native = native
-		self.bridges = {}
+	def __init__(self, modules, pending):
 		self.modules = modules
 		self.pending = pending
 		self.names = {}
@@ -4695,15 +4625,11 @@ class SeedInstances:
 		target, *args = app.operands
 		provider, name = self.resolve(owner, namespace, target)
 		module = self.modules[provider]
-		bridge = self.bridges.get((provider, name)) if namespace == "fn" else None
-		template = bridge[1] if bridge else module.templates.get((namespace, name))
+		template = module.templates.get((namespace, name))
 		# This slice supports only explicit applications with one named argument per formal.
 		if template is None or len(args) != len(template.operands[0].operands):
 			raise SourceError(app.line)
 		params = template.operands[0].operands
-		# Bridge type formals are represented as operands of the native signature.
-		if bridge:
-			params = tuple(replace(form(t, "type", 1), names=t.operands, operands=()) for t in params)
 		actuals = []
 		# Canonicalize aliases before interning either a nested type or a function.
 		for param, arg in zip(params, args):
@@ -4754,11 +4680,7 @@ class SeedInstances:
 			body = replace(template, names=(Atom(concrete, template.line),), operands=template.operands[1:])
 			body = self.lower(provider, specialize(body, arguments))
 			# Reuse the normal layout and function readers, including ownership checks.
-			if bridge:
-				# Preserve the actual native symbol while binding its specialized Wove signature.
-				declaration = replace(body, names=template.names)
-				module.bindings[concrete] = self.native.function(bridge[0], declaration, module.type_bindings)
-			elif namespace == "type":
+			if namespace == "type":
 				_, record = read_record(body, self.record_index)
 				self.record_index += 1
 				module.records[concrete] = module.type_bindings[concrete] = record
@@ -4775,12 +4697,8 @@ class SeedInstances:
 			self.names[owner, "type", concrete] = provider, concrete
 			self.modules[owner].type_bindings[concrete] = module.records[concrete]
 		else:
-			# Native bindings are already concrete and require no Wove body lookup.
-			if bridge:
-				self.modules[owner].bindings[concrete] = module.bindings[concrete]
-			else:
-				self.names[owner, "fn", concrete] = provider, concrete
-				self.calls[owner, concrete] = provider, concrete, app
+			self.names[owner, "fn", concrete] = provider, concrete
+			self.calls[owner, concrete] = provider, concrete, app
 		return Atom(concrete, app.line)
 
 	# Only a call target selects a function template. Other applications name record types.
@@ -4796,22 +4714,6 @@ class SeedInstances:
 			return self.instance(owner, namespace, node)
 		return replace(node, operands=tuple(self.lower(owner, child,
 			"fn" if node.tag in ("call", "fn-ref") and i == 0 else "type") for i, child in enumerate(node.operands)))
-
-	# Collect explicitly selected native templates without instantiating unused contracts.
-	def register_bridges(self, owner, provider, use, users):
-		# Opaque includes contribute no generic names.
-		if len(use.operands) != 3 or getattr(use.operands[2], "tag", None) != "only":
-			return
-		# Only function selectors can supply a callback registrar.
-		for namespace, original, local in selections(use.operands[2]):
-			# Skip types, values and opaque selector spellings.
-			if namespace or not isinstance(original, Atom) or original.quoted:
-				continue
-			selected = self.native.select(provider, "fn", original.text)
-			# Leave ordinary bridge selections to the standard binding pass.
-			if selected is not None and selected[1].operands and getattr(selected[1].operands[0], "tag", None) == "generic":
-				self.bridges[owner, identifier(local)] = provider, selected[1]
-				users.add(owner)
 
 	# Gather explicit imports before requesting concrete layouts in dependency order.
 	def expand(self):
@@ -4830,9 +4732,8 @@ class SeedInstances:
 				users.add(owner)
 			# Resolve native and ordinary imports in their own namespaces.
 			for only, provider in edges:
-				# Explicit native selections can supply the indexed callback bridge.
+				# Native declarations resolve in the ordinary bridge pass.
 				if only.tag == "use":
-					self.register_bridges(owner, provider, only, users)
 					continue
 				# Follow aliases for both templates and their actual arguments.
 				for namespace, original, local in selections(only):
@@ -4927,7 +4828,7 @@ def load_modules(
 ) -> tuple[list[Module], list[str]]:
 	# A file with no uses only needs signature preparation.
 	if not root.uses:
-		instances = SeedInstances({0: root}, {0: []}, None)
+		instances = SeedInstances({0: root}, {0: []})
 		instances.expand()
 		prepare_functions(root, entry=True)
 		instances.bind()
@@ -5019,7 +4920,7 @@ def load_modules(
 
 	native = NativeDeclarations(native_declaration_index(declaration_sources()), headers)
 	# Materialize the explicit seed applications before resolving signatures.
-	instances = SeedInstances(modules, pending, native)
+	instances = SeedInstances(modules, pending)
 	instances.expand()
 	# The imports of each Wove provider are ready before any importer binds it.
 	for identity in order:
@@ -5132,7 +5033,6 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 	bodies = []
 	owned_slots = set()
 	thread_callbacks = set()
-	indexed_callbacks = {}
 	# Lower bodies before the C preamble so the used inline and owning slot layouts are known.
 	for module in modules:
 		# Runtime sites and embedded paths belong to the source that defines each function.
@@ -5142,7 +5042,6 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 				references = retained if function.is_entry else ()
 				emitter = FunctionEmitter(function, module, fixed_arrays, owned_slots, imports, optional_values)
 				bodies.extend(emitter.emit(references))
-				indexed_callbacks.update(emitter.indexed_callbacks)
 				thread_callbacks.update(emitter.thread_callbacks)
 				# Reuse the same borrowed host argument vector as the native compiler.
 				if function.is_entry:
@@ -5215,10 +5114,4 @@ def emit_graph(modules: list[Module], headers: list[str], *, imports: dict[str, 
 		# Reuse the native emitter's exact opaque entry convention for each concrete target.
 		for handler in sorted(thread_callbacks):
 			lines.append(f"static {result}{handler}_entry{params}{handler}{call}")
-	if indexed_callbacks:
-		template = Path(__file__).with_name("indexed.c.in").read_text(encoding="utf-8")
-		# Each concrete callback gets one adapter using its own lane layout.
-		for handler, (lane, line) in indexed_callbacks.items():
-			lines.append(template.replace("@adapter@", handler + "_indexed").replace("@handler@", handler)
-				.replace("@slot@", lane.c_name + "_slot").replace("@line@", str(line)))
 	return "\n".join(lines + bodies)

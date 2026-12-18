@@ -72,7 +72,7 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
 LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
-COMPILER_INPUTS := wovec.jsonc worker/worker.wove $(wildcard worker/pool/*.wove worker/pool/*.h) $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
+COMPILER_INPUTS := wovec.jsonc worker/worker.wove $(wildcard worker/pool/*.wove worker/thread/*.wove) $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
@@ -305,7 +305,7 @@ UNIT_PROGRAMS := $(AGGREGATION_CHECK) $(HASHING_PROGRAMS) $(CHARACTER_PROGRAM) $
 NATIVE_DEPENDENCY_PROGRAMS := $(sort $(UNIT_PROGRAMS) $(CLANG_UNIT_PROGRAMS) $(SOURCE_SCAN))
 DIAGNOSTIC_PROGRAMS := $(filter $(STAGE2)/diagnostics/%,$(UNIT_PROGRAMS))
 SEED_TARGET := stage-1/target.py
-SEED := stage-1/wovec.py stage-1/boolean_aliases.py stage-1/syntax.py stage-1/compiler.py stage-1/indexed.c.in stage-1/cleanup.c.in runtime/templates/emit/record_drop.tmpl.c stage-1/payload_enums.py stage-1/tag_enums.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
+SEED := stage-1/wovec.py stage-1/boolean_aliases.py stage-1/syntax.py stage-1/compiler.py stage-1/cleanup.c.in runtime/templates/emit/callback_borrow.tmpl.c runtime/templates/emit/record_drop.tmpl.c stage-1/payload_enums.py stage-1/tag_enums.py stage-1/bridge_types.py stage-1/environment.py stage-1/inputs.py stage-1/make_deps.py $(SEED_TARGET)
 # Quote the seed executable and its separate native argument list for the shell.
 shell_quote = '$(subst ','"'"',$(1))'
 SEED_FRONTEND = WOVE_SEED_CLANG=$(call shell_quote,$(CLANG)) WOVE_SEED_CFLAGS=$(call shell_quote,$(CFLAGS))
@@ -2181,9 +2181,10 @@ test-worker-dispatch: $(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispat
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-cancel" tests/stage-2/worker_context/cancel.tsv
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-failures" tests/stage-2/worker_context/dispatch-failures.tsv
 
-$(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)/workers/dispatch-%: tests/stage-2/worker_context/dispatch-%.c worker/pool/wove_pool.h worker/pool/scheduler.h $(RUNTIME_HEADER) Makefile
+# Exercise the Wove dispatcher with native cancellation and allocator observations.
+$(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)/workers/dispatch-%: tests/stage-2/worker_context/dispatch-%.wove tests/stage-2/worker_context/dispatch-%.c tests/stage-2/worker_context/dispatch-%.h worker/worker.wove $(wildcard worker/pool/*.wove worker/thread/*.wove) $(TEST_COMPILER) Makefile
 	mkdir -p "$(@D)"
-	$(call shell_quote,$(CLANG)) -std=c11 $(CFLAGS) -pthread -I runtime -I worker/pool "$<" -o "$@"
+	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-pthread $(if $(filter failures,$*),--cflag=$(call shell_quote,-include$(abspath $(<:.wove=.h)))) --link "$(<:.wove=.c)" -o "$@"
 
 # Track generic runtime storage alongside the library's thread and transfer ledger.
 $(WORKER_RUNTIME): $(RUNTIME) $(RUNTIME_HEADER) Makefile
@@ -2298,8 +2299,9 @@ test-stage-2-process: $(SOURCE_SCAN) $(STAGE1)/runtime.o
 test-stage-2-object-jobs: $(STAGE2)/object-jobs
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$<" "$(OBJECT_JOB_FIXTURES)/cases.tsv"
 
-$(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove tool.py scenarios.jsonc observe.h inject.h) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
-	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=$(call shell_quote,-include$(abspath $(OBJECT_JOB_FIXTURES)/inject.h)) --cflag=$(call shell_quote,-I$(abspath $(OBJECT_JOB_FIXTURES))) --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
+$(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove stage.py tool.py scenarios.jsonc observe.h) stage-2/driver/bin/object_jobs.wove worker/worker.wove $(wildcard worker/pool/*.wove worker/thread/*.wove) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
+	$(PYTHON) "$(OBJECT_JOB_FIXTURES)/stage.py" "$(STAGE2)/object-jobs-input"
+	"$(TEST_COMPILER)" build "$(STAGE2)/object-jobs-input/main.wove" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-Dmalloc=object_fixture_malloc --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
 
 # Compile the observer without the pool fault hook so its allocator calls the system malloc.
 $(STAGE2)/object-jobs-observe.o: $(OBJECT_JOB_FIXTURES)/observe.c $(OBJECT_JOB_FIXTURES)/observe.h Makefile
