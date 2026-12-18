@@ -3871,7 +3871,10 @@ a named native selector when used as a submission input, as a direct
 record field of that input or as its final auxiliary record. Use a direct
 constructor or an immutable binding to one. Request operations promise
 to preserve these inputs across submission, cancellation and collection.
-Other mutable loans or assignments invalidate the proof. Only active
+Other mutable loans or assignments invalidate the proof. When the same
+field has a `c-ext-complete-case`, supplying every field explicitly
+requires that alternate selector. A zero integer payload counts as supplied.
+Only active
 members in the submitted prefix are checked. An optional fifth name
 after `submit-list` identifies the leading i32 mode that ignores the
 auxiliary selector in a four-argument call. Only a direct reference
