@@ -2092,6 +2092,12 @@ the memory behind them. Pass the table by value directly or from an
 immutable local. Individual addresses cannot be read, replaced or called
 through the table.
 
+A callback field can borrow an initialized scalar as `(mut T)`. The native
+caller must supply an exclusive, non-null pointer to the exact scalar type
+for the duration of the invocation. The receiver can read the original
+value and assign through the parameter with `set`, including when `T` is a
+nominal native integer. The address cannot escape.
+
 Use `(@pragma (c-ext-callback-thread run))` on a fixed C function when
 `run` may execute on another thread. Supply a direct `fn-ref` with the exact
 declared signature. The native caller can retain the code address.
