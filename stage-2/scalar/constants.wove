@@ -7,15 +7,15 @@
 	(use wove-file "../diagnostics/scalars.wove" (only (type BuiltinName)))
 	(use wove-file "../source/array_extent.wove" (only array_extent))
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
-	(use wove-file "../source/generics.wove" (only read_i32_constant read_u32_constant (value checked_i32_operand) (value checked_u32_operand)))
+	(use wove-file "../source/generics.wove" (only function_generic_list read_i32_constant read_u32_constant (value checked_i32_operand) (value checked_u32_operand)))
 	(use wove-file "../source/graph.wove" (only binding_with_integer_constant binding_with_array_extent (type GraphBinding) (type BindingOrigin)))
 	(use wove-file "../source/integer_ops.wove" (only read_integer_operator integer_arithmetic_operation integer_operator is_integer_step))
-	(use wove-file "../source/module.wove" (only form_parts))
+	(use wove-file "../source/module.wove" (only form_parts (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../source/namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../source/receiver_words.wove" (only is_value_receiver_head checked_receiver_separator))
-	(use wove-file "../source/scan.wove" (only (type SourceNode) is_metadata_form))
+	(use wove-file "../source/scan.wove" (only (type SourceNode) is_metadata_form is_disabled_form))
 	(use wove-file "../text/boolean.wove" (only read_boolean_word))
 	(use wove-file "../text/character.wove" (only decode_character))
 	(use wove-file "./constant_arithmetic.wove" (only apply_word_constant_operation))
@@ -24,6 +24,7 @@
 	(use wove-file "./syntax.wove" (only entry_at (value binding_reference) entry_form entry_operands is_scalar_name (type EntryRead) entry_span))
 	(use wove-file "./trees.wove" (only (type ScalarTree)))
 
+	(let extent_word_type 11u32)
 	(let constant_cycle 87u32)
 	(let constant_arithmetic_failed 88u32)
 
@@ -710,10 +711,80 @@
 		(body
 			(return (call fold_word &source &nodes (&mut bindings) root file source_base 5u32))))
 
+	(fn retain_extent_root (params (roots (mut []bool)) (root i32)) (returns void)
+		(@doc "Only original source rows have slots. Ordinary builds and private generic instances cannot publish template facts.")
+		(body
+			(if (:lt? root.to-u32 roots.len)
+				(@doc "Repeated layout checks mark the same source expression once.")
+				(then (:set roots root.to-u32 true)))))
+
 	(fn fold_u32 (params (source &[]u8) (nodes &[]SourceNode) (bindings (mut BindingView)) (root i32) (file i32) (source_base u32)) (returns ConstantResult)
 		(@doc "Fold an exact unsigned extent without passing its high bit through a signed payload.")
 		(body
-			(return (call fold_word &source &nodes (&mut bindings) root file source_base 11u32))))
+			(let result
+				(call fold_word
+					&source &nodes (&mut bindings) root file source_base extent_word_type))
+
+			(if result/error.eqz?
+				(@doc "A failed computation supplies no operation evidence.")
+				(then (call retain_extent_root (&mut bindings/extent_roots) root)))
+
+			(return result)))
+
+	(fn extent_in_declaration (params (source &[]u8) (nodes &[]SourceNode) (root i32) (declaration i32)) (returns bool)
+		(@doc "A selected declaration can still enclose disabled statements or opaque metadata whose layout spelling supplies no checked value.")
+		(body
+			(let-mut index root)
+
+			(while (:gt? index declaration)
+				(@doc "Only the original parent chain can connect a folded extent to this declaration.")
+				(body
+					(let owner nodes[index.to-u32])
+
+					(if
+						(:or?
+							(call is_disabled_form &source &nodes owner)
+							(call is_metadata_form &source &nodes owner))
+						(@doc "Opaque subtrees cannot authorize canonical operation spelling.")
+						(then (return false)))
+
+					(:set index owner/parent)))
+
+			(return (:eq? index declaration))))
+
+	(fn retain_extent_operations (params (source &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (views &[]ModuleRead) (selected &[]SelectedDeclaration) (roots &[]bool) (expressions (mut []ScalarExpression))) (returns void)
+		(@doc "Layout discovery can fold sizes outside checked declarations. Publish only original operations inside the selected concrete source.")
+		(body
+			(for (let file) (range 0u32 trees.len)
+				(@doc "Each file owns a separate range of rebased declaration rows.")
+				(body
+					(let tree trees[file])
+
+					(for (let ordinal) (range 0i32 views[file]/count)
+						(@doc "Selection excludes inactive declarations. Template bodies have no checked original instance.")
+						(body
+							(let row selected[(:add.to-u32 tree/base ordinal)]/node)
+
+							(if
+								(:not-ltz?
+									(call function_generic_list &source &nodes nodes[row.to-u32]))
+								(@doc "Never project a private specialization back into its source template.")
+								(then (continue)))
+
+							(let limit (call subtree_limit &nodes row (:add tree/base tree/rows)))
+
+							(for (let index) (range row limit)
+								(@doc "Only roots with a successful exact unsigned fold supply operation evidence.")
+								(body
+									(if
+										(:and?
+											roots[index.to-u32]
+											(call extent_in_declaration &source &nodes index row))
+										(@doc "Reuse the constant initializer catalog while preserving all expression nodes and spans.")
+										(then
+											(call retain_constant_operations
+												&source &nodes index extent_word_type
+												(&mut expressions))))))))))))
 
 	(fn register_integer_constants (params (source &[]u8) (nodes &[]SourceNode) (files &[]SuppliedFile) (trees &[]ScalarTree) (bindings (mut BindingView))) (returns ConstantResult)
 		(@doc "Resolve immutable values before array layouts and publish a result for every local spelling.")
