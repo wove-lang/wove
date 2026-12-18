@@ -3,13 +3,12 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Normalize one borrowed value over checked expression links; scope and access decisions remain in the existing loan checker.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value c_null_argument_kind) (value conditional_else) (value conditional_then) (value conditional_value) (value direct_call_kind) (value optional_none) (value optional_view_unwrap) (value pending_conditional)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation same_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only binding_initializer (type ScalarExpression) is_indexed_record_place))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../function_rows.wove" (only (type ScalarParameter)))
-	(use wove-file "../owners.wove" (only native_storage_mut_borrow_kind))
 	(use wove-file "../places.wove" (only field_path_relation same_binding loan_place_origin))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target shared_native_owner_borrow_owner))
 	(use wove-file "./types.wove" (only descriptor_payload descriptor_owner_type is_optional_descriptor))
@@ -224,7 +223,7 @@
 				(:and?
 					value.not-ltz?
 					(:lt? value.to-u32 expressions.len)
-					(:eq? expressions[value.to-u32]/kind c_null_argument_kind))
+					(call is_operation expressions[value.to-u32]/kind Operation:CNullArgument))
 				(@doc "A checked descriptor source supplied as native null selects the fixed default for this owner family.")
 				(then
 					(return
@@ -232,16 +231,19 @@
 							(status DescriptorSource:StaticDefault) (owner owner) (target -1i32)
 							(local false) (place -1i32)))))
 
-			(return (call native_handle_operation_origin &expressions &records value owner 58u32))))
+			(return
+				(call native_handle_operation_origin
+					&expressions &records value owner
+					(ExpressionKind:Simple Operation:NativeHandleBorrow)))))
 
-	(fn native_handle_operation_origin (params (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (owner u32) (operation u32)) (returns DescriptorOrigin)
+	(fn native_handle_operation_origin (params (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (owner u32) (operation ExpressionKind)) (returns DescriptorOrigin)
 		(@doc "Read the original place of an already checked native-handle borrow or consuming pointer handoff. This preserves the canonical root/path without inventing a retained value, acquiring a loan or deciding initialization and lifecycle permission.")
 		(body
 			(if
 				(:and?
-					(:ne? operation 58u32)
-					(:ne? operation 99u32)
-					(:ne? operation (call native_storage_mut_borrow_kind)))
+					(:not? (call is_operation operation Operation:NativeHandleBorrow))
+					(:not? (call is_operation operation Operation:NativeHandleConsume))
+					(:not? (call is_operation operation Operation:NativeStorageMutBorrow)))
 				(@doc "Only the existing checked shared/active-exclusive borrows and native consuming-argument operation provide this original handle place role; initialization and output-slot operations stay separate.")
 				(then (return (call unknown_origin))))
 
@@ -253,7 +255,7 @@
 
 			(if
 				(:or?
-					(:ne? loan/kind operation)
+					(:not? (call same_operation loan/kind operation))
 					(:and?
 						(:ne? loan/type owner)
 						(:ne? (call shared_native_owner_borrow_owner &records loan/type) owner)))
@@ -305,11 +307,14 @@
 
 					(let place expressions[root.to-u32])
 
-					(if (:eq? place/kind 52u32)
+					(if (call is_operation place/kind Operation:FieldProjection)
 						(@doc "Only existing checked native field projections may extend the Owner place.")
 						(then (:set root place/first))
 						(else
-							(if (:or?.not? (:eq? place/kind 6u32) (:eq? place/kind 2u32))
+							(if
+								(:or?.not?
+									(call is_operation place/kind Operation:LocalReference)
+									(call is_operation place/kind Operation:ParameterReference))
 								(@doc "Only an original local or formal binding terminates a static place path.")
 								(then (return (call unknown_origin))))
 
@@ -331,7 +336,8 @@
 							(return
 								(DescriptorOrigin:new
 									(status DescriptorSource:Owner) (owner owner)
-									(target place/target) (local (:eq? place/kind 6u32))
+									(target place/target)
+									(local (call is_operation place/kind Operation:LocalReference))
 									(place path)))))))
 
 			(return (call unknown_origin))))
@@ -345,7 +351,7 @@
 			(let row expressions[value.to-u32])
 			(let kind row/kind)
 
-			(if (:or? (:eq? row/type owner) (:eq? kind c_null_argument_kind))
+			(if (:or? (:eq? row/type owner) (call is_operation kind Operation:CNullArgument))
 				(@doc "A factory's selected shared Owner actual is the terminal source, not a copied scalar descriptor.")
 				(then
 					(return
@@ -362,11 +368,11 @@
 						(@doc "A native pointer borrow must retain both the exact payload and canonical owner identity.")
 						(then (return invalid)))
 
-					(if (:eq? kind 2u32)
+					(if (call is_operation kind Operation:ParameterReference)
 						(@doc "A bare borrowed-pointer parameter does not identify an original Owner loan.")
 						(then (return invalid)))
 
-					(if (:eq? kind 58u32)
+					(if (call is_operation kind Operation:NativeHandleBorrow)
 						(@doc "An explicit handle reborrow follows an existing nonowning carrier or the already checked native formal/owner loan, never arbitrary owner-valued expressions.")
 						(then
 							(let pointer row/first)
@@ -397,7 +403,10 @@
 				(@doc "The two borrowed native families share origin traversal while retaining distinct payload types and their original transport boundaries.")
 				(then (return invalid)))
 
-			(if (:and? (:eq? kind optional_none) (call is_optional_descriptor &records row/type))
+			(if
+				(:and?
+					(call is_operation kind Operation:OptionalNone)
+					(call is_optional_descriptor &records row/type))
 				(@doc "A checked explicit none has an exact optional type; a runtime absence test establishes no new proof.")
 				(then
 					(return
@@ -405,7 +414,7 @@
 							(kind 1u32) (first -1i32) (second -1i32)
 							(origin (call absent_origin))))))
 
-			(if (:eq? kind 2u32)
+			(if (call is_operation kind Operation:ParameterReference)
 				(@doc "An incoming descriptor formal either has its own abstract origin or is paired to a checked Owner formal.")
 				(then
 					(let formal row/target)
@@ -452,7 +461,7 @@
 
 			(let-mut first -1i32)
 
-			(if (:eq? kind direct_call_kind)
+			(if (call is_operation kind Operation:DirectCall)
 				(@doc "A checked direct call points at the evaluated actual selected by its resolved result source formal.")
 				(then
 					(if
@@ -476,7 +485,7 @@
 
 					(:set first row/projection)))
 
-			(if (:eq? kind 6u32)
+			(if (call is_operation kind Operation:LocalReference)
 				(@doc "Immutable copies follow an earlier lexical initializer, never mutable storage or module values.")
 				(then
 					(let name row/target)
@@ -505,7 +514,10 @@
 						(@doc "An alias initializer must preserve the descriptor's exact type.")
 						(then (return invalid)))))
 
-			(if (:and? (:eq? kind optional_view_unwrap) (:eq? row/type payload))
+			(if
+				(:and?
+					(call is_operation kind Operation:OptionalViewUnwrap)
+					(:eq? row/type payload))
 				(@doc "An unwrap points at its checked optional expression or earlier immutable option initializer; it keeps the same payload origin.")
 				(then
 					(:set first row/first)
@@ -534,7 +546,10 @@
 							(kind 2u32) (first first) (second -1i32)
 							(origin (call unknown_origin))))))
 
-			(if (:or? (:eq? kind conditional_value) (:eq? kind pending_conditional))
+			(if
+				(:or?
+					(call is_operation kind Operation:ConditionalValue)
+					(call is_operation kind Operation:PendingConditional))
 				(@doc "A checked conditional shape may join complete child facts even before the enclosing deferred type pass; unplanned or incompatible children fail closed.")
 				(then
 					(let condition row/first)
@@ -557,8 +572,12 @@
 
 					(if
 						(:or?
-							(:ne? expressions[left.to-u32]/kind conditional_then)
-							(:ne? expressions[right.to-u32]/kind conditional_else))
+							(:not?
+								(call is_operation
+									expressions[left.to-u32]/kind Operation:ConditionalThen))
+							(:not?
+								(call is_operation
+									expressions[right.to-u32]/kind Operation:ConditionalElse)))
 						(@doc "The checked shape retains the canonical then/else holders rather than arbitrary sibling operands.")
 						(then (return invalid)))
 

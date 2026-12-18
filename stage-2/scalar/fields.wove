@@ -4,7 +4,7 @@
 	(@doc "Resolve record field projections and track whether the original owner path is still live.")
 
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value parameter_reference_kind) (value field_projection_kind) (value pending_field_read)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../source/array_extent.wove" (only no_array_extent (type ArrayExtent)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/c_field_scope.wove" (only is_readonly_c_field))
@@ -23,13 +23,15 @@
 	(use wove-file "./native_owner_types.wove" (only is_native_owner native_owner_declaration))
 	(use wove-file "./optional/types.wove" (only is_optional_record_layout optional_record_type))
 	(use wove-file "./records.wove" (only synchronized_layout place_reference_type union_input record_receiver_type is_record_type is_owning_record record_index is_exclusive_carrier is_writable_slice is_mutable_place_reference is_fixed_array is_enum_layout find_member is_buffered_record is_native_record native_field_type member_value_type typed_slice_type is_typed_slice slice_element_type native_scalar_kind is_shared_wove_reference native_owner_layout_index is_native_storage_owner (type ScalarRecord)))
-	(use wove-file "./syntax.wove" (only entry_at entry_form entry_keyword is_scalar_name array_operation (value receiver_operation_kind) (value buffered_cstrs_type) (type EntryRead)))
+	(use wove-file "./syntax.wove" (only entry_at entry_form entry_keyword is_scalar_name array_operation (value buffered_cstrs_type) (type EntryRead)))
 	(use wove-file "./value_types.wove" (only value_matches_type))
 
 	(fn read_field_projection (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns EntryRead)
 		(@doc "Validate one projection before using its receiver or the field's name.")
 		(body
-			(let form (call entry_form &source &nodes node 52u32 24u32))
+			(let form
+				(call entry_form
+					&source &nodes node (ExpressionKind:Simple Operation:FieldProjection) 24u32))
 
 			(if form/error.gtz?
 				(@doc "Keep the form reader's original diagnostic before inspecting its operands.")
@@ -58,7 +60,10 @@
 	(fn check_owned_record_path (params (source_bytes &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (node SourceNode) (binding ScalarExpression) (place i32) (index i32) (statement i32) (ancestor_only bool)) (returns EntryRead)
 		(@doc "Diagnose an unavailable owning record or projected member.")
 		(body
-			(if (:and? (:eq? binding/kind 6u32) (call is_owning_record &records binding/type))
+			(if
+				(:and?
+					(call is_operation binding/kind Operation:LocalReference)
+					(call is_owning_record &records binding/type))
 				(@doc "Only a local owning record can have fields transferred out of it.")
 				(then
 					(let moved
@@ -263,7 +268,7 @@
 			(let parts (call form_parts &source &nodes parent))
 			(let-mut kind (call entry_keyword &source &nodes parts/head))
 
-			(if (:eq? kind receiver_operation_kind)
+			(if (call is_operation kind Operation:ReceiverOperation)
 				(@doc "The inline member has an array receiver type. Read its parent's canonical array operation.")
 				(then
 					(let head nodes[parts/head.to-u32])
@@ -271,8 +276,12 @@
 						(call checked_receiver_separator &source head/start head/end head/kind))
 					(:set kind (call array_operation &source dot/value.inc head/end))))
 
-			(let write (:eq? kind 40u32))
-			(let access (:or? write (:eq? kind 36u32) (:eq? kind 37u32)))
+			(let write (call is_operation kind Operation:ArrayStore))
+			(let access
+				(:or?
+					write
+					(call is_operation kind Operation:ArrayLength)
+					(call is_operation kind Operation:ArrayIndex)))
 
 			(if (:and?.not? access (:eq? parts/operands index))
 				(@doc "Keep the original immediate-array-operation rejection and primary interval before storage, permission and expected-type checks.")
@@ -282,7 +291,10 @@
 					(return rejected)))
 
 			(let origin binding/kind)
-			(let declared (:or? (:eq? origin 6u32) (:eq? origin 2u32)))
+			(let declared
+				(:or?
+					(call is_operation origin Operation:LocalReference)
+					(call is_operation origin Operation:ParameterReference)))
 
 			(if declared.not?
 				(@doc "Retain the original named-record requirement and receiver interval after escape checks and before permission or expected-type checks.")
@@ -323,7 +335,9 @@
 				(then (:set symbol extent_node)))
 
 			(let-mut expression_result
-				(call expression_row field_projection_kind type field receiver 0u32 0u32 false))
+				(call expression_row
+					(ExpressionKind:Simple Operation:FieldProjection) type field receiver 0u32 0u32
+					false))
 			(:set expression_result/projection receiver)
 			(:set expression_result/auxiliary_first symbol)
 			(:set expression_result/auxiliary_second native_inline_projection_tag)
@@ -354,7 +368,8 @@
 					(:set expressions
 						index.to-u32
 						(call expression_row
-							pending_field_read expected -1i32 receiver 0u32 0u32 false))
+							(ExpressionKind:Simple Operation:PendingFieldRead) expected -1i32
+							receiver 0u32 0u32 false))
 					(return (call entry_at node index 0u32))))
 
 			(let type (call record_receiver_type value/type))
@@ -364,7 +379,10 @@
 				(then (return (call field_receiver_type_mismatch_at reference 53u32 value/type))))
 
 			(let kind value/kind)
-			(let named (:or? (:eq? kind 6u32) (:eq? kind parameter_reference_kind)))
+			(let named
+				(:or?
+					(call is_operation kind Operation:LocalReference)
+					(call is_operation kind Operation:ParameterReference)))
 
 			(if
 				(:and?
@@ -372,7 +390,9 @@
 					(:or?.not?
 						(call is_indexed_record_place value)
 						named
-						(:and? (:eq? kind 52u32) value/projection.not-ltz?)))
+						(:and?
+							(call is_operation kind Operation:FieldProjection)
+							value/projection.not-ltz?)))
 				(@doc "Keep the original owning receiver place requirement and receiver interval before member lookup, including indexed-address and named-projection exceptions.")
 				(then
 					(let-mut rejected (call entry_at reference -1i32 24u32))
@@ -456,7 +476,7 @@
 
 			(if
 				(:and?
-					(:eq? kind parameter_reference_kind)
+					(call is_operation kind Operation:ParameterReference)
 					(call is_shared_wove_reference &records value/type)
 					(call synchronized_layout &source &nodes layout))
 				(@doc "Only this projection may request exclusive access. The frame pass must prove its exact lock, operation and release before emission.")
@@ -466,7 +486,9 @@
 					(:set expressions receiver.to-u32 protected)))
 
 			(let-mut expression_result
-				(call expression_row field_projection_kind result target receiver 0u32 0u32 false))
+				(call expression_row
+					(ExpressionKind:Simple Operation:FieldProjection) result target receiver 0u32
+					0u32 false))
 			(:set expression_result/projection root)
 			(:set expressions index.to-u32 expression_result)
 			(return (call entry_at node index 0u32)))))

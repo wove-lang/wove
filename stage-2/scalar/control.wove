@@ -9,14 +9,14 @@
 	still checked and emitted.`)
 
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value aggregate_unfilled_value)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../source/module.wove" (only sequence_parent first_sequence_statement next_sequence_statement skip_disabled_siblings))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "./conditional.wove" (only conditional_transfer_reaches))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "./flow.wove" (only within_scope is_loop block_statement (type ScalarStatement) (value next_path) (value break_path) (value continue_path)))
-	(use wove-file "./owners.wove" (only native_handle_consume_kind is_owner_take optional_unwrap_kind))
+	(use wove-file "./owners.wove" (only is_owner_take))
 	(use wove-file "./places.wove" (only path_covers paths_overlap))
 	(use wove-file "./syntax.wove" (only entry_form_with_mismatch_reason entry_at (type EntryRead)))
 
@@ -37,11 +37,11 @@
 
 					(return problem)))
 
-			(let-mut expected 23u32)
+			(let-mut expected (ExpressionKind:Simple Operation:ConditionalThen))
 
 			(if loop
 				(@doc "A loop has a body. An if starts with then.")
-				(then (:set expected 6u32)))
+				(then (:set expected (ExpressionKind:Simple Operation:BodyHead))))
 
 			(let first_node nodes[first.to-u32])
 			(let required_body
@@ -75,7 +75,8 @@
 
 					(let else_arm
 						(call entry_form_with_mismatch_reason
-							&source &nodes else_node 24u32 24u32
+							&source &nodes else_node
+							(ExpressionKind:Simple Operation:ConditionalElse) 24u32
 							DiagnosticReason:ControlElseArmFormRequired))
 
 					(if else_arm/error.gtz?
@@ -152,8 +153,8 @@
 
 			(return paths)))
 
-	(fn predicate_literal (params (control ScalarStatement) (expressions &[]ScalarExpression)) (returns u32)
-		(@doc "Read the checked literal kind of an if or while predicate. Return zero for other control forms.")
+	(fn predicate_literal (params (control ScalarStatement) (expressions &[]ScalarExpression)) (returns ExpressionKind)
+		(@doc "Read the checked literal kind of an if or while predicate. Return an unvisited row kind for other control forms.")
 		(body
 			(let kind control/kind)
 
@@ -161,7 +162,7 @@
 				(@doc "Only conditionals and loops have boolean predicates.")
 				(then (return expressions[control/value.to-u32]/kind)))
 
-			(return 0u32)))
+			(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 	(fn control_paths (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (control ScalarStatement)) (returns u32)
 		(@doc "Join a completed control statement's arms and keep only exits that reach past it.")
@@ -177,7 +178,10 @@
 			(if (:eq? control/kind StatementKind:While)
 				(@doc "A loop can end on a false condition or a reachable break from its own body.")
 				(then
-					(if (:or? (:ne? literal 5u32) (call has_path paths break_path))
+					(if
+						(:or?
+							(:not? (call is_operation literal Operation:TrueLiteral))
+							(call has_path paths break_path))
 						(@doc "An always-true loop reaches its successor only through break.")
 						(then (return next_path)))
 
@@ -197,7 +201,7 @@
 
 					(return result)))
 
-			(if (:eq? literal 5u32)
+			(if (call is_operation literal Operation:TrueLiteral)
 				(@doc "A literal true condition retains only the reachable selected-arm exits.")
 				(then (return paths)))
 
@@ -208,18 +212,20 @@
 				(@doc "An omitted else can continue without executing a statement.")
 				(then (:set other statements[alternate.to-u32]/paths)))
 
-			(if (:eq? literal 4u32)
+			(if (call is_operation literal Operation:FalseLiteral)
 				(@doc "A literal false condition retains only the reachable alternative exits.")
 				(then (return other)))
 
 			(return (:or paths other))))
 
-	(fn block_can_run (params (control ScalarStatement) (block i32) (literal u32)) (returns bool)
+	(fn block_can_run (params (control ScalarStatement) (block i32) (literal ExpressionKind)) (returns bool)
 		(@doc "Exclude an arm or loop body that its literal predicate cannot enter.")
 		(body
 			(let first (:eq? block control/first))
 			(return
-				(:or?.not? (:and? first (:eq? literal 4u32)) (:and? first.not? (:eq? literal 5u32))))))
+				(:or?.not?
+					(:and? first (call is_operation literal Operation:FalseLiteral))
+					(:and? first.not? (call is_operation literal Operation:TrueLiteral))))))
 
 	(fn statement_can_run (params (source_bytes &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (index i32) (block i32)) (returns bool)
 		(@doc "Check that the prefix of a statement's own block can reach it.")
@@ -253,7 +259,7 @@
 			(let binding expressions[root.to-u32])
 			(return
 				(:and?
-					(:eq? binding/kind 6u32)
+					(call is_operation binding/kind Operation:LocalReference)
 					(:eq? binding/target moved/target)
 					(call path_covers &nodes &expressions target moved/path false)))))
 
@@ -287,14 +293,17 @@
 			(let literal (call predicate_literal row &expressions))
 			(let loop (call is_loop kind))
 
-			(if (:and? loop (:ne? literal 5u32))
+			(if (:and? loop (:not? (call is_operation literal Operation:TrueLiteral)))
 				(@doc "A loop with a possible zero-iteration path preserves the incoming vacancy.")
 				(then (return next_path)))
 
 			(let-mut arm row/first)
 			(let-mut retained 0u32)
 
-			(if (:and? (:eq? kind StatementKind:If) (:ne? literal 5u32))
+			(if
+				(:and?
+					(:eq? kind StatementKind:If)
+					(:not? (call is_operation literal Operation:TrueLiteral)))
 				(@doc "A possible missing else leaves the incoming owner state in place.")
 				(then (if nodes[arm.to-u32]/next_sibling.ltz?
 					(@doc "A missing alternative preserves ordinary fallthrough with the tracked slot still moved.")
@@ -458,7 +467,9 @@
 							(if
 								(:or?
 									(call has_path paths break_path)
-									(:and? (:ne? literal 5u32) (call repeats_loop paths)))
+									(:and?
+										(:not? (call is_operation literal Operation:TrueLiteral))
+										(call repeats_loop paths)))
 								(@doc "Consume this loop's exits before continuing toward the enclosing use.")
 								(then (:set paths next_path))
 								(else (:set paths 0u32)))))
@@ -487,14 +498,14 @@
 					&source_bytes &nodes &statements &expressions moved paths
 					(call next_sequence_statement &source_bytes &nodes nodes[prior.to-u32]) stop))))
 
-	(fn unavailable_owner_reason (params (kind u32)) (returns DiagnosticReason)
+	(fn unavailable_owner_reason (params (kind ExpressionKind)) (returns DiagnosticReason)
 		(@doc "Distinguish a move from uninitialized storage and a consuming native operation using the checked origin.")
 		(body
-			(if (:eq? kind aggregate_unfilled_value)
+			(if (call is_operation kind Operation:AggregateUnfilledValue)
 				(@doc "An owning allocation starts unfilled until its first whole-value assignment.")
 				(then (return DiagnosticReason:UninitializedOwner)))
 
-			(if (:eq? kind (call native_handle_consume_kind))
+			(if (call is_operation kind Operation:NativeHandleConsume)
 				(@doc "A native consuming argument need not leave a receiving owner in Wove.")
 				(then (return DiagnosticReason:ConsumedOwner)))
 
@@ -505,7 +516,7 @@
 		(body
 			(let parent nodes[index.to-u32]/parent)
 
-			(if (:eq? expressions[parent.to-u32]/kind (call optional_unwrap_kind))
+			(if (call is_operation expressions[parent.to-u32]/kind Operation:OptionalUnwrap)
 				(@doc "Only a capture nested under an unwrap is smaller than the original move.")
 				(then (return parent)))
 
@@ -520,14 +531,14 @@
 	(fn owner_transfer_place (params (expressions &[]ScalarExpression) (row ScalarExpression)) (returns TransferPlace)
 		(@doc "Recover the original binding and field path from a move or consuming native argument.")
 		(body
-			(if (:ne? row/kind (call native_handle_consume_kind))
+			(if (:not? (call is_operation row/kind Operation:NativeHandleConsume))
 				(@doc "Evaluating moves already carry the original slot identity.")
 				(then (return (TransferPlace:new (target row/target) (path row/projection)))))
 
 			(let place row/first)
 			(let pointer expressions[place.to-u32])
 
-			(if (:eq? pointer/kind 52u32)
+			(if (call is_operation pointer/kind Operation:FieldProjection)
 				(@doc "A consumed field belongs to the local at the start of its projection.")
 				(then
 					(let root expressions[pointer/projection.to-u32])
@@ -563,9 +574,9 @@
 
 					(if
 						(:or?
-							(:eq? kind aggregate_unfilled_value)
+							(call is_operation kind Operation:AggregateUnfilledValue)
 							(call is_owner_take kind)
-							(:eq? kind (call native_handle_consume_kind)))
+							(call is_operation kind Operation:NativeHandleConsume))
 						(@doc "Unfilled allocations, moves, and consuming arguments make a slot unavailable until assignment.")
 						(then
 							(let moved (call owner_transfer_place &expressions row))
@@ -615,7 +626,7 @@
 
 					(if
 						(:or?
-							(:eq? row/kind (call native_handle_consume_kind))
+							(call is_operation row/kind Operation:NativeHandleConsume)
 							(call is_owner_take row/kind))
 						(@doc "Only a transfer of an enclosing local can deplete the next iteration's owners.")
 						(then

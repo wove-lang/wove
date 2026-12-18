@@ -264,7 +264,7 @@ DESCRIPTOR_FORMAL_CHECK := $(STAGE2)/scalar/descriptor_formals
 NUMERIC_SITE_CHECK := $(STAGE2)/scalar/numeric_sites
 DESCRIPTOR_UNIT_PROGRAMS := $(BORROWED_TYPE_CHECK) $(DESCRIPTOR_PROVENANCE_CHECK) $(DESCRIPTOR_FORMAL_CHECK) $(NUMERIC_SITE_CHECK)
 DESCRIPTOR_UNIT_FIXTURES := tests/stage-2/source tests/stage-2/scalar
-DESCRIPTOR_SHARED_INPUTS := tests/support/json/table.wove tests/stage-2/cli/native/borrowed-types/provider.wove
+DESCRIPTOR_SHARED_INPUTS := tests/stage-2/scalar/operations.wove tests/support/json/table.wove tests/stage-2/cli/native/borrowed-types/provider.wove
 DESCRIPTOR_UNIT_INPUTS := $(addsuffix /.,$(DESCRIPTOR_UNIT_FIXTURES)) $(shell find $(DESCRIPTOR_UNIT_FIXTURES) -name __pycache__ -prune -o -print | LC_ALL=C sort | sed 's/ /\\ /g') $(DESCRIPTOR_SHARED_INPUTS)
 SOURCE_SCAN := $(STAGE2)/source_scan
 CHARACTER_PROGRAM := $(STAGE2)/text/character
@@ -904,18 +904,15 @@ $(STAGE2)/inspect/native-retry: tests/stage-2/inspect/native_facts/main.wove $(C
 	@mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" build "$<" -o "$@"
 
-# Validate declaration allocations independently of any compiler executable or bootstrap path.
+# Check typed operands and ordinary and deferred lowering with the final compiler.
 .PHONY: test-expression-kinds
-test-expression-kinds:
-	$(PYTHON) tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove
-	$(PYTHON) tests/stage-2/expression-kinds/check.py tools/check-expression-kinds.py stage-2/ir/expression/kinds.wove tests/stage-2/expression-kinds/cases.jsonc
+test-expression-kinds: $(STAGE2)/expression-kinds
+	"$(STAGE2)/expression-kinds"
 
-# Preserve encoded operation boundaries and ordinary/deferred lowering through the final compiler.
 UTILITY_WORK += test-expression-kinds test-expression-kind-operations
 
 .PHONY: test-expression-kind-operations
-test-expression-kind-operations: $(STAGE2)/expression-kinds
-	"$(STAGE2)/expression-kinds"
+test-expression-kind-operations: $(TEST_COMPILER)
 	WOVE_TEST_CLANG=$(call shell_quote,$(CLANG)) $(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" "$(TEST_COMPILER)" tests/stage-2/expression-kinds/runtime.tsv
 
 $(STAGE2)/expression-kinds: tests/stage-2/expression-kinds/main.wove $(COMPILER_BUILD_INPUTS) $(TEST_COMPILER)

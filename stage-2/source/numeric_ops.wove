@@ -4,7 +4,7 @@
 	(@doc "Read named numeric conversions and their byte or bit representations from an operation tag.")
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value decode_big) (value decode_little) (value encode_big) (value encode_little) (value float_conversion) (value float_from_bits) (value float_to_bits) (value typed_integer_conversion) (value checked_conversion_kind)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation is_unknown_operation))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./receiver_words.wove" (only checked_receiver_separator is_value_receiver_head))
 	(use wove-file "./scan.wove" (only (type SourceNode)))
@@ -13,7 +13,7 @@
 	(struct NamedConversion
 		(@doc "Distinguish the exact source and destination types selected by a qualified numeric conversion.")
 		(fields
-			(kind u32)
+			(kind ExpressionKind)
 			(type u32)
 			(operand u32)))
 
@@ -27,12 +27,12 @@
 	(let from_bits ":from-bits")
 	(let to_bits "to-bits")
 
-	(fn checked_numeric_conversion_kind (params (kind u32)) (returns u32)
+	(fn checked_numeric_conversion_kind (params (kind ExpressionKind)) (returns ExpressionKind)
 		(@doc "Named integer conversions and int:convert share one checked operation; other numeric conversion kinds retain their catalog identity.")
 		(body
-			(if (:eq? kind typed_integer_conversion)
+			(if (call is_operation kind Operation:TypedIntegerConversion)
 				(@doc "Use the checked conversion IR kind for typed integer conversions while preserving other operator kinds.")
-				(then (return checked_conversion_kind)))
+				(then (return (ExpressionKind:Simple Operation:CheckedConversion))))
 
 			(return kind)))
 
@@ -61,33 +61,51 @@
 
 			(return 4i32)))
 
-	(fn is_integer_byte_encoder (params (kind u32)) (returns bool)
+	(fn is_integer_byte_encoder (params (kind ExpressionKind)) (returns bool)
 		(@doc "Recognize an operation that produces an inline byte array.")
 		(body
-			(return (:or? (:eq? kind encode_little) (:eq? kind encode_big)))))
+			(return
+				(:or?
+					(call is_operation kind Operation:EncodeLittle)
+					(call is_operation kind Operation:EncodeBig)))))
 
-	(fn is_integer_byte_conversion (params (kind u32)) (returns bool)
+	(fn is_integer_byte_conversion (params (kind ExpressionKind)) (returns bool)
 		(@doc "Recognize the four checked IR operations for integer byte conversions.")
 		(body
-			(return (:and? (:not-lt? kind encode_little) (:lt? kind typed_integer_conversion)))))
+			(match kind
+				(@doc "Check each admitted operation family directly.")
+				(case Simple
+					(let operation)
 
-	(fn integer_bytes_big_endian (params (kind u32)) (returns bool)
+					(match operation
+						(@doc "Unlisted operations require a different contract.")
+						(case EncodeLittle (return true))
+						(case EncodeBig (return true))
+						(case DecodeLittle (return true))
+						(case DecodeBig (return true))
+						(case _ (return false))))
+				(case _ (return false)))))
+
+	(fn integer_bytes_big_endian (params (kind ExpressionKind)) (returns bool)
 		(@doc "Read the byte order from either direction's checked opcode.")
 		(body
-			(return (:or? (:eq? kind encode_big) (:eq? kind decode_big)))))
+			(return
+				(:or?
+					(call is_operation kind Operation:EncodeBig)
+					(call is_operation kind Operation:DecodeBig)))))
 
-	(fn integer_encoding_operation (params (source &[]u8) (start u32) (end u32)) (returns u32)
+	(fn integer_encoding_operation (params (source &[]u8) (start u32) (end u32)) (returns ExpressionKind)
 		(@doc "Look up a complete endian encoder suffix.")
 		(body
 			(if (call same_bytes &source start end &to_le_bytes 0u32 to_le_bytes.len)
 				(@doc "Little-endian encoding puts the low byte first.")
-				(then (return encode_little)))
+				(then (return (ExpressionKind:Simple Operation:EncodeLittle))))
 
 			(if (call same_bytes &source start end &to_be_bytes 0u32 to_be_bytes.len)
 				(@doc "Big-endian encoding reverses the order of the same fixed-width bytes.")
-				(then (return encode_big)))
+				(then (return (ExpressionKind:Simple Operation:EncodeBig))))
 
-			(return 0u32)))
+			(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 	(fn receiver_may_encode_bytes (params (source &[]u8) (head SourceNode)) (returns bool)
 		(@doc "Find a dotted endian encoder before its lexical receiver width is available.")
@@ -100,7 +118,9 @@
 			(return
 				(:and?
 					dot/known
-					(:gtz? (call integer_encoding_operation &source dot/value.inc head/end))))))
+					(:not?
+						(call is_unknown_operation
+							(call integer_encoding_operation &source dot/value.inc head/end)))))))
 
 	(fn float_bit_word (params (type u32)) (returns u32)
 		(@doc "Find the unsigned storage word for a float with an exact bit-copy operation.")
@@ -137,8 +157,8 @@
 						(then
 							(return
 								(NamedConversion:new
-									(kind typed_integer_conversion) (type destination)
-									(operand type)))))))
+									(kind (ExpressionKind:Simple Operation:TypedIntegerConversion))
+									(type destination) (operand type)))))))
 
 			(return (struct:alloc NamedConversion))))
 
@@ -150,7 +170,7 @@
 				(then
 					(let kind (call integer_encoding_operation &source start end))
 
-					(if kind.gtz?
+					(if (:not? (call is_unknown_operation kind))
 						(@doc "A recognized byte encoder retains its source integer type and operation kind.")
 						(then (return (NamedConversion:new (kind kind) (type type) (operand type)))))
 
@@ -161,7 +181,10 @@
 			(if (:and? bits.gtz? (call same_bytes &source start end &to_bits 0u32 to_bits.len))
 				(@doc "A float bit copy preserves its exact storage representation.")
 				(then
-					(return (NamedConversion:new (kind float_to_bits) (type bits) (operand type)))))
+					(return
+						(NamedConversion:new
+							(kind (ExpressionKind:Simple Operation:FloatToBits)) (type bits)
+							(operand type)))))
 
 			(return (struct:alloc NamedConversion))))
 
@@ -192,7 +215,7 @@
 			(let suffix (:add start width))
 			(let source_conversion (call read_source_conversion &source suffix.inc end type))
 
-			(if source_conversion/kind.gtz?
+			(if (:not? (call is_unknown_operation source_conversion/kind))
 				(@doc "Prefer an existing source-type conversion before testing other destination spellings.")
 				(then (return source_conversion)))
 
@@ -204,7 +227,8 @@
 				(then
 					(return
 						(NamedConversion:new
-							(kind decode_little) (type type) (operand exact_byte_view)))))
+							(kind (ExpressionKind:Simple Operation:DecodeLittle)) (type type)
+							(operand exact_byte_view)))))
 
 			(if
 				(:and?
@@ -214,14 +238,18 @@
 				(then
 					(return
 						(NamedConversion:new
-							(kind decode_big) (type type) (operand exact_byte_view)))))
+							(kind (ExpressionKind:Simple Operation:DecodeBig)) (type type)
+							(operand exact_byte_view)))))
 
 			(let bits (call float_bit_word type))
 
 			(if (:and? bits.gtz? (call same_bytes &source suffix end &from_bits 0u32 from_bits.len))
 				(@doc "Decoding a float's bits requires the unsigned word of the same storage width.")
 				(then
-					(return (NamedConversion:new (kind float_from_bits) (type type) (operand bits)))))
+					(return
+						(NamedConversion:new
+							(kind (ExpressionKind:Simple Operation:FloatFromBits)) (type type)
+							(operand bits)))))
 
 			(let operand (:add suffix from_numeric.len))
 
@@ -240,10 +268,10 @@
 				(@doc "The source suffix must name one exact builtin numeric type.")
 				(then (return none)))
 
-			(let-mut kind typed_integer_conversion)
+			(let-mut kind (ExpressionKind:Simple Operation:TypedIntegerConversion))
 
 			(if (:or? floating float_origin)
 				(@doc "Mixed-width float conversions use the floating range rules.")
-				(then (:set kind float_conversion)))
+				(then (:set kind (ExpressionKind:Simple Operation:FloatConversion))))
 
 			(return (NamedConversion:new (kind kind) (type type) (operand origin))))))

@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Project a closed set of binding roles from completed checked destinations and expression identities.")
 
-	(use wove-file "../../../ir/expression/kinds.wove" (only (value indirect_call_kind)))
+	(use wove-file "../../../ir/expression/kinds.wove" (only is_unknown_operation (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../../scalar/array/types.wove" (only is_array_owner))
 	(use wove-file "../../../scalar/expression_rows.wove" (only (type ScalarExpression)))
@@ -77,15 +77,18 @@
 	(fn expression_binding (params (catalog &BindingRows) (expression ScalarExpression)) (returns i32)
 		(@doc "Only established named value/view reads carry one of the supported binding namespaces.")
 		(body
-			(if (:eq? expression/kind 2u32)
+			(if (call is_operation expression/kind Operation:ParameterReference)
 				(@doc "Formal-value expressions retain their canonical formal binding namespace.")
 				(then (return (call binding_index &catalog expression/target false))))
 
-			(if (:eq? expression/kind 6u32)
+			(if (call is_operation expression/kind Operation:LocalReference)
 				(@doc "Local-value expressions retain their canonical local binding namespace.")
 				(then (return (call binding_index &catalog expression/target true))))
 
-			(if (:or? (:eq? expression/kind 146u32) (:eq? expression/kind 147u32))
+			(if
+				(:or?
+					(call is_operation expression/kind Operation:LocalSliceView)
+					(call is_operation expression/kind Operation:LocalSliceProjection))
 				(@doc "A named local view retains its original binding despite access-mode projection.")
 				(then
 					(return
@@ -162,7 +165,7 @@
 
 			(:set uses/count uses/count.inc)))
 
-	(fn checked_transfer_role (params (plan &FunctionPlan) (expression ScalarExpression) (type u32) (tag u32)) (returns u32)
+	(fn checked_transfer_role (params (plan &FunctionPlan) (expression ScalarExpression) (type u32) (tag ExpressionKind)) (returns u32)
 		(@doc "Match the existing checked role and type while excluding projected, native and optional ownership.")
 		(body
 			(if expression/projection.not-ltz?
@@ -171,10 +174,13 @@
 
 			(let records &plan/records)
 
-			(if (:eq? tag 43u32)
+			(if (call is_operation tag Operation:Move)
 				(@doc "Both ordinary owner-move encodings retain a local name identity; only nonoptional Wove owners qualify.")
 				(then
-					(if (:or?.not? (:eq? expression/kind 6u32) (:eq? expression/kind 246u32))
+					(if
+						(:or?.not?
+							(call is_operation expression/kind Operation:LocalReference)
+							(call is_operation expression/kind Operation:OwnedArrayTake))
 						(@doc "Only established ordinary owner-move expression kinds can supply this transfer role.")
 						(then (return 0u32)))
 
@@ -186,12 +192,12 @@
 
 			(let loan_kind
 				(:or?
-					(:eq? expression/kind 35u32)
-					(:eq? expression/kind 39u32)
-					(:eq? expression/kind 63u32)
-					(:eq? expression/kind 2u32)
-					(:eq? expression/kind 146u32)
-					(:eq? expression/kind 147u32)))
+					(call is_operation expression/kind Operation:SharedViewLoan)
+					(call is_operation expression/kind Operation:MutableViewLoan)
+					(call is_operation expression/kind Operation:PlaceBorrow)
+					(call is_operation expression/kind Operation:ParameterReference)
+					(call is_operation expression/kind Operation:LocalSliceView)
+					(call is_operation expression/kind Operation:LocalSliceProjection)))
 
 			(if loan_kind.not?
 				(@doc "An unsupported checked loan expression supplies no invented binding role.")
@@ -203,10 +209,12 @@
 					(call is_readable_slice type)
 					(call is_place_reference expression/type))
 				(@doc "A whole array, view or ordinary place can lend storage without inferring any lifetime timeline.")
-				(then (return (if (:eq? tag 39u32)
-					(@doc "Retain the checked mutable or shared loan category in the published role.")
-					(then mutable_role)
-					(else shared_role)))))
+				(then
+					(return
+						(if (call is_operation tag Operation:MutableViewLoan)
+							(@doc "Retain the checked mutable or shared loan category in the published role.")
+							(then mutable_role)
+							(else shared_role)))))
 
 			(return 0u32)))
 
@@ -262,7 +270,7 @@
 						(@doc "Claim a present destination operand before later expression-use harvesting.")
 						(then (call claim_binding_operand &nodes operand (&mut uses/claimed))))))
 
-			(if (:eq? expression/kind indirect_call_kind)
+			(if (call is_operation expression/kind Operation:IndirectCall)
 				(@doc "An evaluated callable name is a static invocation reference with no claimed runtime function target.")
 				(then
 					(let operand expression/first)
@@ -281,14 +289,21 @@
 							(call claim_binding_operand &nodes operand (&mut uses/claimed))))))
 
 			(let tag (call entry_keyword &arena &nodes parts/head))
-			(let transfer (:or? (:eq? tag 43u32) (:eq? tag 35u32) (:eq? tag 39u32)))
+			(let transfer
+				(:or?
+					(call is_operation tag Operation:Move)
+					(call is_operation tag Operation:SharedViewLoan)
+					(call is_operation tag Operation:MutableViewLoan)))
 
-			(if (:and?.not? transfer expression/kind.gtz?)
+			(if (:and?.not? transfer (:not? (call is_unknown_operation expression/kind)))
 				(@doc "Only checked transfer forms can supply a transfer binding role.")
 				(then (return)))
 
 			(let operand parts/operands)
-			(let local (:or? expression/borrowed_owner (:eq? expression/kind 6u32)))
+			(let local
+				(:or?
+					expression/borrowed_owner
+					(call is_operation expression/kind Operation:LocalReference)))
 			(let binding (call binding_index &catalog expression/target local))
 			(let-mut role 0u32)
 
@@ -322,13 +337,13 @@
 				(:and?
 					expression/borrowed_owner
 					(:or?
-						(:eq? expression/kind 35u32)
-						(:eq? expression/kind 39u32)
-						(:eq? expression/kind 63u32)
-						(:eq? expression/kind 146u32)
-						(:eq? expression/kind 147u32))))
+						(call is_operation expression/kind Operation:SharedViewLoan)
+						(call is_operation expression/kind Operation:MutableViewLoan)
+						(call is_operation expression/kind Operation:PlaceBorrow)
+						(call is_operation expression/kind Operation:LocalSliceView)
+						(call is_operation expression/kind Operation:LocalSliceProjection))))
 
-			(if (:or?.not? (:eq? expression/kind 6u32) named_view)
+			(if (:or?.not? (call is_operation expression/kind Operation:LocalReference) named_view)
 				(@doc "Only unprojected local reads and supported named views can retain an unavailable local target.")
 				(then (return -1i32)))
 
@@ -386,8 +401,9 @@
 									(:eq? statement/kind StatementKind:OwnerFieldAssignment)
 									(:eq? statement/kind StatementKind:For)
 									(:and?
-										expression/kind.gtz?
-										(:ne? expression/kind 3u32)
+										(:not? (call is_unknown_operation expression/kind))
+										(:not?
+											(call is_operation expression/kind Operation:DirectCall))
 										expression/projection.not-ltz?))
 								(@doc "Projected effects and loop binders are excluded even when their base value reads are independently known.")
 								(then (:set uses/unsupported true)))
@@ -447,8 +463,10 @@
 									(if
 										(:and?
 											(:or?
-												(:eq? expression/kind 2u32)
-												(:eq? expression/kind 6u32))
+												(call is_operation
+													expression/kind Operation:ParameterReference)
+												(call is_operation
+													expression/kind Operation:LocalReference))
 											(:ltz? (call expression_binding &catalog expression)))
 										(@doc "Unsupported binders or projected reads cannot become a complete empty inventory.")
 										(then (:set uses/unsupported true)))))
