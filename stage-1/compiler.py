@@ -3285,7 +3285,7 @@ def trait_members(nodes: tuple[Node, ...]) -> dict[tuple[str, str], Form]:
 		# Only named members participate in a seed implementation.
 		if item.tag not in ("type", "fn") or not item.operands:
 			raise SourceError(item.line)
-		key = item.tag, identifier(item.operands[0])
+		key = item.tag, identifier(item.operands[0], RECEIVER_OPERATION if item.tag == "fn" else IDENTIFIER)
 		# Avoid replacing an earlier contract or mapping.
 		if key in members:
 			raise SourceError(item.line)

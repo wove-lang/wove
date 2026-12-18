@@ -3410,3 +3410,39 @@ facts. Check and format share the explanation and conditional repairs: bind or
 return a value expression, or use `call` for a function invocation. Both repairs
 are checked and executed independently. No expression-statement syntax, discarded
 result admission, resolver search, record field or renderer validation is added.
+
+
+## Incompatible function-reference types (#3848)
+
+The existing failed `value_matches_type` guard in `plan_function_reference`
+captures `FunctionReferenceTypeMismatch` / `call.function_reference_type_mismatch`
+after reference resolution, supported-shape selection and callable mapping.
+Source24 and the whole `fn-ref` primary are unchanged. The cause is captured
+only when the existing expected key is already a callable type. Other value
+roles keep their original generic or surrounding explanations; no callable
+expectation is invented from the reference itself. Later conditional joins and
+assignment comparisons retain their own existing failure boundaries.
+
+Fresh cause-only expression/body transport and owned normalization discard
+stale names, counts, types and declarations. No arbitrary first provider from a
+structurally interned layout is used as provenance. The repair either aligns the
+receiving function type or selects a matching function, with both paths checked
+and executed. Malformed/unresolved/unsupported references, signature capability,
+capacity, native callback adaptation and later call arity remain separate. No
+new callable syntax, type admission, native proof or renderer lookup is added.
+
+
+## Completed value-if function types (#3861)
+
+The existing completed right-arm mismatch captures
+`ControlBranchFunctionTypeMismatch` / `control.branch_function_type_mismatch`
+only for two unequal already-known callable keys, after original left-arm
+admission. Source24 and the right-arm primary remain unchanged. The cause does
+not assert an enclosing expected signature, parameter counts or target/provider
+provenance. Builtin, mixed, native, nominal and ownership joins retain their
+existing paths; malformed or unresolved operands and later calls keep priority.
+
+Fresh cause-only body transport and owned normalization clear stale semantic
+facts. Both selected repair paths use matching function parameters/results and
+retain distinct native results. No branch syntax, value admission, type feature,
+resolver search or native compatibility proof is added.

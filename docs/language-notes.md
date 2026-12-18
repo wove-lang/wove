@@ -357,8 +357,14 @@ to its module. Two visible bindings for the same struct and operation conflict
 even if their parameter lists differ. Built-in operations such as `new`, `alloc`
 and `get` retain their existing meanings.
 
-A trait operation may end in one `?`. The suffix is part of the name in
-the trait, its `impl` and the call. For example, a trait can declare
+Trait and inherent method names follow the same spelling rules as receiver
+operations. After the initial letter or underscore, they may contain letters,
+digits, underscores and hyphens, with one optional final `?`. The complete
+name must match in the trait, its `impl` and the call. For instance,
+`(fn try-open try_open)` binds `(State:try-open path)` to `try_open`, and
+`(fn is-open? is_open)` binds `state.is-open?` to `is_open`.
+
+For example, a trait can declare
 `(fn eq? (params (self Self) (other Self)) (returns bool))`. The binding
 `(fn eq? foo_equals)` makes `(a.eq? b)` call `foo_equals` for that struct.
 Type-qualified operations can use the same suffix, as in `(State:zero? value)`.
