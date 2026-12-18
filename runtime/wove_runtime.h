@@ -1088,6 +1088,17 @@ const void *wvrt_require_borrow_at_span(const void *wvrt_value, int32_t wvrt_fil
 void wvrt_optional_require_present_at_span(bool present, int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_drop(wvrt_array *wvrt_buffer);
 
+// Supply typed, expression-local storage for the displaced value and optional result.
+void *wvrt_record_exchange(void *place, void *incoming, size_t size);
+void *wvrt_record_take(void *place, void *result, size_t present, size_t payload,
+		const size_t *fields, size_t count);
+#define wvrt_record_replace(type, place, incoming) \
+	(*(type *)wvrt_record_exchange((place), (type[]){(incoming)}, sizeof(type)))
+#define wvrt_record_try_take(option, place, ...) \
+	(*(option *)wvrt_record_take((place), &(option){0}, offsetof(option, wvrt_present), \
+		offsetof(option, wvrt_value), (const size_t[]){__VA_ARGS__}, \
+		sizeof((const size_t[]){__VA_ARGS__}) / sizeof(size_t)))
+
 // An exchange adapter owns the concrete type, invocation and cleanup of a retained value.
 typedef enum {
 	WVRT_EXCHANGE_PREPARE,

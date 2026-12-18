@@ -752,6 +752,25 @@ The `&` head denotes a shared type in type position and a shared loan in express
 
 A writable view of owning elements accepts a fresh result or an explicit move of the exact element type, such as `(rows.set 0u32 (move child))`. Replacing a populated slot drops its previous owner. A conditional store transfers the local only on the path where the store runs.
 
+An independent Wove record whose fields are all owned dynamic arrays can be
+exchanged through a mutable reference. The record must be fully initialized,
+with no live conflicting loans or custom drop hook.
+
+```wove
+(let saved (struct:try-take T (&mut frame)))
+(if saved.none? (then (return false)))
+(let original (move (optional:unwrap saved)))
+(let displaced (struct:replace T (move original) (&mut frame)))
+```
+
+`struct:try-take` prepares an empty array for each field, retaining its element
+layout and cleanup. Failure returns `none` and leaves the original record
+intact. Success installs the empty arrays and returns the original in `some`.
+`struct:replace` consumes an explicit move before borrowing the destination.
+It returns the displaced record without allocating, so a failed operation
+can restore the original even under memory pressure. Both forms accept a
+concrete record or a generic type specialized to an eligible record.
+
 An owned array field can be an element-store receiver directly, for example
 `(state/items.set 0u32 value)` or `([]:set state/items 0u32 value)`, when its
 original record place is writable. The operation borrows that field before
