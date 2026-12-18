@@ -1,0 +1,84 @@
+(module service_test
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "<pthread.h>" (only (type Mutex) pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock))
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "./pool/team.wove" (only (type Permit) open_team reserve submit try_close))
+	(use wove-file "./pool/service.wove" (only (type Job)))
+
+	(struct State (fields (next u32)))
+
+	(struct Counter
+		(@pragma (synchronized lock data))
+		(fields (lock Mutex) (data State)))
+
+	(struct Handle (@pragma (shared)) (fields (items []Counter)))
+
+	(struct Input (fields (owner Handle) (index u32)))
+
+	(fn advance (params (state (mut State)) (index u32)) (returns u32)
+		(body
+			(if (:ne? index state/next) (then (call abort)))
+			(set state/next state/next.inc)
+			(return state/next)))
+
+	(fn step (params (counter &Counter) (index u32)) (returns u32)
+		(body
+			(if (call pthread_mutex_lock (&mut counter/lock)).nez? (then (call abort)))
+			(let n (call advance (&mut counter/data) index))
+			(if (call pthread_mutex_unlock (&mut counter/lock)).nez? (then (call abort)))
+			(return n)))
+
+	(fn run (params (batch []Input)) (returns i32)
+		(body
+			(let-mut inputs (move batch))
+			(let input ([]:remove inputs 0u32))
+			(let items &input/owner/items)
+			(let n (call step &items[0u32] input/index))
+			(return n.to-i32)))
+
+	(fn prepare (params (owner &Handle) (index u32)) (returns Job)
+		(body
+			(let copy (struct:clone Handle &owner))
+			(let-mut inputs ([]:alloc Input 1u32))
+			(:set inputs 0u32 (Input:new (owner (move copy)) (index index)))
+			(let job (struct:bind Job (fn-ref run) (move inputs)))
+			(return (move job))))
+
+	(fn late (params (eager bool)) (returns Permit)
+		(body
+			(let opened (call open_team 2u32 1u32 eager))
+			(let-mut pool (move opened.unwrap))
+			(let permit (call reserve &pool false))
+			(if (call try_close (&mut pool)) (then (call abort)))
+			(let full (call reserve &pool true))
+			(if full.some? (then (call abort)))
+			(return (move permit.unwrap))))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let-mut lock (native:alloc Mutex))
+			(if (call pthread_mutex_init (&mut lock) null).nez? (then (call abort)))
+			(let-mut counters ([]:alloc Counter 1u32))
+			(:set counters 0u32 (Counter:new (lock (move lock)) (data (State:new (next 0u32)))))
+			(let owner (Handle:new (items (move counters))))
+			(let opened (call open_team 1u32 3u32 false))
+			(if opened.none? (then (return 1i32)))
+			(let-mut pool (move opened.unwrap))
+			(for (let i) (range 0u32 40u32)
+				(body
+					(let permit (call reserve &pool true))
+					(if permit.none? (then (return 2i32)))
+					(let job (call prepare &owner i))
+					(call submit (move permit.unwrap) (move job))))
+			(if (:not? (call try_close (&mut pool))) (then (return 3i32)))
+			(let refused (call reserve &pool false))
+			(if refused.some? (then (return 4i32)))
+			(let abandoned (call late true))
+			(let last (call late false))
+			(let job (call prepare &owner 40u32))
+			(call submit (move last) (move job))
+			(let items &owner/items)
+			(let n (call step &items[0u32] 41u32))
+			(return n.to-i32))))
