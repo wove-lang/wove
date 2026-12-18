@@ -1,0 +1,70 @@
+(module seed_worker_map
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(bridge c-header "./probe.h"
+		(fn begin_probe (params) (returns void))
+		(fn on_worker (@pragma (c-ext-thread-safe)) (params) (returns bool))
+		(fn finish_probe (params (wide bool)) (returns bool)))
+
+	(use c-header "./probe.h" (only begin_probe on_worker finish_probe))
+	(use wove-file "../../../worker/pool" (only open_lazy_pool try_map_owned_on try_close))
+
+	(struct Config (fields (values []u8)))
+
+	(struct Job (fields (index u32)))
+
+	(struct Result (fields (bytes []u8)))
+
+	(fn measure (params (config &Config) (job Job)) (returns Job)
+		(body
+			(let values &config/values)
+			(if (:not? (call on_worker)) (then (return (Job:new (index 0u32)))))
+			(return (Job:new (index values[job/index].to-u32)))))
+
+	(fn write (params (config &Config) (job Job)) (returns Result)
+		(body
+			(let-mut data ([]u8:alloc job/index))
+			(if (call on_worker) (then (:set data 0u32 job/index.to-u8)))
+			(return (Result:new (bytes (move data))))))
+
+	(fn jobs (params) (returns []Job)
+		(body
+			(let-mut items ([]Job:alloc 3u32))
+			(for (let i) (range 0u32 3u32)
+				(body (:set items i (Job:new (index i)))))
+			(return (move items))))
+
+	(fn run (params (wide bool)) (returns i32)
+		(body
+			(let width (if wide (then 3u32) (else 1u32)))
+			(let owner (call open_lazy_pool width width))
+			(let-mut pool (move owner.unwrap))
+			(let-mut values ([]u8:alloc 3u32))
+			(for (let i) (range 0u32 3u32)
+				(body (:set values i (:add.to-u8 i 1u32))))
+			(let context (Config:new (values (move values))))
+			(let sizes (call (specialize try_map_owned_on Config Job Job measure) &pool &context (call jobs) width))
+			(if sizes.none? (then (return 1i32)))
+			(let batch (call (specialize try_map_owned_on Config Job Result write) &pool &context (move sizes.unwrap) width))
+			(if batch.none? (then (return 2i32)))
+			(let-mut rows (move batch.unwrap))
+			(for (let i) (range 0u32 3u32)
+				(body
+					(let row (rows.remove 0u32))
+					(let bytes &row/bytes)
+					(if (:ne? bytes.len i.inc) (then (return 3i32)))
+					(if (:ne? bytes[0u32].to-u32 i.inc) (then (return 4i32)))))
+			(if (:not? (call try_close (&mut pool))) (then (return 5i32)))
+			(let refused (call (specialize try_map_owned_on Config Job Result write) &pool &context (call jobs) width))
+			(if refused.some? (then (return 6i32)))
+			(return 42i32)))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(call begin_probe)
+			(let wide (args.len.gt? 1u32))
+			(let status (call run wide))
+			(if (:ne? status 42i32) (then (return status)))
+			(if (:not? (call finish_probe wide)) (then (return 7i32)))
+			(return 42i32))))

@@ -47,7 +47,11 @@ and live-slot transfer operations.
 
 The native command driver uses ordinary optional handle records and a
 specialized scalar callback from `worker/pool`. The seed passes the callback
-directly to the bridge. `make test-seed-workers` checks lazy startup, shared
+directly to the bridge. For `try_map_owned_on`, the seed specializes the
+shared record and owning lane types and emits a checked indexed callback.
+The callback borrows the original context and the selected live lane until
+the blocking map drains. `make test-seed-workers` checks ordered results,
+private buffers, lazy startup, shared
 pool forwarding, refusal and cleanup with thread and allocation ledgers.
 
 The compiler also uses nominal copyable fieldless enums: nullary variant values,
