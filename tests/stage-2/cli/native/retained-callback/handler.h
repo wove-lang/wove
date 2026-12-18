@@ -22,3 +22,10 @@ static inline int invoke(void (*before)(void), void (*after)(void), void (*child
 	}
 	return result;
 }
+
+// Exercise the exclusive endpoint in the caller's own allocation.
+static inline int dispatch(int (*run)(void *), void *end, void *input) {
+	unsigned char *limit = end;
+	limit[-1] = 2;
+	return run(input) + limit[-1];
+}

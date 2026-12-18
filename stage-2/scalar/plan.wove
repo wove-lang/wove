@@ -3900,6 +3900,76 @@
 
 			(return NativeTail:Scalars)))
 
+	(let endpoint_form "native:end")
+
+	(fn plan_endpoint (params (locals &HashIndex) (source &[]u8) (nodes &[]SourceNode) (index i32) (caller ScalarFunction) (statement i32) (expected u32) (alignment u32) (view_start u32) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
+		(@doc "Resolve an explicit exclusive loan and exact byte count only at a marked argument. The resulting address has no independently storable type.")
+		(body
+			(let node nodes[index.to-u32])
+			(let head node/first_child)
+
+			(if
+				(:or?
+					head.ltz?
+					(:ne? nodes[head.to-u32]/kind SourceNodeKind:Atom)
+					(:not?
+						(call same_bytes
+							&source nodes[head.to-u32]/start nodes[head.to-u32]/end &endpoint_form
+							0u32 endpoint_form.len)))
+				(@doc "Plain owner loans pass the base and cannot stand for an explicit endpoint.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let place nodes[head.to-u32]/next_sibling)
+
+			(if place.ltz?
+				(@doc "Both operands are caller supplied.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let size nodes[place.to-u32]/next_sibling)
+
+			(if
+				(:or?
+					size.ltz?
+					nodes[size.to-u32]/next_sibling.not-ltz?
+					(:not? (call is_scalar_name &source nodes[size.to-u32])))
+				(@doc "Only one named byte extent can be tied to the original allocation.")
+				(then (return (call entry_at node -1i32 24u32))))
+
+			(let base
+				(call plan_handle_borrow
+					&locals &source &nodes node index place caller statement expected
+					(CArgumentMode:EndAddress alignment) view_start &parameters &records &statements
+					(&mut expressions) (&mut loan_context)))
+
+			(if base/error.gtz?
+				(@doc "Keep the original ownership error before checking the size.")
+				(then (return base)))
+
+			(let type
+				(call receiver_binding_type
+					&locals &source &nodes caller statement size &parameters &statements
+					&expressions))
+
+			(if (:not? (call is_native_integer type))
+				(@doc "The acquisition must have used a native integer count.")
+				(then (return (call entry_at nodes[size.to-u32] -1i32 24u32))))
+
+			(let actual
+				(call plan_local
+					&locals ordinary_value_lookup &source &nodes nodes[size.to-u32] type size caller
+					statement &parameters &records &statements (&mut expressions)
+					(&mut loan_context)))
+
+			(if actual/error.gtz?
+				(@doc "Preserve the resolved size operand's diagnostics.")
+				(then (return actual)))
+
+			(let-mut row expressions[index.to-u32])
+			(set row/auxiliary_first size)
+			(:set expressions index.to-u32 row)
+			(set loan_context/requires_flow true)
+			(return base)))
+
 	(fn plan_call (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (written i32) (expected u32) (index i32) (caller ScalarFunction) (statement i32) (local_assignment i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Resolve the callee and seed each argument from its formal type.
 
@@ -4494,6 +4564,26 @@
 
 					(let operand nodes[argument.to-u32])
 					(let mode param/c_mode)
+
+					(match param/request
+						(@doc "Only a resolved endpoint parameter permits a one-past argument.")
+						(case EndAddress
+							(let alignment)
+							(let endpoint
+								(call plan_endpoint
+									&bindings/local_index &source &nodes argument caller statement
+									param/type alignment view_start &parameters &records &statements
+									(&mut expressions) (&mut loan_context)))
+
+							(if endpoint/error.gtz?
+								(@doc "A rejected endpoint cannot take the ordinary handle path.")
+								(then (return endpoint)))
+
+							(set argument operand/next_sibling)
+							(set formal formal.inc)
+							(continue))
+						(case _))
+
 					(let literal_null
 						(:and?
 							(call accepts_c_null mode)
@@ -6324,7 +6414,24 @@
 		Keep the evaluated owner or foreign pointer as the loan operand. The loan
 		span identifies missing or incorrectly initialized native storage.`)
 		(body
-			(let reference nodes[reference_index.to-u32])
+			(let-mut reference nodes[reference_index.to-u32])
+
+			(match mode
+				(@doc "An endpoint has two sibling operands. Resolve the name inside the first operand while keeping the entire borrow at that evaluation site.")
+				(case EndAddress
+					(let _)
+					(let borrow
+						(call read_borrow_source
+							&source &nodes reference
+							(ExpressionKind:Simple Operation:MutableViewLoan)))
+
+					(if borrow/error.gtz?
+						(@doc "An endpoint always requires an explicit mutable loan.")
+						(then (return borrow)))
+
+					(set reference nodes[borrow/operand.to-u32]))
+				(case _))
+
 			(let named (call check_binding_name &source reference))
 
 			(if named/error.gtz?

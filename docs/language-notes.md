@@ -2039,17 +2039,39 @@ unsupported.
 ### Asynchronous native callbacks
 
 Use `(c-ext-callback-async action)` for a retained `void(void)` address
-that may run in an async-signal context. Supply a direct noncapturing
-`fn-ref`, or explicit `null` when the same parameter has
-`(c-ext-nullable action)`. Each reachable Wove definition may contain
-only direct zero-argument void calls and empty returns. The compiler rejects
-recursive calls, host entry setup, locals and implicit cleanup, indirect
-calls, control flow, and operations that might allocate or trap.
+or an `i32` entry with one scoped pointer parameter. Supply a direct
+noncapturing `fn-ref`, or explicit `null` when the same parameter has
+`(c-ext-nullable action)`. An entry cannot access the pointer. The
+reachable Wove bodies may call direct zero-argument helpers and return
+a status from an integer literal or a checked helper. Void actions use
+empty returns. Recursive calls, host entry setup, locals and implicit
+cleanup, indirect calls, control flow and operations that might allocate
+or trap are excluded.
 
 A fixed native `void(void)` leaf needs both `(c-ext-thread-safe)` and
 `(c-ext-async-safe)`. These are trusted promises covering all work in
 the leaf. The native build must preserve those guarantees, including any
 instrumentation added by external compiler flags.
+
+An exclusive native allocation parameter can require a one-past address
+with `(@pragma (c-ext-request end-address 16))`. The positive integer
+declares the required byte alignment of both endpoints. Pass
+`(native:end (&mut allocation) size)` directly in that position. Use the
+same immutable native byte count as the successful aligned allocation.
+The count must be positive, the range must fit the address space, and the
+owner must be live and unreserved. The bridge promises to use the range
+only within the call and never release or replace the allocation. A
+private process copy may survive the call independently.
+
+On Linux x86-64 and AArch64, use
+`(call clone (fn-ref child) (native:end (&mut stack) size) SIGCHLD null)`
+for a downward-growing stack with 16-byte alignment. The alignment check
+covers only the native entry convention. Size the allocation for the
+entire child call graph, including runtime and signal handling needs.
+Only the empty variadic tail with exactly `SIGCHLD` is supported. The
+parent receives the native integer result and must arrange to reap a
+positive child PID. Use a waitable child disposition, exclude competing
+waiters and retry an interrupted `waitpid` with that exact PID.
 
 `pthread_atfork` takes three independently nullable handlers and returns
 the native integer status. Wove conservatively applies this restricted
