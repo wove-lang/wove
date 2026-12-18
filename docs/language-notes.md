@@ -4086,7 +4086,10 @@ capability before the enclosing record can cross a thread boundary.
 The acquisition, callback and release form the checked scope. Each lock operation
 must test for a nonzero result and terminate the process on failure.
 The callback binding calls one Wove operation with the protected payload
-and receives a scalar. An early return from that operation resumes at
+and receives a scalar. Both the callback and a wait predicate may take
+additional scalar parameters from the visitor after the payload. Pass
+them directly so evaluating arguments under the lock introduces no
+additional calls or loans. An early return from that operation resumes at
 the unlock. Direct field access outside this sequence is rejected.
 This contract covers ordinary returns. Avoid reentrancy, nonlocal
 transfers and thread termination while holding a lock.
