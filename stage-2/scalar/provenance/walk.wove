@@ -4,13 +4,15 @@
 	(@doc "Evaluate provisional canonical checked rows in language order before provenance acceptance. Replay calls the same transfer/query routines and never invokes the syntax planner or deferred finalizer.")
 
 	(use wove-file "../../c/gather.wove" (only checked_vector_access))
-	(use wove-file "../../ir/expression/kinds.wove" (only (value parameter_reference_kind) (value fixed_owner_store) (value native_copy_cstr_kind) (value checked_foreign_handle_kind) (value native_storage_field_read_kind) (value native_byte_cursor_kind) (value native_position_kind) (value c_null_argument_kind) (value c_adapted_callback_argument) (value direct_call_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value array_remove_kind) (value array_truncate_kind) (value array_try_extend_kind) (value array_try_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value optional_none) (value optional_some) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind) (value indirect_call_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (value field_projection_kind) (value parameter_reference_kind) (value fixed_owner_store) (value native_copy_cstr_kind) (value checked_foreign_handle_kind) (value native_storage_field_read_kind) (value native_byte_cursor_kind) (value native_position_kind) (value c_null_argument_kind) (value c_adapted_callback_argument) (value direct_call_kind) (value match_value) (value enum_constructor) (value array_push_kind) (value array_remove_kind) (value array_truncate_kind) (value array_try_extend_kind) (value array_try_push_kind) (value conditional_value) (value array_replace_kind) (value fixed_replace_kind) (value optional_view_unwrap) (value optional_none) (value optional_some) (value borrowed_carrier_move_kind) (value borrowed_field_view_kind) (value indirect_call_kind)))
 	(use wove-file "../../source/array_growth.wove" (only is_array_growth))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../../source/types.wove" (only is_builtin_scalar))
 	(use wove-file "../borrowed_places.wove" (only is_temporary_carrier_borrow))
 	(use wove-file "../conditional.wove" (only is_pending_value))
 	(use wove-file "../descriptor/origin.wove" (only (type DescriptorSource) native_handle_operation_origin))
 	(use wove-file "../descriptor/types.wove" (only descriptor_payload))
+	(use wove-file "../entry/context.wove" (only is_wove_record))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../loans.wove" (only checked_access_conflict loan_conflict_at))
@@ -21,7 +23,7 @@
 	(use wove-file "../output/schema.wove" (only output_formal))
 	(use wove-file "../output/states.wove" (only initialized_record current_lookup has_current_lookups))
 	(use wove-file "../owners.wove" (only is_owner_take native_handle_consume_kind native_storage_mut_borrow_kind))
-	(use wove-file "../records.wove" (only query_record native_arguments (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type is_scoped_native_value is_optional_readonly_view is_optional_exclusive_view))
+	(use wove-file "../records.wove" (only place_reference_target is_mutable_place_reference query_record native_arguments (type ScalarRecord) is_shared_wove_reference is_exclusive_carrier record_receiver_type is_scoped_native_value is_optional_readonly_view is_optional_exclusive_view))
 	(use wove-file "../requests/access.wove" (only parameter_available request_address_allowed request_operand wait_member independent_request_value))
 	(use wove-file "../requests/state.wove" (only (type RequestPhase) set_request_phase request_phase retains_request))
 	(use wove-file "../requests/transition.wove" (only request_transition))
@@ -62,6 +64,27 @@
 	(use wove-file "./source_ranges.wove" (only completed_source_range))
 	(use wove-file "./store.wove" (only current_local_place_value (type HeapStoreEffect) checked_heap_store_provenance checked_fixed_store_provenance invalidate_array_occurrences take_current_local_place))
 	(use wove-file "./values.wove" (only provenance_value join_provenance_values))
+
+	(fn direct_parameter_scalar (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Recognize one scalar projection directly through an exclusive Wove record parameter.")
+		(body
+			(let row expressions[site.to-u32])
+
+			(if
+				(:or?
+					(:ne? row/kind field_projection_kind)
+					row/first.ltz?
+					(:not? (call is_builtin_scalar row/type)))
+				(@doc "Nested and ownership-bearing paths keep their complete operand history.")
+				(then (return false)))
+
+			(let receiver expressions[row/first.to-u32])
+			(return
+				(:and?
+					(:eq? receiver/kind parameter_reference_kind)
+					(call is_mutable_place_reference receiver/type)
+					(call is_wove_record
+						&records (call place_reference_target &records receiver/type))))))
 
 	(fn walk_checked_value (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (consumer i32) (remaining u32)) (returns EntryRead)
 		(@doc "Keep the standalone ordered entry explicit about unavailable cross-function reference contracts while preserving its original checked-flow behavior.")
@@ -235,6 +258,10 @@
 						(then (return (call entry_at node -1i32 24u32))))
 
 					(let-mut operand_consumer site)
+
+					(if (call direct_parameter_scalar &records &expressions site)
+						(@doc "A direct scalar projection has one receiver and no sibling operands. Its parameter is the access path itself, so retaining it as a competing temporary would reject its own field.")
+						(then (set operand_consumer -1i32)))
 
 					(if
 						(:and?
