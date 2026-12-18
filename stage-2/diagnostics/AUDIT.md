@@ -3361,3 +3361,19 @@ Signature registration forwards only that captured cause and the actual selected
 function's optional original name. JSON and human check/format presentation reuse
 the owned missing-return message and repair, with no second flow analysis,
 renderer lookup, new syntax or change to valid void bodies and inactive statements.
+
+
+## Extra return operands (#3825)
+
+The existing mixed statement-value guard captures `ReturnExtraOperand` /
+`return.unexpected_operand` only for an admitted return with a present first
+value and another ordinary operand. Source24 and the whole-return primary are
+unchanged. The earlier metadata/selection and terminal-return unreachable
+lookahead keep priority; value lookup, result types and ownership stay unchecked.
+No total count or selected void/nonvoid contract is invented. The separate
+`return.value_count` zero/one result-presence contract is unchanged.
+
+Fresh cause-only statement/body transport and owned normalization discard stale
+counts, types and declarations. JSON and human check/format presentation share
+the supported at-most-one-value explanation and context-qualified repair, without
+new return syntax, type features or renderer validation.
