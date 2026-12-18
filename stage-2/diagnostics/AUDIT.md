@@ -1903,8 +1903,8 @@ existing primary-only structured contract.
 Reason 112 (`returns.unexpected_operand`) belongs only to the existing
 `allow_from=false` rejection after the first result operand and returns metadata
 have been read. Reached callable and discovered-test contexts retain their
-complete authored returns primary and Source23. The separate earlier source
-guard for malformed operation requirements remains generic Source23. Help states the
+complete authored returns primary and Source23. The earlier source guards for missing or extra results in generic operation
+requirements also retain these same checked returns-form causes (#3800). Help states the
 one-result `(returns Type)` shape in this context; named borrowed-return modes
 keep their permitted from clauses and completed reasons 108–110 unchanged.
 
@@ -3272,3 +3272,22 @@ exact recipes reuse existing fixtures, and one untyped-operation repair variant
 proves accepted specialization/calling without the optional requirement. Existing
 typed function/record/native repairs and shared packet checks are reused without
 adding a runner or test scaffold. All strict native repairs return 42.
+
+
+## Generic operation requirement result operands (#3800)
+
+The existing empty-result and extra-result guards in `read_generic_parameter`
+retain `ReturnsMissingType` / `returns.missing_type` and `ReturnsExtraOperand` /
+`returns.unexpected_operand`, respectively. Both preserve Source23 and the
+complete authored returns-form primary. Their existing owned JSON and human
+messages/help are reused; no new type/count evidence or renderer search is added.
+The extra-result guard also covers a forbidden from clause in this unnamed,
+single-result signature context.
+
+The cause passes through existing generic, entry, selected-native and graph
+admission records. Record type preparation projects only the captured Source23
+returns-form reason, discarding unrelated evidence. Earlier name, metadata,
+signature collector and section/body failures retain priority. Later function
+parameter kind restrictions, optional requirements and truly unselected native
+declarations retain their existing behavior. Existing owned returns packet
+normalization checks retain namespace, bounds, warning and stale-fact controls.
