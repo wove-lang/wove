@@ -761,8 +761,13 @@ an explicit move. A clone can outlive its source.
 (struct Handle (generic (type T)) (@pragma (shared)) (fields (items []T)))
 (let first (struct:new (specialize Handle i32) (items (move values))))
 (let second (struct:clone (specialize Handle i32) &first))
+(let same (struct:same? (specialize Handle i32) &first &second))
 (let view &second/items)
 ```
+
+`struct:same?` borrows two handles of the same shared type and returns
+`bool`. Clones share their allocation. Two independently allocated handles
+compare false even when both arrays are empty or their contents are equal.
 
 A handle lends a read-only view. Moving out, replacing or mutably borrowing
 the field is rejected, even on a mutable binding. A synchronized element
