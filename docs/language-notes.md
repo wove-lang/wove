@@ -3412,6 +3412,12 @@ instead. Native or changed results, divergent sources, mutable locals and
 unresolved recursive results supply no construction certificate. These rules
 supply neither an inferred native pointee extent nor ownership of native memory.
 
+Use `(seconds (@pragma (c-ext-readonly)) Time)` for a native scalar
+member that aliases other storage. A read evaluates the native member on the
+current record. It adds no storage or required initializer. Constructors,
+stores and shared or mutable borrows cannot target that member, including
+through `struct:get`. Update the underlying field through its ordinary name.
+
 A nonowning native record can explicitly retain a scoped pointer field:
 
 ```wove
