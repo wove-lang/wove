@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 
 // Report a runtime failure at the originating Wove location and exit.
@@ -1602,6 +1603,23 @@ void wvrt_c_storage_free(wvrt_c_storage *wvrt_storage) {
 	errno = wvrt_error;
 }
 
+// A live handle guarantees a nonzero count throughout a shared borrow.
+wvrt_array *wvrt_array_retain(wvrt_array *owner) {
+	uint32_t count = atomic_load_explicit(&owner->wvrt_references, memory_order_relaxed);
+	// Refuse overflow before another observer could see a wrapped count.
+	do {
+		if (count == UINT32_MAX) abort();
+	} while (!atomic_compare_exchange_weak_explicit(&owner->wvrt_references, &count, count + 1,
+		memory_order_relaxed, memory_order_relaxed));
+	return owner;
+}
+
+// Pair the final release with all completed handle uses before destroying elements.
+void wvrt_array_release(wvrt_array *owner) {
+	if (owner == NULL) return;
+	if (atomic_fetch_sub_explicit(&owner->wvrt_references, 1, memory_order_acq_rel) == 1) wvrt_array_drop(owner);
+}
+
 // Return failure to callers that must release foreign storage before reporting an allocation trap.
 wvrt_array *wvrt_array_try_new(uint32_t wvrtlength, size_t wvrtelement_size,
 	size_t wvrtelement_alignment) {
@@ -1618,7 +1636,7 @@ wvrt_array *wvrt_array_try_new(uint32_t wvrtlength, size_t wvrtelement_size,
 	}
 	wvrt_buffer->wvrt_length = wvrtlength;
 	wvrt_buffer->wvrt_capacity = (uint32_t)wvrt_count;
-	wvrt_buffer->wvrt_spare = 0;
+	atomic_init(&wvrt_buffer->wvrt_references, 1);
 	wvrt_buffer->wvrt_element_size = wvrtelement_size;
 	wvrt_buffer->wvrt_element_alignment = wvrtelement_alignment;
 	wvrt_buffer->wvrt_drop_element = NULL;
@@ -2158,7 +2176,6 @@ bool wvrt_array_try_reserve(wvrt_array *wvrtbuffer, uint32_t wvrtcapacity) {
 	free(wvrtbuffer->wvrt_items);
 	wvrtbuffer->wvrt_items = wvrt_storage;
 	wvrtbuffer->wvrt_capacity = wvrtcapacity;
-	wvrtbuffer->wvrt_spare = 0;
 	return true;
 }
 
@@ -2195,7 +2212,6 @@ bool wvrt_array_try_extend(wvrt_array *buffer, wvrt_slice source) {
 	memcpy((unsigned char *)buffer->wvrt_items + (size_t)length * size,
 		source.wvrt_items, (size_t)source.wvrt_length * size);
 	buffer->wvrt_length = next;
-	buffer->wvrt_spare = 0;
 	return true;
 }
 
@@ -2279,7 +2295,6 @@ static const char *wvrt_array_try_append(wvrt_array *buffer, const void *value) 
 	size_t size = buffer->wvrt_element_size;
 	memcpy((unsigned char *)buffer->wvrt_items + (size_t)length * size, value, size);
 	buffer->wvrt_length = length + 1;
-	buffer->wvrt_spare = 0;
 	return NULL;
 }
 
@@ -2315,7 +2330,6 @@ static void wvrt_array_erase(wvrt_array *wvrtbuffer, size_t wvrtindex) {
 		memmove(wvrt_item, wvrt_item + wvrt_size, wvrt_tail * wvrt_size);
 	}
 	--wvrtbuffer->wvrt_length;
-	wvrtbuffer->wvrt_spare = 0;
 }
 
 // Copy the removed element into its result before shifting the tail.
@@ -2368,7 +2382,6 @@ void wvrt_array_truncate_at_span(wvrt_array *wvrtbuffer, uint32_t wvrtlength,
 	}
 	wvrt_array_drop_range(wvrtbuffer, wvrtlength, wvrtbuffer->wvrt_length);
 	wvrtbuffer->wvrt_length = wvrtlength;
-	wvrtbuffer->wvrt_spare = 0;
 }
 
 // Check endpoint order before deriving either the byte offset or the length.

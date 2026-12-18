@@ -22,8 +22,8 @@ typedef struct WvrtArray {
 	void (*wvrt_drop_element)(void *);
 	// Borrowed bridge stubs initialize only the leading items, length, and size.
 	uint32_t wvrt_capacity;
-	// Reserved spare-window state, initialized and cleared to zero.
-	uint32_t wvrt_spare;
+	// Only shared handles adjust this count. Exclusive owners still drop directly.
+	_Atomic uint32_t wvrt_references;
 	size_t wvrt_element_alignment;
 } wvrt_array;
 typedef struct { const void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_size; } wvrt_slice;
@@ -1095,6 +1095,11 @@ const void *wvrt_require_borrow_at_span(const void *wvrt_value, int32_t wvrt_fil
 // Check already-computed optional presence without accepting or narrowing its payload.
 void wvrt_optional_require_present_at_span(bool present, int32_t file, uint32_t start, uint32_t end);
 void wvrt_array_drop(wvrt_array *wvrt_buffer);
+wvrt_array *wvrt_array_retain(wvrt_array *owner);
+void wvrt_array_release(wvrt_array *owner);
+
+// Clone only the descriptor of a checked single-field shared record.
+#define wvrt_record_clone(type, source, field) ((type){.field = wvrt_array_retain((source)->field)})
 
 // Supply typed, expression-local storage for the displaced value and optional result.
 void *wvrt_record_exchange(void *place, void *incoming, size_t size);

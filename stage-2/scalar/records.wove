@@ -21,7 +21,7 @@
 	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 	(use wove-file "../source/c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
-	(use wove-file "../source/c_markers.wove" (only read_c_marker))
+	(use wove-file "../source/c_markers.wove" (only (type CMarker) read_c_marker))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner))
 	(use wove-file "../source/c_records.wove" (only (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
@@ -7789,6 +7789,34 @@
 
 	(let retention_marker "retain")
 	(let transferable_marker "c-ext-transferable")
+	(let shared_marker "shared")
+
+	(fn shared_declaration (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns CMarker)
+		(@doc "Only a declared Wove owner can opt into immutable sharing.")
+		(body
+			(if
+				(:or?
+					layout/name.ltz?
+					layout/declaration.ltz?
+					layout/native.nez?
+					(call is_generic_template layout))
+				(@doc "Synthetic layouts and templates have no live shared handle.")
+				(then
+					(return
+						(CMarker:new
+							(present false) (pointer false) (start 0u32) (end 0u32) (error 0u32)))))
+
+			(let declaration nodes[nodes[layout/name.to-u32]/parent.to-u32])
+			(return
+				(call read_c_marker
+					&source &nodes (call form_parts &source &nodes declaration) &shared_marker))))
+
+	(fn shared_layout (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns bool)
+		(@doc "Use the same validated declaration for access checks and final release.")
+		(body
+			(let marker (call shared_declaration &source &nodes layout))
+			(return marker/present)))
+
 	(let synchronized_marker "synchronized")
 	(let mutex_marker "c-ext-mutex")
 	(let condition_marker "c-ext-condition")
@@ -7945,6 +7973,33 @@
 							(call query_record &source &nodes &records (call record_type row)))
 						(@doc "A selector is an independent signed integer outside any nested input union.")
 						(then (return (call layout_error_at layout selector 23u32))))))
+
+			(let sharing (call shared_declaration &source &nodes layout))
+
+			(if sharing/error.nez?
+				(@doc "A malformed marker must never fall back to an exclusive owner.")
+				(then
+					(let-mut failure ok)
+					(set failure/file layout/file)
+					(set failure/start sharing/start)
+					(set failure/end sharing/end)
+					(set failure/error sharing/error)
+					(return failure)))
+
+			(if sharing/present
+				(@doc "A handle seals one owned array. Its only cleanup releases that reference.")
+				(then
+					(if
+						(:or?
+							(:ne? layout/count 1i32)
+							layout/drop_name.not-ltz?
+							(call is_enum_layout layout)
+							(:not?
+								(call is_owned_array_field
+									&source &nodes nodes[layout/first.to-u32])))
+						(@doc "There is no independent value or borrowed field to copy with the descriptor.")
+						(then
+							(return (call layout_error_at layout nodes[layout/name.to-u32] 23u32))))))
 
 			(let-mut retained -1i32)
 
@@ -8182,6 +8237,11 @@
 					(set field member/next_sibling)))
 
 			(let-mut updated (call layout_state layout layout/emit_row owns))
+
+			(if (:and? borrows sharing/present)
+				(@doc "A clone must outlive the original without retaining a local loan.")
+				(then (return (call layout_error_at layout nodes[layout/name.to-u32] 23u32))))
+
 			(set updated/retained_slot retained)
 			(set updated/borrows_bytes borrows)
 			(set updated/nested_borrows nested)
