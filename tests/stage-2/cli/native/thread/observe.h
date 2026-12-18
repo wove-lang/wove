@@ -20,9 +20,9 @@ int observe_join(pthread_t, void **);
 #define pthread_create observe_create
 #define pthread_join observe_join
 #ifdef OBSERVE_TRANSFER
-#include "wove_transfer.h"
+#include "transfer/wove_transfer.h"
 #else
-#include "wove_thread.h"
+#include "thread/wove_thread.h"
 #endif
 #undef pthread_join
 #undef pthread_create

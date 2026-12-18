@@ -8,10 +8,12 @@
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-lib "lib:collections/hash_filter" (only hash_filter_may_contain))
+	(use wove-lib "lib:path/posix" (only directory_width))
 	(use wove-file "../c/arguments.wove" (only (value c_open_variadic_tail) (value c_constant_array_count)))
 	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type NativeOperand)))
 	(use wove-file "../c/count_domain.wove" (only (type NativeCountBound) (type NativeCountInterval)))
 	(use wove-file "../c/gather.wove" (only (type NativeCountDomain)))
+	(use wove-file "../c/headers.wove" (only module_relative_header))
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../diagnostics/c_argument_reference_facts.wove" (only (type CArgumentReference) no_c_argument_reference))
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
@@ -40,7 +42,7 @@
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./output/effects.wove" (only output_effect))
 	(use wove-file "./owned.wove" (only is_byte_owner_descriptor optional_type_operand))
-	(use wove-file "./paths.wove" (only (type SuppliedFile)))
+	(use wove-file "./paths.wove" (only (type SuppliedFile) (value disk_source_kind)))
 	(use wove-file "./prepared.wove" (only prepare_file (type FileFacts)))
 	(use wove-file "./scan.wove" (only (type SourceNode) (type Token) semantic_tree_rows head_matches))
 	(use wove-file "./strings.wove" (only decode_string))
@@ -313,10 +315,28 @@
 			(return
 				(call find_selected_header &source &prepared/nodes &selected module/count file &key))))
 
-	(fn find_header_kind (params (arena &[]u8) (files &[]SuppliedFile) (key &[]u8) (context SelectionContext) (bundled bool) (flags &[]u8) (syntax (mut []FileFacts))) (returns HeaderMatch)
+	(fn same_header_directory (params (arena &[]u8) (left SuppliedFile) (right SuppliedFile)) (returns bool)
+		(@doc "Equal relative header keys identify one native file only within the same canonical source directory.")
+		(body
+			(if (:ne? right/source_kind disk_source_kind)
+				(@doc "A virtual path cannot name a sibling of a physical source.")
+				(then (return false)))
+
+			(let a &arena[left/path_start..left/path_end])
+			(let b &arena[right/path_start..right/path_end])
+			(return
+				(call same_bytes
+					&a 0u32 (call directory_width &a) &b 0u32 (call directory_width &b)))))
+
+	(fn find_header_kind (params (arena &[]u8) (files &[]SuppliedFile) (owner i32) (key &[]u8) (context SelectionContext) (bundled bool) (flags &[]u8) (syntax (mut []FileFacts))) (returns HeaderMatch)
 		(@doc "Reuse invocation-owned pristine syntax while finding one active provider of the requested provenance and diagnosing a later active block.")
 		(body
 			(let key_filter (call c_header_key_filter &key))
+			(let local
+				(:and?
+					(call module_relative_header &key)
+					(:lt? owner.to-u32 files.len)
+					(:eq? files[owner.to-u32]/source_kind disk_source_kind)))
 			(let-mut file 0i32)
 			(let-mut found -1i32)
 			(let-mut node -1i32)
@@ -335,7 +355,10 @@
 							(:or?
 								(:and? bundled input/bundled)
 								(:and? bundled.not? input/bundled.not?))
-							(call hash_filter_may_contain input/c_header_exclusions key_filter))
+							(call hash_filter_may_contain input/c_header_exclusions key_filter)
+							(:or?
+								local.not?
+								(call same_header_directory &arena files[owner.to-u32] input)))
 						(@doc "Keep canonical provider order and skip only files that cannot provide the decoded key.")
 						(then
 							(call prepare_file
@@ -373,18 +396,18 @@
 					(file found) (node node) (start start) (end end) (error 0u32)
 					(default_file -1i32) (default_node -1i32) (replace replace)))))
 
-	(fn find_c_header (params (arena &[]u8) (files &[]SuppliedFile) (key &[]u8) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts))) (returns HeaderMatch)
+	(fn find_c_header (params (arena &[]u8) (files &[]SuppliedFile) (owner i32) (key &[]u8) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts))) (returns HeaderMatch)
 		(@doc "Resolve the project header first, optionally inheriting one active bundled bridge.")
 		(body
 			(let project
-				(call find_header_kind &arena &files &key context false &flags (&mut syntax)))
+				(call find_header_kind &arena &files owner &key context false &flags (&mut syntax)))
 
 			(if (:or? project/error.gtz? project/replace)
 				(@doc "A whole replacement has no dependency on the bundled definition.")
 				(then (return project)))
 
 			(let bundled
-				(call find_header_kind &arena &files &key context true &flags (&mut syntax)))
+				(call find_header_kind &arena &files owner &key context true &flags (&mut syntax)))
 
 			(if (:or? project/node.ltz? bundled/error.gtz?)
 				(@doc "A bundled-only header is the primary scope when no project block is active.")

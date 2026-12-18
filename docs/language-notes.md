@@ -4105,6 +4105,12 @@ Source spans and authored paths retain their original bytes after expansion.
 
 ## Native build paths
 
+In a Wove file on disk, an explicit `./` header path in a `bridge c-header`
+or `use c-header` resolves beside the file that declares it. For example,
+`"./helper.h"` can travel with a library module without a caller-supplied
+include directory. Separate modules can use the same local filename.
+Bare names and angle-bracket headers retain the native include search rules.
+
 `build` retains generated C, headers and objects together in a flat `modules`
 directory. Toolchain queries, header and type probes, compilation and linking
 run from the caller's working directory. Raw relative include paths, forced
