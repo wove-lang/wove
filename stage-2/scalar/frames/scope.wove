@@ -4,6 +4,7 @@
 	(@doc "Prove that a synchronous operation receives protected data only inside a checked lock interval.")
 
 	(use wove-file "../../ir/expression/kinds.wove" (only (value field_projection_kind) (value direct_call_kind) (value parameter_reference_kind)))
+	(use wove-file "../../source/c_markers.wove" (only read_c_marker))
 	(use wove-file "../../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated comparison_symbol is_integer_comparison))
 	(use wove-file "../../source/module.wove" (only form_parts first_sequence_statement))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -12,13 +13,15 @@
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction)))
 	(use wove-file "../records.wove" (only record_receiver_type record_index is_record_type synchronized_layout (type ScalarRecord)))
-	(use wove-file "../syntax.wove" (only (value let_binding) if_statement))
+	(use wove-file "../syntax.wove" (only (value let_binding) if_statement (value while_statement)))
 
 	(fn scoped_lock (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site ScalarExpression)) (returns bool)
 		(@doc "Only the checked lock field of a sealed record has lexical hold evidence.")
 		(body
 			(match site/argument_mode
 				(@doc "Only paired native holds can use this proof.")
+				(case StorageMut)
+				(case StorageHeld)
 				(case StorageAcquire)
 				(case StorageRelease)
 				(case _ (return false)))
@@ -46,8 +49,8 @@
 			(Enter)
 			(Leave)))
 
-	(fn boundary_field (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (side Boundary)) (returns i32)
-		(@doc "A failed lock or unlock must terminate the process before the next statement.")
+	(fn checked_action (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns i32)
+		(@doc "A failed synchronization operation must terminate the process before the next statement.")
 		(body
 			(let branch statements[site.to-u32])
 
@@ -84,7 +87,18 @@
 				(@doc "Only the zero result continues to the next statement.")
 				(then (return -1i32)))
 
-			(let action expressions[test/first.to-u32])
+			(return test/first)))
+
+	(fn boundary_field (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (side Boundary)) (returns i32)
+		(@doc "Check the direct native operation at one end of the scope.")
+		(body
+			(let call_site (call checked_action &source &nodes &statements &expressions site))
+
+			(if call_site.ltz?
+				(@doc "A missing failure branch cannot prove a successful transition.")
+				(then (return -1i32)))
+
+			(let action expressions[call_site.to-u32])
 
 			(if
 				(:or?
@@ -124,29 +138,99 @@
 					(:eq? expressions[field/first.to-u32]/kind parameter_reference_kind)
 					(:eq? expressions[field/first.to-u32]/target receiver)))))
 
-	(fn scoped_projection (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
-		(@doc "Recognize only the selected lock, synchronous payload loan and matching unlock on the first parameter.")
+	(let wait_marker "c-ext-condition-wait")
+	(let notify_marker "c-ext-condition-notify")
+
+	(enum ConditionAction
+		(@doc "Waits release and reacquire a mutex. Notifications leave the current hold intact.")
+		(variants
+			(Wait)
+			(Notify)))
+
+	(fn condition_operand (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (branch i32) (receiver i32) (action ConditionAction)) (returns i32)
+		(@doc "Resolve a checked wait or notification to the exact condition field of this receiver.")
 		(body
-			(let begin caller/first_statement)
+			(let site (call checked_action &source &nodes &statements &expressions branch))
 
-			(if (:or? caller/arity.eqz? begin.ltz?)
-				(@doc "No owner can be selected.")
-				(then (return false)))
+			(if site.ltz?
+				(@doc "Success must be proven before proceeding.")
+				(then (return -1i32)))
 
-			(let middle nodes[begin.to-u32]/next_sibling)
+			(let op expressions[site.to-u32])
 
-			(if (:or? middle.ltz? nodes[middle.to-u32]/next_sibling.ltz?)
-				(@doc "Both the visit and the release are mandatory.")
-				(then (return false)))
+			(if (:or? (:ne? op/kind direct_call_kind) op/first.ltz? op/target.ltz?)
+				(@doc "Only a direct native function can promise condition semantics.")
+				(then (return -1i32)))
 
-			(let end nodes[middle.to-u32]/next_sibling)
-			(let binding statements[middle.to-u32])
+			(let native functions[op/target.to-u32])
 
-			(if (:or? (:ne? binding/kind let_binding) binding/value.ltz?)
-				(@doc "The callback is evaluated once in an immutable binding.")
-				(then (return false)))
+			(if (:or? native/body.not-ltz? native/declaration.ltz?)
+				(@doc "User functions cannot assume native synchronization roles.")
+				(then (return -1i32)))
 
-			(let visit expressions[binding/value.to-u32])
+			(let declaration (call form_parts &source &nodes nodes[native/declaration.to-u32]))
+			(let condition expressions[op/first.to-u32])
+
+			(match condition/argument_mode
+				(@doc "The condition is always an initialized mutable loan.")
+				(case StorageMut)
+				(case _ (return -1i32)))
+
+			(if
+				(:or?
+					condition/first.ltz?
+					(:lt? expressions[condition/first.to-u32]/target 2i32)
+					(:not?
+						(call direct_field
+							&expressions condition/first receiver
+							expressions[condition/first.to-u32]/target)))
+				(@doc "Only fields following the payload belong to this condition set.")
+				(then (return -1i32)))
+
+			(let second nodes[op/first.to-u32]/next_sibling)
+
+			(match action
+				(@doc "A notification uses one condition. A wait also needs its owner's mutex.")
+				(case Notify
+					(let marker (call read_c_marker &source &nodes declaration &notify_marker))
+
+					(if (:or? second.not-ltz? marker/error.nez? marker/present.not?)
+						(@doc "Reject ordinary mutators and extra operands.")
+						(then (return -1i32))))
+				(case Wait
+					(let marker (call read_c_marker &source &nodes declaration &wait_marker))
+
+					(if
+						(:or?
+							second.ltz?
+							nodes[second.to-u32]/next_sibling.not-ltz?
+							marker/error.nez?
+							marker/present.not?)
+						(@doc "The bridge promises reacquisition on zero.")
+						(then (return -1i32)))
+
+					(let lock expressions[second.to-u32])
+
+					(match lock/argument_mode
+						(@doc "Some targets declare a loss of ownership on an unrecoverable error.")
+						(case StorageHeld)
+						(case StorageRelease)
+						(case _ (return -1i32)))
+
+					(if (:not? (call direct_field &expressions lock/first receiver 0i32))
+						(@doc "A different mutex cannot protect the resumed visit.")
+						(then (return -1i32)))))
+
+			(return op/first)))
+
+	(fn callback_field (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (site i32) (receiver i32)) (returns i32)
+		(@doc "The payload loan ends with this scalar-returning direct Wove call, before any wait or unlock.")
+		(body
+			(if site.ltz?
+				(@doc "Missing callbacks cannot borrow the payload.")
+				(then (return -1i32)))
+
+			(let visit expressions[site.to-u32])
 
 			(if
 				(:or?
@@ -157,16 +241,111 @@
 					(:not? (call is_builtin_scalar visit/type))
 					nodes[visit/first.to-u32]/next_sibling.not-ltz?)
 				(@doc "Only a checked Wove operation returning a scalar can borrow the protected data.")
-				(then (return false)))
+				(then (return -1i32)))
 
 			(let payload expressions[visit/first.to-u32]/projection)
+
+			(if (:not? (call direct_field &expressions payload receiver 1i32))
+				(@doc "The predicate and callback must borrow the same owner's data.")
+				(then (return -1i32)))
+
+			(return payload)))
+
+	(fn scoped_projection (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Recognize only the selected lock, synchronous payload loan and matching unlock on the first parameter.")
+		(body
+			(let begin caller/first_statement)
+
+			(if (:or? caller/arity.eqz? begin.ltz?)
+				(@doc "No owner can be selected.")
+				(then (return false)))
+
 			(let lock
 				(call boundary_field &source &nodes &statements &expressions begin Boundary:Enter))
-			(let unlock
-				(call boundary_field &source &nodes &statements &expressions end Boundary:Leave))
-			(return
-				(:and?
-					(:or? (:eq? site lock) (:eq? site unlock) (:eq? site payload))
-					(call direct_field &expressions lock caller/params 0i32)
-					(call direct_field &expressions payload caller/params 1i32)
-					(call direct_field &expressions unlock caller/params 0i32))))))
+
+			(if (:not? (call direct_field &expressions lock caller/params 0i32))
+				(@doc "A successful acquisition dominates every subsequent field loan.")
+				(then (return false)))
+
+			(let-mut allowed (:eq? site lock))
+			(let-mut middle nodes[begin.to-u32]/next_sibling)
+
+			(if (:and? middle.not-ltz? (:eq? statements[middle.to-u32]/kind while_statement))
+				(@doc "A waiting visitor retests a fresh predicate borrow after every wakeup.")
+				(then
+					(let loop statements[middle.to-u32])
+					(let predicate
+						(call callback_field
+							&nodes &functions &expressions loop/value caller/params))
+
+					(if (:or? predicate.ltz? loop/first.ltz?)
+						(@doc "No reference may remain live while the mutex is released.")
+						(then (return false)))
+
+					(let body (call form_parts &source &nodes nodes[loop/first.to-u32]))
+					(let branch (call first_sequence_statement &source &nodes body/operands))
+
+					(if (:or? branch.ltz? nodes[branch.to-u32]/next_sibling.not-ltz?)
+						(@doc "The body performs exactly one checked wait.")
+						(then (return false)))
+
+					(let wait
+						(call condition_operand
+							&source &nodes &functions &statements &expressions branch caller/params
+							ConditionAction:Wait))
+
+					(if wait.ltz?
+						(@doc "A failed wait cannot resume the visit.")
+						(then (return false)))
+
+					(set allowed
+						(:or?
+							allowed
+							(:eq? site predicate)
+							(:eq? site expressions[wait.to-u32]/first)
+							(:eq? site expressions[nodes[wait.to-u32]/next_sibling.to-u32]/first)))
+					(set middle nodes[middle.to-u32]/next_sibling)))
+
+			(if (:or? middle.ltz? nodes[middle.to-u32]/next_sibling.ltz?)
+				(@doc "Both the visit and the release are mandatory.")
+				(then (return false)))
+
+			(let binding statements[middle.to-u32])
+
+			(if (:ne? binding/kind let_binding)
+				(@doc "The operation executes exactly once in an immutable binding.")
+				(then (return false)))
+
+			(let payload
+				(call callback_field &nodes &functions &expressions binding/value caller/params))
+
+			(if payload.ltz?
+				(@doc "A successful visit cannot export the payload loan.")
+				(then (return false)))
+
+			(let-mut end nodes[middle.to-u32]/next_sibling)
+
+			(while end.not-ltz?
+				(@doc "Only checked notifications may intervene before the matching release.")
+				(body
+					(let unlock
+						(call boundary_field
+							&source &nodes &statements &expressions end Boundary:Leave))
+
+					(if (call direct_field &expressions unlock caller/params 0i32)
+						(@doc "Only the exact sites proven on this path may select a protected field.")
+						(then (return (:or? allowed (:eq? site payload) (:eq? site unlock)))))
+
+					(let notify
+						(call condition_operand
+							&source &nodes &functions &statements &expressions end caller/params
+							ConditionAction:Notify))
+
+					(if notify.ltz?
+						(@doc "Reject a missing release or arbitrary control flow.")
+						(then (return false)))
+
+					(set allowed (:or? allowed (:eq? site expressions[notify.to-u32]/first)))
+					(set end nodes[end.to-u32]/next_sibling)))
+
+			(return false))))

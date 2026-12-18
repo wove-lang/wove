@@ -1,0 +1,62 @@
+(module condition_scope
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "<pthread.h>" (only (type Mutex) (type Condition) pthread_mutex_init pthread_cond_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_wait pthread_cond_broadcast))
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "./pool" (only open_pool try_map_shared_on))
+
+	(struct State (fields (arrived i32)))
+
+	(struct Gate
+		(@pragma (synchronized lock data))
+		(fields (lock Mutex) (data State) (changed Condition)))
+
+	(fn arrive (params (data (mut State))) (returns i32)
+		(body
+			(set data/arrived data/arrived.inc)
+			(return data/arrived)))
+
+	(fn waiting (params (data (mut State))) (returns bool)
+		(body (return (:lt? data/arrived 2i32))))
+
+	(fn read_count (params (data (mut State))) (returns i32)
+		(body (return data/arrived)))
+
+	(fn announce (params (gate &Gate)) (returns i32)
+		(body
+			(if (call pthread_mutex_lock (&mut gate/lock)).nez? (then (call abort)))
+			(let count (call arrive (&mut gate/data)))
+			(if (call pthread_cond_broadcast (&mut gate/changed)).nez? (then (call abort)))
+			(if (call pthread_mutex_unlock (&mut gate/lock)).nez? (then (call abort)))
+			(return count)))
+
+	(fn await_both (params (gate &Gate)) (returns i32)
+		(body
+			(if (call pthread_mutex_lock (&mut gate/lock)).nez? (then (call abort)))
+			(while (call waiting (&mut gate/data))
+				(body
+					(if (call pthread_cond_wait (&mut gate/changed) (&mut gate/lock)).nez? (then (call abort)))))
+			(let count (call read_count (&mut gate/data)))
+			(if (call pthread_mutex_unlock (&mut gate/lock)).nez? (then (call abort)))
+			(return count)))
+
+	(fn rendezvous (params (gate &Gate) (input i32)) (returns i32)
+		(body
+			(let first (call announce &gate))
+			(return (:add first (call await_both &gate)))))
+
+	(fn main (params (args &[]&[]u8)) (returns i32)
+		(body
+			(let-mut lock (native:alloc Mutex))
+			(let-mut changed (native:alloc Condition))
+			(if (call pthread_mutex_init (&mut lock) null).nez? (then (return 1i32)))
+			(if (call pthread_cond_init (&mut changed) null).nez? (then (return 2i32)))
+			(let gate (Gate:new (lock (move lock)) (data (State:new (arrived 0i32))) (changed (move changed))))
+			(let opened (call open_pool 2u32 2u32))
+			(let pool (move opened.unwrap))
+			(let inputs ([]:alloc i32 2u32))
+			(let batch (call (specialize try_map_shared_on Gate rendezvous) &pool &gate &inputs 2u32))
+			(let results (move batch.unwrap))
+			(if (:ne? (:add results[0u32] results[1u32]) 7i32) (then (return 3i32)))
+			(return 42i32))))
