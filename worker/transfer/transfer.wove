@@ -2,70 +2,106 @@
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
-	(use wove-file "../thread" (only (type Invocation) deliver take_result take_job))
+	(use c-header "<pthread.h>" (only (type Joinable) PTHREAD_CANCEL_DISABLE pthread_create pthread_join pthread_setcancelstate))
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "../thread" (only (type Invocation) deliver take_result take_job protected_entry))
 
-	(bridge c-header "./wove_transfer.h"
-
-		(type Handle
-			(@pragma (c-ext-owned (drop wove_transfer_drop)))
-			(c-type "WoveTransfer *"))
-
-		(fn wove_transfer_start (generic (type T)) (params (run (fn-type (params (mut
-								(@pragma (c-ext-void-ptr))
-								T)) (returns void))) (frame (mut
-						(@pragma (c-ext-void-ptr))
-						T))) (returns Handle)
-			(@pragma (c-ext-callback-exchange run) (c-ext-callback-source run (object frame))))
-
-		(fn wove_transfer_join (generic (type T)) (params (thread Handle) (run (fn-type (params (mut
-								(@pragma (c-ext-void-ptr))
-								T)) (returns void))) (frame (mut
-						(@pragma (c-ext-void-ptr))
-						T))) (returns bool)
-			(@pragma (c-ext-callback-exchange run) (c-ext-callback-source run (object frame))))
-
-		(fn wove_transfer_drop (params (thread Handle)) (returns void)))
-
-	(use c-header "./wove_transfer.h" (only (type Handle) wove_transfer_start wove_transfer_join))
-
-	(struct Right
-		(@doc "Own one native join right with automatic abandonment cleanup.")
-		(fields
-			(handle Handle)))
-
-	(struct Pending
-		(@doc "Tie the right to its original concrete frame type across calls.")
+	(struct Task
+		(@doc "Publish completion only after the supplied operation returns normally.")
 		(generic (type T Send))
 		(fields
-			(right Right)))
+			(frame T)
+			(completed bool)))
+
+	(struct Pending
+		(@doc "Retain the unique join right with the stable storage of its operation.")
+		(@pragma (drop dispose) (retain id frames))
+		(generic (type T Send))
+		(fields
+			(id Joinable)
+			(frames [](specialize Task T))))
+
+	(fn done (generic (type T Send)) (params (task &(specialize Task T))) (returns bool)
+		(@doc "Inspect only the joined task, without copying its owning payload.")
+		(body
+			(return task/completed)))
+
+	(fn dispose (generic (type T Send)) (params (pending (mut (specialize Pending T)))) (returns void)
+		(@doc "Synchronize before collecting or dropping any payload, including abandoned queue entries.")
+		(body
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(then (call abort)))
+			(if (i32:not-eqz? (call pthread_join pending/id null))
+				(then (call abort)))
+			(if (bool:not? (call (specialize done T) &pending/frames[0u32]))
+				(then (call abort)))
+			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(then (call abort)))))
+
+	(fn execute (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (task (mut (specialize Task T)))) (returns void)
+		(@doc "The worker alone may access the captured frame before the join.")
+		(body
+			(call Run (&mut task/frame))
+			(set task/completed true)))
 
 	(fn start (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns (optional (specialize Pending T)))
-		(@doc "Transfer one independent frame to a dedicated thread, keeping the caller's original value on refusal.")
+		(@doc "Prepare storage and all empty replacements before transferring one independent frame.")
 		(body
-			(let handle (call (specialize wove_transfer_start T) (fn-ref Run) (&mut frame)))
-
-			(if (owner:is-null handle)
-				(@doc "No join right exists after refusal.")
+			(let storage ([]:try-alloc (specialize Task T) 1u32))
+			(if (optional:none? storage)
 				(then (return (optional:none (specialize Pending T)))))
+			(let-mut frames (move (optional:unwrap storage)))
+			(let saved (struct:try-take T (&mut frame)))
+			(if (optional:none? saved)
+				(then (return (optional:none (specialize Pending T)))))
+			(let original (move (optional:unwrap saved)))
+			([]:set frames
+				0u32
+				(struct:new (specialize Task T) (frame (move original)) (completed false)))
+			(let-mut id (struct:alloc Joinable))
+
+			(if
+				(i32:not-eqz?
+					(call pthread_create
+						(&mut id) null
+						(fn-ref
+							(specialize
+								protected_entry
+								(specialize Task T)
+								(fn-ref (specialize execute T Run))))
+						(&mut frames[0u32])))
+				(@doc "Refusal leaves the frame exclusively ours, so rollback needs no allocation.")
+				(then
+					(let task ([]:remove frames 0u32))
+					(let restored (move task/frame))
+					(call (specialize restore T) (move restored) (&mut frame))
+					(return (optional:none (specialize Pending T)))))
 
 			(return
-				(optional:some
-					(struct:new (specialize Pending T)
-						(right (struct:new Right (handle (move handle)))))))))
+				(optional:some (struct:new (specialize Pending T) (id id) (frames (move frames)))))))
+
+	(fn restore (generic (type T Send)) (params (result T) (frame (mut T))) (returns void)
+		(@doc "Rollback and collection install an existing owner without another allocation.")
+		(body
+			(let displaced (struct:replace T (move result) (&mut frame)))))
 
 	(fn join (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pending (specialize Pending T)) (frame (mut T))) (returns bool)
-		(@doc "Move a matching result into the destination and release the storage it replaces.")
+		(@doc "Synchronize through the retained owner and retire the destination it replaces.")
 		(body
-			(return
-				(call (specialize wove_transfer_join T)
-					(move pending/right/handle) (fn-ref Run) (&mut frame)))))
+			(let-mut frames (move pending/frames))
+			(let task ([]:remove frames 0u32))
+			(let result (move task/frame))
+			(call (specialize restore T) (move result) (&mut frame))
+			(return true)))
 
 	(struct Submission
 		(@doc "Hold the original job on refusal or the replacement frame and join right on success.")
 		(generic (type T Send) (type R Send))
 		(fields
 			(frame (specialize Invocation T R))
-			(pending (optional Right))))
+			(pending (optional (specialize Pending (specialize Invocation T R))))))
 
 	(fn spawn (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (job T)) (returns (specialize Submission T R))
 		(@doc "Send a job to an independent thread and keep its destination until collection.")
@@ -87,21 +123,16 @@
 			(let-mut frame
 				(struct:new (specialize Invocation T R)
 					(jobs (move jobs)) (results ([]:alloc R 0u32))))
-			(let handle
-				(call (specialize wove_transfer_start (specialize Invocation T R))
-					(fn-ref (specialize deliver T R Run)) (&mut frame)))
-
-			(if (owner:is-null handle)
-				(@doc "No worker has touched the caller's job.")
-				(then
-					(return
-						(struct:new (specialize Submission T R)
-							(frame (move frame)) (pending (optional:none Right))))))
-
+			(let pending
+				(call
+					(specialize
+						start
+						(specialize Invocation T R)
+						(fn-ref (specialize deliver T R Run)))
+					(&mut frame)))
 			(return
 				(struct:new (specialize Submission T R)
-					(frame (move frame))
-					(pending (optional:some (struct:new Right (handle (move handle)))))))))
+					(frame (move frame)) (pending (move pending))))))
 
 	(fn accepted (generic (type T Send) (type R Send)) (params (submission &(specialize Submission T R))) (returns bool)
 		(@doc "Only an accepted job owns a join right.")
@@ -120,8 +151,12 @@
 			(let pending (move submission/pending))
 			(let right (move (optional:unwrap pending)))
 			(let ok
-				(call (specialize wove_transfer_join (specialize Invocation T R))
-					(move right/handle) (fn-ref (specialize deliver T R Run)) (&mut frame)))
+				(call
+					(specialize
+						join
+						(specialize Invocation T R)
+						(fn-ref (specialize deliver T R Run)))
+					(move right) (&mut frame)))
 			(return (call (specialize take_result T R) (move frame)))))
 
 	(fn join_all (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (pending [](specialize Submission T R))) (returns []R)
@@ -150,8 +185,8 @@
 		(@doc "Reuse the empty replacement frame and retain only join rights in submission order.")
 		(generic (type T Send) (type R Send))
 		(fields
-			(items []Right)
-			(ready []Right)
+			(items [](specialize Pending (specialize Invocation T R)))
+			(ready [](specialize Pending (specialize Invocation T R)))
 			(frame (specialize Invocation T R))))
 
 	(fn queue (generic (type T Send) (type R Send)) (params) (returns (specialize Queue T R))
@@ -159,7 +194,8 @@
 		(body
 			(return
 				(struct:new (specialize Queue T R)
-					(items ([]:alloc Right 0u32)) (ready ([]:alloc Right 0u32))
+					(items ([]:alloc (specialize Pending (specialize Invocation T R)) 0u32))
+					(ready ([]:alloc (specialize Pending (specialize Invocation T R)) 0u32))
 					(frame
 						(struct:new (specialize Invocation T R)
 							(jobs ([]:alloc T 0u32)) (results ([]:alloc R 0u32))))))))
@@ -175,15 +211,18 @@
 		(body
 			(return (optional:some (struct:new (specialize Refused T) (job (move job)))))))
 
-	(fn length (params (items &[]Right)) (returns u32)
+	(fn length (generic (type T Send) (type R Send)) (params (items &[](specialize Pending (specialize Invocation T R)))) (returns u32)
 		(@doc "Read the number of uncollected rights.")
 		(body
-			(return items.len)))
+			(return ([]:len items))))
 
 	(fn queued (generic (type T Send) (type R Send)) (params (pending &(specialize Queue T R))) (returns u32)
 		(@doc "Count admitted jobs that still need collection.")
 		(body
-			(return (u32:add (call length &pending/items) (call length &pending/ready)))))
+			(return
+				(u32:add
+					(call (specialize length T R) &pending/items)
+					(call (specialize length T R) &pending/ready)))))
 
 	(fn try_enqueue (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (pending (mut (specialize Queue T R))) (job T)) (returns (optional (specialize Refused T)))
 		(@doc "Reserve queue and frame storage before launch so refusal always returns the original job.")
@@ -194,7 +233,7 @@
 				(@doc "Keep the complete queue length representable.")
 				(then (return (call (specialize refuse T) (move job)))))
 
-			(let used (call length &pending/items))
+			(let used (call (specialize length T R) &pending/items))
 
 			(if (bool:or? (u32:eqz? used) (u32:eq? (u32:and used (u32:dec used)) 0u32))
 				(@doc "Grow both stacks at the same power-of-two boundaries before admitting another job.")
@@ -221,24 +260,28 @@
 				(then (return (call (specialize refuse T) (move job)))))
 
 			([]:push pending/frame/jobs (move job))
-			(let handle
-				(call (specialize wove_transfer_start (specialize Invocation T R))
-					(fn-ref (specialize deliver T R Run)) (&mut pending/frame)))
+			(let launched
+				(call
+					(specialize
+						start
+						(specialize Invocation T R)
+						(fn-ref (specialize deliver T R Run)))
+					(&mut pending/frame)))
 
-			(if (owner:is-null handle)
+			(if (optional:none? launched)
 				(@doc "A refused launch restores the original job before returning.")
 				(then (return (call (specialize refuse T) ([]:remove pending/frame/jobs 0u32)))))
 
-			([]:push pending/items (struct:new Right (handle (move handle))))
+			([]:push pending/items (move (optional:unwrap launched)))
 			(return (optional:none (specialize Refused T)))))
 
 	(fn take_first (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (pending (mut (specialize Queue T R)))) (returns R)
 		(@doc "Join the earliest admitted job into the reusable frame.")
 		(body
-			(if (u32:eq? (call length &pending/ready) 0u32)
+			(if (u32:eq? (call (specialize length T R) &pending/ready) 0u32)
 				(@doc "Reverse each batch once in the reserved space so successive removals pop the oldest right.")
 				(then
-					(let-mut count (call length &pending/items))
+					(let-mut count (call (specialize length T R) &pending/items))
 
 					(while (u32:nez? count)
 						(@doc "Move every join obligation exactly once before collecting any of this batch.")
@@ -247,9 +290,13 @@
 							(let item ([]:remove pending/items count))
 							([]:push pending/ready (move item))))))
 
-			(let last (call length &pending/ready))
+			(let last (call (specialize length T R) &pending/ready))
 			(let right ([]:remove pending/ready (u32:sub last 1u32)))
 			(let ok
-				(call (specialize wove_transfer_join (specialize Invocation T R))
-					(move right/handle) (fn-ref (specialize deliver T R Run)) (&mut pending/frame)))
+				(call
+					(specialize
+						join
+						(specialize Invocation T R)
+						(fn-ref (specialize deliver T R Run)))
+					(move right) (&mut pending/frame)))
 			(return ([]:remove pending/frame/results 0u32)))))

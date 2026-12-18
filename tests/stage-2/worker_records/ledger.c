@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 /* The instrumentation itself must reach the real POSIX functions. */
+#undef abort
 #undef pthread_create
 #undef pthread_join
 #include <errno.h>
@@ -181,7 +182,7 @@ int fixture_worker_join(pthread_t thread, void **result) {
 	return status;
 }
 
-// Only the transfer adapter may report the terminal join fault. Ordinary aborts remain failures.
+// Accept termination only after the instrumented join failed on the expected retirement.
 _Noreturn void fixture_transfer_abort(void) {
 	require(mode == queue_join || mode == queue_discard_join);
 	require(atomic_load(&fault) && atomic_load(&joins) == 2 && atomic_load(&creates) == 3);
