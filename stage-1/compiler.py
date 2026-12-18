@@ -1319,7 +1319,8 @@ class FunctionEmitter:
 				raise SourceError(node.tag_line)
 			operation = alias
 		# Pass the implicit receiver through ordinary borrow and call checking.
-		if isinstance(kind, Record) and (method := self.operations.get((kind, operation))) and method.receiver is not None:
+		record = kind.record if isinstance(kind, RecordRef) else kind
+		if isinstance(record, Record) and (method := self.operations.get((record, operation))) and method.receiver is not None:
 			# A borrowed self parameter takes the address of the original place.
 			if isinstance(method.receiver, RecordRef):
 				receiver = Form("&mut" if method.receiver.writable else "&", (receiver,), node.line, tag_line=node.tag_line)
@@ -3400,21 +3401,24 @@ def trait_members(nodes: tuple[Node, ...]) -> dict[tuple[str, str], Form]:
 	return members
 
 
-# Resolve the local record implementations used by the shared hashing modules.
+# Resolve explicit receiver bindings after ordinary and specialized imports are available.
 def bind_implementation(module: Module, node: Form) -> None:
-	# Both the contract and the implementing record must be available.
+	# Both forms require a record and at least one member.
 	if len(node.operands) < 2:
 		raise SourceError(node.line)
-	name, subject, *items = node.operands
-	trait = module.trait_bindings.get(identifier(name))
-	record = module.records.get(identifier(subject))
-	# Keep implementation lookup local to the defining record.
-	if trait is None or record is None:
-		raise SourceError(node.line)
-	contract = trait_members(trait.operands[1:])
+	subject, *items = node.operands
+	contract = None
+	# A named contract precedes its implementing type.
+	if getattr(items[0], "tag", None) not in ("fn", "type"):
+		trait = module.trait_bindings.get(identifier(subject))
+		if trait is None:
+			raise SourceError(node.line)
+		subject, *items = items
+		contract = trait_members(trait.operands[1:])
+	record = module.type_bindings.get(identifier(subject))
 	mappings = trait_members(tuple(items))
-	# Specialization requires a complete mapping.
-	if contract.keys() != mappings.keys():
+	# Inherent bindings derive their signature from the first parameter.
+	if not isinstance(record, Record) or (contract is not None and contract.keys() != mappings.keys()):
 		raise SourceError(node.line)
 	types = {"Self": subject}
 	# Resolve associated types before checking any operation.
@@ -3423,6 +3427,8 @@ def bind_implementation(module: Module, node: Form) -> None:
 		_, target = checked_form(item, arity=2).operands
 		# Associated types have no default in the seed subset.
 		if item.tag == "type":
+			if contract is None:
+				raise SourceError(item.line)
 			checked_form(contract[key], arity=1)
 			types[key[1]] = target
 	# Match every specialized signature against its ordinary function.
@@ -3431,16 +3437,26 @@ def bind_implementation(module: Module, node: Form) -> None:
 		if item.tag != "fn":
 			continue
 		target = item.operands[1]
-		function = module.functions.get(identifier(target))
-		_, params, result = checked_form(contract[key], arity=3).operands
-		fields, returns = read_signature(specialize(params, types), specialize(result, types), module.type_bindings)
+		function = module.bindings.get(identifier(target))
 		method = record, key[1]
-		# Reject ambiguous dispatch and mismatched parameters or result types.
-		if method in module.operations or function is None or returns != function.result or tuple(fields.values()) != tuple(kind for _, kind in function.params):
+		# Only concrete Wove functions can implement an unambiguous method.
+		if method in module.operations or not isinstance(function, Function):
 			raise SourceError(item.line)
-		receiver = fields.get("self")
-		# A receiver must be first and refer to the implementing record.
-		if receiver is not None and (next(iter(fields)) != "self" or receiver not in (record, RecordRef(record), RecordRef(record, True))):
+		actual = tuple(kind for _, kind in function.params)
+		# An inherent method must take its receiver as the first argument.
+		if contract is None:
+			if not actual:
+				raise SourceError(item.line)
+			receiver = actual[0]
+		else:
+			_, params, result = checked_form(contract[key], arity=3).operands
+			fields, returns = read_signature(specialize(params, types), specialize(result, types), module.type_bindings)
+			# Associated functions omit self entirely.
+			if returns != function.result or tuple(fields.values()) != actual or ("self" in fields and next(iter(fields)) != "self"):
+				raise SourceError(item.line)
+			receiver = fields.get("self")
+		# A receiver must refer to the implementing record.
+		if receiver is not None and receiver not in (record, RecordRef(record), RecordRef(record, True)):
 			raise SourceError(item.line)
 		module.operations[method] = TraitOperation(target, receiver)
 
@@ -3500,9 +3516,6 @@ def prepare_functions(module: Module, *, entry: bool) -> None:
 				or tuple(kind for _, kind in target.params) != (RecordRef(record, True),)):
 				raise SourceError(hook.line)
 			hook.target = target
-		# Trait calls lower to ordinary functions in the implementing module.
-		for declaration in module.implementations:
-			bind_implementation(module, declaration)
 	module.bindings.update(module.functions)
 	module.value_bindings.update((name, declaration.binding) for name, declaration in module.values.items())
 
@@ -4526,6 +4539,19 @@ class SeedInstances:
 						if isinstance(member.kind, Form):
 							kind = self.lower(owner, member.kind)
 							record.fields[name] = replace(member, kind=identifier(kind) if isinstance(kind, Atom) else kind)
+				# Only the target of an implementation method is a function application.
+				for index, impl in enumerate(module.implementations):
+					members = []
+					# Lower the subject, associated types and operation targets in their own namespaces.
+					for member in impl.operands:
+						# Preserve the method name separately from its specialization.
+						if getattr(member, "tag", None) == "fn":
+							name, target = checked_form(member, "fn", 2).operands
+							member = replace(member, operands=(name, self.lower(owner, target, "fn")))
+						else:
+							member = self.lower(owner, member)
+						members.append(member)
+					module.implementations[index] = replace(impl, operands=tuple(members))
 				# Keep iteration stable when this module also defines a requested template.
 				for name, fn in list(module.function_declarations.items()):
 					module.function_declarations[name] = self.lower(owner, fn)
@@ -4552,6 +4578,11 @@ class SeedInstances:
 				if expected != tuple(t for _, t in target.params) or result_type(result, records) != target.result:
 					raise SourceError(site.line)
 			self.modules[owner].bindings[local] = target
+		# Specialized targets can refer to later functions in the import graph.
+		for module in self.modules.values():
+			with source_file(module.filename):
+				for declaration in module.implementations:
+					bind_implementation(module, declaration)
 
 
 # Identify files across spelling aliases, symbolic links, and hard links.
