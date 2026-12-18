@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Capture the existing exact immutable canonical reference paths and explicit ordinary helper result producers. Mutable storage supplies demand candidates only through its separate capture entry; no body planner or additional alias traversal is introduced.")
 
-	(use wove-file "../../../../ir/expression/kinds.wove" (only (value parameter_reference_kind) (value local_reference_kind) (value field_projection_kind) (value direct_call_kind) (value place_borrow_kind) (value borrowed_carrier_move_kind)))
+	(use wove-file "../../../../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../../../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../../../borrowed_places.wove" (only (value named_carrier_borrow)))
@@ -52,7 +52,7 @@
 
 			(let row expressions[site.to-u32])
 
-			(if (:and? candidates (:eq? row/kind borrowed_carrier_move_kind))
+			(if (:and? candidates (call is_operation row/kind Operation:BorrowedCarrierMove))
 				(@doc "A whole move of an exact retained candidate propagates only incoming demand. Its current temporary bundle is still proved by ordered transfer and call validation, never by this path.")
 				(then
 					(if
@@ -67,7 +67,7 @@
 
 					(if
 						(:or?
-							(:ne? original/kind local_reference_kind)
+							(:not? (call is_operation original/kind Operation:LocalReference))
 							(:ne? original/type row/type))
 						(@doc "Only the exact original local reference can supply this move candidate.")
 						(then (return 0u32)))
@@ -83,192 +83,64 @@
 
 					(return demand)))
 
-			(if (:eq? row/kind direct_call_kind)
-				(@doc "A fixed ordinary helper result keeps its original declared-source association as a logical producer. Its certificate and actual current return remain separate mandatory proofs; native and unknown calls cannot acquire this node.")
-				(then
-					(if
-						(:or?
-							row/target.ltz?
-							(:not-lt? row/target.to-u32 functions.len)
-							(:not? (call is_place_reference row/type)))
-						(@doc "A helper-result path requires an existing callee and represented pointer result.")
-						(then (return 0u32)))
+			(match row/kind
+				(@doc "Computed operands retain their separate lowering rules.")
+				(case Simple
+					(let selected_operation)
 
-					(let callee functions[row/target.to-u32])
-
-					(if (:or? callee/body.ltz? callee/c_variadic.nez? (:ne? callee/result row/type))
-						(@doc "The helper must have an ordinary body and exact declared result type.")
-						(then (return 0u32)))
-
-					(if
-						(:or?
-							(:lt? callee/return_source callee/params)
-							(:not-lt? callee/return_source (:add callee/params callee/arity)))
-						(@doc "The declared source must lie within the helper's original parameter interval.")
-						(then (return 0u32)))
-
-					(if
-						(:or?
-							callee/return_source.ltz?
-							(:not-lt? callee/return_source.to-u32 parameters.len))
-						(@doc "The declared source parameter must exist in the checked inventory.")
-						(then (return 0u32)))
-
-					(let source (call returned_call_argument row))
-
-					(if (:or? source.ltz? (:not-lt? source.to-u32 expressions.len))
-						(@doc "The helper's actual lender must have its bounded original expression.")
-						(then (return 0u32)))
-
-					(let formal parameters[callee/return_source.to-u32])
-
-					(if (:ne? expressions[source.to-u32]/type formal/type)
-						(@doc "The checked actual lender must retain the exact formal type.")
-						(then (return 0u32)))
-
-					(let target (call place_reference_target &records row/type))
-
-					(if (:not? (call is_exclusive_carrier &records target))
-						(@doc "The selected result target must be an admitted exclusive carrier.")
-						(then (return 0u32)))
-
-					(let parent
-						(call capture_reference_path_in_mode
-							(&mut graph) &nodes &records &statements &expressions &parameters
-							&functions caller source remaining.dec candidates (&mut capture)))
-					(return
-						(call intern_reference_result
-							(&mut graph) parent source site row/target callee/return_source
-							formal/type row/type (call is_mutable_place_reference row/type)))))
-
-			(if (:eq? row/kind parameter_reference_kind)
-				(@doc "Only this exact original formal interval supplies a root; matching types or source spellings in another signature never substitute.")
-				(then
-					(if
-						(:or?
-							(:lt? row/target caller/params)
-							(:not-lt? row/target (:add caller/params caller/arity)))
-						(@doc "An original formal root must belong to this caller's signature.")
-						(then (return 0u32)))
-
-					(if (:or? row/target.ltz? (:not-lt? row/target.to-u32 parameters.len))
-						(@doc "The original formal must exist in the checked parameter inventory.")
-						(then (return 0u32)))
-
-					(let formal parameters[row/target.to-u32])
-
-					(if (:ne? formal/type row/type)
-						(@doc "The formal root must retain its exact declared type.")
-						(then (return 0u32)))
-
-					(return
-						(call intern_reference_formal_with_access
-							(&mut graph) row/target row/type
-							(:or?
-								(:not? (call is_place_reference row/type))
-								(call is_mutable_place_reference row/type))))))
-
-			(if (:eq? row/kind local_reference_kind)
-				(@doc "An immutable local copy preserves its exact current association. Mutable bindings, iteration items and projected storage have no static original-formal proof here.")
-				(then
-					(if (:or? row/target.ltz? (:not-lt? row/target.to-u32 nodes.len))
-						(@doc "A local path requires its bounded original name.")
-						(then (return 0u32)))
-
-					(let declaration nodes[row/target.to-u32]/parent)
-
-					(if (:or? declaration.ltz? (:not-lt? declaration.to-u32 statements.len))
-						(@doc "The original local declaration must have a checked statement row.")
-						(then (return 0u32)))
-
-					(let binding statements[declaration.to-u32])
-
-					(if (:ne? binding/type row/type)
-						(@doc "The current path type must match the captured declaration type.")
-						(then (return 0u32)))
-
-					(if candidates
-						(@doc "A retained consuming declaration may add an incoming requirement only. The candidate bit follows this path so it cannot become an immutable alias or forwarding witness.")
-						(then
-							(let demand
-								(call reference_demand_candidate
-									&graph row/target declaration row/type site))
-
-							(if demand.nez?
-								(@doc "Retain the exact demand candidate without claiming unchanged current contents.")
-								(then
-									(set capture/candidate row/target)
-									(return demand)))))
-
-					(if (:ne? binding/kind StatementKind:Let)
-						(@doc "Only an immutable declaration can supply an unchanged alias path.")
-						(then (return 0u32)))
-
-					(let source (call binding_initializer &nodes &statements row/target site))
-					(let contract
-						(call capture_reference_path_in_mode
-							(&mut graph) &nodes &records &statements &expressions &parameters
-							&functions caller source remaining.dec candidates (&mut capture)))
-
-					(if capture/candidate.ltz?
-						(@doc "A candidate-derived recipe is only a demand, even through an immutable copy. It can never enter the immutable forwarding-alias table.")
-						(then
+					(match selected_operation
+						(@doc "Recover the reference path from the producer of this row.")
+						(case DirectCall
 							(if
-								(:not?
-									(call retain_reference_alias
-										(&mut graph) contract row/target declaration row/type))
-								(@doc "Retain the exact original immutable-alias association before exposing its contract.")
-								(then (return 0u32)))))
-
-					(return contract)))
-
-			(if (:eq? row/kind place_borrow_kind)
-				(@doc "A reborrow follows only its original producer role and namespace. Named Carrier captures retain an exact checked operand; ordinary whole-reference reborrows retain their original formal or immutable-local identity.")
-				(then
-					(if
-						(:and?
-							row/auxiliary_second.eqz?
-							row/first.not-ltz?
-							(:lt? row/first.to-u32 expressions.len)
-							(:eq? row/first row/projection)
-							(:eq? expressions[row/first.to-u32]/kind field_projection_kind)
-							(:eq? expressions[row/first.to-u32]/type row/type))
-						(@doc "The checked shared field-copy producer retains its exact original evaluated pointer operand. It copies that occurrence without introducing a physical address adapter or reconstructing a formal from equal types.")
-						(then
-							(return
-								(call capture_reference_path_in_mode
-									(&mut graph) &nodes &records &statements &expressions
-									&parameters &functions caller row/first remaining.dec candidates
-									(&mut capture)))))
-
-					(if (:eq? row/auxiliary_second named_carrier_borrow)
-						(@doc "A producer-marked Carrier borrow must preserve its exact bounded source, original binding namespace and complete same-type pointer. Temporary and unrelated auxiliary slots are never interpreted as reborrow evidence.")
-						(then
-							(let source row/auxiliary_first)
-
-							(if (:or? source.ltz? (:not-lt? source.to-u32 expressions.len))
-								(@doc "An address or reborrow requires its bounded original source.")
+								(:or?
+									row/target.ltz?
+									(:not-lt? row/target.to-u32 functions.len)
+									(:not? (call is_place_reference row/type)))
+								(@doc "A helper-result path requires an existing callee and represented pointer result.")
 								(then (return 0u32)))
 
-							(let boundary (call raw_pointer_boundary &expressions source))
-
-							(if boundary.ltz?
-								(@doc "The physical adapter requires its original source boundary.")
-								(then (return 0u32)))
-
-							(let original expressions[boundary.to-u32])
+							(let callee functions[row/target.to-u32])
 
 							(if
 								(:or?
-									(:and?
-										(:ne? original/kind local_reference_kind)
-										(:ne? original/kind parameter_reference_kind))
-									(:not?
-										(call same_binding
-											original/target
-											(:eq? original/kind local_reference_kind) row/target
-											row/borrowed_owner)))
-								(@doc "The producer must identify this exact original local/formal storage namespace, never an equal-type receiver elsewhere.")
+									callee/body.ltz?
+									callee/c_variadic.nez?
+									(:ne? callee/result row/type))
+								(@doc "The helper must have an ordinary body and exact declared result type.")
+								(then (return 0u32)))
+
+							(if
+								(:or?
+									(:lt? callee/return_source callee/params)
+									(:not-lt?
+										callee/return_source
+										(:add callee/params callee/arity)))
+								(@doc "The declared source must lie within the helper's original parameter interval.")
+								(then (return 0u32)))
+
+							(if
+								(:or?
+									callee/return_source.ltz?
+									(:not-lt? callee/return_source.to-u32 parameters.len))
+								(@doc "The declared source parameter must exist in the checked inventory.")
+								(then (return 0u32)))
+
+							(let source (call returned_call_argument row))
+
+							(if (:or? source.ltz? (:not-lt? source.to-u32 expressions.len))
+								(@doc "The helper's actual lender must have its bounded original expression.")
+								(then (return 0u32)))
+
+							(let formal parameters[callee/return_source.to-u32])
+
+							(if (:ne? expressions[source.to-u32]/type formal/type)
+								(@doc "The checked actual lender must retain the exact formal type.")
+								(then (return 0u32)))
+
+							(let target (call place_reference_target &records row/type))
+
+							(if (:not? (call is_exclusive_carrier &records target))
+								(@doc "The selected result target must be an admitted exclusive carrier.")
 								(then (return 0u32)))
 
 							(let parent
@@ -276,84 +148,27 @@
 									(&mut graph) &nodes &records &statements &expressions
 									&parameters &functions caller source remaining.dec candidates
 									(&mut capture)))
-							(let source_type expressions[source.to-u32]/type)
-
-							(if (:eq? source_type row/type)
-								(@doc "An exact-type copy preserves the already captured parent path.")
-								(then (return parent)))
-
-							(if
-								(:and?
-									(call is_mutable_place_reference source_type)
-									(:not? (call is_mutable_place_reference row/type))
-									(:eq?
-										(call place_reference_target &records source_type)
-										(call place_reference_target &records row/type)))
-								(@doc "A canonical mutable-to-shared reborrow preserves its actual pointer target and reduces permission. It does not create an address adapter or cancel a subsequent real dereference.")
-								(then
-									(let target (call place_reference_target &records source_type))
-
-									(if
-										(:or?
-											(call is_exclusive_carrier &records target)
-											(call is_readonly_inline_reference_target
-												&records target))
-										(@doc "The checked reborrow needs the original pointer's complete current target association. Capture that same canonical occurrence once; the shared adapter reduces access without allocating another pointee domain.")
-										(then
-											(let selected
-												(call intern_reference_edge
-													(&mut graph) parent 0i32 contract_dereference
-													target))
-
-											(if
-												(:not?
-													(call require_reference_contract
-														(&mut graph) selected))
-												(@doc "Retain the selected dereference demand before using the path.")
-												(then (return 0u32)))))
-
-									(return
-										(call intern_reference_reborrow
-											(&mut graph) parent source site source_type row/type))))
-
-							(if
-								(:and?
-									(:eq?
-										source_type
-										(call place_reference_target &records row/type))
-									(call is_exclusive_carrier &records source_type))
-								(@doc "Only a real checked shared address of this exact Carrier source adds an adapter. Its source occurrence and acquisition remain available to ordered owner and lifetime validation; equal type or a copied wrapper is not the same physical slot.")
-								(then
-									(return
-										(call intern_reference_address_with_access
-											(&mut graph) parent source site source_type row/type
-											(call is_mutable_place_reference row/type)))))
-
-							(return 0u32)))
-
-					(if
-						(:or?
-							row/auxiliary_second.nez?
-							(:and?
-								(:ne? row/projection -1i32)
-								(:ne? row/projection indirect_local_place)))
-						(@doc "Only a whole original formal reborrow can enter this path.")
-						(then (return 0u32)))
-
-					(if row/borrowed_owner.not?
-						(@doc "Only an original immutable formal with the unchanged complete pointer type can stand for a whole ordinary shared reborrow.")
-						(then
+							(return
+								(call intern_reference_result
+									(&mut graph) parent source site row/target callee/return_source
+									formal/type row/type
+									(call is_mutable_place_reference row/type))))
+						(case ParameterReference
 							(if
 								(:or?
 									(:lt? row/target caller/params)
 									(:not-lt? row/target (:add caller/params caller/arity)))
-								(@doc "The original reborrow formal must belong to this caller's signature.")
+								(@doc "An original formal root must belong to this caller's signature.")
+								(then (return 0u32)))
+
+							(if (:or? row/target.ltz? (:not-lt? row/target.to-u32 parameters.len))
+								(@doc "The original formal must exist in the checked parameter inventory.")
 								(then (return 0u32)))
 
 							(let formal parameters[row/target.to-u32])
 
 							(if (:ne? formal/type row/type)
-								(@doc "The original formal must retain the reborrow's exact type.")
+								(@doc "The formal root must retain its exact declared type.")
 								(then (return 0u32)))
 
 							(return
@@ -361,31 +176,244 @@
 									(&mut graph) row/target row/type
 									(:or?
 										(:not? (call is_place_reference row/type))
-										(call is_mutable_place_reference row/type))))))
+										(call is_mutable_place_reference row/type)))))
+						(case LocalReference
+							(if (:or? row/target.ltz? (:not-lt? row/target.to-u32 nodes.len))
+								(@doc "A local path requires its bounded original name.")
+								(then (return 0u32)))
 
-					(if (:or? row/target.ltz? (:not-lt? row/target.to-u32 nodes.len))
-						(@doc "A local reborrow requires its bounded original name.")
-						(then (return 0u32)))
+							(let declaration nodes[row/target.to-u32]/parent)
 
-					(let declaration nodes[row/target.to-u32]/parent)
+							(if (:or? declaration.ltz? (:not-lt? declaration.to-u32 statements.len))
+								(@doc "The original local declaration must have a checked statement row.")
+								(then (return 0u32)))
 
-					(if (:or? declaration.ltz? (:not-lt? declaration.to-u32 statements.len))
-						(@doc "The original reborrow declaration must have a checked statement row.")
-						(then (return 0u32)))
+							(let binding statements[declaration.to-u32])
 
-					(let binding statements[declaration.to-u32])
+							(if (:ne? binding/type row/type)
+								(@doc "The current path type must match the captured declaration type.")
+								(then (return 0u32)))
 
-					(if (:or? (:ne? binding/kind StatementKind:Let) (:ne? binding/type row/type))
-						(@doc "Only an immutable exact-type binding can supply this alias path.")
-						(then (return 0u32)))
+							(if candidates
+								(@doc "A retained consuming declaration may add an incoming requirement only. The candidate bit follows this path so it cannot become an immutable alias or forwarding witness.")
+								(then
+									(let demand
+										(call reference_demand_candidate
+											&graph row/target declaration row/type site))
 
-					(let source (call binding_initializer &nodes &statements row/target site))
-					(return
-						(call capture_reference_path_in_mode
-							(&mut graph) &nodes &records &statements &expressions &parameters
-							&functions caller source remaining.dec candidates (&mut capture)))))
+									(if demand.nez?
+										(@doc "Retain the exact demand candidate without claiming unchanged current contents.")
+										(then
+											(set capture/candidate row/target)
+											(return demand)))))
 
-			(if (:or? (:ne? row/kind field_projection_kind) row/target.ltz?)
+							(if (:ne? binding/kind StatementKind:Let)
+								(@doc "Only an immutable declaration can supply an unchanged alias path.")
+								(then (return 0u32)))
+
+							(let source
+								(call binding_initializer &nodes &statements row/target site))
+							(let contract
+								(call capture_reference_path_in_mode
+									(&mut graph) &nodes &records &statements &expressions
+									&parameters &functions caller source remaining.dec candidates
+									(&mut capture)))
+
+							(if capture/candidate.ltz?
+								(@doc "A candidate-derived recipe is only a demand, even through an immutable copy. It can never enter the immutable forwarding-alias table.")
+								(then
+									(if
+										(:not?
+											(call retain_reference_alias
+												(&mut graph) contract row/target declaration
+												row/type))
+										(@doc "Retain the exact original immutable-alias association before exposing its contract.")
+										(then (return 0u32)))))
+
+							(return contract))
+						(case PlaceBorrow
+							(if
+								(:and?
+									row/auxiliary_second.eqz?
+									row/first.not-ltz?
+									(:lt? row/first.to-u32 expressions.len)
+									(:eq? row/first row/projection)
+									(call is_operation
+										expressions[row/first.to-u32]/kind
+										Operation:FieldProjection)
+									(:eq? expressions[row/first.to-u32]/type row/type))
+								(@doc "The checked shared field-copy producer retains its exact original evaluated pointer operand. It copies that occurrence without introducing a physical address adapter or reconstructing a formal from equal types.")
+								(then
+									(return
+										(call capture_reference_path_in_mode
+											(&mut graph) &nodes &records &statements &expressions
+											&parameters &functions caller row/first remaining.dec
+											candidates (&mut capture)))))
+
+							(if (:eq? row/auxiliary_second named_carrier_borrow)
+								(@doc "A producer-marked Carrier borrow must preserve its exact bounded source, original binding namespace and complete same-type pointer. Temporary and unrelated auxiliary slots are never interpreted as reborrow evidence.")
+								(then
+									(let source row/auxiliary_first)
+
+									(if (:or? source.ltz? (:not-lt? source.to-u32 expressions.len))
+										(@doc "An address or reborrow requires its bounded original source.")
+										(then (return 0u32)))
+
+									(let boundary (call raw_pointer_boundary &expressions source))
+
+									(if boundary.ltz?
+										(@doc "The physical adapter requires its original source boundary.")
+										(then (return 0u32)))
+
+									(let original expressions[boundary.to-u32])
+
+									(if
+										(:or?
+											(:and?
+												(:not?
+													(call is_operation
+														original/kind Operation:LocalReference))
+												(:not?
+													(call is_operation
+														original/kind
+														Operation:ParameterReference)))
+											(:not?
+												(call same_binding
+													original/target
+													(call is_operation
+														original/kind Operation:LocalReference)
+													row/target row/borrowed_owner)))
+										(@doc "The producer must identify this exact original local/formal storage namespace, never an equal-type receiver elsewhere.")
+										(then (return 0u32)))
+
+									(let parent
+										(call capture_reference_path_in_mode
+											(&mut graph) &nodes &records &statements &expressions
+											&parameters &functions caller source remaining.dec
+											candidates (&mut capture)))
+									(let source_type expressions[source.to-u32]/type)
+
+									(if (:eq? source_type row/type)
+										(@doc "An exact-type copy preserves the already captured parent path.")
+										(then (return parent)))
+
+									(if
+										(:and?
+											(call is_mutable_place_reference source_type)
+											(:not? (call is_mutable_place_reference row/type))
+											(:eq?
+												(call place_reference_target &records source_type)
+												(call place_reference_target &records row/type)))
+										(@doc "A canonical mutable-to-shared reborrow preserves its actual pointer target and reduces permission. It does not create an address adapter or cancel a subsequent real dereference.")
+										(then
+											(let target
+												(call place_reference_target &records source_type))
+
+											(if
+												(:or?
+													(call is_exclusive_carrier &records target)
+													(call is_readonly_inline_reference_target
+														&records target))
+												(@doc "The checked reborrow needs the original pointer's complete current target association. Capture that same canonical occurrence once; the shared adapter reduces access without allocating another pointee domain.")
+												(then
+													(let selected
+														(call intern_reference_edge
+															(&mut graph) parent 0i32
+															contract_dereference target))
+
+													(if
+														(:not?
+															(call require_reference_contract
+																(&mut graph) selected))
+														(@doc "Retain the selected dereference demand before using the path.")
+														(then (return 0u32)))))
+
+											(return
+												(call intern_reference_reborrow
+													(&mut graph) parent source site source_type
+													row/type))))
+
+									(if
+										(:and?
+											(:eq?
+												source_type
+												(call place_reference_target &records row/type))
+											(call is_exclusive_carrier &records source_type))
+										(@doc "Only a real checked shared address of this exact Carrier source adds an adapter. Its source occurrence and acquisition remain available to ordered owner and lifetime validation; equal type or a copied wrapper is not the same physical slot.")
+										(then
+											(return
+												(call intern_reference_address_with_access
+													(&mut graph) parent source site source_type
+													row/type
+													(call is_mutable_place_reference row/type)))))
+
+									(return 0u32)))
+
+							(if
+								(:or?
+									row/auxiliary_second.nez?
+									(:and?
+										(:ne? row/projection -1i32)
+										(:ne? row/projection indirect_local_place)))
+								(@doc "Only a whole original formal reborrow can enter this path.")
+								(then (return 0u32)))
+
+							(if row/borrowed_owner.not?
+								(@doc "Only an original immutable formal with the unchanged complete pointer type can stand for a whole ordinary shared reborrow.")
+								(then
+									(if
+										(:or?
+											(:lt? row/target caller/params)
+											(:not-lt? row/target (:add caller/params caller/arity)))
+										(@doc "The original reborrow formal must belong to this caller's signature.")
+										(then (return 0u32)))
+
+									(let formal parameters[row/target.to-u32])
+
+									(if (:ne? formal/type row/type)
+										(@doc "The original formal must retain the reborrow's exact type.")
+										(then (return 0u32)))
+
+									(return
+										(call intern_reference_formal_with_access
+											(&mut graph) row/target row/type
+											(:or?
+												(:not? (call is_place_reference row/type))
+												(call is_mutable_place_reference row/type))))))
+
+							(if (:or? row/target.ltz? (:not-lt? row/target.to-u32 nodes.len))
+								(@doc "A local reborrow requires its bounded original name.")
+								(then (return 0u32)))
+
+							(let declaration nodes[row/target.to-u32]/parent)
+
+							(if (:or? declaration.ltz? (:not-lt? declaration.to-u32 statements.len))
+								(@doc "The original reborrow declaration must have a checked statement row.")
+								(then (return 0u32)))
+
+							(let binding statements[declaration.to-u32])
+
+							(if
+								(:or?
+									(:ne? binding/kind StatementKind:Let)
+									(:ne? binding/type row/type))
+								(@doc "Only an immutable exact-type binding can supply this alias path.")
+								(then (return 0u32)))
+
+							(let source
+								(call binding_initializer &nodes &statements row/target site))
+							(return
+								(call capture_reference_path_in_mode
+									(&mut graph) &nodes &records &statements &expressions
+									&parameters &functions caller source remaining.dec candidates
+									(&mut capture))))
+						(case _)))
+				(case _))
+
+			(if
+				(:or?
+					(:not? (call is_operation row/kind Operation:FieldProjection))
+					row/target.ltz?)
 				(@doc "Only a checked field projection with canonical ordinal can extend the path.")
 				(then (return 0u32)))
 

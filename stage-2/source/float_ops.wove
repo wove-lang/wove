@@ -1,89 +1,69 @@
 (module source_float_ops
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Recognize floating arithmetic, comparisons, and decimal literal spellings.
-
-	The operator ranges use the same order. The planner can recover
-	the exact operand width and evaluation shape from the checked opcode.`)
+	(@doc "Select floating operations and retain their exact operand type.")
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes) is_byte_at is_three_bytes))
-	(use wove-file "../ir/expression/kinds.wove" (only (value (as f128_operator_base first_f128_operator)) (value (as f128_operator_limit f128_operator_end)) (value (as f16_operator_base first_f16_operator)) (value (as f32_operator_base first_f32_operator)) (value (as f64_operator_base first_f64_operator)) (value f64_operator_limit) (value (as f80_operator_base first_f80_operator)) (value float_conversion) (value float_literal)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) (type FloatOperation) (type FloatOperands) is_operation))
 	(use wove-file "./boolean_aliases.wove" (only boolean_alias_spelling (value alias_names)))
 	(use wove-file "./operation_failure.wove" (only (type OperationLookupFailure)))
 	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./types.wove" (only builtin_type_keyword is_builtin_float (value f16_type) (value f32_type) (value f64_type) (value f80_type) (value f128_type)))
+	(use wove-file "./types.wove" (only builtin_type_keyword is_builtin_float))
 
-	(let operator_symbols "+-*/-=!<>LG")
 	(let inequality_suffix "not-eq")
 
-	(fn is_float_operator (params (kind u32)) (returns bool)
-		(@doc "Identify the checked floating arithmetic and comparison opcode ranges.")
+	(fn is_float_operator (params (kind ExpressionKind)) (returns bool)
+		(@doc "Recognize the floating family.")
+		(body
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Float (let _) (return true))
+				(case _ (return false)))))
+
+	(fn float_operator_type (params (kind ExpressionKind)) (returns u32)
+		(@doc "Keep the original floating precision.")
+		(body
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Float (let data) (return data/type))
+				(case _ (return 0u32)))))
+
+	(fn float_negation (params (kind ExpressionKind)) (returns bool)
+		(@doc "Negation alone takes one operand.")
+		(body
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Float (let data) (return (:eq? data/operation FloatOperation:Negate)))
+				(case _ (return false)))))
+
+	(fn float_comparison (params (kind ExpressionKind)) (returns bool)
+		(@doc "Only comparisons return a Boolean.")
+		(body
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Float
+					(let data)
+
+					(match data/operation
+						(@doc "Select the lowering behavior from the checked operation.")
+						(case Add (return false))
+						(case Subtract (return false))
+						(case Multiply (return false))
+						(case Divide (return false))
+						(case Negate (return false))
+						(case _ (return true))))
+				(case _ (return false)))))
+
+	(fn is_float_conversion (params (kind ExpressionKind)) (returns bool)
+		(@doc "Conversions include both bit reinterpretations and numeric conversions.")
 		(body
 			(return
 				(:or?
-					(:and? (:not-lt? kind first_f32_operator) (:lt? kind f64_operator_limit))
-					(:and? (:not-lt? kind first_f16_operator) (:lt? kind f128_operator_end))))))
+					(call is_operation kind Operation:FloatConversion)
+					(call is_operation kind Operation:FloatFromBits)
+					(call is_operation kind Operation:FloatToBits)))))
 
-	(fn is_float_conversion (params (kind u32)) (returns bool)
-		(@doc "Identify unary checked numeric conversions and bit copies involving a float.")
-		(body
-			(return (:and? (:not-lt? kind float_conversion) (:lt? kind float_literal)))))
-
-	(fn float_operator_type (params (kind u32)) (returns u32)
-		(@doc "Recover the exact operand type from the range that contains the opcode.")
-		(body
-			(if (:not-lt? kind first_f128_operator)
-				(@doc "Classify the highest float-operator range before testing the narrower format ranges.")
-				(then (return f128_type)))
-
-			(if (:not-lt? kind first_f80_operator)
-				(@doc "Operators in the extended-precision range retain their f80 operand type.")
-				(then (return f80_type)))
-
-			(if (:not-lt? kind first_f16_operator)
-				(@doc "The half-precision operator range retains its f16 operand type.")
-				(then (return f16_type)))
-
-			(if (:lt? kind first_f64_operator)
-				(@doc "Operators below the double-precision range use the single-precision type.")
-				(then (return f32_type)))
-
-			(return f64_type)))
-
-	(fn float_operator_slot (params (kind u32)) (returns i32)
-		(@doc "Return the common operator index within its checked float width.")
-		(body
-			(let type (call float_operator_type kind))
-			(let base (call float_operator_base type))
-			(return (:sub.to-i32 kind base))))
-
-	(fn float_operator_base (params (type u32)) (returns u32)
-		(@doc "Select the base shared by parsing and decoding a width's arithmetic and comparisons.")
-		(body
-			(if (:eq? type f16_type)
-				(@doc "Half-precision operations use their dedicated range rather than the single-precision default.")
-				(then (return first_f16_operator)))
-
-			(if (:eq? type f64_type)
-				(@doc "Double-precision operations use their dedicated range.")
-				(then (return first_f64_operator)))
-
-			(if (:eq? type f80_type)
-				(@doc "Extended-precision operations use their dedicated range.")
-				(then (return first_f80_operator)))
-
-			(if (:eq? type f128_type)
-				(@doc "Quadruple-precision operations use their dedicated range.")
-				(then (return first_f128_operator)))
-
-			(return first_f32_operator)))
-
-	(fn float_operator_symbol (params (slot i32)) (returns u8)
-		(@doc "Read the C operator marker for a checked slot. L and G denote inclusive comparisons.")
-		(body
-			(return operator_symbols[slot.to-u32])))
-
-	(fn float_operator_slot_at (params (source &[]u8) (start u32) (width u32)) (returns i32)
+	(fn read_float_operation (params (source &[]u8) (start u32) (width u32) (type u32)) (returns ExpressionKind)
 		(@doc "Normalize comparison aliases without complementing or changing floating comparison behavior, including NaNs.")
 		(body
 			(let alias (call boolean_alias_spelling &source start (:add start width)))
@@ -93,17 +73,17 @@
 				(then
 					(return
 						(call float_operator_plain
-							&alias_names alias/start (:sub alias/end alias/start)))))
+							&alias_names alias/start (:sub alias/end alias/start) type))))
 
-			(let slot (call float_operator_plain &source start width))
+			(let selected (call float_operator_plain &source start width type))
 
-			(if (:lt? slot 5i32)
+			(if (:not? (call float_comparison selected))
 				(@doc "Only arithmetic and unary negation retain unmarked floating operation names.")
-				(then (return slot)))
+				(then (return selected)))
 
-			(return -1i32)))
+			(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
-	(fn float_operator_plain (params (source &[]u8) (start u32) (width u32)) (returns i32)
+	(fn float_operator_plain (params (source &[]u8) (start u32) (width u32) (type u32)) (returns ExpressionKind)
 		(@doc "Match the full suffix and return its common operator index.")
 		(body
 			(if (:eq? width 3u32)
@@ -111,25 +91,44 @@
 				(then
 					(if (call is_three_bytes &source start 97u8 100u8 100u8)
 						(@doc "Recognize floating addition before interpreting comparison spellings.")
-						(then (return 0i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new (type type) (operation FloatOperation:Add))))))
 
 					(if (call is_three_bytes &source start 115u8 117u8 98u8)
 						(@doc "Recognize floating subtraction in the arithmetic suffix catalog.")
-						(then (return 1i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:Subtract))))))
 
 					(if (call is_three_bytes &source start 109u8 117u8 108u8)
 						(@doc "Recognize floating multiplication in the arithmetic suffix catalog.")
-						(then (return 2i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:Multiply))))))
 
 					(if (call is_three_bytes &source start 100u8 105u8 118u8)
 						(@doc "Recognize floating division in the arithmetic suffix catalog.")
-						(then (return 3i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:Divide))))))
 
 					(if (call is_three_bytes &source start 110u8 101u8 103u8)
 						(@doc "Recognize unary floating negation independently of the comparison predicates.")
-						(then (return 4i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:Negate))))))
 
-					(return -1i32)))
+					(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(if (:eq? width 6u32)
 				(@doc "Compare the complete inequality suffix before reading the two-byte predicates.")
@@ -138,48 +137,70 @@
 						(call same_bytes
 							&source start (:add start width) &inequality_suffix 0u32 6u32)
 						(@doc "Keep the established native inequality spelling for each float width.")
-						(then (return 6i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:NotEqual))))))
 
-					(return -1i32)))
+					(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(let first source[start])
 			(let second source[start.inc])
 
 			(if (:and? (:eq? first 101u8) (:eq? second 113u8))
 				(@doc "The exact eq spelling selects floating equality.")
-				(then (return 5i32)))
+				(then
+					(return
+						(ExpressionKind:Float
+							(FloatOperands:new (type type) (operation FloatOperation:Equal))))))
 
 			(if (:eq? second 101u8)
 				(@doc "Inclusive ordering predicates end in e.")
 				(then
 					(if (:eq? first 108u8)
 						(@doc "The le spelling includes equality in the floating less-than comparison.")
-						(then (return 9i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:LessEqual))))))
 
 					(if (:eq? first 103u8)
 						(@doc "The ge spelling includes equality in the floating greater-than comparison.")
-						(then (return 10i32)))))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:GreaterEqual))))))))
 
 			(if (:eq? second 116u8)
 				(@doc "Distinguish the strict ordering operators by their first letter.")
 				(then
 					(if (:eq? first 108u8)
 						(@doc "The lt spelling selects strict floating ordering.")
-						(then (return 7i32)))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new (type type) (operation FloatOperation:Less))))))
 
 					(if (:eq? first 103u8)
 						(@doc "The gt spelling selects strict floating ordering.")
-						(then (return 8i32)))))
+						(then
+							(return
+								(ExpressionKind:Float
+									(FloatOperands:new
+										(type type) (operation FloatOperation:Greater))))))))
 
-			(return -1i32)))
+			(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
-	(fn float_operator_keyword (params (source &[]u8) (node SourceNode)) (returns u32)
-		(@doc "Preserve the existing opcode-only floating reader with exactly its original catalog lookup.")
+	(fn float_operator_keyword (params (source &[]u8) (node SourceNode)) (returns ExpressionKind)
+		(@doc "Preserve the existing operation-only floating reader with exactly its original catalog lookup.")
 		(body
 			(let-mut failure (struct:alloc OperationLookupFailure))
 			(return (call float_operator_keyword_with_failure &source node (&mut failure)))))
 
-	(fn float_operator_keyword_with_failure (params (source &[]u8) (node SourceNode) (failure (mut OperationLookupFailure))) (returns u32)
+	(fn float_operator_keyword_with_failure (params (source &[]u8) (node SourceNode) (failure (mut OperationLookupFailure))) (returns ExpressionKind)
 		(@doc "Read a complete floating arithmetic or comparison head.")
 		(body
 			(:set failure/array false)
@@ -191,7 +212,7 @@
 
 			(if (:or? (:lt? width 5u32) (:not? (call is_byte_at &source start 0u32 102u8)))
 				(@doc "A nonempty suffix after an exact float namespace needs at least five bytes; shorter heads retain no operation proof.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(let-mut prefix 3u32)
 
@@ -200,7 +221,7 @@
 				(then
 					(if (:not? (call is_byte_at &source start 4u32 58u8))
 						(@doc "A four-byte float namespace must end at an actual operation colon.")
-						(then (return 0u32)))
+						(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 					(:set prefix 4u32)))
 
@@ -208,21 +229,21 @@
 
 			(if (:not? (call is_builtin_float type))
 				(@doc "An unrecognized float namespace cannot assign a floating operator kind.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(let first (:add start prefix.inc))
 
 			(if (:not-lt? first node/end)
 				(@doc "An empty suffix, including f128:, cannot provide an authored operation spelling.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(let kind
 				(if (:lt? width 6u32)
-					(@doc "Preserve the historical zero opcode for every short qualified spelling; retain its proven namespace without admitting shorthand or dispatching a new catalog lookup.")
-					(then 0u32)
+					(@doc "Reject short qualified spellings while retaining the proven namespace.")
+					(then (ExpressionKind:Simple Operation:UnvisitedExpression))
 					(else (call float_operation &source first node/end type))))
 
-			(if kind.eqz?
+			(if (call is_operation kind Operation:UnvisitedExpression)
 				(@doc "Only after the original prefix, colon and exact float guards may a failed suffix retain a builtin identity.")
 				(then
 					(:set failure/type type)
@@ -231,7 +252,7 @@
 
 			(return kind)))
 
-	(fn float_operation (params (source &[]u8) (start u32) (end u32) (type u32)) (returns u32)
+	(fn float_operation (params (source &[]u8) (start u32) (end u32) (type u32)) (returns ExpressionKind)
 		(@doc "Resolve the exact operation suffix for an already identified float type.")
 		(body
 			(let suffix (:sub end start))
@@ -242,16 +263,9 @@
 					(:eq? alias/start alias/end)
 					(:or?.not? (:eq? suffix 2u32) (:eq? suffix 3u32) (:eq? suffix 6u32)))
 				(@doc "The shared operator matcher reads complete arithmetic or comparison suffixes.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
-			(let slot (call float_operator_slot_at &source start suffix))
-
-			(if slot.ltz?
-				(@doc "An unknown operation suffix supplies no typed floating operation.")
-				(then (return 0u32)))
-
-			(let base (call float_operator_base type))
-			(return (:add base slot.to-u32))))
+			(return (call read_float_operation &source start suffix type))))
 
 	(fn decimal_run_end (params (source &[]u8) (start u32) (end u32)) (returns u32)
 		(@doc "Find the first non-digit in a bounded ASCII run.")

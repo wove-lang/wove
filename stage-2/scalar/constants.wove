@@ -6,11 +6,12 @@
 	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../diagnostics/scalars.wove" (only (type BuiltinName)))
 	(use wove-file "../ir/expression/head.wove" (only (type ReceiverFamily)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation is_unknown_operation))
 	(use wove-file "../source/array_extent.wove" (only array_extent))
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 	(use wove-file "../source/generics.wove" (only function_generic_list read_i32_constant read_u32_constant (value checked_i32_operand) (value checked_u32_operand)))
 	(use wove-file "../source/graph.wove" (only binding_with_integer_constant binding_with_array_extent (type GraphBinding) (type BindingOrigin)))
-	(use wove-file "../source/integer_ops.wove" (only read_integer_operator integer_arithmetic_operation integer_operator is_integer_step))
+	(use wove-file "../source/integer_ops.wove" (only read_integer_operator integer_arithmetic_operation integer_operand_type is_integer_step))
 	(use wove-file "../source/module.wove" (only form_parts (type ModuleRead) (type SelectedDeclaration)))
 	(use wove-file "../source/namespace.wove" (only (type DeclarationNamespace)))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
@@ -22,7 +23,7 @@
 	(use wove-file "./constant_arithmetic.wove" (only apply_word_constant_operation))
 	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) receiver_fact))
 	(use wove-file "./generics/workspace.wove" (only subtree_limit))
-	(use wove-file "./syntax.wove" (only entry_at (value binding_reference) entry_form entry_operands is_scalar_name (type EntryRead) entry_span))
+	(use wove-file "./syntax.wove" (only entry_at entry_form entry_operands is_scalar_name (type EntryRead) entry_span))
 	(use wove-file "./trees.wove" (only (type ScalarTree)))
 
 	(let extent_word_type 11u32)
@@ -53,7 +54,7 @@
 			(file i32)
 			(definition bool)
 			(phase u32)
-			(operation u32)
+			(operation ExpressionKind)
 			(site i32)
 			(right i32)
 			(left u32)))
@@ -79,7 +80,7 @@
 			(:set entry_result/integer_type (optional:some BuiltinName:I32))
 			(return entry_result)))
 
-	(fn constant_operation (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (type u32)) (returns u32)
+	(fn constant_operation (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (type u32)) (returns ExpressionKind)
 		(@doc "Recognize module value references and the supported exact word operation heads.")
 		(body
 			(if
@@ -87,24 +88,24 @@
 					(:eq? node/generic_kind checked_i32_operand)
 					(:eq? node/generic_kind checked_u32_operand))
 				(@doc "A substituted exact constant is a literal value and cannot resolve as a module name.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(if
 				(:and?
 					(:eq? node/kind SourceNodeKind:Atom)
 					(:not-ltz? (call read_boolean_word &source node/start node/end)))
 				(@doc "Reserved Boolean words are scalar literals, never integer dependency names; ordinary literal planning retains their exact type.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(if (call is_scalar_name &source node)
 				(@doc "A bare name in a constant expression resolves in the module value namespace.")
-				(then (return binding_reference)))
+				(then (return (ExpressionKind:Simple Operation:BindingReference))))
 
 			(let index node/first_child)
 
 			(if index.ltz?
 				(@doc "A form without a head cannot identify a supported constant operation.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(let head nodes[index.to-u32])
 
@@ -113,14 +114,14 @@
 				(then
 					(if (:and? (:ne? type 5u32) (:ne? type 11u32))
 						(@doc "Receiver shorthand participates only in the supported thirty-two-bit constant path.")
-						(then (return 0u32)))
+						(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 					(let separator
 						(call checked_receiver_separator &source head/start head/end head/kind))
 
 					(if separator/known.not?
 						(@doc "An unresolved receiver separator cannot identify an exact arithmetic suffix.")
-						(then (return 0u32)))
+						(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 					(return
 						(call integer_arithmetic_operation
@@ -128,16 +129,16 @@
 
 			(let operation (call read_integer_operator &source head/start head/end))
 
-			(if operation.gtz?
+			(if (:not? (call is_unknown_operation operation))
 				(@doc "Only arithmetic in the requested exact word type belongs to this evaluation.")
 				(then
-					(if (:eq? (:get (call integer_operator operation) operand) type)
+					(if (:eq? (call integer_operand_type operation) type)
 						(@doc "The decoded operand type must match the requested signed or unsigned word.")
 						(then (return operation)))
 
-					(return 0u32)))
+					(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
-			(return 0u32)))
+			(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 	(fn retain_constant_operations (params (source &[]u8) (nodes &[]SourceNode) (root i32) (type u32) (expressions (mut []ScalarExpression))) (returns void)
 		(@doc "Keep the exact homogeneous word type already validated by constant folding on inferred operation heads for canonical IR serialization.")
@@ -235,7 +236,10 @@
 						(@doc "A valid unsigned literal fixes the word type before its value is folded.")
 						(then (return 11u32)))
 
-					(if (:gtz? (call constant_operation &source &nodes value 11u32))
+					(if
+						(:not?
+							(call is_unknown_operation
+								(call constant_operation &source &nodes value 11u32)))
 						(@doc "An unsigned arithmetic head supplies the exact word type before any value is folded.")
 						(then (return 11u32)))
 
@@ -257,10 +261,10 @@
 
 			(return 5u32)))
 
-	(fn constant_operands (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (row i32) (operation u32)) (returns EntryRead)
+	(fn constant_operands (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (row i32) (operation ExpressionKind)) (returns EntryRead)
 		(@doc "Keep a bare reference on its source row and read the operand list only for arithmetic.")
 		(body
-			(if (:eq? operation binding_reference)
+			(if (call is_operation operation Operation:BindingReference)
 				(@doc "A bare binding reference retains its authored row without reading a sibling operand list.")
 				(then (return (call entry_at node row 0u32))))
 
@@ -297,7 +301,8 @@
 						(@doc "An empty form has no literal head.")
 						(then (return (call constant_at_node 0u32 file node 23u32))))
 
-					(let form (call entry_form &source &nodes node 5u32 23u32))
+					(let form
+						(call entry_form &source &nodes node (ExpressionKind:Builtin 5u32) 23u32))
 					(let operand form/operand)
 
 					(if operand.not-ltz?
@@ -367,7 +372,10 @@
 								(@doc "A valid unsigned literal supplies the exact initializer type independently of its bits.")
 								(then (return 11u32)))
 
-							(if (:gtz? (call constant_operation &source &nodes node 11u32))
+							(if
+								(:not?
+									(call is_unknown_operation
+										(call constant_operation &source &nodes node 11u32)))
 								(@doc "An unsigned operation declares its word type independently of the result bits.")
 								(then (return 11u32)))
 
@@ -417,7 +425,7 @@
 			(let parts (call form_parts &source &nodes nodes[row.to-u32]))
 			(return parts/operands)))
 
-	(fn constant_frame (params (node i32) (file i32) (definition bool) (phase u32) (operation u32) (site i32) (right i32) (left u32)) (returns ConstantFrame)
+	(fn constant_frame (params (node i32) (file i32) (definition bool) (phase u32) (operation ExpressionKind) (site i32) (right i32) (left u32)) (returns ConstantFrame)
 		(@doc "Store the pending work for one expression or referenced definition.")
 		(body
 			(return
@@ -448,7 +456,11 @@
 				(then
 					(:set slots root.to-u32 (ConstantSlot:new (state 1u32) (bits 0u32) (type type)))))
 
-			(:set stack 0u32 (call constant_frame root file resolving 0u32 0u32 -1i32 -1i32 0u32))
+			(:set stack
+				0u32
+				(call constant_frame
+					root file resolving 0u32 (ExpressionKind:Simple Operation:UnvisitedExpression)
+					-1i32 -1i32 0u32))
 			(let-mut top 0i32)
 			(let-mut result 0u32)
 
@@ -477,7 +489,7 @@
 						(then
 							(:set operation (call constant_operation &source &nodes node type))
 
-							(if operation.eqz?
+							(if (call is_unknown_operation operation)
 								(@doc "Literal admission keeps the operand's own type and source span.")
 								(then
 									(let literal
@@ -489,7 +501,8 @@
 
 									(:set result literal/bits))
 								(else
-									(let reference (:eq? operation binding_reference))
+									(let reference
+										(call is_operation operation Operation:BindingReference))
 									(let form
 										(call constant_operands &source &nodes node row operation))
 
@@ -681,7 +694,9 @@
 							(:set stack
 								top.to-u32
 								(call constant_frame
-									child child_file child_definition 0u32 0u32 -1i32 -1i32 0u32)))
+									child child_file child_definition 0u32
+									(ExpressionKind:Simple Operation:UnvisitedExpression) -1i32
+									-1i32 0u32)))
 						(else
 							(if definition
 								(@doc "Remember each definition once for all of its importing names.")
@@ -814,7 +829,10 @@
 											&source &nodes &files &trees (&mut bindings) init file
 											0u32))
 
-									(if (:gtz? (call constant_operation &source &nodes node type))
+									(if
+										(:not?
+											(call is_unknown_operation
+												(call constant_operation &source &nodes node type)))
 										(@doc "Computed expressions require evaluation in their exact i32 or u32 type.")
 										(then
 											(let checked

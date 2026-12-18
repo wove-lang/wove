@@ -1,35 +1,22 @@
 (module source_integer_ops
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
-	(@doc `Read exact-width integer arithmetic and its overflow behavior.
-
-	The opcode range reserves eight slots per compact six-bit integer type.
-	Slots zero through two wrap. Slots four through six trap on overflow.
-	Slots three and seven increment and decrement with wrapping.
-	Division and remainder have a separate pair of slots per type.`)
+	(@doc "Read exact-width integer arithmetic and its overflow behavior.")
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes) is_three_bytes))
-	(use wove-file "../ir/expression/kinds.wove" (only (value arithmetic_base) (value arithmetic_limit) (value division_base) (value division_limit)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) (type Arithmetic) (type ArithmeticOperands) (type Division) (type DivisionOperands) is_operation))
 	(use wove-file "./operation_failure.wove" (only (type OperationLookupFailure)))
-	(use wove-file "./types.wove" (only builtin_type_keyword numeric_prefix_width is_builtin_integer_value integer_operator_slot integer_operator_type))
+	(use wove-file "./types.wove" (only builtin_type_keyword numeric_prefix_width is_builtin_integer_value))
 
-	(struct IntegerOperator
-		(@doc "Carry the C operator symbol and Wove operand type for integer lowering.")
-		(fields
-			(operand u32)
-			(symbol u8)))
-
-	(let trapping_flag 4u32)
 	(let checked_suffix "-checked")
-	(let arithmetic_symbols "+-*++-*-")
 
-	(fn read_integer_operator (params (source &[]u8) (start u32) (end u32)) (returns u32)
-		(@doc "Keep existing opcode-only readers on the same single catalog lookup while ignoring unavailable diagnostic evidence.")
+	(fn read_integer_operator (params (source &[]u8) (start u32) (end u32)) (returns ExpressionKind)
+		(@doc "Keep existing operation-only readers on the same single catalog lookup while ignoring unavailable diagnostic evidence.")
 		(body
 			(let-mut failure (struct:alloc OperationLookupFailure))
 			(return (call read_integer_operator_with_failure &source start end (&mut failure)))))
 
-	(fn read_integer_operator_with_failure (params (source &[]u8) (start u32) (end u32) (failure (mut OperationLookupFailure))) (returns u32)
+	(fn read_integer_operator_with_failure (params (source &[]u8) (start u32) (end u32) (failure (mut OperationLookupFailure))) (returns ExpressionKind)
 		(@doc "Match an exact integer type and operation. The low bits encode the operation and overflow mode.")
 		(body
 			(:set failure/array false)
@@ -40,18 +27,18 @@
 
 			(if prefix.eqz?
 				(@doc "An absent numeric namespace leaves this word outside typed integer operations.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(let type (call builtin_type_keyword &source start prefix))
 
 			(if (:not? (call is_builtin_integer_value type))
 				(@doc "Noninteger namespaces cannot acquire integer arithmetic merely by sharing an operation suffix.")
-				(then (return 0u32)))
+				(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
 			(let first (:add start prefix.inc))
 			(let kind (call integer_arithmetic_operation &source first end type))
 
-			(if kind.eqz?
+			(if (call is_operation kind Operation:UnvisitedExpression)
 				(@doc "Only the original failed catalog lookup retains its already checked integer namespace and written suffix.")
 				(then
 					(:set failure/type type)
@@ -60,11 +47,11 @@
 
 			(return kind)))
 
-	(fn integer_arithmetic_operation (params (source &[]u8) (mnemonic u32) (end u32) (type u32)) (returns u32)
+	(fn integer_arithmetic_operation (params (source &[]u8) (mnemonic u32) (end u32) (type u32)) (returns ExpressionKind)
 		(@doc "Resolve a complete arithmetic suffix for an exact integer type.")
 		(body
 			(let plain_end (:add mnemonic 3u32))
-			(let-mut flags 0u32)
+			(let-mut checked false)
 
 			(if (:ne? end plain_end)
 				(@doc "Only the complete checked suffix can follow the three-letter operation.")
@@ -76,95 +63,173 @@
 								(call same_bytes
 									&source plain_end end &checked_suffix 0u32 checked_suffix.len)))
 						(@doc "Match the entire suffix before selecting trapping arithmetic.")
-						(then (return 0u32)))
+						(then (return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
-					(:set flags trapping_flag)))
-
-			(let type_slot (call integer_operator_slot type))
-			(let base (:add arithmetic_base (:or (:shl type_slot 3i32) flags)))
+					(:set checked true)))
 
 			(if (call is_three_bytes &source mnemonic 97u8 100u8 100u8)
-				(@doc "Addition occupies slot zero.")
-				(then (return base)))
+				(@doc "Addition retains the exact operand type.")
+				(then
+					(return
+						(if checked
+							(@doc "A checked suffix requests an overflow trap.")
+							(then
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new
+										(type type) (operation Arithmetic:CheckedAdd))))
+							(else
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new (type type) (operation Arithmetic:Add))))))))
 
 			(if (call is_three_bytes &source mnemonic 115u8 117u8 98u8)
-				(@doc "Subtraction occupies slot one.")
-				(then (return base.inc)))
+				(@doc "Subtraction retains the exact operand type.")
+				(then
+					(return
+						(if checked
+							(@doc "A checked suffix requests an overflow trap.")
+							(then
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new
+										(type type) (operation Arithmetic:CheckedSubtract))))
+							(else
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new
+										(type type) (operation Arithmetic:Subtract))))))))
 
 			(if (call is_three_bytes &source mnemonic 109u8 117u8 108u8)
-				(@doc "Multiplication occupies slot two.")
-				(then (return (:add base 2u32))))
+				(@doc "Multiplication retains the exact operand type.")
+				(then
+					(return
+						(if checked
+							(@doc "A checked suffix requests an overflow trap.")
+							(then
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new
+										(type type) (operation Arithmetic:CheckedMultiply))))
+							(else
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new
+										(type type) (operation Arithmetic:Multiply))))))))
 
-			(if flags.eqz?
+			(if checked.not?
 				(@doc "Steps, division, and remainder have no explicit checked spelling.")
 				(then
 					(if (call is_three_bytes &source mnemonic 105u8 110u8 99u8)
-						(@doc "Increment uses the first unary slot.")
-						(then (return (:add base 3u32))))
+						(@doc "Increment takes one operand.")
+						(then
+							(return
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new
+										(type type) (operation Arithmetic:Increment))))))
 
 					(if (call is_three_bytes &source mnemonic 100u8 101u8 99u8)
-						(@doc "Decrement uses the second unary slot.")
-						(then (return (:add base 7u32))))
-
-					(let division (:add division_base (:shl type_slot 1i32)))
+						(@doc "Decrement takes one operand.")
+						(then
+							(return
+								(ExpressionKind:Arithmetic
+									(ArithmeticOperands:new
+										(type type) (operation Arithmetic:Decrement))))))
 
 					(if (call is_three_bytes &source mnemonic 100u8 105u8 118u8)
-						(@doc "Division uses the first slot for the exact integer type.")
-						(then (return division)))
+						(@doc "Division produces the quotient at the selected width.")
+						(then
+							(return
+								(ExpressionKind:Divide
+									(DivisionOperands:new (type type) (operation Division:Quotient))))))
 
 					(if (call is_three_bytes &source mnemonic 114u8 101u8 109u8)
-						(@doc "Remainder uses the paired slot for the same type.")
-						(then (return division.inc)))))
+						(@doc "Remainder shares the divisor checks with division.")
+						(then
+							(return
+								(ExpressionKind:Divide
+									(DivisionOperands:new
+										(type type) (operation Division:Remainder))))))))
 
-			(return 0u32)))
+			(return (ExpressionKind:Simple Operation:UnvisitedExpression))))
 
-	(fn is_integer_arithmetic (params (kind u32)) (returns bool)
-		(@doc "Check the opcode range assigned to exact-width arithmetic and unary steps.")
+	(fn is_integer_arithmetic (params (kind ExpressionKind)) (returns bool)
+		(@doc "Recognize binary arithmetic and wrapping steps.")
 		(body
-			(return (:and? (:not-lt? kind arithmetic_base) (:lt? kind arithmetic_limit)))))
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Arithmetic (let _) (return true))
+				(case _ (return false)))))
 
-	(fn is_integer_step (params (kind u32)) (returns bool)
-		(@doc "Identify the two arithmetic slots with one written operand.")
+	(fn is_integer_step (params (kind ExpressionKind)) (returns bool)
+		(@doc "Steps have an implicit unit operand.")
 		(body
-			(return (:and? (call is_integer_arithmetic kind) (:eq? (:and kind 3u32) 3u32)))))
-
-	(fn is_checked_integer_operator (params (kind u32)) (returns bool)
-		(@doc "Identify the arithmetic operations that retain their source head for a runtime trap.")
-		(body
-			(return
-				(:and?
-					(call is_integer_arithmetic kind)
-					(:not? (call is_integer_step kind))
-					(:eq? (:and kind trapping_flag) trapping_flag)))))
-
-	(fn is_integer_division (params (kind u32)) (returns bool)
-		(@doc "Identify an exact-width quotient or remainder in its own opcode range.")
-		(@pragma (inline always))
-		(body
-			(return (:and? (:not-lt? kind division_base) (:lt? kind division_limit)))))
-
-	(fn is_integer_remainder (params (kind u32)) (returns bool)
-		(@doc "Identify the second slot of a division pair.")
-		(body
-			(return (:and? (call is_integer_division kind) (:eq? (:and kind 1u32) 1u32)))))
-
-	(fn integer_operator (params (kind u32)) (returns IntegerOperator)
-		(@doc "Recover the common operand and result type and the arithmetic symbol from an opcode.")
-		(body
-			(if (call is_integer_division kind)
-				(@doc "Quotients and remainders call the runtime with two exact-width operands.")
-				(then
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Arithmetic
+					(let data)
 					(return
-						(IntegerOperator:new
-							(operand
-								(call integer_operator_type
-									(:shr (:sub kind division_base) 1i32)))
-							(symbol 0u8)))))
+						(:or?
+							(:eq? data/operation Arithmetic:Increment)
+							(:eq? data/operation Arithmetic:Decrement))))
+				(case _ (return false)))))
 
-			(if (:not? (call is_integer_arithmetic kind))
-				(@doc "Unrelated expression kinds have no arithmetic signature.")
-				(then (return (struct:alloc IntegerOperator))))
+	(fn is_checked_integer_operator (params (kind ExpressionKind)) (returns bool)
+		(@doc "Only checked binary operations trap on overflow.")
+		(body
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Arithmetic
+					(let data)
+					(return
+						(:or?
+							(:eq? data/operation Arithmetic:CheckedAdd)
+							(:eq? data/operation Arithmetic:CheckedSubtract)
+							(:eq? data/operation Arithmetic:CheckedMultiply))))
+				(case _ (return false)))))
 
-			(let type (call integer_operator_type (:shr (:sub kind arithmetic_base) 3i32)))
-			(let slot (:and.to-i32 kind 7u32))
-			(return (IntegerOperator:new (operand type) (symbol arithmetic_symbols[slot.to-u32]))))))
+	(fn is_integer_division (params (kind ExpressionKind)) (returns bool)
+		(@doc "Division and remainder share the divisor checks.")
+		(body
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Divide (let _) (return true))
+				(case _ (return false)))))
+
+	(fn is_integer_remainder (params (kind ExpressionKind)) (returns bool)
+		(@doc "Identify the remainder result after divisor checks.")
+		(body
+			(match kind
+				(@doc "Only the selected family supplies the relevant operands.")
+				(case Divide (let data) (return (:eq? data/operation Division:Remainder)))
+				(case _ (return false)))))
+
+	(fn integer_operand_type (params (kind ExpressionKind)) (returns u32)
+		(@doc "Arithmetic and division use their selected integer type for both operands and the result.")
+		(body
+			(match kind
+				(@doc "Other families have separate operand rules.")
+				(case Arithmetic (let data) (return data/type))
+				(case Divide (let data) (return data/type))
+				(case _ (return 0u32)))))
+
+	(fn is_integer_product (params (kind ExpressionKind)) (returns bool)
+		(@doc "Both checked and wrapping multiplication compute the same full product.")
+		(body
+			(match kind
+				(@doc "Only arithmetic operations participate in this calculation.")
+				(case Arithmetic
+					(let data)
+					(return
+						(:or?
+							(:eq? data/operation Arithmetic:Multiply)
+							(:eq? data/operation Arithmetic:CheckedMultiply))))
+				(case _ (return false)))))
+
+	(fn is_integer_sum (params (kind ExpressionKind)) (returns bool)
+		(@doc "Increment adds an implicit one using the same unsigned magnitude rules as addition.")
+		(body
+			(match kind
+				(@doc "Only arithmetic operations participate in this calculation.")
+				(case Arithmetic
+					(let data)
+					(return
+						(:or?
+							(:eq? data/operation Arithmetic:Add)
+							(:eq? data/operation Arithmetic:CheckedAdd)
+							(:eq? data/operation Arithmetic:Increment))))
+				(case _ (return false))))))

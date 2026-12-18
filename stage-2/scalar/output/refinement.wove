@@ -3,9 +3,9 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Refine one original optional output formal without confusing absence with unknown state or initialized descriptor contents.")
 
-	(use wove-file "../../ir/expression/kinds.wove" (only (value local_reference_kind) (value owner_is_null_kind) (value native_copy_cstr_kind) (value scoped_native_is_null_kind) (value boolean_not_kind) (value direct_call_kind) (value c_null_argument_kind) (value optional_view_absent) (value parameter_reference_kind)))
+	(use wove-file "../../ir/expression/kinds.wove" (only (type Comparison) (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
-	(use wove-file "../../source/integer_compare.wove" (only comparison_is_zero comparison_is_negated comparison_symbol is_integer_comparison))
+	(use wove-file "../../source/integer_compare.wove" (only proves_positive_status comparison_is_zero comparison_is_negated has_integer_predicate is_integer_comparison))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
@@ -24,7 +24,10 @@
 	(fn prove_initializer (params (states (mut OutputStates)) (owner ScalarExpression) (validity OutputValidity)) (returns void)
 		(@doc "A field, temporary or incoming alias cannot designate an independently qualified local slot.")
 		(body
-			(if (:and? (:eq? owner/kind local_reference_kind) owner/target.not-ltz?)
+			(if
+				(:and?
+					(call is_operation owner/kind Operation:LocalReference)
+					owner/target.not-ltz?)
 				(@doc "Reuse the declaration identity retained through control-flow joins.")
 				(then (call prove_output (&mut states) owner/target validity)))))
 
@@ -116,7 +119,7 @@
 					(@doc "Negated comparisons reverse the selected edge.")
 					(then selected.not?)
 					(else selected)))
-			(let op (call comparison_symbol test/kind))
+			(let equality (call has_integer_predicate test/kind Comparison:Equal))
 			(let-mut producer test/first)
 
 			(if producer.ltz?
@@ -144,20 +147,9 @@
 								(@doc "A comparison against any unrelated operand cannot establish success.")
 								(then (return)))))))
 
-			(let required
-				(if reversed
-					(@doc "Zero less than the status is equivalent to a strictly positive status.")
-					(then (if positive
-						(@doc "The false edge of greater-or-equal is strictly less.")
-						(then 60u8)
-						(else 71u8)))
-					(else (if positive
-						(@doc "The false edge of less-or-equal is strictly greater.")
-						(then 62u8)
-						(else 76u8)))))
 			(let row expressions[producer.to-u32])
 
-			(if (:and? (:eq? row/kind direct_call_kind) (:eq? op 61u8))
+			(if (:and? (call is_operation row/kind Operation:DirectCall) equality)
 				(@doc "Only a direct comparison proving the declared status activates a pending storage-backed output. A saved status cannot certify a later write.")
 				(then
 					(for (let index) (range 0u32 (call output_calls_count &context/outputs))
@@ -213,7 +205,7 @@
 										(case Nonzero (let _))))
 								(case _))))))
 
-			(if (:ne? row/kind direct_call_kind)
+			(if (:not? (call is_operation row/kind Operation:DirectCall))
 				(@doc "A saved status could predate a subsequent overwrite.")
 				(then (return)))
 
@@ -224,7 +216,7 @@
 				(body
 					(let actual expressions[arg.to-u32])
 
-					(if (:and? positive (:eq? op 61u8) actual/first.not-ltz?)
+					(if (:and? positive equality actual/first.not-ltz?)
 						(@doc "Only the observed zero return of a marked initializer can certify its exact local.")
 						(then
 							(match actual/argument_mode
@@ -242,13 +234,18 @@
 					(let writes
 						(match actual/argument_mode
 							(@doc "Readers and unrelated parameters never establish output facts.")
-							(case ZeroOutput (:and? positive (:eq? op 61u8)))
-							(case NullableZeroOutput (:and? positive (:eq? op 61u8)))
-							(case PositiveOutput (:eq? op required))
-							(case NullablePositiveOutput (:eq? op required))
+							(case ZeroOutput (:and? positive equality))
+							(case NullableZeroOutput (:and? positive equality))
+							(case PositiveOutput
+								(call proves_positive_status test/kind reversed selected))
+							(case NullablePositiveOutput
+								(call proves_positive_status test/kind reversed selected))
 							(case _ false)))
 
-					(if (:and? writes (:ne? actual/kind c_null_argument_kind))
+					(if
+						(:and?
+							writes
+							(:not? (call is_operation actual/kind Operation:CNullArgument)))
 						(@doc "Retain a set of exact declaration identities.")
 						(then
 							(call prove_output
@@ -261,7 +258,7 @@
 		(body
 			(if
 				(:or?
-					(:ne? test/kind owner_is_null_kind)
+					(:not? (call is_operation test/kind Operation:OwnerIsNull))
 					test/target.ltz?
 					(:not-lt? test/target.to-u32 nodes.len))
 				(@doc "Only the checked owner predicate on a named local can witness a copy.")
@@ -288,7 +285,7 @@
 
 			(if
 				(:or?
-					(:ne? copy/kind native_copy_cstr_kind)
+					(:not? (call is_operation copy/kind Operation:NativeCopyCstr))
 					copy/first.ltz?
 					(:not-lt? copy/first.to-u32 nodes.len)
 					nodes[copy/first.to-u32]/next_sibling.not-ltz?)
@@ -313,7 +310,7 @@
 
 					(let row expressions[cursor.to-u32])
 
-					(if (:eq? row/kind boolean_not_kind)
+					(if (call is_operation row/kind Operation:BooleanNot)
 						(@doc "Negation changes the selected truth edge without changing the operand's original formal identity.")
 						(then
 							(set selected selected.not?)
@@ -329,7 +326,7 @@
 							(return true)))
 
 					(let result_site
-						(if (:eq? row/kind scoped_native_is_null_kind)
+						(if (call is_operation row/kind Operation:ScopedNativeIsNull)
 							(@doc "Direct pointer tests name the producing call itself.")
 							(then row/first)
 							(else (call copied_result_site &nodes &statements &expressions row))))
@@ -410,7 +407,7 @@
 
 							(return true)))
 
-					(if (:ne? row/kind optional_view_absent)
+					(if (:not? (call is_operation row/kind Operation:OptionalViewAbsent))
 						(@doc "Unrelated Boolean expressions supply no new optional-output facts.")
 						(then (return true)))
 
@@ -424,7 +421,7 @@
 						(@doc "Ordinary options and native nullability keep their existing separate flow semantics.")
 						(then (return true)))
 
-					(if (:ne? receiver/kind parameter_reference_kind)
+					(if (:not? (call is_operation receiver/kind Operation:ParameterReference))
 						(@doc "A computed optional reference cannot be mistaken for an original formal; absence of a match grants no refinement.")
 						(then (return true)))
 

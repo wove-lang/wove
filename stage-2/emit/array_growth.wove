@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Emit array growth calls on the original allocation descriptor after evaluating the operand.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only (value array_capacity_kind) (value array_push_kind) (value array_remove_kind) (value array_reserve_kind) (value array_truncate_kind) (value array_try_extend_kind) (value array_try_push_kind) (value array_try_reserve_kind) (value indexed_row_owner)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../scalar/array/types.wove" (only is_array_owner))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarParameter)))
@@ -53,14 +53,14 @@
 		(body
 			(let owner expressions[place.to-u32])
 
-			(if (:eq? owner/kind indexed_row_owner)
+			(if (call is_operation owner/kind Operation:IndexedRowOwner)
 				(@doc "The indexed receiver was checked before later operands ran.")
 				(then
 					(return
 						(call write_temporary_name
 							&nodes place (&mut output) offset &name_plan writing))))
 
-			(if (:eq? owner/kind 52u32)
+			(if (call is_operation owner/kind Operation:FieldProjection)
 				(@doc "A projected field can be rooted in either a local record or an existing record reference.")
 				(then
 					(return
@@ -74,10 +74,10 @@
 					(:eq? owner/projection indirect_local_place) (&mut output) offset &name_plan
 					writing))))
 
-	(fn open_growth_call (params (kind u32) (remove_row bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
+	(fn open_growth_call (params (kind ExpressionKind) (remove_row bool) (output (mut []u8)) (offset WriteResult) (writing bool)) (returns WriteResult)
 		(@doc "Select the runtime operation that matches the checked growth tag.")
 		(body
-			(if (:eq? kind array_push_kind)
+			(if (call is_operation kind Operation:ArrayPush)
 				(@doc "An append passes the address of its captured value.")
 				(then (return (call c_literal_text &push_call (&mut output) offset writing))))
 
@@ -85,32 +85,36 @@
 				(@doc "Removing a row returns the original byte owner.")
 				(then (return (call c_literal_text &remove_row_call (&mut output) offset writing))))
 
-			(if (:eq? kind array_remove_kind)
-				(@doc "Removal opens a typed expression backed by the runtime operation.")
-				(then (return (call c_literal_text &remove_call (&mut output) offset writing))))
+			(match kind
+				(@doc "Computed operands retain their separate lowering rules.")
+				(case Simple
+					(let selected_operation)
 
-			(if (:eq? kind array_truncate_kind)
-				(@doc "Truncation retains the current allocation.")
-				(then (return (call c_literal_text &truncate_call (&mut output) offset writing))))
-
-			(if (:eq? kind array_reserve_kind)
-				(@doc "The trapping reservation carries the original source location.")
-				(then (return (call c_literal_text &reserve_call (&mut output) offset writing))))
-
-			(if (:eq? kind array_try_extend_kind)
-				(@doc "Extend reports failure without transferring any source element.")
-				(then (return (call c_literal_text &try_extend_call (&mut output) offset writing))))
-
-			(if (:eq? kind array_try_push_kind)
-				(@doc "The append result selects which variant receives the captured value.")
-				(then (return (call c_literal_text &try_push_call (&mut output) offset writing))))
+					(match selected_operation
+						(@doc "Choose the runtime call for the checked array mutation.")
+						(case ArrayRemove
+							(return (call c_literal_text &remove_call (&mut output) offset writing)))
+						(case ArrayTruncate
+							(return
+								(call c_literal_text &truncate_call (&mut output) offset writing)))
+						(case ArrayReserve
+							(return
+								(call c_literal_text &reserve_call (&mut output) offset writing)))
+						(case ArrayTryExtend
+							(return
+								(call c_literal_text &try_extend_call (&mut output) offset writing)))
+						(case ArrayTryPush
+							(return
+								(call c_literal_text &try_push_call (&mut output) offset writing)))
+						(case _)))
+				(case _))
 
 			(return (call c_literal_text &try_reserve_call (&mut output) offset writing))))
 
-	(fn open_owned_growth_call (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (kind u32) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn open_owned_growth_call (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (kind ExpressionKind) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Choose a growth macro that preserves the record slot's initialized flag.")
 		(body
-			(if (:eq? kind array_try_push_kind)
+			(if (call is_operation kind Operation:ArrayTryPush)
 				(@doc "A rejected recoverable append returns its record instead of dropping the slot.")
 				(then
 					(return
@@ -118,7 +122,7 @@
 							&source &nodes layout &owned_try_push_call (&mut output) offset
 							&name_plan writing))))
 
-			(if (:eq? kind array_push_kind)
+			(if (call is_operation kind Operation:ArrayPush)
 				(@doc "The trapping append runs the slot destructor if growth fails.")
 				(then
 					(return
@@ -137,7 +141,7 @@
 			(let kind expression/kind)
 			(let place expression/projection)
 
-			(if (:eq? kind array_capacity_kind)
+			(if (call is_operation kind Operation:ArrayCapacity)
 				(@doc "Capacity reads the descriptor directly without changing its bounds.")
 				(then
 					(let open (call c_byte (&mut output) offset 40u8 writing))
@@ -147,9 +151,9 @@
 							(&mut output) open &name_plan writing))
 					(return (call c_literal_text &capacity_member (&mut output) owner writing))))
 
-			(let remove (:eq? kind array_remove_kind))
-			(let try_push (:eq? kind array_try_push_kind))
-			(let push (:or? (:eq? kind array_push_kind) try_push))
+			(let remove (call is_operation kind Operation:ArrayRemove))
+			(let try_push (call is_operation kind Operation:ArrayTryPush))
+			(let push (:or? (call is_operation kind Operation:ArrayPush) try_push))
 			(let remove_row (:and? remove (call is_array_owner expression/type)))
 			(let owner expressions[place.to-u32])
 			(let element (call array_owner_element &records owner/type))
@@ -160,29 +164,25 @@
 			(if wrapped
 				(@doc "An owning slot transfers the record and its initialized state together.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call open_owned_growth_call
 							&source &nodes
 							records[(:to-u32 (call owning_element_index &records element))] kind
 							(&mut output) offset &name_plan writing)))
 				(else
-					(:set
-						cursor
+					(:set cursor
 						(call open_growth_call kind remove_row (&mut output) offset writing))))
 
 			(if (:and? remove (:or?.not? remove_row wrapped))
 				(@doc "Copyable removal supplies the exact C type of its result slot.")
 				(then
-					(:set
-						cursor
+					(:set cursor
 						(call write_value_type
 							&source &nodes &records expression/type (&mut output) cursor &name_plan
 							writing))
 					(:set cursor (call c_byte (&mut output) cursor 44u8 writing))))
 
-			(:set
-				cursor
+			(:set cursor
 				(call write_growth_receiver
 					&source &nodes &expressions &parameters &records place tree_base (&mut output)
 					cursor &name_plan writing))
@@ -192,12 +192,14 @@
 				(@doc "Pass the captured copy or moved owner from outside the array's backing storage.")
 				(then (:set cursor (call c_byte (&mut output) cursor 38u8 writing))))
 
-			(:set
-				cursor
+			(:set cursor
 				(call write_temporary_name
 					&nodes expression/first (&mut output) cursor &name_plan writing))
 
-			(if (:or? (:eq? kind array_try_reserve_kind) (:eq? kind array_try_extend_kind))
+			(if
+				(:or?
+					(call is_operation kind Operation:ArrayTryReserve)
+					(call is_operation kind Operation:ArrayTryExtend))
 				(@doc "A recoverable reserve or extend returns its success flag directly.")
 				(then (return (call c_byte (&mut output) cursor 41u8 writing))))
 

@@ -17,7 +17,7 @@
 	(use wove-file "../diagnostics/returns_forms.wove" (only retained_returns_form_reason))
 	(use wove-file "../diagnostics/scalars.wove" (only (type BuiltinName)))
 	(use wove-file "../emit/names.wove" (only record_identity (value fixed_array_role)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value array_alloc_kind) (value (as place_borrow_kind place_borrow_code))))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../source/array_extent.wove" (only array_extent no_array_extent (type ArrayExtent)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView) binding_view_len binding_view_row find_view_binding_use))
 	(use wove-file "../source/c_dependencies.wove" (only find_bridge_dependency (type CDependencyScope)))
@@ -27,7 +27,6 @@
 	(use wove-file "../source/c_records.wove" (only c_pointer_field_kind (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value union_input_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
 	(use wove-file "../source/c_snapshots.wove" (only native_name_pair (type NativeNamePair)))
-	(use wove-file "../source/enum_forms.wove" (only (value variants_list) (value match_case)))
 	(use wove-file "../source/failure.wove" (only selection_reason_context))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
 	(use wove-file "../source/generics.wove" (only has_generic_head has_specialization_head function_generic_list read_generic_parameter generic_parameter_kind_reason (type GenericParameterContext) generic_argument_kind read_generic_i32 read_generic_u32 read_u32_constant read_generic_bool constant_at constant_type_operand is_checked_non_type_operand with_checked_generic_argument (value checked_type_operand) (value checked_i32_operand) (value checked_u32_operand) (value generic_u32_kind) (value checked_bool_operand) (value checked_enum_operand) (value generic_bool_kind) (value generic_enum_kind) (value generic_operation_kind) (value checked_operation_operand) (type GenericConstant)))
@@ -55,7 +54,7 @@
 	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value buffered_record_limit) (value optional_reference_base) (value optional_array_base) native_owner_type native_owner_declaration is_native_owner))
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
 	(use wove-file "./parameter_types.wove" (only parameter_type_at parameter_owner_at parameter_type_from_entry (type ParameterTypeRead)))
-	(use wove-file "./syntax.wove" (only entry_at entry_form entry_form_from_parts entry_keyword (value qualified_alloc_kind) enum_operands enum_operands_with_form_reason is_scalar_name same_name scalar_type is_byte_view_type keyword_matches (value fn_type_kind) (type EntryRead) (type EnumOperands) (type FixedArrayShape) entry_span))
+	(use wove-file "./syntax.wove" (only entry_at entry_form entry_form_from_parts entry_keyword enum_operands enum_operands_with_form_reason is_scalar_name same_name scalar_type is_byte_view_type keyword_matches (type EntryRead) (type EnumOperands) (type FixedArrayShape) entry_span))
 
 	(struct ScalarRecord
 		(@doc `One registered value layout or native type.
@@ -163,7 +162,10 @@
 
 			(let parts (call form_parts &source &nodes nodes[owner.to-u32]))
 
-			(if (:ne? (call entry_keyword &source &nodes parts/head) 1u32)
+			(if
+				(:not?
+					(call is_operation
+						(call entry_keyword &source &nodes parts/head) Operation:FunctionHead))
 				(@doc "Only an actual function head can own the captured signature type use.")
 				(then (return -1i32)))
 
@@ -1808,7 +1810,9 @@
 		(@doc "Keep the original extent error when a valid array shape fails at its size operand.")
 		(body
 			(let invalid (call entry_at node -1i32 23u32))
-			(let form (call entry_form &source &nodes node 70u32 23u32))
+			(let form
+				(call entry_form
+					&source &nodes node (ExpressionKind:Simple Operation:ArrayTypeHead) 23u32))
 			(let element form/operand)
 
 			(if element.ltz?
@@ -1884,7 +1888,10 @@
 	(fn fixed_element_from_parts (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (parts FormParts)) (returns i32)
 		(@doc "Read the same fixed-array element without decomposing the retained outer form again.")
 		(body
-			(let form (call entry_form_from_parts &source &nodes node parts 70u32 23u32))
+			(let form
+				(call entry_form_from_parts
+					&source &nodes node parts (ExpressionKind:Simple Operation:ArrayTypeHead)
+					23u32))
 
 			(if form/error.gtz?
 				(@doc "Malformed retained form parts cannot supply a valid fixed-array element.")
@@ -2561,7 +2568,12 @@
 
 			(let parent nodes[node/parent.to-u32])
 			(let tag (call entry_keyword &source &nodes parent/first_child))
-			(return (:or? (:eq? tag 6u32) (:eq? tag match_case) (:eq? tag 23u32) (:eq? tag 24u32)))))
+			(return
+				(:or?
+					(call is_operation tag Operation:BodyHead)
+					(call is_operation tag Operation:MatchCase)
+					(call is_operation tag Operation:ConditionalThen)
+					(call is_operation tag Operation:ConditionalElse)))))
 
 	(fn register_fixed_spelling (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (file i32) (source_base u32) (record_elements bool) (scalar_elements bool)) (returns EntryRead)
 		(@doc "Register every inner shape before its outer wrapper while retaining extent diagnostics.")
@@ -2705,15 +2717,16 @@
 
 			(if
 				(:or?
-					(:eq? tag qualified_alloc_kind)
+					(call is_operation tag Operation:QualifiedAlloc)
 					(:and?
-						(:eq? tag 41u32)
+						(call is_operation tag Operation:ArrayAlloc)
 						(:eq? nodes[parts/head.to-u32]/kind SourceNodeKind:ArrayTypeOperation)))
 				(@doc "Both existing infallible array type receivers contribute their sole element; ordinary nominal allocators and recoverable allocation add no reference slot.")
 				(then (set element (call owned_element_node &source &nodes nodes[element.to-u32])))
-				(else (if (:ne? tag 41u32)
-					(@doc "Only the existing local allocation role can register reference-element metadata here.")
-					(then (return next)))))
+				(else
+					(if (:not? (call is_operation tag Operation:ArrayAlloc))
+						(@doc "Only the existing local allocation role can register reference-element metadata here.")
+						(then (return next)))))
 
 			(if element.ltz?
 				(@doc "An allocation without its declared element type contributes no reference adapter.")
@@ -2773,7 +2786,9 @@
 							(:set in_body
 								(:and?
 									ordinary
-									(:eq? (call entry_keyword &source &nodes head) 6u32)))))
+									(call is_operation
+										(call entry_keyword &source &nodes head)
+										Operation:BodyHead)))))
 
 					(if ordinary
 						(@doc "An ordinary type spelling or encoder can supply a fixed layout.")
@@ -2831,8 +2846,9 @@
 
 									(if
 										(:or?
-											(:eq? allocation_tag qualified_alloc_kind)
-											(:eq? allocation_tag array_alloc_kind))
+											(call is_operation
+												allocation_tag Operation:QualifiedAlloc)
+											(call is_operation allocation_tag Operation:ArrayAlloc))
 										(@doc "The checked head rejects unrelated operations before decomposing their names, metadata and operands.")
 										(then
 											(:set next
@@ -2905,8 +2921,8 @@
 
 									(if
 										(:or?
-											(:eq? tag qualified_alloc_kind)
-											(:eq? tag array_alloc_kind))
+											(call is_operation tag Operation:QualifiedAlloc)
+											(call is_operation tag Operation:ArrayAlloc))
 										(@doc "The later nominal stage must retain its live allocation classifier.")
 										(then (:set first_witness index))))
 								(else
@@ -3773,12 +3789,6 @@
 		(@doc "Recover the native record reference with the access mode required by its use.")
 		(body
 			(return (call place_reference_type (:sub type optional_reference_base) mutable))))
-
-	(fn place_borrow_kind (params) (returns u32)
-		(@doc "Identify a checked argument that borrows the original storage of a place.")
-		(@pragma (inline always))
-		(body
-			(return place_borrow_code)))
 
 	(fn place_reference_type (params (type u32) (mutable bool)) (returns u32)
 		(@doc "Encode a call-scoped reference to its exact scalar or record type.")
@@ -5399,7 +5409,9 @@
 				(then
 					(let parts (call form_parts &source &nodes name))
 
-					(if (:eq? (call entry_keyword &source &nodes parts/head) fn_type_kind)
+					(if
+						(call is_operation
+							(call entry_keyword &source &nodes parts/head) Operation:FnType)
 						(@doc "Inline callable values reuse the signature already interned during layout discovery.")
 						(then (return (call checked_callable_source_type &nodes &records name))))
 
@@ -6061,7 +6073,7 @@
 
 			(let parts (call form_parts &source &nodes node))
 
-			(if (:eq? (call entry_keyword &source &nodes parts/head) fn_type_kind)
+			(if (call is_operation (call entry_keyword &source &nodes parts/head) Operation:FnType)
 				(@doc "A callable signature uses the interned function-value type.")
 				(then
 					(let checked (call checked_callable_source_type &nodes &records node))
@@ -7247,7 +7259,7 @@
 
 					(:set previous previous.inc)))
 
-			(let-mut list_kind 49u32)
+			(let-mut list_kind (ExpressionKind:Simple Operation:FieldsHead))
 			(let-mut native 0i32)
 			(let-mut owns_arrays false)
 			(let-mut borrows_bytes false)
@@ -7255,7 +7267,7 @@
 			(if (:eq? declaration_tag ImportKeyword:Enumeration)
 				(@doc "An enum uses a variants list and its own layout marker.")
 				(then
-					(:set list_kind variants_list)
+					(:set list_kind (ExpressionKind:Simple Operation:VariantsList))
 					(:set native -1i32)))
 
 			(let list (call entry_form &source &nodes nodes[fields.to-u32] list_kind 22u32))

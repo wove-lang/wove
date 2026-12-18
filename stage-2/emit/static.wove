@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Render checked constants as C initializer lists without runtime construction.")
 
-	(use wove-file "../ir/expression/kinds.wove" (only (value float_literal)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/records.wove" (only record_index (type ScalarRecord)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
@@ -27,30 +27,32 @@
 			(let row expressions[index.to-u32])
 			(let kind row/kind)
 
-			(if (:eq? kind 1u32)
-				(@doc "Typed scalar leaves need no temporaries or casts.")
-				(then
-					(return (call write_integer_literal &source row (&mut output) offset writing))))
+			(match kind
+				(@doc "Computed operands retain their separate lowering rules.")
+				(case Simple
+					(let selected_operation)
 
-			(if (:eq? kind float_literal)
-				(@doc "The same checked float spelling is valid in static storage.")
-				(then
-					(return (call write_floating_literal &source row (&mut output) offset writing))))
-
-			(if (:eq? kind 4u32)
-				(@doc "Encode a checked false initializer with the native zero digit.")
-				(then (return (call c_byte (&mut output) offset 48u8 writing))))
-
-			(if (:eq? kind 5u32)
-				(@doc "Encode a checked true initializer with the native one digit.")
-				(then (return (call c_byte (&mut output) offset 49u8 writing))))
+					(match selected_operation
+						(@doc "Emit each scalar constant in its checked representation.")
+						(case IntegerLiteral
+							(return
+								(call write_integer_literal
+									&source row (&mut output) offset writing)))
+						(case FloatLiteral
+							(return
+								(call write_floating_literal
+									&source row (&mut output) offset writing)))
+						(case FalseLiteral (return (call c_byte (&mut output) offset 48u8 writing)))
+						(case TrueLiteral (return (call c_byte (&mut output) offset 49u8 writing)))
+						(case _)))
+				(case _))
 
 			(if child.ltz?
 				(@doc "Empty arrays and records initialize a layout placeholder.")
 				(then
 					(return (call c_literal_text &empty_initializer (&mut output) offset writing))))
 
-			(if (:eq? kind 51u32)
+			(if (call is_operation kind Operation:RecordInitializer)
 				(@doc "Use the parent constructor’s checked layout without changing source initializer order.")
 				(then
 					(let dot (call c_byte (&mut output) offset 46u8 writing))
@@ -62,7 +64,7 @@
 						(call write_member &source member (&mut output) dot &name_plan writing))
 					(return (call c_byte (&mut output) name 61u8 writing))))
 
-			(if (:eq? kind 50u32)
+			(if (call is_operation kind Operation:RecordConstructor)
 				(@doc "A record has one set of braces. An inline array also opens its item list.")
 				(then (return (call c_byte (&mut output) offset 123u8 writing))))
 
@@ -86,7 +88,12 @@
 		(body
 			(let value expressions[root.to-u32])
 
-			(if (:or? (:lt? value/kind 50u32) (:eq? value/kind float_literal))
+			(if
+				(:or?
+					(call is_operation value/kind Operation:IntegerLiteral)
+					(call is_operation value/kind Operation:TrueLiteral)
+					(call is_operation value/kind Operation:FalseLiteral)
+					(call is_operation value/kind Operation:FloatLiteral))
 				(@doc "The ordinary scalar module path needs no aggregate traversal.")
 				(then
 					(return
@@ -106,7 +113,7 @@
 					(let-mut extent 0u32)
 					(let-mut child row/first)
 
-					(if (:eq? kind 72u32)
+					(if (call is_operation kind Operation:FixedRepeat)
 						(@doc "A repeat emits its one checked element, except when its extent is zero.")
 						(then
 							(:set extent (call initializer_extent &records row))
@@ -118,8 +125,7 @@
 					(if entering
 						(@doc "Enter the first operand, or prepare to finish a leaf in the next step.")
 						(then
-							(:set
-								cursor
+							(:set cursor
 								(call write_initializer_start
 									&source &nodes &records &expressions index child extent
 									(&mut output) cursor &name_plan writing))
@@ -129,18 +135,19 @@
 								(@doc "A nonempty aggregate or field continues at its first checked initializer.")
 								(then (:set index child))))
 						(else
-							(if (:and? (:lt? -1i32 child) (:ne? kind 51u32))
+							(if
+								(:and?
+									(:lt? -1i32 child)
+									(:not? (call is_operation kind Operation:RecordInitializer)))
 								(@doc "Close brace-delimited values that opened a child list.")
 								(then
-									(if (:eq? kind 50u32)
+									(if (call is_operation kind Operation:RecordConstructor)
 										(@doc "A record closes one brace, while an array closes its wrapper and item list.")
 										(then
-											(:set
-												cursor
+											(:set cursor
 												(call c_byte (&mut output) cursor 125u8 writing)))
 										(else
-											(:set
-												cursor
+											(:set cursor
 												(call c_literal_text
 													&array_close (&mut output) cursor writing))))))
 
@@ -152,7 +159,7 @@
 							(let parent_index node/parent)
 							(let parent_kind expressions[parent_index.to-u32]/kind)
 
-							(if (:ne? parent_kind 51u32)
+							(if (:not? (call is_operation parent_kind Operation:RecordInitializer))
 								(@doc "A field wrapper owns the comma after its value. Array elements own their commas directly.")
 								(then (:set cursor (call c_byte (&mut output) cursor 44u8 writing))))
 

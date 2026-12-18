@@ -7,7 +7,7 @@
 	(use wove-file "../c/prepared_read.wove" (only (type NativeStorageReadProof)))
 	(use wove-file "../c/source_end.wove" (only (type NativeSourcePairProof)))
 	(use wove-file "../ir/expression/head.wove" (only (type HeadFact) (type ReceiverFamily) (type ReceiverDispatch)))
-	(use wove-file "../ir/expression/kinds.wove" (only (value direct_call_kind) (value fixed_owner_borrow) (value fixed_subarray_place) (value integer_literal_kind) (value module_reference_kind) (value unvisited_expression_kind)))
+	(use wove-file "../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../source/array_extent.wove" (only (type ArrayExtent)))
 	(use wove-file "../source/generics.wove" (only (value normalized_i32_literal) (value normalized_u32_literal)))
@@ -121,7 +121,7 @@
 			(deferred DeferredEffect)
 			(completion NativeCompletion)
 			(ambient_effect AmbientEffect)
-			(kind u32)
+			(kind ExpressionKind)
 			(argument_mode CArgumentMode)
 			(storage_read_proof NativeStorageReadProof)
 			(source_pair_proof NativeSourcePairProof)
@@ -145,7 +145,7 @@
 			(path_end u32)
 			(path_selected bool)))
 
-	(fn expression_row (params (kind u32) (type u32) (target i32) (first i32) (start u32) (end u32) (negative bool)) (returns ScalarExpression)
+	(fn expression_row (params (kind ExpressionKind) (type u32) (target i32) (first i32) (start u32) (end u32) (negative bool)) (returns ScalarExpression)
 		(@doc "Build a checked expression row, or an unvisited row with an expected scalar type.")
 		(body
 			(return
@@ -168,9 +168,9 @@
 			(return
 				(:and?
 					(:or?
-						(:eq? entry/kind 37u32)
-						(:eq? entry/kind fixed_owner_borrow)
-						(:eq? entry/kind fixed_subarray_place))
+						(call is_operation entry/kind Operation:ArrayIndex)
+						(call is_operation entry/kind Operation:FixedOwnerBorrow)
+						(call is_operation entry/kind Operation:FixedSubarrayPlace))
 					(:eq? entry/auxiliary_second -3i32)))))
 
 	(fn indexed_record_place_row (params (entry ScalarExpression) (target i32) (local bool) (path i32)) (returns ScalarExpression)
@@ -189,7 +189,9 @@
 		(body
 			(return
 				(:and?
-					(:or? (:eq? entry/kind 37u32) (:eq? entry/kind 73u32))
+					(:or?
+						(call is_operation entry/kind Operation:ArrayIndex)
+						(call is_operation entry/kind Operation:FixedIndex))
 					(:eq? entry/auxiliary_second -4i32)))))
 
 	(fn reference_element_value_row (params (entry ScalarExpression)) (returns ScalarExpression)
@@ -211,7 +213,9 @@
 		(@doc "Retain the defining module name and fixed-layout identity separately from a descriptor's size facts.")
 		(body
 			(let-mut expression_result
-				(call expression_row module_reference_kind type target -1i32 0u32 0u32 false))
+				(call expression_row
+					(ExpressionKind:Simple Operation:ModuleReference) type target -1i32 0u32 0u32
+					false))
 			(:set expression_result/auxiliary_first layout.to-i32)
 			(:set expression_result/array_extent (ArrayExtent:new (known true) (value extent)))
 			(return expression_result)))
@@ -219,7 +223,10 @@
 	(fn is_static_array_view (params (entry ScalarExpression)) (returns bool)
 		(@doc "Recognize a fixed-table descriptor by its retained layout, independently of call-guard extent facts.")
 		(body
-			(return (:and? (:eq? entry/kind 62u32) entry/auxiliary_first.gtz?))))
+			(return
+				(:and?
+					(call is_operation entry/kind Operation:ModuleReference)
+					entry/auxiliary_first.gtz?))))
 
 	(fn unsigned_constant_row (params (value u32)) (returns ScalarExpression)
 		(@doc "Represent a checked u32 constant without passing its high bit through a signed source slot.")
@@ -227,7 +234,8 @@
 			(return
 				(call expression_with_payload
 					(call expression_row
-						integer_literal_kind 11u32 normalized_u32_literal -1i32 0u32 0u32 false)
+						(ExpressionKind:Simple Operation:IntegerLiteral) 11u32
+						normalized_u32_literal -1i32 0u32 0u32 false)
 					value (ArrayExtent:new (known false) (value 0u32))))))
 
 	(fn signed_constant_row (params (bits u32)) (returns ScalarExpression)
@@ -236,7 +244,8 @@
 			(return
 				(call expression_with_payload
 					(call expression_row
-						integer_literal_kind 5u32 normalized_i32_literal -1i32 0u32 0u32 false)
+						(ExpressionKind:Simple Operation:IntegerLiteral) 5u32 normalized_i32_literal
+						-1i32 0u32 0u32 false)
 					bits (ArrayExtent:new (known false) (value 0u32))))))
 
 	(fn trait_call_head (params (target i32)) (returns ScalarExpression)
@@ -254,7 +263,7 @@
 				(case TraitCall (let _) (return true))
 				(case _ (return false)))))
 
-	(fn receiver_fact (params (operation u32) (family ReceiverFamily) (type u32)) (returns ScalarExpression)
+	(fn receiver_fact (params (operation ExpressionKind) (family ReceiverFamily) (type u32)) (returns ScalarExpression)
 		(@doc "Preserve the complete receiver type independently of literal sign, source ranges and operand links.")
 		(body
 			(let-mut row (struct:alloc ScalarExpression))
@@ -266,7 +275,7 @@
 	(fn checked_head (params (fact ScalarExpression)) (returns HeadFact)
 		(@doc "A checked value or a reused pending row cannot provide authority for a source rewrite.")
 		(body
-			(if (:ne? fact/kind unvisited_expression_kind)
+			(if (:not? (call is_operation fact/kind Operation:UnvisitedExpression))
 				(@doc "Reject stale head evidence on a row that now has an expression operation.")
 				(then (return HeadFact:None)))
 
@@ -284,14 +293,15 @@
 		(@doc "Retain the evaluated argument that lends storage to a call's result.")
 		(body
 			(let-mut expression_result
-				(call expression_row direct_call_kind type callee first 0u32 0u32 false))
+				(call expression_row
+					(ExpressionKind:Simple Operation:DirectCall) type callee first 0u32 0u32 false))
 			(:set expression_result/projection source)
 			(return expression_result)))
 
 	(fn returned_call_argument (params (value ScalarExpression)) (returns i32)
 		(@doc "Read provenance only from checked direct calls that carry an argument row.")
 		(body
-			(if (:eq? value/kind 3u32)
+			(if (call is_operation value/kind Operation:DirectCall)
 				(@doc "Only a checked direct call exposes its captured result-lending argument row.")
 				(then (return value/projection)))
 
