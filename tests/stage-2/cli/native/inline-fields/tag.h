@@ -18,6 +18,8 @@ typedef struct {
 	uint32_t after;
 } TestTag;
 
+#define INITIAL_TAG {0, {42}, 0}
+
 _Static_assert(offsetof(TestTag, name) == 4, "the name follows the first guard");
 
 /* Check the original object's input bytes and return new high bytes through the same member. */

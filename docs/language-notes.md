@@ -2658,6 +2658,16 @@ cannot supply this native call bound.
 This runtime call contract does not admit expression macros in inline array
 layouts or native bit selectors, which retain their constant requirements.
 
+A bridge can declare a brace initializer as
+`(let IN6ADDR_ANY_INIT (@pragma (c-ext-initializer)) IPv6)`. Each read
+forms a C compound literal of the declared native record type. Clang
+expands the original identifier. The bridge promises an independent value
+including any hidden fields. Declared nested fields must also be plain
+values. Pointer loans, managed storage, union arms and fixed-location
+controls cannot be initialized this way. For a shared or mutable address,
+bind the result to local storage first. A native object such as
+`in6addr_any` still has its own global address.
+
 A byte copy can declare
 `(@pragma (c-ext-array destination (through-byte source character count)))`.
 The original shared `&[]u8` source and writable `(mut []u8)` destination
