@@ -315,7 +315,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
 | Copy a thread-local native record | `(native:copy-record (call getgrnam &name))` uses the declared `c-ext-thread-local-record` layout and outcome. |
 | Bounded native record | Pair `(c-ext-bounded-as Pointer (kind TAG) (length bytes))` on a record with `(c-ext-bounded-input ptr count records)` on its reader. The length member clause is optional. |
-| Native record size | `(native:sizeof &record)` gives the complete native local’s size in bytes as `u64`. |
+| Native object size | `(native:sizeof &record)` gives the complete native local’s size in bytes as `u64`. |
 | Native static control | Module-level `(let ready (native:static PTHREAD_ONCE_INIT))` lends `&ready` to synchronized native calls. |
 | Copy typed text | `(c-ext-terminated-result input)` on a borrowed suffix, terminated destination, resumable token or independent native owner gives `native:copy-cstr` the named view’s element type. |
 | Copy terminated native text | `(@pragma (c-ext-cstr-result))` permits `(native:copy-cstr (call getenv &key))`. |
@@ -335,7 +335,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Prepare a borrowed native field | Add `(c-ext-prepare-field endpoint)` to a managed storage `struct`; `(set owner/endpoint (Cursor:at &input index))` writes the exact scoped pointer while the original local owner is inactive. |
 | Read prepared native storage | Combine `(c-ext-init-read object)` with `(c-ext-prepared-read object endpoint (when selector NATIVE_CONST))` on the same fixed raw native function. An exact native constant argument and current constructed cursor member can admit the original prepared storage before initialization. |
 | Native array call bound | `(c-ext-array buffer COUNT)` accepts a literal, integer value parameter, original mutable integer reference or selected native integer constant/exact read-only expression macro. DATA may be shared or writable independently. Parameter names win; imported constant aliases keep the original C name. Present capacity is checked before C without narrowing. Add `(c-ext-nullable buffer)` on a fixed prototype to also accept explicit `null`. |
-| Select record storage | Add `(c-ext-array-selects level name value (SOL_SOCKET SO_LINGER Linger))` to `(c-ext-array value length)` to allow a matching record loan with its exact byte size. |
+| Select record or native integer storage | Add `(c-ext-array-selects level name value (SOL_SOCKET SO_LINGER Linger))` to `(c-ext-array value length)` to allow a matching object loan with its exact byte size. |
 | Capped native array access | `(c-ext-array buffer count (cap 3) (negative cap))` requires `min(count, 3)` elements for nonnegative counts and 3 for negative counts. The original by-value count reaches C unchanged; nullability is separate. |
 | Positive array count | With `(c-ext-array buffer count)`, put `(@pragma (c-ext-positive-count))` on the buffer formal. A present view requires a positive by-value count within its length. |
 | Native array spare capacity | Pair `(c-ext-array buffer count)` with `(c-ext-array-spare buffer count N)` on a fixed function. Writable present DATA must contain N initialized elements beyond the initial named prefix; N is an unsigned u32 decimal literal. |

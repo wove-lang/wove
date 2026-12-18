@@ -67,8 +67,12 @@ Linux `mremap` accepts a complete live mapping, nonzero sizes and either
 zero flags or `MREMAP_MAYMOVE`. Fixed destinations, copying with an old
 size of zero and keeping the old range need additional ownership rules
 for replacement, aliasing and possible partial completion.
-`remap_file_pages` still needs proof of shared file backing, page offsets
-and invalidation of the old page associations within a retained mapping.
+Linux deprecates `remap_file_pages`. Its [emulation](https://github.com/torvalds/linux/blob/v6.6/mm/mmap.c#L2831-L2837)
+uses fixed replacement. Linux 6.6 [unmaps the old interval](https://github.com/torvalds/linux/blob/v6.6/mm/mmap.c#L2527-L2536)
+before [fallible allocation and file mapping](https://github.com/torvalds/linux/blob/v6.6/mm/mmap.c#L2585-L2605).
+Failure can leave a hole that a subsequent allocation reuses. Whole-region
+cleanup could then unmap that allocation. The current mapping owner cannot
+represent such a failure or discharge only the surviving ranges.
 
 `sys/time.h` also exposes `timercmp` where available. Its third argument
 is a literal comparison token. Use `<` and `>` for portable calls because
@@ -281,9 +285,12 @@ ancillary buffer, validated extents and loans for interior pointers.
 
 `getsockopt` and `setsockopt` accept a native `Linger` for `SO_LINGER`
 and a `Timeval` for `SO_RCVTIMEO` or `SO_SNDTIMEO` under `SOL_SOCKET`.
-Other options still require their native byte representation. A record
-requires its full byte size on entry. Check status and the returned length
-before using the fields.
+For native `int` options, use `OptionInt` with a declared level and name.
+`SO_TYPE`, `SO_ERROR`, `SO_ACCEPTCONN`, `SO_DOMAIN`, `SO_PROTOCOL` and
+`SO_SNDLOWAT` have typed query forms only. Availability varies by target.
+Both records and native integers require their exact byte size on entry.
+Check status and the returned length before interpreting the result.
+Other options retain the explicit byte view contract.
 
 ### File status timestamps
 
