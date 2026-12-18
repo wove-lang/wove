@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Rolling nightly compiler
 
-The existing scheduled CI build maintains one public prerelease and moving tag,
+CI maintains one public prerelease and moving tag,
 `nightly`. Normal releases are unchanged. Stable anonymous downloads are:
 
 | Platform | Asset |
@@ -51,7 +51,11 @@ and checksums when pinning a downstream run.
 
 ## Build and verification
 
-The scheduled `CI / Nightly` job calls `.github/workflows/nightly.yml`, grouping
+Nightly runs on schedule or manually from `master`. In **Actions → CI → Run workflow**,
+select `master` and check **Publish nightly**. Leave it unchecked to run the usual
+tests. The equivalent publication command is `gh workflow run ci.yml --ref master -f nightly=true`.
+
+The `CI / Nightly` job calls `.github/workflows/nightly.yml`, grouping
 the existing build matrix, publisher and native verification inside one reusable
 workflow. Pull requests show one skipped Nightly control. The build matrix builds
 each compiler once. Publication uses its final `build/wovec` on each native runner
@@ -68,8 +72,7 @@ byte-hash records, and stages every release asset. Only this job has
 `contents: write` (and read access to previous workflow-job results). The caller
 grants that permission ceiling to the reusable workflow; it executes no steps.
 Actual build and post-publication verification jobs explicitly select read-only
-permissions, as do the ordinary CI tests. Existing
-PR/master/manual/scheduled job selection remains unchanged; PR Zero also runs
+permissions, as do the ordinary CI tests. PR Zero also runs
 the isolated transaction tests.
 
 After publication, three read-only native jobs download through public release
@@ -101,7 +104,7 @@ metadata. A rejected tag rollback therefore leaves a coherent prior download
 set. The writer preserves matching assets on retry and blocks new publication
 until the prior ref is confirmed. If the ref remains blocked, an operator
 must resolve the reported GitHub rejection before publication can continue.
-Keep the marker and backups intact for the next scheduled publisher. If the
+Keep the marker and backups intact for the next publisher. If the
 runner is killed or recovery itself fails, the remote marker and backup assets
 remain. The next serialized publisher resolves that transaction before starting
 another. It accepts a pending set only after all three actual native verification
@@ -110,7 +113,7 @@ Still-running checks block a new publication. A rerun of an already committed
 identical candidate can repeat its read-only checks without replacing assets.
 
 A **post-publication native failure is not an immediate remote rollback**: those
-jobs cannot write releases. It fails the scheduled workflow and retains the
+jobs cannot write releases. It fails the nightly workflow and retains the
 recoverable prior set until the next authorized publisher restores it. A pending
 transaction is not called last-known-good. Backups are removed only once native
 verification succeeded (by the next publisher), or after a complete restoration.
