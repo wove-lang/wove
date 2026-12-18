@@ -21,7 +21,7 @@
 	(use wove-file "./binding_hash.wove" (only binding_key_mix))
 	(use wove-file "./c_dependencies.wove" (only connect_bridge_dependency))
 	(use wove-file "./c_dependency_paths.wove" (only scoped_uses count_bridge_uses type_dependency_use (type CDependencyProvider) (type BridgeUse)))
-	(use wove-file "./c_headers.wove" (only callable_export (type CallableExport) header_match (type HeaderMatch) (type CMemberRead) (type CMemberResolution) (type CRecordScope) find_c_record_dependency find_c_header find_header_kind find_c_declaration find_c_member))
+	(use wove-file "./c_headers.wove" (only member_export (type MemberExport) header_match (type HeaderMatch) (type CMemberRead) (type CMemberResolution) (type CRecordScope) find_c_record_dependency find_c_header find_header_kind find_c_declaration find_c_member))
 	(use wove-file "./c_scope.wove" (only connect_bridge_overlay))
 	(use wove-file "./extent.wove" (only immutable_extent_value))
 	(use wove-file "./failure.wove" (only source_failure_context no_source_failure source_failure admission_reason_context (type SourceFailure)))
@@ -1569,6 +1569,16 @@
 
 					(if
 						(:and?
+							(:eq? namespace DeclarationNamespace:Value)
+							(:eq? prior/origin BindingOrigin:CHeader)
+							(:eq? target/origin BindingOrigin:CHeader)
+							(:eq? prior/file target/file)
+							(:eq? prior/declaration target/declaration))
+						(@doc "Multiple native paths to one value declaration share its original binding and selector use.")
+						(then (return (call graph_read index 0u32 0u32 0u32))))
+
+					(if
+						(:and?
 							(:eq? prior/owner importer)
 							(:ne? namespace DeclarationNamespace:None)
 							(:lt? prior/start prior/end)
@@ -2404,28 +2414,35 @@
 
 			(return (call graph_read count 0u32 0u32 0u32))))
 
-	(fn export_from_file (params (arena &[]u8) (files &[]SuppliedFile) (file i32) (bridge i32) (source &[]u8) (selector GraphSelector) (context SelectionContext) (flags &[]u8) (syntax &[]FileFacts)) (returns CallableExport)
-		(@doc "Look up a callable in the original, unrelocated provider syntax.")
+	(fn export_from_file (params (arena &[]u8) (files &[]SuppliedFile) (file i32) (bridge i32) (namespace DeclarationNamespace) (source &[]u8) (selector &GraphSelector) (context SelectionContext) (flags &[]u8) (syntax &[]FileFacts)) (returns MemberExport)
+		(@doc "Look up a forwarded member in the original, unrelocated provider syntax.")
 		(body
 			(let input files[file.to-u32])
 			(return
-				(call callable_export
+				(call member_export
 					&arena[input/source_start..input/source_end]
-					(& syntax[file.to-u32]/parsed/nodes) bridge &source selector/original_start
-					selector/original_end context &flags))))
+					(& syntax[file.to-u32]/parsed/nodes) bridge namespace &source
+					selector/original_start selector/original_end context &flags))))
 
-	(fn resolve_export (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (initial HeaderMatch) (selector GraphSelector) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts)) (path (mut []CScopeVisit)) (cause (mut SourceFailure))) (returns HeaderMatch)
+	(fn resolve_export (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (initial HeaderMatch) (selector (mut GraphSelector)) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts)) (path (mut []CScopeVisit)) (cause (mut SourceFailure))) (returns HeaderMatch)
 		(@doc "Follow one unchanged spelling at a time. Private type prerequisites never enter this path.")
 		(body
+			(let-mut namespace DeclarationNamespace:Function)
+
 			(match selector/namespace
-				(@doc "A named type or value cannot be redirected by a callable export.")
+				(@doc "Preserve exact requests. Implicit lookup starts in the function namespace.")
 				(case Implicit)
 				(case Exact
 					(let requested)
 
-					(if (:ne? requested DeclarationNamespace:Function)
-						(@doc "Keep ordinary private and public namespaces separate.")
-						(then (return initial)))))
+					(if
+						(:and?
+							(:ne? requested DeclarationNamespace:Function)
+							(:ne? requested DeclarationNamespace:Value))
+						(@doc "Native type forwarding uses the ordinary binding path.")
+						(then (return initial)))
+
+					(:set namespace requested)))
 
 			(let-mut current initial)
 			(let-mut depth 0i32)
@@ -2436,8 +2453,8 @@
 					(let-mut owner current/file)
 					(let-mut forward
 						(call export_from_file
-							&arena &files owner current/node &source selector context &flags
-							&syntax))
+							&arena &files owner current/node namespace &source &selector context
+							&flags &syntax))
 
 					(match forward
 						(@doc "The project provider decides first. Only absence can consult a bundled fallback.")
@@ -2448,13 +2465,27 @@
 									(:set owner current/default_file)
 									(set forward
 										(call export_from_file
-											&arena &files owner current/default_node &source
-											selector context &flags &syntax)))))
+											&arena &files owner current/default_node namespace
+											&source &selector context &flags &syntax)))))
 						(case _))
 
 					(match forward
 						(@doc "Bind ordinary names through the original machinery and decode only a requested path.")
-						(case Ordinary (return current))
+						(case Ordinary
+							(match selector/namespace
+								(@doc "Only a clean initial miss can fall back. A declared forwarding edge fixes its namespace through the entire chain.")
+								(case Implicit
+									(if
+										(:and?
+											depth.eqz?
+											(:eq? namespace DeclarationNamespace:Function))
+										(@doc "Look for a value only after both function providers missed.")
+										(then
+											(:set namespace DeclarationNamespace:Value)
+											(continue))))
+								(case Exact (let _)))
+
+							(return current))
 						(case Local (return current))
 						(case Rejected
 							(let choice)
@@ -2510,7 +2541,7 @@
 							(let-mut earlier 0i32)
 
 							(while (:lt? earlier depth)
-								(@doc "Revisiting a provider for the same callable closes a forwarding cycle.")
+								(@doc "Revisiting a provider for the same member closes a forwarding cycle.")
 								(body
 									(let seen path[earlier.to-u32])
 									(:set earlier earlier.inc)
@@ -2525,6 +2556,7 @@
 												(call header_match
 													owner -1i32 token/start token/end 28u32))))))
 
+							(:set selector/namespace (NamespaceRequest:Exact namespace))
 							(set current next)))))))
 
 	(let export_spelling "re-export")
@@ -2616,13 +2648,14 @@
 			(let-mut pending edge)
 
 			(while (:lt? index edge/limit)
-				(@doc "Keep consecutive ordinary selections together. Redirect only explicitly forwarded calls.")
+				(@doc "Keep consecutive ordinary selections together. Redirect only explicitly forwarded members.")
 				(body
 					(let selector selectors[index.to-u32])
 					(let-mut cause (call no_source_failure))
+					(let-mut exact selector)
 					(let chosen
 						(call resolve_export
-							&arena &files &source header selector context &flags (&mut syntax)
+							&arena &files &source header (&mut exact) context &flags (&mut syntax)
 							(&mut visiting) (&mut cause)))
 
 					(if
@@ -2660,9 +2693,6 @@
 							(:set single/first 0i32)
 							(:set single/limit 1i32)
 							(let-mut calls ([]GraphSelector:alloc 1u32))
-							(let-mut exact selector)
-							(:set exact/namespace
-								(NamespaceRequest:Exact DeclarationNamespace:Function))
 							(:set calls 0u32 exact)
 							(let saved
 								(call bind_c_header_scope
@@ -2671,7 +2701,7 @@
 									(&mut syntax)))
 
 							(if saved/error.gtz?
-								(@doc "A missing callable cannot silently bind a same-spelling constant.")
+								(@doc "A forwarding path may bind only its declared namespace.")
 								(then (return saved)))
 
 							(:set count saved/next)

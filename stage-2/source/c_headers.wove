@@ -36,7 +36,7 @@
 	(use wove-file "./c_tokens.wove" (only c_macro_token_mode))
 	(use wove-file "./functions.wove" (only read_return_origin collect_function_fields))
 	(use wove-file "./generics.wove" (only function_generic_list))
-	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword import_form read_import is_import_name))
+	(use wove-file "./imports.wove" (only (type ImportKeyword) import_keyword import_form read_import read_selector))
 	(use wove-file "./module.wove" (only form_parts next_form_operand next_form_metadata source_keyword select_module_root select_form is_declaration_group next_declaration read_module_for_target validate_form_metadata (type Selection) (type FormParts) (type SelectedDeclaration)))
 	(use wove-file "./namespace.wove" (only (type DeclarationNamespace) (type NamespaceRequest)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
@@ -2778,7 +2778,7 @@
 				(call find_bridge_member
 					&source &nodes bundled tag &spelling start end context &flags))))
 
-	(enum CallableExport
+	(enum MemberExport
 		(@doc "Distinguish ordinary selection from an explicit forwarding path or an invalid export.")
 		(variants
 			(Ordinary)
@@ -2789,12 +2789,12 @@
 
 	(let re_export_head "re-export")
 
-	(fn callable_export (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8)) (returns CallableExport)
-		(@doc "Read only active callable exports. Never resolve a provider merely because an unrelated name was selected.")
+	(fn member_export (params (source &[]u8) (nodes &[]SourceNode) (bridge i32) (namespace DeclarationNamespace) (spelling &[]u8) (start u32) (end u32) (context SelectionContext) (flags &[]u8)) (returns MemberExport)
+		(@doc "Read only active function and value exports. Never resolve a provider merely because an unrelated name was selected.")
 		(body
 			(let parts (call form_parts &source &nodes nodes[bridge.to-u32]))
 			(let-mut row parts/operands)
-			(let-mut result CallableExport:Ordinary)
+			(let-mut result MemberExport:Ordinary)
 
 			(while row.not-ltz?
 				(@doc "Walk active groups in the same order as native member lookup.")
@@ -2811,7 +2811,7 @@
 
 							(if choice/error.gtz?
 								(@doc "Preserve the guard diagnostic before consulting its activation decision.")
-								(then (return (CallableExport:Rejected choice))))
+								(then (return (MemberExport:Rejected choice))))
 
 							(if (:and? choice/active form/operands.not-ltz?)
 								(@doc "Visit this group's first member before its following siblings.")
@@ -2828,7 +2828,7 @@
 
 							(if choice/error.gtz?
 								(@doc "Preserve the guard diagnostic before consulting its activation decision.")
-								(then (return (CallableExport:Rejected choice))))
+								(then (return (MemberExport:Rejected choice))))
 
 							(if choice/active
 								(@doc "Inactive forwarding declarations impose no provider requirements.")
@@ -2841,8 +2841,8 @@
 											request/error.gtz?
 											(:ne? request/provider UseKind:CHeader)
 											request/second.ltz?)
-										(@doc "An empty list cannot forward a callable.")
-										(then (return (CallableExport:Invalid item))))
+										(@doc "An empty list cannot forward a declaration.")
+										(then (return (MemberExport:Invalid item))))
 
 									(let-mut name request/second)
 
@@ -2850,44 +2850,67 @@
 										(@doc "An exported spelling designates exactly one provider.")
 										(body
 											(let token nodes[name.to-u32])
-
-											(if (:not? (call is_import_name &source token))
-												(@doc "Aliases and namespace wrappers are not exported names.")
-												(then (return (CallableExport:Invalid token))))
+											(let selected (call read_selector &source &nodes name))
 
 											(if
-												(call same_bytes
-													&source token/start token/end &spelling start
-													end)
+												(:or?
+													selected/error.gtz?
+													(:ne? selected/first selected/second))
+												(@doc "Only the importing user can alias a public name.")
+												(then (return (MemberExport:Invalid token))))
+
+											(let exported
+												(match selected/namespace
+													(@doc "Bare exports remain functions. Only an explicit value wrapper selects native data.")
+													(case Implicit DeclarationNamespace:Function)
+													(case Exact (let kind) kind)))
+
+											(if (:eq? exported DeclarationNamespace:Type)
+												(@doc "Type forwarding has its own declaration form.")
+												(then (return (MemberExport:Invalid token))))
+
+											(let original nodes[selected/first.to-u32])
+
+											(if
+												(:and?
+													(:eq? namespace exported)
+													(call same_bytes
+														&source original/start original/end
+														&spelling start end))
 												(@doc "Delay native lookup until this exact name is requested.")
 												(then
 													(match result
 														(@doc "Reject two active paths for the same public name.")
 														(case Ordinary
 															(set result
-																(CallableExport:Path
+																(MemberExport:Path
 																	nodes[request/first.to-u32])))
 														(case Path
 															(let _)
-															(return (CallableExport:Invalid token)))
+															(return (MemberExport:Invalid token)))
 														(case Local
-															(return (CallableExport:Invalid token)))
+															(return (MemberExport:Invalid token)))
 														(case _ (return result)))))
 
 											(:set name token/next_sibling)))))))))
 
+			(let-mut tag ImportKeyword:Function)
+
+			(if (:eq? namespace DeclarationNamespace:Value)
+				(@doc "Compare local declarations only within the namespace of the requested path.")
+				(then (:set tag ImportKeyword:Value)))
+
 			(let local
 				(call find_bridge_member
-					&source &nodes bridge ImportKeyword:Function &spelling start end context
-					&flags))
+					&source &nodes bridge tag &spelling start end context &flags))
 
 			(if (:or? local/declaration.not-ltz? local/error.gtz?)
 				(@doc "A local definition shadows the fallback provider, but never a competing path in the same scope.")
 				(then
 					(match result
 						(@doc "Ordinary declarations retain their original admission and diagnostics.")
-						(case Path (let path) (return (CallableExport:Invalid path)))
-						(case Ordinary (return CallableExport:Local))
+						(case Path (let path) (return (MemberExport:Invalid path)))
+						(case Ordinary (return MemberExport:Local))
 						(case Local (return result))
 						(case _ (return result)))))
 

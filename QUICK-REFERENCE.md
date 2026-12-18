@@ -273,7 +273,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Use | Write / rule |
 | --- | --- |
 | Select native exports | `(use c-header "<stdio.h>" (only puts printf))`; `type` / `value` selectors also work. |
-| Share native functions between bridges | Inside a bridge, use `(re-export c-header "<arpa/inet.h>" (only htonl htons))`. |
+| Share native functions and values between bridges | Use `(re-export c-header "<arpa/inet.h>" (only htonl htons))` or `(re-export c-header "<stddef.h>" (only (value NULL)))`. |
 | Declare a bridge | `(bridge c-header "<header.h>" ...)` or `"./project.h"`; signatures without bodies. |
 | Native-only prerequisite | Inside a bridge: `(include c-header "<header.h>")`; includes before that bridge's header without importing a Wove provider. |
 | Native scalar typedef | `(type Sample (c-type "sample_t"))`; exact native identity/ABI. |
