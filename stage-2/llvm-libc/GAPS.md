@@ -289,8 +289,10 @@ need bounded access without assuming NUL termination.
   Fixed lists require known member selectors and a literal submission count.
   On partial failure each possible submission remains pinned. Returning
   after partial failure still needs proof of individual acceptance and
-  non-submission. Notification records expose only the notification method
-  and signal number. Union payloads, thread callbacks and attributes,
+  non-submission. Use `SIGEV_NONE` without a payload or `SIGEV_SIGNAL`
+  with an explicit signal number and integer `EventValue`. Only active
+  requests and a non-ignored list notification require this proof.
+  Dynamic selectors, pointer payloads, thread callbacks and attributes,
   Darwin vector requests and Linux extension profiles remain outstanding.
 
 * [complex.h](https://libc.llvm.org/headers/complex.html) covers the standard
