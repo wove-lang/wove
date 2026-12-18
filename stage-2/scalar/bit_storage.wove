@@ -1,0 +1,134 @@
+(module scalar_bit_storage
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Extend an exact-size native record call with a checked family of whole-word allocations.")
+
+	(use wove-file "../c/arguments.wove" (only is_c_value_mode))
+	(use wove-file "../c/mode.wove" (only (type BitTable) (type BitAccess) (type CArgumentMode)))
+	(use wove-file "../source/c_headers.wove" (only (type CRecordScope) (value no_c_record_cache) read_c_named_type))
+	(use wove-file "../source/c_markers.wove" (only read_c_marker))
+	(use wove-file "../source/c_owners.wove" (only read_c_owner owns_bits))
+	(use wove-file "../source/c_snapshots.wove" (only native_name_pair))
+	(use wove-file "../source/module.wove" (only (type FormParts)))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../source/types.wove" (only void_type))
+	(use wove-file "./function_rows.wove" (only (type ScalarParameter) find_parameter))
+	(use wove-file "./native_owner_types.wove" (only native_owner_type))
+	(use wove-file "./records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target))
+	(use wove-file "./syntax.wove" (only (type EntryRead) entry_at))
+
+	(let sets_marker "c-ext-bit-sets")
+	(let write_marker "c-ext-bit-write")
+
+	(fn register_bit_tables (params (source &[]u8) (nodes &[]SourceNode) (parts FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (parameters (mut []ScalarParameter)) (first i32) (limit i32) (index i32) (result u32) (records &[]ScalarRecord)) (returns EntryRead)
+		(@doc "Require one complete native record domain. An index and a full-write promise each have a single role.")
+		(body
+			(let write (call read_c_marker &source &nodes parts &write_marker))
+			(let head nodes[parts/head.to-u32])
+
+			(if write/error.nez?
+				(@doc "The unconditional write promise takes no attributes.")
+				(then (return (call entry_at head -1i32 23u32))))
+
+			(let-mut site -1i32)
+
+			(match (call native_name_pair &source &nodes parts &sets_marker)
+				(@doc "Only an explicit storage relationship may change how a record loan is accepted.")
+				(case Absent
+					(if (:or? write/present index.not-ltz?)
+						(@doc "Reject an orphaned index or write guarantee.")
+						(then (return (call entry_at head -1i32 23u32))))
+
+					(return (call entry_at head -1i32 0u32)))
+				(case Invalid (let bad) (return (call entry_at nodes[bad.to-u32] -1i32 23u32)))
+				(case Pair (let name) (set site name)))
+
+			(let slot nodes[site.to-u32])
+			(let primary (call find_parameter &source &nodes slot &parameters first limit))
+			(let alternate
+				(call read_c_named_type
+					&source &nodes nodes[slot/next_sibling.to-u32] bridge context &flags
+					CRecordScope:Prepared &no_c_record_cache 0i32))
+
+			(if
+				(:or?
+					primary.ltz?
+					alternate/error.nez?
+					alternate/declaration.ltz?
+					alternate/drop_known.not?
+					(:not?
+						(call owns_bits
+							(call read_c_owner &source &nodes nodes[alternate/declaration.to-u32]))))
+				(@doc "The alternative must retain a native bit allocation with its own destructor.")
+				(then (return (call entry_at slot -1i32 23u32))))
+
+			(let owner (call native_owner_type alternate/declaration))
+			(let formal parameters[primary.to-u32])
+			(let-mut bytes -1i32)
+
+			(match formal/c_mode
+				(@doc "The existing exact-size relationship also proves the pointer is an opaque record and the count is a native integer.")
+				(case ExactRecordBytes (let count) (set bytes count))
+				(case _ (return (call entry_at slot -1i32 23u32))))
+
+			(if
+				(:or?
+					(:and?
+						write/present
+						(:or?
+							index.not-ltz?
+							(:ne? result (call void_type))
+							(:not? (call is_mutable_place_reference formal/type))))
+					(:and? (:ne? result (call void_type)) (:ne? result 5u32)))
+				(@doc "Only unconditional whole-object writes can initialize storage. Status-dependent outputs require a separate proof.")
+				(then (return (call entry_at slot -1i32 23u32))))
+
+			(let layout (call place_reference_target &records formal/type))
+			(let domain (:sub primary first))
+
+			(for (let pos) (range first limit)
+				(@doc "All table operands use the same nominal layout and share one validated byte extent.")
+				(body
+					(let-mut param parameters[pos.to-u32])
+
+					(if (:or? (:eq? (:sub pos first) bytes) (:eq? pos index))
+						(@doc "Neither count nor index may provide a second native role.")
+						(then
+							(if (:not? (call is_c_value_mode param/c_mode))
+								(@doc "Only a by-value integer may be the source of the guard.")
+								(then (return (call entry_at slot -1i32 23u32))))
+
+							(continue)))
+
+					(let mutable (call is_mutable_place_reference param/type))
+
+					(if
+						(:or?
+							(:not? (call is_place_reference param/type))
+							(:ne? (call place_reference_target &records param/type) layout)
+							(:and?
+								(:ne? pos primary)
+								(:or? mutable (:not? (call is_c_value_mode param/c_mode)))))
+						(@doc "Any additional operand must be a shared input of the same complete type.")
+						(then (return (call entry_at nodes[param/name.to-u32] -1i32 23u32))))
+
+					(let-mut access BitAccess:Read)
+
+					(if mutable
+						(@doc "A single-bit update must preserve all other initialized bits.")
+						(then
+							(set access
+								(if write/present
+									(@doc "A complete replacement needs no previous contents.")
+									(then BitAccess:Initialize)
+									(else BitAccess:Modify)))))
+
+					(set param/c_mode
+						(CArgumentMode:BitTableLoan
+							(BitTable:new
+								(owner owner) (bytes bytes) (domain domain)
+								(index (:sub index first)) (access access))))
+					(:set parameters pos.to-u32 param)))
+
+			(return (call entry_at slot primary 0u32)))))

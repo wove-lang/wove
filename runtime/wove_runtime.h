@@ -670,6 +670,22 @@ void wvrt_prefix_fill(wvrt_c_storage *, const void *, wvrt_slice);
 #define WVRT_PREFIX_READ(type, owner, file, start, end) \
 	(wvrt_c_storage_access((owner), 0, (file), (start), (end)), (int64_t)*(const type *)wvrt_c_storage_data(owner))
 // Reserve the owner before evaluating the native acquisition so allocation failure cannot leak an address.
+size_t wvrt_bit_bytes(int32_t, size_t, int32_t, uint32_t, uint32_t);
+wvrt_c_storage *wvrt_bit_reserve(int32_t, size_t, size_t, size_t, int32_t, uint32_t, uint32_t);
+wvrt_c_storage *wvrt_bit_publish(wvrt_c_storage *, _Bool);
+void wvrt_bit_check(wvrt_c_storage *, size_t, const wvrt_c_storage *, int32_t, uint32_t, uint32_t);
+void wvrt_bit_read(const wvrt_c_storage *, int32_t, uint32_t, uint32_t);
+void wvrt_bit_index(const wvrt_c_storage *, int32_t, int32_t, uint32_t, uint32_t);
+void wvrt_bit_written(wvrt_c_storage *);
+
+#define WVRT_BIT_NEW(type, unit, bits, file, start, end, call) \
+	__extension__ ({ \
+		wvrt_c_storage *wvrt_slot = wvrt_bit_reserve((bits), sizeof(unit), sizeof(type), _Alignof(type), (file), (start), (end)); \
+		type wvrt_ptr = (call); \
+		*(type *)wvrt_c_storage_data(wvrt_slot) = wvrt_ptr; \
+		wvrt_bit_publish(wvrt_slot, wvrt_ptr != NULL); \
+	})
+
 wvrt_c_storage *wvrt_region_reserve(size_t, int32_t, uint32_t, uint32_t);
 wvrt_c_storage *wvrt_region_publish(wvrt_c_storage *, void *);
 void *wvrt_region_address(const wvrt_c_storage *);
