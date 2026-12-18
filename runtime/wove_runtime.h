@@ -615,9 +615,9 @@ int wvrt_output_end(wvrt_deferred_output, int);
 uint32_t wvrt_output_count(wvrt_c_storage *, int32_t, uint32_t, uint32_t);
 
 // Use the checked original pointer type and a captured index. A byte reads the unsigned representation of char.
-void *wvrt_output_at(wvrt_c_storage *, uint32_t, int32_t, uint32_t, uint32_t);
+void *wvrt_output_at(wvrt_c_storage *, uint64_t, size_t, int32_t, uint32_t, uint32_t);
 #define WVRT_OUTPUT_LOAD(type, slot, index, file, start, end) \
-	((*(type *)wvrt_output_at((slot), (index), (file), (start), (end)))[(index)])
+	((*(type *)wvrt_output_at((slot), (index), sizeof(*(type)0), (file), (start), (end)))[(index)])
 #define WVRT_OUTPUT_BYTE(type, slot, index, file, start, end) \
 	((uint8_t)WVRT_OUTPUT_LOAD(type, slot, index, file, start, end))
 
@@ -751,7 +751,7 @@ void wvrt_region_allowed(unsigned int, unsigned int, int32_t, uint32_t, uint32_t
 // Read one byte through the runtime's allocation and native-length checks.
 #define WVRT_C_TAIL_AT(storage, index, file, start, end) \
 	__extension__ ({ \
-		extern uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *, uint32_t, int32_t, uint32_t, uint32_t); \
+		extern uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *, uint64_t, int32_t, uint32_t, uint32_t); \
 		wvrt_c_storage_tail_at((storage), (index), (file), (start), (end)); \
 	})
 

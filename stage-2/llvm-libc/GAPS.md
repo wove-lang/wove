@@ -168,8 +168,10 @@ caller's actual mutable capacity. `asprintf` accepts an empty slot and the
 existing raw variadic argument forms. The native format must match the
 supplied types. The bindings preserve signed counts, embedded zero bytes and
 cleanup after failed line reads. `vasprintf` requires the same empty output slot and publishes
-the allocation on a nonnegative result. Direct allocation views,
-wider-than-`u32` byte access and unsupported format operands remain open.
+the allocation on a nonnegative result. Allocated byte and memory-stream
+results accept `u32` or `u64` element indices after success. The separate
+`u32` length report remains checked. Direct allocation views and unsupported
+format operands remain open.
 
 The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
 until a proven null result or scope exit. A direct test or a null test on the
