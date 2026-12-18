@@ -465,6 +465,14 @@ void wvrt_check_c_bytes(wvrt_slice wvrtview, int64_t wvrtsize, int64_t wvrtcount
 	}
 }
 
+// Convert the captured integer directly to bool without narrowing its magnitude.
+void wvrt_check_c_nonzero(bool present, int32_t file, uint32_t start, uint32_t end) {
+	// A zero factor can change which owner survives a failed replacement.
+	if (!present) {
+		wvrt_trap_at_span(file, start, end, "zero C replacement factor");
+	}
+}
+
 // Enforce only an authored backing requirement, independently of accessed byte counts.
 void wvrt_check_c_nonnull_byte_pointer(const void *wvrt_pointer, int32_t wvrt_file,
  uint32_t wvrt_start, uint32_t wvrt_end) {

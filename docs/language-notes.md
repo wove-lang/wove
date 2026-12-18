@@ -3415,9 +3415,16 @@ When zero changes the failure contract, declare
 `(c-ext-replace-on-success base (nonzero count size))`. Name each required
 integer once. A direct nonzero `u32` or `i32` literal, optionally passed
 through one checked integer conversion, supplies proof. A local or computed
-value does not. Each factor is passed independently. For example,
-`(call realloc (&mut block) (int:convert Size 32u32))` leaves `block`
-unchanged on failure.
+value does not.
+
+Use `(c-ext-replace-on-success base (checked-nonzero count size))` to
+accept dynamic factors. A direct zero literal, including one inside a
+checked conversion, is rejected during checking. Each converted argument
+is captured once and checked for zero before the native call. A zero
+traps at that argument. The bridge passes each factor independently,
+leaving product overflow to the native implementation. For example,
+`(call realloc (&mut block) bytes)` leaves `block` unchanged on native
+failure and transfers ownership on success, even at the same address.
 
 A fixed consuming call with `(c-ext-release-null pointer)` accepts literal
 null or an explicit move of a null-failure pointer owner. A missing owner
