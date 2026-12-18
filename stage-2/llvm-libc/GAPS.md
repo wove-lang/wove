@@ -1362,8 +1362,9 @@ operand or preliminary native call is added.
 `wcscpy` preserves the destination-start result; `wcpcpy` preserves its distinct
 pointer to the copied NUL. Each canonical `WCharCursor` retains only the original
 exclusive destination. Source loans are call-scoped; actual overlap, write and
-retirement restrictions remain enforced. The result grants no pointee or
-position-recovery authority. Existing counted `wcsncpy`/`wcpncpy` contracts and
+retirement restrictions remain enforced. A direct `native:copy-cstr` can
+copy the returned suffix, which is empty for `wcpcpy`. The cursor grants
+no general dereference or position recovery. Existing counted `wcsncpy`/`wcpncpy` contracts and
 controls retain their separate count-limited and padding behavior. See
 [C23 N3220, 7.31.4.2.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf)
 and the native [wcpcpy contract](https://man7.org/linux/man-pages/man3/wcpcpy.3.html).
@@ -1376,7 +1377,8 @@ terminate, and the final NUL must fit after the copied prefix. Counted source
 access stops at an earlier NUL or exactly the original native count; zero
 count retains backing and destination termination. These calls append without
 padding and preserve the original pointers, count, native result/errno and
-exclusive destination lender. Source loans end with the call. See
+exclusive destination lender. A direct `native:copy-cstr` copies the completed
+destination through the returned pointer. Source loans end with the call. See
 [wcscat](https://man7.org/linux/man-pages/man3/wcscat.3.html) and
 [wcsncat](https://man7.org/linux/man-pages/man3/wcsncat.3.html).
 

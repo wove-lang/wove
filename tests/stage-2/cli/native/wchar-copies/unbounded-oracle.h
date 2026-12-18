@@ -35,6 +35,10 @@ static inline bool unbounded_prepare(const wchar_t *destination, size_t length, 
  unbounded_expected_errno = errno; errno = EDOM; unbounded_effects = 0;
  return true;
 }
+// Measure the suffix from the reference pointer, including the end-copy case.
+static inline size_t unbounded_suffix_length(void) {
+ return wcslen(unbounded_expected_destination + unbounded_result_offset);
+}
 // Both original actual effects finish exactly once, in destination/source order, even before a rejected extent.
 static inline uint32_t unbounded_index(uint32_t ordinal) {
  static const char labels[] = "DS";
