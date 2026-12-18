@@ -1756,6 +1756,30 @@ specialized record loan also supports `c-ext-record-storage` for an
 explicit native storage pointer type. The concrete pointee must be a
 complete native record.
 
+A fixed native function can accept selected records in addition to its
+ordinary bounded byte view. Declare the original array relationship and a
+joint table of two earlier integer arguments, in signature order.
+
+```wove
+(@pragma
+  (c-ext-array value length)
+  (c-ext-array-selects level name value
+    (SOL_SOCKET SO_LINGER Linger)
+    (SOL_SOCKET SO_RCVTIMEO Timeval)
+    (SOL_SOCKET SO_SNDTIMEO Timeval)))
+```
+
+For a direct record loan, both constants and the nominal native record
+must match the same row. Import aliases preserve identity. The original
+byte view determines whether the loan is shared or exclusive. Supply
+initialized storage and an exact byte size, for example
+`(int:convert SockLen (native:sizeof &setting))`. The call checks the
+captured length or incoming mutable count against the complete object
+size before dispatch. The caller still checks native status and returned
+length before interpreting output fields. Success alone does not establish
+a full write. Ordinary byte views keep their existing bounds and allow
+dynamic selectors. This form excludes callback and element-size contracts.
+
 A fixed function can restrict a later reference to a native record or
 integer alias. For example, `(c-ext-selects request output (RTLD_DI_LMID
 (mut LoaderNamespace)))` requires the named request and an exclusive
