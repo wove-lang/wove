@@ -24,7 +24,6 @@ _Noreturn void fixture_transfer_abort(void);
 #include "wove_transfer.h"
 #ifdef OBSERVE_PIPELINE
 #undef abort
-#include "wove_thread.h"
 #include "wove_pool.h"
 #else
 #undef pthread_join

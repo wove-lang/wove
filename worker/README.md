@@ -44,7 +44,10 @@ need explicit thread-safe contracts. Unsafe shared state, indirect calls,
 and unproven native cleanup produce `thread.entry_effect`
 at the operation that prevents safe execution.
 
-The asynchronous scalar handle still uses `wove_thread.h`. For a caller-defined
+The asynchronous scalar handle retains a native join right with its heap
+array. Moving the array out joins the thread before reading the result.
+Dropping the handle performs the same join before freeing storage.
+For a caller-defined
 `Send` record, `try_run` calls the pthread bindings directly in Wove. It lends
 the record exclusively until join. The caller and entry each disable deferred
 cancellation and restore their own previous state. A failed launch leaves

@@ -10,16 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Fail before launch once, then let the next attempt reach pthread_create. */
-static inline void *allocate_frame(size_t size) {
-	static int attempted;
-	if (!attempted++) {
-		puts("allocation refused");
-		return NULL;
-	}
-	return malloc(size);
-}
-
 /* Reject only this module's launch, with a visible witness for the injected failure. */
 static inline int refuse_thread(pthread_t *id, const pthread_attr_t *attr,
 		void *(*entry)(void *), void *context) {
@@ -28,19 +18,36 @@ static inline int refuse_thread(pthread_t *id, const pthread_attr_t *attr,
 	return EAGAIN;
 }
 
-/* Observe cleanup of the frame that never acquired a join right. */
-static inline void release_frame(void *frame) {
-	if (!frame) abort();
-	free(frame);
-	puts("frame released");
+#define pthread_create refuse_thread
+
+#ifdef REFUSE_FRAME
+#include "wove_runtime.h"
+
+static void *observed_frame;
+
+/* Fail the first fallible array allocation and record the next frame by identity. */
+static inline void *allocate_frame(size_t size) {
+	static int attempted;
+	if (size != sizeof(wvrt_array)) return malloc(size);
+	if (!attempted++) {
+		puts("allocation refused");
+		return NULL;
+	}
+	observed_frame = malloc(size);
+	return observed_frame;
 }
 
-#define pthread_create refuse_thread
+/* Observe cleanup of the precise array returned to the rejected launcher. */
+static inline void release_frame(void *frame) {
+	if (frame && frame == observed_frame) {
+		observed_frame = NULL;
+		puts("frame released");
+	}
+	free(frame);
+}
+
 #define malloc allocate_frame
 #define free release_frame
-#include "thread/wove_thread.h"
-#undef free
-#undef malloc
-/* Keep the launch fault active for direct Wove calls in this translation unit. */
+#endif
 
 #endif

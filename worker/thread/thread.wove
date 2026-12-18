@@ -3,48 +3,61 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Run checked operations on dedicated native threads.")
 
-	(bridge c-header "./wove_thread.h"
-
-		(type Handle
-			(@doc "Own one join right. Dropping the owner waits for completion.")
-			(@pragma (c-ext-owned (drop wove_thread_join)))
-			(c-type "WoveThread *"))
-
-		(fn wove_thread_start (params (run (fn-type (params i32) (returns i32))) (input i32)) (returns Handle)
-			(@pragma (c-ext-callback-thread run)))
-
-		(fn wove_thread_join (params (thread Handle)) (returns i32)))
-
-	(use c-header "./wove_thread.h" (only (type Handle) wove_thread_start wove_thread_join))
 	(use c-header "<pthread.h>" (only (type Joinable) PTHREAD_CANCEL_DISABLE pthread_create pthread_join pthread_setcancelstate))
 	(use c-header "<stdlib.h>" (only abort))
 
-	(struct Thread
-		(@doc "Hold the unique join right until collection or scope exit.")
-		(fields
-			(handle Handle)))
-
-	(fn try_spawn (generic (fn Run (fn-type (params i32) (returns i32)))) (params (input i32)) (returns (optional Thread))
-		(@doc "Copy the input into independent native storage. A failed launch leaves no thread to collect.")
-		(body
-			(let handle (call wove_thread_start (fn-ref Run) input))
-
-			(if (owner:is-null handle)
-				(@doc "An unsuccessful native start returns no join right.")
-				(then (return (optional:none Thread))))
-
-			(return (optional:some (struct:new Thread (handle (move handle)))))))
-
-	(fn join (params (thread Thread)) (returns i32)
-		(@doc "Consume a successfully started thread and collect its result exactly once.")
-		(body
-			(let handle (move thread/handle))
-			(return (call wove_thread_join (move handle)))))
-
 	(struct ScalarCall
-		(@doc "Reuse the caller's slot for the result of a blocking scalar operation.")
+		(@doc "The worker replaces the input with its result before the coordinator reads it.")
 		(fields
 			(value i32)))
+
+	(struct Thread
+		(@doc "Hold one transferable join right and the stable storage of its operation.")
+		(@pragma (drop dispose) (retain id frames))
+		(fields
+			(id Joinable)
+			(frames []ScalarCall)))
+
+	(fn dispose (params (thread (mut Thread))) (returns void)
+		(@doc "Protect the sole join right until the worker has stopped accessing the frame.")
+		(body
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+			(if (:nez? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(then (call abort)))
+			(if (:nez? (call pthread_join thread/id null))
+				(then (call abort)))
+			(if (:nez? (call pthread_setcancelstate previous (&mut scratch)))
+				(then (call abort)))))
+
+	(fn try_spawn (generic (fn Run (fn-type (params i32) (returns i32)))) (params (input i32)) (returns (optional Thread))
+		(@doc "Allocate a stable frame before launch. Transfer it only after the worker accepts it.")
+		(body
+			(let storage ([]:try-alloc ScalarCall 1u32))
+			(if (optional:none? storage)
+				(then (return (optional:none Thread))))
+			(let-mut frames (move (optional:unwrap storage)))
+			([]:set frames 0u32 (struct:new ScalarCall (value input)))
+			(let-mut id (struct:alloc Joinable))
+			(if
+				(i32:not-eqz?
+					(call pthread_create
+						(&mut id) null
+						(fn-ref
+							(specialize
+								protected_entry
+								ScalarCall
+								(fn-ref (specialize apply_scalar Run))))
+						(&mut frames[0u32])))
+				(then (return (optional:none Thread))))
+			(return (optional:some (struct:new Thread (id id) (frames (move frames)))))))
+
+	(fn join (params (thread Thread)) (returns i32)
+		(@doc "Moving the retained array synchronizes with the worker before reading its result.")
+		(body
+			(let frames (move thread/frames))
+			(let result frames[0u32])
+			(return result/value)))
 
 	(fn apply_scalar (generic (fn Run (fn-type (params i32) (returns i32)))) (params (slot (mut ScalarCall))) (returns void)
 		(@doc "The entry has exclusive access until the coordinator joins.")
