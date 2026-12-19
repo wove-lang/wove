@@ -4253,10 +4253,22 @@ formal marked `(c-ext-preserves-qualification)` promises to preserve it on
 every return, including failure, and cannot establish it. Other exclusive
 access invalidates it. The property must hold on every incoming path.
 
+An exclusive storage formal can declare
+`(c-ext-qualifies-when selector CONSTANT)`. This promises that the fixed
+setter preserves the storage origin on every return and establishes the
+initializer's property on zero with the specified native constant. The
+selector formal, constant and status must be `i32`. The call invalidates the
+old setting. Test the direct return against zero and supply the constant
+directly, including through a renamed import. A saved or computed selector
+cannot establish the property. Neither a setter nor a preserving mutation
+can recover the origin after an unrelated exclusive access.
+
 For example, `pthread_attr_init` establishes a joinable configuration for
-`pthread_create`. Changing the guard size preserves it. Changing the detach
-state loses the proof even if the caller requests a joinable thread.
-A separate query permission governs snapshots of an existing thread.
+`pthread_create`. Guard size changes preserve it. After setting the detach
+state, check that `pthread_attr_setdetachstate` with
+`PTHREAD_CREATE_JOINABLE` succeeded before creating a thread. This also
+works after an explicit detached setting. A snapshot of a running thread
+has a separate query permission and cannot qualify for creation.
 
 A fixed native bridge can retain an aligned allocation across serial
 acquisitions. All three lifecycle operations return `i32` and succeed on
