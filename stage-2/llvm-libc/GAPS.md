@@ -145,7 +145,7 @@ Unix pathname callers can also pass the same address's direct `SUN_LEN`
 measurement converted to `SockLen`. Use `AF_UNIX`, a nonempty terminated
 `sun_path` and on Darwin set `sun_len` to the supplied count. The glibc
 numeric service query returns the pathname. Darwin returns `EAI_FAMILY` for that query. Other partial lengths, unnamed and binary
-abstract addresses and generic storage stay gated. The storage in
+abstract addresses and arbitrary generic storage stay gated. The storage in
 group requests stays opaque. Variable-length source filters, control
 message tails and interpretation of truncated output remain unsupported.
 
@@ -605,6 +605,11 @@ return from `accept` or `accept4` with a supplied output pair. Close a
 successful descriptor even when the pair was omitted.
 The complete field must fit both the original offer and the
 returned length. Changing the length later cannot extend that prefix.
+A complete IPv4 or IPv6 result can also be passed as `&address` with
+its explicit reported count to `getnameinfo`, `bind`, `connect` or `sendto`.
+The original offer must cover the entire result. The native family selects
+the exact address size, and Darwin also checks `ss_len`. Truncated, Unix
+and unknown families cannot be forwarded.
 Other writers invalidate the result. In particular, a successful
 `recvfrom` need not supply an address. Byte reads and
 family-specific address projections remain unsupported. Message vectors

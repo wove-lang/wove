@@ -6,7 +6,7 @@
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-file "./c_bytes.wove" (only read_byte_snapshot))
 	(use wove-file "./c_markers.wove" (only matches_pragma))
-	(use wove-file "./c_owners.wove" (only is_native_name read_c_owner))
+	(use wove-file "./c_owners.wove" (only is_native_name read_c_owner read_c_type_form check_c_type_spelling))
 	(use wove-file "./c_packed.wove" (only read_packed_snapshot))
 	(use wove-file "./module.wove" (only form_parts next_form_metadata source_keyword (type FormParts)))
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
@@ -284,13 +284,64 @@
 
 			(return -1i32)))
 
+	(fn valid_prefix_layouts (params (source &[]u8) (nodes &[]SourceNode) (first i32)) (returns bool)
+		(@doc "Require distinct named tags and one native layout per case. Clang owns the representation and size.")
+		(body
+			(let-mut index first)
+
+			(while index.not-ltz?
+				(@doc "Each case names an existing constant and a single native type spelling.")
+				(body
+					(let arm nodes[index.to-u32])
+					(let name arm/first_child)
+
+					(if (:or? name.ltz? (:not? (call is_native_name &source nodes[name.to-u32])))
+						(@doc "A missing discriminant cannot authorize any storage.")
+						(then (return false)))
+
+					(let key nodes[name.to-u32])
+					(let layout key/next_sibling)
+
+					(if (:or? layout.ltz? nodes[layout.to-u32]/next_sibling.not-ltz?)
+						(@doc "A single layout determines the exact required byte count.")
+						(then (return false)))
+
+					(let read
+						(call check_c_type_spelling
+							&source &nodes
+							(call read_c_type_form &source &nodes nodes[layout.to-u32])))
+
+					(if read/error.nez?
+						(@doc "Use the same native spelling contract as a declared record.")
+						(then (return false)))
+
+					(let-mut previous first)
+
+					(while (:ne? previous index)
+						(@doc "Do not give a single name multiple size requirements.")
+						(body
+							(let earlier nodes[previous.to-u32])
+							(let other nodes[earlier/first_child.to-u32])
+
+							(if
+								(call same_bytes
+									&source key/start key/end &source other/start other/end)
+								(@doc "Reject an ambiguous tag before it reaches emission.")
+								(then (return false)))
+
+							(set previous earlier/next_sibling)))
+
+					(set index arm/next_sibling)))
+
+			(return first.not-ltz?)))
+
 	(fn bounded_as (params (source &[]u8) (nodes &[]SourceNode) (declaration FormParts)) (returns NativeOperand)
 		(@doc "Read a directional pointer target, a required tag and optional size and text guards.")
 		(body
 			(let relation (call native_operand &source &nodes declaration &bounded_as_keyword))
 
 			(match relation
-				(@doc "Require exactly one constant for the named tag and no implicit length.")
+				(@doc "Require a named tag with one ordinary constant or a set of bounded native layouts.")
 				(case Name
 					(let target)
 					(let pointer nodes[target.to-u32])
@@ -312,9 +363,14 @@
 					(if
 						(:or?
 							value.ltz?
-							nodes[value.to-u32]/next_sibling.not-ltz?
-							(:not? (call is_native_name &source nodes[value.to-u32])))
-						(@doc "The native toolchain resolves one named tag constant.")
+							(if (:eq? nodes[value.to-u32]/kind SourceNodeKind:Form)
+								(@doc "A bounded query selects an exact layout by tag.")
+								(then (:not? (call valid_prefix_layouts &source &nodes value)))
+								(else
+									(:or?
+										nodes[value.to-u32]/next_sibling.not-ltz?
+										(:not? (call is_native_name &source nodes[value.to-u32]))))))
+						(@doc "An ordinary record still needs a single tag constant.")
 						(then (return (NativeOperand:Invalid site))))
 
 					(let-mut guard tag/next_sibling)

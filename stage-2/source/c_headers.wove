@@ -3962,6 +3962,56 @@
 					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
 					(declaration -1i32) (start name/start) (end name/end) (error 23u32)))))
 
+	(fn bounded_dependency (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
+		(@doc "Resolve a pointer relationship for direct record imports and for nested storage reached through another record.")
+		(body
+			(match (call bounded_as &source &nodes (call form_parts &source &nodes node))
+				(@doc "Demand private pointer dependencies while the selected graph can still resolve them, even for an import of the record alone.")
+				(case Absent
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start 0u32) (end 0u32) (error 0u32))))
+				(case Invalid
+					(let site)
+					(let bad nodes[site.to-u32])
+					(return
+						(CMemberLookup:new
+							(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+							(declaration -1i32) (start bad/start) (end bad/end) (error 23u32))))
+				(case Name
+					(let site)
+					(let name nodes[site.to-u32])
+
+					(if (:not? (call is_c_record &source &nodes node))
+						(@doc "Only record declarations can grant a bounded address conversion.")
+						(then
+							(return
+								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
+									(reason DiagnosticReason:None) (declaration -1i32)
+									(start name/start) (end name/end) (error 23u32)))))
+
+					(let bridge (call declaring_c_bridge &source &nodes node))
+					(let found (call find_c_type_binding &source &nodes name bridge context &flags))
+
+					(if found/error.gtz?
+						(@doc "Return the original private selector or ambiguous name to the graph.")
+						(then (return found)))
+
+					(if found/declaration.ltz?
+						(@doc "An unknown target cannot authorize any conversion.")
+						(then
+							(return
+								(CMemberLookup:new
+									(resolution CMemberResolution:Complete)
+									(reason DiagnosticReason:None) (declaration -1i32)
+									(start name/start) (end name/end) (error 23u32)))))
+
+					(return
+						(call resolve_c_type_definition
+							&source &nodes found/declaration context &flags))))))
+
 	(fn find_c_record_dependency (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32)) (retained_limit i32)) (returns CMemberLookup)
 		(@doc "Follow reachable native record field identities through the existing record and inline-field readers, requesting private aliases before scalar layout preparation.")
 		(body
@@ -3975,6 +4025,12 @@
 				(body
 					(let row records[index.to-u32])
 					(let record nodes[row.to-u32])
+					(let pointer (call bounded_dependency &source &nodes record context &flags))
+
+					(if pointer/error.gtz?
+						(@doc "A nested record may be the only path to a private scoped type.")
+						(then (return pointer)))
+
 					(let fields (call read_c_record &source &nodes record))
 
 					(if fields/error.gtz?
@@ -4225,39 +4281,11 @@
 				(@doc "Validate the borrowing contract before choosing any existing native representation.")
 				(then (return (call c_member_lookup_error borrowing))))
 
-			(match (call bounded_as &source &nodes (call form_parts &source &nodes node))
-				(@doc "Demand private pointer dependencies while the selected graph can still resolve them, even for an import of the record alone.")
-				(case Absent)
-				(case Invalid
-					(let site)
-					(let bad nodes[site.to-u32])
-					(return (call c_member_error bad/start bad/end 23u32)))
-				(case Name
-					(let site)
-					(let name nodes[site.to-u32])
+			(let pointer (call bounded_dependency &source &nodes node context &flags))
 
-					(if (:not? (call is_c_record &source &nodes node))
-						(@doc "Only record declarations can grant a bounded address conversion.")
-						(then (return (call c_member_error name/start name/end 23u32))))
-
-					(let bridge (call declaring_c_bridge &source &nodes node))
-					(let found (call find_c_type_binding &source &nodes name bridge context &flags))
-
-					(if found/error.gtz?
-						(@doc "Return the original private selector or ambiguous name to the graph.")
-						(then (return (call c_member_lookup_error found))))
-
-					(if found/declaration.ltz?
-						(@doc "An unknown target cannot authorize any conversion.")
-						(then (return (call c_member_error name/start name/end 23u32))))
-
-					(let target
-						(call resolve_c_type_definition
-							&source &nodes found/declaration context &flags))
-
-					(if target/error.gtz?
-						(@doc "Follow explicit forwards without recursively demanding another record.")
-						(then (return (call c_member_lookup_error target))))))
+			(if pointer/error.gtz?
+				(@doc "Preserve the selected declaration's original private pointer resolution.")
+				(then (return (call c_member_lookup_error pointer))))
 
 			(if (call is_c_record &source &nodes node)
 				(@doc "Record views contribute a C value type without a destructor.")

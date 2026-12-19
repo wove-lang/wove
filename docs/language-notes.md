@@ -4565,6 +4565,27 @@ Test the direct result or its original immutable binding. A successful
 call with two null arguments grants no new read permission. The caller
 keeps the native return value in either case.
 
+A bounded query can also declare which complete results may be shared
+with a `records` input. For example, on Darwin a bridge can declare
+
+```wove
+(c-ext-bounded-as SocketAddress
+  (ss_family (AF_INET (c-type "struct sockaddr_in"))
+             (AF_INET6 (c-type "struct sockaddr_in6")))
+  (length ss_len))
+```
+
+The bridge promises that a successful, complete result matching one of
+these layouts can be read through the named scoped pointer. Pass the same
+local by shared reference and supply the native byte count explicitly.
+A successful write must still be proven on every path. The count must be
+positive, match the original report and fit both the offer and the object.
+Each tag and optional length field must fit before it is read. The native
+size for the matching tag and any embedded length must agree with the
+report. The layout supplies only a size. No typed view or additional
+pointer escapes the call. A truncated result may still allow a complete
+field read but cannot be forwarded.
+
 A pointer owner can lend its handle to another owner type in the same
 bridge with `(c-ext-owned (drop pclose) (borrow-as File))`. The bridge
 author guarantees compatible shared pointer use. Only an explicit shared
