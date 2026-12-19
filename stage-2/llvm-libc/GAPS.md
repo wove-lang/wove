@@ -47,15 +47,38 @@ byte-order calls and `UInt8` from `stdint.h`.
 
 ### Function inventory
 
-The 82-header checklist contains 1,124 function rows. Across all providers,
-45 spellings in 15 headers have no same-name Wove
-function in any provider. This is a work list. It includes conditional APIs,
-and excludes missing types, constants, signatures and lifetime guarantees.
-A match in one target branch does not establish support in another.
+The 82-header checklist has 1,124 function rows. Five use declarations
+forwarded from another provider. `netinet/in.h` forwards `htonl`, `htons`,
+`ntohl` and `ntohs` from `arpa/inet.h`. `sys/time.h` forwards `select`
+from `sys/select.h`. A spelling match alone does not establish support
+for every target, signature or lifetime.
 
-Of these 45, the Darwin SDK and x86-64 glibc extension profiles declare
-11 on at least one target and 34 on neither. Availability alone establishes
-neither linkability nor a safe lifetime.
+The 45 unmatched spellings span 15 headers. The C17 extensions profile
+exposes addressable declarations for 11 on at least one of the tested
+Darwin and x86-64 glibc SDKs. The other 34 were absent on both. In the
+middle column an unqualified name was declared on both targets. These
+checks establish declaration visibility only. Linkage, types, constants
+and partially supported calls are tracked separately.
+
+| Header | Declared on at least one target | Neither target |
+| --- | --- | --- |
+| `dirent.h` | `readdir_r` | `posix_getdents` |
+| `fenv.h` | — | `fe_dec_getround`, `fe_dec_setround` |
+| `locale.h` | — | `getlocalename_l` |
+| `math.h` | — | `isnanf128`, `isnanf16`, `isnanf80` |
+| `mqueue.h` | — | `mq_clockreceive`, `mq_clocksend` |
+| `pthread.h` | `pthread_cancel`, `pthread_setcanceltype`, `pthread_testcancel` | `pthread_getstack_np`, `pthread_getthreadid_np`, `pthread_getunique_np` |
+| `signal.h` | — | `sig2str`, `str2sig` |
+| `stdio.h` | `sprintf`, `vsprintf` | — |
+| `stdlib.h` | — | `free_aligned_sized`, `free_sized`, `memalignment`, `strfromd128`, `strfromd32`, `strfromd64`, `strfromf16`, `strtod128`, `strtod32`, `strtod64` |
+| `string.h` | — | `strnlen_s` |
+| `sys/mman.h` | `remap_file_pages` (glibc) | `posix_mem_offset`, `posix_typed_mem_get_info`, `posix_typed_mem_open` |
+| `sys/uio.h` | `process_vm_readv` (glibc), `process_vm_writev` (glibc) | — |
+| `termios.h` | — | `tcgetwinsize`, `tcsetwinsize` |
+| `unistd.h` | `crypt`, `encrypt` (Darwin) | `posix_close` |
+| `wchar.h` | — | `wcstod128`, `wcstod32`, `wcstod64` |
+
+### Partial native contracts
 
 Linux `fopencookie` accepts a static or null cookie and an explicit
 `cookie_io_functions_t` table. The seek callback reads and updates the
@@ -187,7 +210,7 @@ copying remain open.
 | Remaining families | Examples and shared prerequisites |
 | --- | --- |
 | `sched.h` | Linux `CPU_ALLOC`, `CPU_ALLOC_SIZE` and `CPU_FREE` preserve logical bit counts separately from rounded bytes. All nine `CPU_*_S` macros accept fixed records or checked allocations. All six scheduler and pthread affinity operations accept fixed prefixes or dynamic masks. Dynamic outputs require whole words and a checked zero status. Linux x86-64 and AArch64 support the four-argument glibc `clone` with `SIGCHLD`, a checked asynchronous entry, an aligned allocation end and null payload. The caller sizes the stack and reaps the child. Shared resources, other flags and optional tails remain unsupported. |
-| `pthread.h`, `threads.h`, `semaphore.h` | Nonliteral payloads, caller-supplied stacks, detached creation, identity and concurrent or repeated lock ownership. |
+| `pthread.h`, `threads.h`, `semaphore.h` | Escaping payloads, caller-supplied stacks, detached creation, escaping identities and concurrent or repeated lock ownership. |
 | `sys/mman.h`, `sys/uio.h`, `sys/socket.h` | Partial remapping, remote address spaces and ancillary data. |
 | `stdio.h`, `stdlib.h`, `string.h`, `wchar.h`, `wctype.h`, `syslog.h` | Format and scan arguments, stream and buffer ownership, stateful cursors and locale-associated descriptors. Darwin null locale descriptors need a static source. |
 | `dirent.h`, `dlfcn.h`, `search.h`, `signal.h`, `unistd.h` | Callback types, nested allocations, loader lifetimes, retained signal state and process-global parsing state. |
@@ -203,6 +226,8 @@ the allocation on a nonnegative result. Allocated byte and memory-stream
 results accept `u32` or `u64` element indices after success. The separate
 `u32` length report remains checked. Direct allocation views and unsupported
 format operands remain open.
+
+<a id="tokenizer-state"></a>
 
 The caller-managed `strtok_r` and `wcstok` slots keep their input exclusive
 until a proven null result or scope exit. A direct test or a null test on the
@@ -271,11 +296,7 @@ Its request-dependent union remains unavailable. Darwin also supplies
 `struct winsize` in `<termios.h>`. The staged glibc terminal header alone
 does not supply this record.
 
-With C17 extensions, the staged Darwin and glibc SDKs both lack addressable
-declarations for `fe_dec_getround`, `fe_dec_setround`, `getlocalename_l`,
-`isnanf16`, `isnanf80`, `isnanf128`, `mq_clockreceive`, `mq_clocksend`,
-`posix_close`, `posix_getdents`, `tcgetwinsize` and `tcsetwinsize`. The
-Linux bridge declares `isnanf` and `isnanl` with native integer results.
+The Linux bridge declares `isnanf` and `isnanl` with native integer results.
 On the staged glibc SDK only the extensions profile exposes these names
 in C11, C17 and C23. Darwin exposes neither in the tested profiles.
 Neither SDK exposes `isnanf16`, `isnanf80` or `isnanf128` in those profiles.
@@ -283,7 +304,7 @@ Generic `isnan` remains a separate macro. Clang controls availability
 under the selected flags and SDK. The staged glibc target also exposes
 `sem_clockwait`, while Darwin exposes `wcslcat` and `wcslcpy`.
 
-### Remaining stdlib functions
+### Stateful stdlib functions
 
 The C17 extension profiles on the tested Darwin SDK and glibc sysroot
 both expose `getsubopt`, `initstate` and `setstate`. Linux `getsubopt` lends
@@ -304,10 +325,6 @@ foreign code. None of these objects can be freed or unloaded before process exit
 Darwin `setkey` requires a readable array of at least 64 native
 characters containing individual zero or one values. Serialize access to
 its global key state.
-
-Neither tested profile declared `free_aligned_sized`, `free_sized`,
-`memalignment`, `strfromd128`, `strfromd32`, `strfromd64`, `strfromf16`,
-`strtod128`, `strtod32` or `strtod64`. Other targets and modes may differ.
 
 ### Socket and IP selectors
 
@@ -966,10 +983,9 @@ non-null backing at zero count. `strxfrm` and `strxfrm_l` retain their explicit
 zero-capacity destination query exception. Byte extents alone do not turn one
 native API's pointer contract into a rule for unannotated user bridges.
 
-Conversion companions that omit end pointers remain removed. This batch does
-not activate wide-character searches, tokenizers, mutable pointer access or
-other string and conversion families. Explicit user-authored checked offset
-adapters remain a separate capability; bundled searches expose native aliases.
+Conversion companions that omit end pointers remain removed. Bundled byte
+and wide searches expose native aliases. A checked position does not grant
+access through a mutable pointer.
 
 ## Additional terminated searches
 
@@ -1006,8 +1022,7 @@ original view before calling C. [memccpy](https://man7.org/linux/man-pages/man3/
 checks both original views through the first match or the caller's full
 count. Its nullable, possibly one-past result retains only the exclusive
 destination and grants no position or pointee access.
-Tokenizers still need writable retained input/state authority. These gaps do not authorize a hidden
-copy, synthetic backing, narrowed signature or native replacement.
+For tokenization, see the [caller-managed and ambient state rules](#tokenizer-state).
 
 ## Bounded native equality comparison
 
@@ -1345,15 +1360,16 @@ The following boundaries remain relevant to future native API work:
   Callers keep the original backing readable through the next complete character
   or that maximum; no full-count source-view minimum is imposed.
   `wcrtomb` uses the ordinary imported live `MB_CUR_MAX` for its original
-  mutable output bound; restartable string
-  conversions retain their separate pointer-output and termination gaps.
+  mutable output bound. [Restartable string conversions](#unlocked-wide-streams-and-restartable-string-audit)
+  advance the caller’s original source slot.
   The active `mblen`, `mbtowc` and `wctomb` APIs retain libc's anonymous state;
   callers must serialize their calls and locale changes. Wide list calls still require compatible native formats and arguments.
 - `mmap` accepts explicit null and rejects `MAP_FIXED` before entry. The
   returned owner supports whole-range `munmap`, bounded `msync`, `mprotect`,
   `madvise`, `posix_madvise`, `mlock`, `munlock` and Linux `mlock2`. Non-null
-  hints, direct access, partial unmaps, remapping and residency vectors
-  still need address, protection and page-count proofs.
+  hints, direct byte access and partial unmaps remain open. The supported
+  `mincore` and Linux `mremap` forms require [page-count and whole-mapping
+  proofs](#partial-native-contracts).
 - Socket address/message/ancillary structures and scatter vector I/O
   retain their own layout, aliasing and lifetime requirements.
 - Static libc database records and text may be invalidated by subsequent native
@@ -1492,8 +1508,8 @@ identity and preserved guards/tail without fixing a random order.
 
 Both use original mutable `c-ext-cstr-view` inputs without copying, scratch or
 copy-back. The generic pragma promises input termination only and rescans each
-call; native post-call guarantees remain API-specific. Tokenizers still need
-their separate retained mutable state and alias-output contracts.
+call. Native post-call guarantees remain API-specific. The separate
+[tokenizer contracts](#tokenizer-state) retain the original input across calls.
 
 ## Regular-expression raw pointer obligations
 
