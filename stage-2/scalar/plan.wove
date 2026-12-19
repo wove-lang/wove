@@ -15,7 +15,7 @@
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-lib "lib:collections/hash_index" (only (type HashIndex) hash_index_clear hash_index_insert))
 	(use wove-lib "lib:hashing/fnv1a" (only (value fnv1a_seed)))
-	(use wove-file "../c/arguments.wove" (only permuted_mode process_storage_mode requires_storage_qualification is_string_tail is_c_value_mode is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
+	(use wove-file "../c/arguments.wove" (only selected_storage permuted_mode process_storage_mode requires_storage_qualification is_string_tail is_c_value_mode is_c_null_mode accepts_c_null accepts_c_null_value is_c_exclusive_owner_mode is_c_storage_init_mode is_c_handle_init_mode is_c_consuming_mode (value c_open_variadic_tail) is_c_static_string_mode))
 	(use wove-file "../c/choice.wove" (only (type ArrayOrigin) (type NativeChoice)))
 	(use wove-file "../c/mode.wove" (only (type InputSource) input_count admits_records (type RuntimeDivisor) (type CArgumentMode)))
 	(use wove-file "../diagnostics/argument_lengths.wove" (only argument_length_context))
@@ -5041,6 +5041,35 @@
 															false)))))))
 								(else
 									(let-mut argument_type param/type)
+
+									(if (call selected_storage mode)
+										(@doc "Plan the real object loan without converting its address before the command and lifetime checks.")
+										(then
+											(let tag (call place_keyword &source &nodes operand))
+
+											(if (:not? (call is_reborrow_keyword tag))
+												(@doc "A caller must explicitly lend its native storage.")
+												(then (return (call entry_at operand -1i32 24u32))))
+
+											(let loan
+												(call read_borrow_source &source &nodes operand tag))
+
+											(if loan/error.nez?
+												(@doc "Keep the original invalid borrow span.")
+												(then (return loan)))
+
+											(let record
+												(call receiver_binding_type
+													&bindings/local_index &source &nodes caller
+													statement loan/operand &parameters &statements
+													&expressions))
+
+											(if (:not? (call is_record_type record))
+												(@doc "A scalar or unresolved local cannot supply an alternate native layout.")
+												(then (return (call entry_at operand -1i32 24u32))))
+
+											(set argument_type
+												(call place_reference_type record true))))
 
 									(match mode
 										(@doc "Only explicit shared borrows select the checked view. Cursor expressions keep their nominal type.")
@@ -15321,7 +15350,7 @@
 
 			(return false)))
 
-	(fn check_selected_record (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (tails &[]NativeChoice) (formal i32) (selector i32) (distance i32)) (returns EntryRead)
+	(fn check_selected_record (params (records &[]ScalarRecord) (storage CArgumentMode) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (tails &[]NativeChoice) (formal i32) (selector i32) (distance i32)) (returns EntryRead)
 		(@doc "Retain the original command or storage failure and its source interval after the same ordered fixed-selection checks.")
 		(body
 			(let supplied expressions[selector.to-u32])
@@ -15364,6 +15393,18 @@
 								(call selected_record_failure
 									&nodes argument DiagnosticReason:NativeSelectedNullRequired)))))
 				(case _
+					(if
+						(:and?
+							(call selected_storage storage)
+							(:not? (call is_operation actual/kind Operation:CNullArgument))
+							(:or?
+								(:not? (call is_operation actual/kind Operation:PlaceBorrow))
+								(:ne?
+									actual/type
+									(call selected_tail_type &records tails[arm.to-u32]/operand))))
+						(@doc "The selected command must identify this exact direct mutable loan, including its canonical record declaration.")
+						(then (return (call entry_at nodes[argument.to-u32] -1i32 24u32))))
+
 					(if (call is_operation actual/kind Operation:CNullArgument)
 						(@doc "An input or output record must have a real address.")
 						(then
@@ -16697,6 +16738,8 @@
 											(let distance)
 											(let invalid
 												(call check_selected_record
+													&records
+													parameters[(:add.to-u32 formal distance)]/c_mode
 													&nodes &expressions &bindings/tails
 													parameter/name argument distance))
 

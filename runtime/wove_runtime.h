@@ -603,6 +603,14 @@ void wvrt_record_free(void *);
 	wvrt_c_storage_free(wvrt_owner); \
 } while (0)
 
+// A command may reinterpret a complete native object only at a compatible alignment.
+#define WVRT_SELECTED_POINTER(carrier, address) \
+	__extension__ ({ \
+		_Static_assert(_Alignof(__typeof__(*(address))) >= _Alignof(__typeof__(*(carrier)0)), \
+			"selected storage is underaligned for native carrier"); \
+		(carrier)(address); \
+	})
+
 // Keep the caller's initialized count independent of native updates until the closing operation publishes it.
 typedef struct {
 	wvrt_c_storage *slot;

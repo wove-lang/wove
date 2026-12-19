@@ -1912,9 +1912,27 @@ a `null` arm.
            (IPC_RMID null)))
 ```
 
-The reference arms must agree with the declared parameter type and
+Ordinary reference arms must agree with the declared parameter type and
 permission. A null arm still takes an explicit argument. The same
 canonical constant rules apply to the selector.
+
+For commands that use a common C pointer type for different complete records,
+combine a fixed mutable reference with an explicit carrier.
+
+```wove
+(@pragma (c-ext-record-storage output (c-type "struct base *"))
+         (c-ext-nullable output)
+         (c-ext-selects command output
+           (BASE (mut Base)) (WIDE (mut Wide)) (NONE null)))
+```
+
+Pass a direct exclusive loan of the exact selected native record. Alternate
+records must be independent values with no borrowed fields, cleanup or
+special initialization rules. The bridge promises the command accesses that
+object through the appropriate native type. Clang checks that the original
+record alignment suffices for the carrier before the pointer conversion.
+The object stays in place. The ordinary loan and alias checks still apply.
+Only a nullable formal with a matching null arm accepts explicit null.
 
 An open native prototype can require scalar output pointers by combining
 `(c-ext-variadic ...)` with `(c-ext-scalar-outputs)`. Each tail operand must
