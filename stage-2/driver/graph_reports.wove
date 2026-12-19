@@ -1,0 +1,259 @@
+(module graph_reports
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Report source graph failures from retained resolver and loader evidence independently of code generation.")
+
+	(use wove-file "../diagnostics/context.wove" (only no_diagnostic_context))
+	(use wove-file "../diagnostics/import_reads.wove" (only import_read_message import_library_context import_unavailable_message (value import_unavailable_fallback)))
+	(use wove-file "../diagnostics/reason.wove" (only (type DiagnosticReason) reason_is_none reason_is_import_library reason_is_import_source_unavailable))
+	(use wove-file "../source/graph.wove" (only graph_diagnostic_context (type GraphResult) (type GraphUse) (type DiskEdge)))
+	(use wove-file "../source/library_paths.wove" (only (type LibraryPaths) empty_library_paths))
+	(use wove-file "../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "./diagnostics.wove" (only (value invalid_source) (value unreadable_file)))
+	(use wove-file "./disk_files.wove" (only disk_failures (type DiskFailures) duplicate_disk_failure))
+	(use wove-file "./graph_locations.wove" (only report_graph_location report_graph_context))
+	(use wove-file "./int256_target.wove" (only (value int256_unavailable) (value int256_probe_failed)))
+	(use wove-file "./numeric_target.wove" (only (value f16_unavailable) (value f16_probe_failed) (value f80_unavailable) (value f80_probe_failed) (value f128_unavailable) (value f128_probe_failed) (value int128_unavailable) (value int128_probe_failed)))
+	(use wove-file "./selector_reports.wove" (only report_missing_export))
+
+	(let unavailable_half "f16 is unavailable on this Clang target")
+	(let half_probe_failed "could not determine f16 support for the Clang target")
+	(let unavailable_extended "f80 is unavailable on this Clang target")
+	(let extended_probe_failed "could not determine f80 support for the Clang target")
+	(let unavailable_quad "f128 is unavailable on this Clang target")
+	(let quad_probe_failed "could not determine f128 support for the Clang target")
+	(let unavailable_wide_integer "i128 and u128 are unavailable on this Clang target")
+	(let wide_integer_probe_failed "could not determine i128 and u128 support for the Clang target")
+	(let unavailable_bit_integer "i256 and u256 require working C23 _BitInt(256) support")
+	(let bit_integer_probe_failed "could not compile and link the C23 _BitInt(256) capability probe")
+
+	(fn report_graph_source (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32) (error u32) (start u32) (end u32) (human bool)) (returns i32)
+		(@doc "Report a resolver or emitter source diagnostic in its original file.")
+		(body
+			(if (:eq? error f16_unavailable)
+				(@doc "Unsupported binary16 is a source error at the checked use.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &unavailable_half human))))
+
+			(if (:eq? error f16_probe_failed)
+				(@doc "A failed Clang observation cannot establish whether the target supports half.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &half_probe_failed human))))
+
+			(if (:eq? error f80_unavailable)
+				(@doc "An incompatible long-double mantissa is a source error at the checked use.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &unavailable_extended human))))
+
+			(if (:eq? error f80_probe_failed)
+				(@doc "A failed probe cannot establish which long-double format the target uses.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &extended_probe_failed
+							human))))
+
+			(if (:eq? error f128_unavailable)
+				(@doc "An unsupported binary128 site keeps the original Wove occurrence.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &unavailable_quad human))))
+
+			(if (:eq? error f128_probe_failed)
+				(@doc "A broken probe cannot establish which binary128 representation is available.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &quad_probe_failed human))))
+
+			(if (:eq? error int128_unavailable)
+				(@doc "The selected Clang target does not have native wide integers.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &unavailable_wide_integer
+							human))))
+
+			(if (:eq? error int128_probe_failed)
+				(@doc "A failed capability probe keeps the checked Wove location.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &wide_integer_probe_failed
+							human))))
+
+			(if (:eq? error int256_unavailable)
+				(@doc "Report unsupported C23 width at the checked Wove type or literal.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &unavailable_bit_integer
+							human))))
+
+			(if (:eq? error int256_probe_failed)
+				(@doc "A failed compiler or linker invocation cannot decide whether the target implements the width.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &bit_integer_probe_failed
+							human))))
+
+			(return
+				(call report_graph_location
+					&path &arena &files file error start end &invalid_source human))))
+
+	(fn report_disk_diagnostic (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (file i32) (error u32) (start u32) (end u32) (path_start u32) (path_end u32) (read_path_start u32) (read_path_end u32) (human bool) (reason DiagnosticReason)) (returns i32)
+		(@doc "Keep unreadable imports distinct from syntax and selection errors.")
+		(body
+			(if (call reason_is_import_library reason)
+				(@doc "The alias rejector keeps its original literal and captured Source26 cause before generic import reporting.")
+				(then
+					(let context (call import_library_context error reason))
+					(return
+						(call report_graph_context
+							&path &arena &files file error start end &invalid_source context
+							human))))
+
+			(if (:and? (:eq? error 27u32) (call reason_is_import_source_unavailable reason))
+				(@doc "Only the original loader guard supplies this cause; retain the validated authored spelling without a second decode or path lookup.")
+				(then
+					(let-mut context (call no_diagnostic_context))
+					(:set context/reason DiagnosticReason:ImportSourceUnavailable)
+
+					(if (:and? file.not-ltz? (:lt? file.to-u32 files.len))
+						(@doc "An absent optional request view keeps the neutral proven explanation rather than inventing a filename.")
+						(then
+							(let owner files[file.to-u32])
+
+							(if
+								(:and?
+									(:lte? owner/source_start owner/source_end)
+									(:lte? owner/source_end arena.len)
+									(:lte? start path_start)
+									(:lt? path_start path_end)
+									(:lte? path_end end)
+									(:lte? end (:sub owner/source_end owner/source_start)))
+								(@doc "The retained key must belong to this exact original importing use within the initialized owner.")
+								(then
+									(let source &arena[owner/source_start..owner/source_end])
+									(let message
+										(call import_unavailable_message
+											&source[path_start..path_end]))
+
+									(if message.len.gtz?
+										(@doc "A complete optional message is copied into the shared owned packet before its source storage is released.")
+										(then
+											(return
+												(call report_graph_context
+													&path &arena &files file error start end
+													&message context human))))))))
+
+					(return
+						(call report_graph_context
+							&path &arena &files file error start end &import_unavailable_fallback
+							context human))))
+
+			(if
+				(:and?
+					(:eq? error 27u32)
+					(:lt? read_path_start read_path_end)
+					(:lte? read_path_end arena.len))
+				(@doc "Only the failed verified-read guard supplies this retained canonical path; no lookup or second filesystem operation is performed.")
+				(then
+					(let message (call import_read_message &arena[read_path_start..read_path_end]))
+
+					(if message.len.gtz?
+						(@doc "An unavailable optional message retains the original generic read diagnostic and status.")
+						(then
+							(let-mut context (call no_diagnostic_context))
+							(:set context/reason DiagnosticReason:ImportSourceReadFailed)
+							(return
+								(call report_graph_context
+									&path &arena &files file error start end &message context
+									human))))))
+
+			(if (:eq? error 27u32)
+				(@doc "An unavailable provider is a file read error at the importing use.")
+				(then
+					(return
+						(call report_graph_location
+							&path &arena &files file error start end &unreadable_file human))))
+
+			(return (call report_graph_source &path &arena &files file error start end human))))
+
+	(fn report_graph_failure (params (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (all_edges &[]DiskEdge) (edge_count i32) (uses &[]GraphUse) (result GraphResult) (human bool)) (returns i32)
+		(@doc "Standalone graph reports reuse the same diagnostics without configured library aliases.")
+		(body
+			(let-mut failures (call disk_failures))
+			(let library_paths (call empty_library_paths))
+			(return
+				(call report_graph_failure_with_libraries
+					(&mut failures) &library_paths &path &arena &files &all_edges edge_count &uses
+					result human))))
+
+	(fn report_graph_failure_with_libraries (params (failures (mut DiskFailures)) (library_paths &LibraryPaths) (path &[]u8) (arena &[]u8) (files &[]SuppliedFile) (all_edges &[]DiskEdge) (edge_count i32) (uses &[]GraphUse) (result GraphResult) (human bool)) (returns i32)
+		(@doc "Render the reason retained by a complete or checkpointed resolver failure.")
+		(body
+			(let edges &all_edges[0u32..edge_count.to-u32])
+			(let file result/file)
+			(let error result/error)
+			(let start result/start)
+			(let end result/end)
+			(let captured_context (call graph_diagnostic_context result))
+
+			(if (:not? (call reason_is_none captured_context/reason))
+				(@doc "A provider failure retains its captured explanation and original evidence before recovery releases the graph.")
+				(then
+					(return
+						(call report_graph_context
+							&path &arena &files file error start end &invalid_source
+							captured_context human))))
+
+			(if result/provider_use.not-ltz?
+				(@doc "The requested provider spelling shares the importing file's checked source view.")
+				(then
+					(return
+						(call report_missing_export
+							&path &arena &files result uses[result/provider_use.to-u32] human))))
+
+			(if (:eq? error 27u32)
+				(@doc "Other graph failures with the same code keep their ordinary source diagnostic.")
+				(then
+					(let-mut index 0i32)
+
+					(while (:lt? index edges.len.to-i32)
+						(@doc "The read cache keeps the importing file and original operand or use span.")
+						(body
+							(let edge edges[index.to-u32])
+
+							(if
+								(:and?
+									(:eq? edge/error error)
+									(:eq? edge/file file)
+									(:eq? edge/error_start start)
+									(:eq? edge/error_end end))
+								(@doc "A matching cached read error retains the host message.")
+								(then
+									(if
+										(call duplicate_disk_failure
+											(&mut failures) &library_paths &arena &files &edges
+											index)
+										(@doc "Two importers can encounter the same unavailable path before it has a file identity.")
+										(then (return 1i32)))
+
+									(return
+										(call report_disk_diagnostic
+											&path &arena &files file error start end edge/path_start
+											edge/path_end edge/read_path_start edge/read_path_end
+											human edge/reason))))
+
+							(:set index index.inc)))))
+
+			(return (call report_graph_source &path &arena &files file error start end human)))))
