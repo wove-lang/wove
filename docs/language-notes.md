@@ -1887,6 +1887,7 @@ joint table of two earlier integer arguments, in signature order.
   (c-ext-array value length)
   (c-ext-array-selects level name value
     ("<netinet/in.h>" IPPROTO_IP IP_TTL OptionInt)
+    ("<netinet/in.h>" IPPROTO_TCP "<netinet/tcp.h>" TCP_NODELAY OptionInt)
     ("<netinet/in.h>" IPPROTO_IP IP_ADD_MEMBERSHIP (type Membership4))
     (SOL_SOCKET SO_REUSEADDR OptionInt)
     (SOL_SOCKET SO_LINGER Linger)
@@ -1894,10 +1895,11 @@ joint table of two earlier integer arguments, in signature order.
     (SOL_SOCKET SO_SNDTIMEO Timeval)))
 ```
 
-An optional header key before both selectors identifies their defining
-provider. The caller must import the two native constants. Their canonical
-declarations must match the key and both names, even through import
-aliases. The row creates no import, include or prerequisite. Module-relative
+A header key before the first selector applies to both selectors unless
+the second has its own key. A key before just the second selector leaves
+the first local to the function's bridge. The caller imports both native
+constants. Each declaration must match its own provider and original
+name, even through an import alias. The row creates no import, include or prerequisite. Module-relative
 keys such as `"./options.h"` cannot establish provider identity across
 directories and are excluded here. Unqualified rows continue to resolve
 through the bridge declaring the function.
@@ -1909,7 +1911,7 @@ do not participate in duplicate checks. At least one row must remain active.
 
 In a qualified row, a bare storage name still resolves in the function's
 bridge. Use `(type Name)` to require the named type from the same provider
-as the two selectors. The caller supplies the actual native integer or
+as the second selector. The caller supplies the actual native integer or
 plain native record. An identical declaration in another provider does
 not match, even if it uses the same C spelling.
 
