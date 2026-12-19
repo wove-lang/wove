@@ -1941,6 +1941,15 @@ record alignment suffices for the carrier before the pointer conversion.
 The object stays in place. The ordinary loan and alias checks still apply.
 Only a nullable formal with a matching null arm accepts explicit null.
 
+A field-bearing native record can request `(@pragma (c-ext-align-max))`.
+Each automatic local then has at least the alignment of `max_align_t`
+and retains any stronger natural alignment. The type layout, array stride
+and native ABI stay unchanged. For a direct mutable loan of that local,
+Clang checks the alignment of the actual object against the selected
+carrier. A more strictly aligned carrier can still fail this check.
+Field loans, array elements and forwarded references get only the
+ordinary type alignment guarantee.
+
 An open native prototype can require scalar output pointers by combining
 `(c-ext-variadic ...)` with `(c-ext-scalar-outputs)`. Each tail operand must
 lend a distinct initialized mutable local, such as
