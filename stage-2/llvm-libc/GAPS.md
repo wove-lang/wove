@@ -328,8 +328,12 @@ ancillary buffer, validated extents and loans for interior pointers.
 `getsockopt` and `setsockopt` accept a native `Linger` for `SO_LINGER`
 and a `Timeval` for `SO_RCVTIMEO` or `SO_SNDTIMEO` under `SOL_SOCKET`.
 For native `int` options, use `OptionInt` with a declared level and name.
-`SO_TYPE`, `SO_ERROR`, `SO_ACCEPTCONN`, `SO_DOMAIN`, `SO_PROTOCOL` and
-`SO_SNDLOWAT` have typed query forms only. Availability varies by target.
+`SO_TYPE`, `SO_ERROR`, `SO_ACCEPTCONN`, `SO_DOMAIN` and `SO_PROTOCOL`
+have typed query forms only where available. Both targets support
+`SO_TIMESTAMP` and reading `SO_SNDLOWAT`. Only Darwin supports setting
+`SO_SNDLOWAT` and using `SO_NOSIGPIPE`. Linux supports `SO_PASSCRED` and
+querying `SO_PEERCRED` into `Credentials` (native `struct ucred`).
+Enabling a switch does not provide ancillary message access.
 Both records and native integers require their exact byte size on entry.
 Check status and the returned length before interpreting the result.
 Import the selectors from `netinet/in.h` to use `OptionInt` with
