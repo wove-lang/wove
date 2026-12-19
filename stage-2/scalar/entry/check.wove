@@ -987,116 +987,118 @@
 								(@doc "Presence and consuming unwrap remain local to the checked byte owner.")
 								(then (continue)))
 
-							(if (call is_operation op/kind Operation:NativeCopyRecord)
-								(@doc "Immediate copies own their complete snapshot. The producing native call must independently promise concurrent use.")
+							(match op/kind
+								(@doc "Only direct simple calls can extend the worker traversal. All other operations must prove their own safety.")
+								(case Simple
+									(let operation)
+
+									(match operation
+										(@doc "Validate local snapshots and loans before following the shared direct-call path.")
+										(case NativeCopyRecord
+											(if
+												(call can_send
+													&source &nodes &records (&mut bindings) op/type
+													(&mut visited))
+												(@doc "No reference into the native record remains after this copy.")
+												(then (continue)))
+
+											(return
+												(EntryFailure:new (function target) (site site))))
+										(case PlaceBorrow
+											(if
+												(call invocation_context
+													&source &nodes &records (&mut bindings) op/type)
+												(@doc "A direct helper may reborrow a Send frame exclusively or a Sync record immutably.")
+												(then (continue)))
+
+											(if
+												(:and?
+													op/target.not-ltz?
+													(:eq? op/projection -1i32)
+													(call is_mutable_place_reference op/type)
+													nodes[op/target.to-u32]/parent.not-ltz?
+													(:eq?
+														statements[nodes[op/target.to-u32]/parent.to-u32]/kind
+														StatementKind:Mutable)
+													(call is_builtin_scalar
+														(call place_reference_target
+															&records op/type)))
+												(@doc "The ordinary call checker has established exclusivity through the native call.")
+												(then (continue)))
+
+											(return
+												(EntryFailure:new (function target) (site site))))
+										(case RecordClaim)
+										(case RecordVisit)
+										(case RecordScope)
+										(case DirectCall)
+										(case _
+											(if (:not? (call local_operation op/kind))
+												(@doc "Indirect calls, globals and unsupported operations fail at their own authored span.")
+												(then
+													(return
+														(EntryFailure:new
+															(function target) (site site)))))
+
+											(continue))))
+								(case _
+									(if (:not? (call local_operation op/kind))
+										(@doc "Indirect calls, globals and unsupported operations fail at their own authored span.")
+										(then
+											(return
+												(EntryFailure:new (function target) (site site)))))
+
+									(continue)))
+
+							(let child functions[op/target.to-u32])
+
+							(if child/body.ltz?
+								(@doc "A trusted native leaf contributes no Wove body to the traversal.")
 								(then
 									(if
-										(call can_send
-											&source &nodes &records (&mut bindings) op/type
-											(&mut visited))
-										(@doc "No reference into the native record remains after this copy.")
-										(then (continue)))
-
-									(return (EntryFailure:new (function target) (site site)))))
-
-							(if (call is_operation op/kind Operation:PlaceBorrow)
-								(@doc "Record loans stay within checked Wove helpers. Native outputs require an entire mutable scalar local.")
-								(then
-									(if
-										(call invocation_context
-											&source &nodes &records (&mut bindings) op/type)
-										(@doc "A direct helper may reborrow a Send frame exclusively or a Sync record immutably.")
-										(then (continue)))
-
-									(if
-										(:and?
-											op/target.not-ltz?
-											(:eq? op/projection -1i32)
-											(call is_mutable_place_reference op/type)
-											nodes[op/target.to-u32]/parent.not-ltz?
-											(:eq?
-												statements[nodes[op/target.to-u32]/parent.to-u32]/kind
-												StatementKind:Mutable)
-											(call is_builtin_scalar
-												(call place_reference_target &records op/type)))
-										(@doc "The ordinary call checker has established exclusivity through the native call.")
+										(call native_call
+											&source &nodes &records child &parameters &expressions
+											op/first
+											(:and?
+												nodes[site.to-u32]/parent.not-ltz?
+												(call is_operation
+													expressions[nodes[site.to-u32]/parent.to-u32]/kind
+													Operation:NativeCopyRecord)))
+										(@doc "Check each actual operand separately in this same traversal.")
 										(then (continue)))
 
 									(return (EntryFailure:new (function target) (site site)))))
 
 							(if
-								(:or?
-									(call is_operation op/kind Operation:RecordClaim)
-									(call is_operation op/kind Operation:RecordVisit)
-									(call is_operation op/kind Operation:RecordScope)
-									(call is_operation op/kind Operation:DirectCall))
-								(@doc "Only concrete Wove bodies can extend the proof.")
-								(then
-									(let child functions[op/target.to-u32])
+								(:and?
+									(:ne? child/result (call void_type))
+									(:not?
+										(call local_value
+											&source &nodes &records (&mut bindings) (&mut visited)
+											child/result)))
+								(@doc "Reject an unsupported result before following the helper body.")
+								(then (return (EntryFailure:new (function target) (site site)))))
 
-									(if child/body.ltz?
-										(@doc "A trusted native leaf contributes no Wove body to the traversal.")
-										(then
-											(if
-												(call native_call
-													&source &nodes &records child &parameters
-													&expressions op/first
-													(:and?
-														nodes[site.to-u32]/parent.not-ltz?
-														(call is_operation
-															expressions[nodes[site.to-u32]/parent.to-u32]/kind
-															Operation:NativeCopyRecord)))
-												(@doc "Check each actual operand separately in this same traversal.")
-												(then (continue)))
-
-											(return
-												(EntryFailure:new (function target) (site site)))))
-
+							(for (let index) (range child/params (:add child/params child/arity))
+								(@doc "Even unused parameters must not acquire hidden native cleanup.")
+								(body
 									(if
-										(:and?
-											(:ne? child/result (call void_type))
-											(:not?
-												(call local_value
-													&source &nodes &records (&mut bindings)
-													(&mut visited) child/result)))
-										(@doc "Reject an unsupported result before following the helper body.")
+										(:or?.not?
+											(call local_value
+												&source &nodes &records (&mut bindings)
+												(&mut visited) parameters[index.to-u32]/type)
+											(call writable_elements
+												&source &nodes &records (&mut bindings)
+												parameters[index.to-u32]/type (&mut visited))
+											(call invocation_context
+												&source &nodes &records (&mut bindings)
+												parameters[index.to-u32]/type))
+										(@doc "Helpers can take independent values or checked record loans.")
 										(then
 											(return
-												(EntryFailure:new (function target) (site site)))))
+												(EntryFailure:new (function target) (site site)))))))
 
-									(for (let index)
-										(range
-											child/params
-											(:add child/params child/arity))
-										(@doc "Even unused parameters must not acquire hidden native cleanup.")
-										(body
-											(if
-												(:or?.not?
-													(call local_value
-														&source &nodes &records (&mut bindings)
-														(&mut visited)
-														parameters[index.to-u32]/type)
-													(call writable_elements
-														&source &nodes &records (&mut bindings)
-														parameters[index.to-u32]/type
-														(&mut visited))
-													(call invocation_context
-														&source &nodes &records (&mut bindings)
-														parameters[index.to-u32]/type))
-												(@doc "Helpers can take independent values or checked record loans.")
-												(then
-													(return
-														(EntryFailure:new
-															(function target) (site site)))))))
-
-									(set limit
-										(call enqueue op/target (&mut seen) (&mut pending) limit)))
-								(else
-									(if (:not? (call local_operation op/kind))
-										(@doc "Indirect calls, globals and unsupported operations fail at their own authored span.")
-										(then
-											(return
-												(EntryFailure:new (function target) (site site)))))))))))
+							(set limit (call enqueue op/target (&mut seen) (&mut pending) limit))))))
 
 			(return
 				(call check_thread_exits
