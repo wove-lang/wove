@@ -3606,6 +3606,44 @@
 
 			(return true)))
 
+	(fn query_field_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord) (field i32)) (returns u32)
+		(@doc "Check the declared shape before type resolution can reduce an inline native array to its element type.")
+		(body
+			(let parts (call form_parts &source &nodes nodes[field.to-u32]))
+
+			(if
+				(:or?
+					parts/operands.ltz?
+					(:ne? nodes[parts/operands.to-u32]/kind SourceNodeKind:Atom))
+				(@doc "Only directly named integers and records have a query field contract.")
+				(then (return 0u32)))
+
+			(return (call native_field_type &source &nodes &records layout field))))
+
+	(fn integer_query_member (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (type u32)) (returns bool)
+		(@doc "Only an ordinary native value record with scalar integer leaves may be projected inside a complete query.")
+		(body
+			(if (:not? (call plain_initializer_record &source &nodes &records type))
+				(@doc "Never traverse a pointer, union, independent output slot or resource.")
+				(then (return false)))
+
+			(let layout records[(:to-u32 (call record_index type))])
+			(let-mut member layout/first)
+
+			(while member.not-ltz?
+				(@doc "Check each direct leaf and exclude inline arrays even when their elements are integers.")
+				(body
+					(let field nodes[member.to-u32])
+					(let child (call query_field_type &source &nodes &records layout member))
+
+					(if (:or?.not? (call is_builtin_integer child) (call is_native_integer child))
+						(@doc "Do not grant an aggregate read or a further nested projection.")
+						(then (return false)))
+
+					(set member field/next_sibling)))
+
+			(return layout/count.gtz?)))
+
 	(fn union_arm_access (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns TypeAccess)
 		(@doc "An input union with one reference arm can only occur at a selected, nonretaining boundary.")
 		(body
@@ -8531,7 +8569,7 @@
 				(:or?
 					(call bounded_query &source &nodes &records (call record_type row))
 					(call query_record &source &nodes &records (call record_type row)))
-				(@doc "Each exposed field must have a complete integer representation, including native typedefs.")
+				(@doc "Require integer leaves. Only complete queries can initialize a nested record in full.")
 				(then
 					(let-mut member layout/first)
 
@@ -8539,16 +8577,17 @@
 						(@doc "Check every member before accepting a writer or a field access.")
 						(body
 							(let field nodes[member.to-u32])
-							(let type
-								(call native_field_type &source &nodes &records layout member))
+							(let type (call query_field_type &source &nodes &records layout member))
 
 							(if
-								(:or?
-									(call is_array_descriptor_member &source &nodes layout field)
-									(:or?.not?
-										(call is_native_integer type)
-										(call is_builtin_integer type)))
-								(@doc "A successful query cannot grant pointer, array or nested record access.")
+								(:or?.not?
+									(call is_native_integer type)
+									(call is_builtin_integer type)
+									(:and?
+										(call query_record
+											&source &nodes &records (call record_type row))
+										(call integer_query_member &source &nodes &records type)))
+								(@doc "Reject arrays, pointers and records without a complete integer field contract.")
 								(then
 									(return (call layout_error &source &nodes layout field 23u32))))
 

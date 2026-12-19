@@ -4313,7 +4313,11 @@ of the same mutable local. Assignment or exclusive borrowing invalidates that
 proof before the next write. All paths reaching a read must prove success.
 A stored status, another binding or a field projection cannot establish it.
 
-A native struct marked `(c-ext-query-record)` exposes only built-in or native
+A native struct marked `(c-ext-query-record)` exposes built-in or native
+integers. A complete query can also expose one level of plain native
+records containing only integer fields. Read an integer such as
+`status/sem_perm/mode` directly. The intermediate `status/sem_perm` cannot
+be copied, borrowed or updated. A bounded query still requires direct
 integer fields. Allocate it with `(let-mut prior (struct:alloc Action))`. The formal
 `(prior (@pragma (c-ext-zero-output)) (mut Action))` promises that a zero
 `i32` return initializes every declared field. A `c-ext-positive-output`
