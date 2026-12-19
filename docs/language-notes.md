@@ -1869,10 +1869,10 @@ and record types in the declaring bridge's scope,
 requires an ordinary integer parameter `family` and a record loan
 `address`. Each constant and each record can occur only once in the
 relation. Wove resolves the record after specialization. Callers must
-supply the corresponding native constant directly, as in
+supply the corresponding native constant, as in
 `(call (specialize inet_pton IPv6) AF_INET6 &text (&mut address))`.
-Import aliases preserve the original declaration. Locals, arithmetic
-and equal numeric values supply no such proof. The native call receives
+Import aliases and immutable local chains preserve the original declaration.
+Mutable locals, parameters, arithmetic and equal numeric values supply no such proof. The native call receives
 the caller's selector and original storage unchanged. A mutable
 specialized record loan also supports `c-ext-record-storage` for an
 explicit native storage pointer type. The concrete pointee must be a
@@ -1946,7 +1946,10 @@ native size for the loan.
 
 For a direct loan, all selectors and the nominal native record or
 integer alias must match the same row. A different alias with the same
-size cannot substitute for the declared object. Import aliases preserve identity. The original
+size cannot substitute for the declared object. For `c-ext-array-selects`,
+import aliases and immutable local chains preserve the original native
+declaration. Mutable locals, parameters, computations and equal-valued
+constants from other declarations cannot select typed storage. The original
 byte view determines whether the loan is shared or exclusive. For a named
 count on `c-ext-array` or count-only `c-ext-bytes`, supply initialized
 storage and an exact byte size, for example
@@ -2125,8 +2128,10 @@ element pointer alone. The bound gives no guarantee about how many
 elements were written or whether they include a terminator.
 
 One selector controls the whole tail. Commands may share a signature.
-Pass a listed native constant or its import alias directly. A local,
-computed value or unlisted command cannot prove the signature, including
+For both fixed references and variadic tails, pass a listed native constant
+directly, by import alias or through immutable local bindings to that same
+declaration. A mutable local, computed value or unlisted command cannot
+prove the signature, including
 for `fcntl` and `fcntl64`. A null-only formal in the fixed prefix of an
 open variadic function requires a selector for the entire tail. A bridge
 without a selector keeps its ordinary scalar tail.
@@ -3736,8 +3741,9 @@ type or omit the marker. Unconditional text and presence-only contracts
 cannot be combined with this one.
 
 `(native:copy-cstr (call nl_langinfo RADIXCHAR))` copies the selected text
-before any other call. A renamed import retains the constant's identity.
-An unmarked constant, local value or computed item permits no such copy.
+before any other call. A renamed import or immutable local chain retains
+the constant's identity. An unmarked constant, mutable local, parameter
+or computed item permits no such copy.
 Keep the explicit locale live through the call and copy. Callers must
 exclude concurrent changes to the locale or returned storage, including
 other native lookups that can replace it. The resulting owned bytes are
@@ -5221,9 +5227,15 @@ fixed list and a checked `c-ext-array` count. End a wait list's borrow before
 collecting its members.
 
 `(c-ext-request submit-list opcode INPUT OUTPUT SKIP)` declares a selector
-field and three native constants. They select exclusive buffer access,
+field and three native constants. The operation and optional ignored mode
+must resolve to the declaring bridge to establish a proof. Import aliases
+and immutable local bindings preserve that identity. The operations select
+exclusive buffer access,
 shared access and no operation respectively. The next argument must be a
-nonnegative literal i32 count. Each selected member needs a fresh record
+nonnegative i32 count within the fixed list. Use a literal prefix or
+`(int:convert i32 slots.len)` for that exact list. Immutable local aliases
+preserve either count. The full length must fit i32 when converted.
+Each selected member needs a fresh record
 initializer with a known selector. Keep the list, requests and any final
 auxiliary record in the same scope. A supplied auxiliary record must be
 an independent native value and remains pinned to scope exit. A zero result

@@ -347,6 +347,8 @@ ancillary buffer, validated extents and loans for interior pointers.
 
 `getsockopt` and `setsockopt` accept a native `Linger` for `SO_LINGER`
 and a `Timeval` for `SO_RCVTIMEO` or `SO_SNDTIMEO` under `SOL_SOCKET`.
+Both the level and the option may be immutable local aliases of the
+declared constants. Matching integer values alone cannot select storage.
 For native `int` options, use `OptionInt` with a declared level and name.
 `SO_TYPE`, `SO_ERROR`, `SO_ACCEPTCONN`, `SO_DOMAIN` and `SO_PROTOCOL`
 have typed query forms only where available. Both targets support
@@ -496,8 +498,9 @@ On glibc, `gethostent_r`, `gethostbyname_r`, `gethostbyname2_r` and
 `gethostbyaddr_r` use the same trailing resolver error and a separate
 `HostResult`. Check the status and the result before reading the canonical
 name, address family or byte length. The binary address input uses the
-caller's `SockLen`, independently of the scratch capacity. A direct
-`AF_INET` or `AF_INET6` selection (including an import alias) also accepts
+caller's `SockLen`, independently of the scratch capacity. An
+`AF_INET` or `AF_INET6` selection through the original constant, an import
+alias or an immutable local chain also accepts
 a shared `IPv4` or `IPv6` record respectively. Its explicit byte count
 must equal the native size before entry. Computed families retain the
 bounded byte form. Read `h_aliases` as a
@@ -566,7 +569,11 @@ diagnoses access to unavailable members.
   [`aio_init`](https://man7.org/linux/man-pages/man3/aio_init.3.html)
   before other asynchronous I/O calls for the process-wide hints to take
   effect. Initialize the unused fields to zero. The call returns void.
-  Fixed lists require known member selectors and a literal submission count.
+  Fixed lists require known member selectors and a proven submission count.
+  Use an i32 literal prefix or the checked i32 length of the submitted
+  list itself. Both permit immutable local aliases.
+  List operations and the ignored notification mode also admit immutable
+  aliases of constants from the same provider as the submission function.
   On partial failure each possible submission remains pinned. Returning
   after partial failure still needs proof of individual acceptance and
   non-submission. Use `SIGEV_NONE` without a payload or `SIGEV_SIGNAL`
@@ -707,7 +714,7 @@ Callers must copy before reuse if they need independent bytes.
 
 | Header | Removed surface and remaining requirement |
 | --- | --- |
-| `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_net_pton` and `inet_net_ntop` also accept a matching IPv4 object on both targets and IPv6 on Darwin. Parsing needs initialized storage and its exact native byte size. Only the parsed prefix is meaningful. Formatting bounds the bit count by the selected object and keeps the separate text capacity. `inet_neta` and `inet_net_ntop` lend the destination. Use `native:copy-cstr` on a direct `inet_ntop`, `inet_neta` or `inet_net_ntop` call to preserve null or save an independent copy of the formatted text. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. Only a supplied destination permits `native:copy-cstr`. |
+| `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families through direct constants, import aliases or immutable local aliases. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_net_pton` and `inet_net_ntop` also accept a matching IPv4 object on both targets and IPv6 on Darwin. Parsing needs initialized storage and its exact native byte size. Only the parsed prefix is meaningful. Formatting bounds the bit count by the selected object and keeps the separate text capacity. `inet_neta` and `inet_net_ntop` lend the destination. Use `native:copy-cstr` on a direct `inet_ntop`, `inet_neta` or `inet_net_ntop` call to preserve null or save an independent copy of the formatted text. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. Only a supplied destination permits `native:copy-cstr`. |
 | `dirent.h` | `readdir` and Linux `readdir64` now return nullable stream-backed records. Callers explicitly copy `d_name` within `d_reclen`. `scandir` and `scandirat` own counted rows and accept a synchronous filter and native `alphasort`. Linux extensions also include `versionsort` and the corresponding `64` forms. Wove comparators borrow both records through checked slots for one invocation. Selectors and comparators can read fixed fields and explicitly copy `d_name` during the call. Darwin uses the exact `d_namlen` plus a terminator because allocated rows can omit padding counted by `d_reclen`. The slots themselves stay opaque. Layouts without a proven readable text extent cannot grant copies. The deprecated `readdir_r` and `readdir64_r` take no capacity. A static `d_name` size check alone cannot establish the maximum native write across filesystems. `posix_getdents` needs a target exposing the native interface. |
 | `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` requires a writable static literal and synchronization covering all retained aliases until removal or replacement. Locals and computed strings remain unsupported. `getopt` accepts retained entry arguments with explicit resets on glibc and on Darwin with `optreset`. Exclude concurrent and reentrant use. Copy `optarg` only for a matched option taking an argument. Arbitrary vectors, dynamic specifications and escaping pointers remain unsupported. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
 | `stdlib.h` | `malloc`, `calloc`, `aligned_alloc` and `posix_memalign` produce opaque native allocations released by `free`. `realloc` and Linux `reallocarray` check each dynamic dimension for zero before entry. Zero-size replacement remains unavailable because failure does not establish ownership. Interior access and sized release need allocation extent and alignment evidence. |
@@ -716,8 +723,8 @@ Callers must copy before reuse if they need independent bytes.
 | `fcntl.h` | `open` and `openat` accept an omitted mode outside creation, including their Linux large-file variants. The Linux guard uses glibc’s complete `__O_TMPFILE` mask even in profiles hiding `O_TMPFILE`. `fcntl` and Linux `fcntl64` require a declared command and its empty, integer or exact lock, timed-lock, signal-owner or Linux write-hint operand. Darwin also supports typed range and attribution requests, bounded path queries and explicit null security for `openx_np`. On Darwin, `F_SETSIZE` reads a shared `Offset`, `F_TRANSFEREXTENTS` takes a second descriptor and `F_NOCACHE_EXT`, `F_NODIRECT`, `F_GLOBAL_NOCACHE` and `F_SINGLE_WRITER` take integer flags. Computed commands, other command-specific pointer and union shapes, typed file-security properties and `name_to_handle_at` flag-dependent mount-ID types remain open. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |
-| `langinfo.h`, `xlocale.h` | `nl_langinfo` and `nl_langinfo_l` accept caller-supplied items and return opaque immediate-use pointers. Direct marked text choices allow an immediate owned copy under caller synchronization. Binary, composite and dynamic items have no inferred text or extent. Raw storage across calls remains unsupported. |
-| `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record. Computed selectors and unrelated process APIs remain outside this provider. |
+| `langinfo.h`, `xlocale.h` | `nl_langinfo` and `nl_langinfo_l` accept caller-supplied items and return opaque immediate-use pointers. Marked text choices, including immutable local aliases, allow an immediate owned copy under caller synchronization. Binary, composite and dynamic items have no inferred text or extent. Raw storage across calls remains unsupported. |
+| `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record, including immutable local aliases of the flavor constant. Computed selectors and unrelated process APIs remain outside this provider. |
 | `locale.h`, `xlocale.h` | Linux `newlocale` replaces a live owning local only on success. Darwin `freelocale` preserves its integer result for live owners, null and the global sentinel. Only the null query of `uselocale` is supported. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. The native classification and comparison macros infer independent scalar input widths, including native long double. Optional macros still require a providing target. Type-dependent results require explicit specialization. |
 | `sys/sem.h` | Both targets expose `struct semid_ds`, including permissions and timestamps. GNU profiles also expose `struct seminfo`. `semctl` supports the four single-semaphore queries and `IPC_RMID` with no variadic operand. Linux `semtimedop` accepts a counted operation prefix and nullable timeout. Darwin `SETVAL` accepts a direct `SemaphoreValue` constructor for the native `union semun` integer arm. The glibc header leaves this union to the application. Darwin `IPC_STAT` borrows a mutable `SemaphoreQuery` through `SemaphoreStatArgument.buf`. Only a proven zero status permits reading the count, timestamps and individual `sem_perm` fields. `IPC_SET` reads an initialized `SemaphoreStatus` through `SemaphoreSetArgument.buf`. `GETALL` and `SETALL` need an array capacity proven against the live set size. The caller must remove private sets. |
@@ -1160,7 +1167,8 @@ a header may declare commands that the running kernel rejects.
 Darwin also accepts timed lock inputs. `F_GETPATH`,
 `F_GETPATH_NOFIRMLINK` and `F_GETPATH_MTMINFO` on Darwin take writable
 `Char` views of at least `PATH_MAX` elements. Check the returned status
-before inspecting the buffer. Unlisted commands and computed
+before inspecting the buffer. Fixed and variadic commands retain their
+signature through immutable local aliases. Mutable, unlisted and computed
 selectors cannot supply a proven signature. Native errors and descriptor
 ownership remain the caller's responsibility.
 
