@@ -200,8 +200,11 @@ limits for updates. On Linux, pass a table index and writable status to
 `msgctl` with `MSG_STAT` or `MSG_STAT_ANY`, or to `shmctl` with `SHM_STAT` or
 `SHM_STAT_ANY`. Success returns the queue or segment identifier.
 `SHM_LOCK` and `SHM_UNLOCK` take a segment identifier and explicit null.
-The `IPC_INFO`, `MSG_INFO` and `SHM_INFO` payloads require different native
-records from the status types in the C prototypes.
+For Linux `shmctl`, use `SegmentLimits` for `IPC_INFO` and `SegmentUsage`
+for `SHM_INFO`. Read fields only after a nonnegative result. The x86-64
+glibc `struct msginfo` has 4-byte alignment while `struct msqid_ds` requires
+8 bytes. Exposing `msgctl` with `IPC_INFO` or `MSG_INFO` still requires
+storage with proven stronger alignment.
 Semaphore command constants do not supply a `union semun` operand.
 The tested SDKs do not expose the `SHM_HUGE_*` size selectors through
 `sys/shm.h`. Read `SHMLBA` as a losslessly converted native expression
