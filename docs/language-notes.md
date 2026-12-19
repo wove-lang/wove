@@ -2201,6 +2201,20 @@ Positive counts must fit uintmax_t. All uses of a receiver must agree on directi
 positions. Ordinary calls, exported entries and derived pointers do not
 provide this proof.
 
+On a synchronous callback's inline `fn-type`, declare
+`(@pragma (c-ext-callback-cstrs Table u32))` for a scoped pointer to a
+counted table of C strings. Each named type must identify exactly one
+parameter. The count may also use a native integer alias. For a present
+table, the caller guarantees a nonnegative count and keeps that many slots
+and their non-null terminated strings readable until return. A null table
+is absent regardless of count. Test `names.is-null` separately from zero
+count. Only reference parameters need callback source roles.
+
+Use `(native:copy-cstr names index)` on the original callback parameter.
+The u32 index must be below the count and the table must be present.
+The copy yields absent for a null slot and owned bytes for a present
+string, including an empty one. The table cannot be saved or forwarded.
+
 Use `(@pragma (c-ext-callback-thread run))` on a fixed C function when
 `run` may execute on another thread. Supply a direct `fn-ref` with the exact
 declared signature. The native caller can retain the code address.
