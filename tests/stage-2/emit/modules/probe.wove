@@ -11,10 +11,10 @@
 	(use wove-file "../../../../stage-2/emit/ordinals.wove" (only assign_local_ordinals))
 	(use wove-file "../../../../stage-2/emit/naming/plan.wove" (only prepare_name_plan (type NamePlan)))
 	(use wove-file "../../../../stage-2/emit/modules/plan.wove" (only prepare_module_ownership))
-	(use wove-file "../../../../stage-2/emit/modules/types.wove" (only (type ModuleOwnership) (type EntityOwner)
-		(value function_entity) (value layout_entity) (value layout_helper_entity) (value storage_entity)
-		(value callback_entity) (value snapshot_entity) (value support_entity)
-		(value structural_support) (value runtime_support) (value entry_support) (value test_support) (value library_support)))
+	(use wove-file "../../../../stage-2/emit/modules/types.wove" (only (type ModuleOwnership) (type NamedEntity) (type SupportRole)
+		(type EntityKind)
+
+		    ))
 	(use wove-file "../../../../stage-2/emit/names.wove" (only (value owner_drop_role)))
 	(use wove-file "../../../../stage-2/emit/names.wove" (only (value function_role)))
 	(use wove-file "../../../../stage-2/emit/function_names.wove" (only (value foreign_name_role)))
@@ -33,11 +33,13 @@
 		(body (return (call same_bytes &source node/start node/end &text 0u32 text.len))))
 
 	(fn provider_owner (params (catalog &ModuleOwnership) (names &NamePlan) (files &[]SuppliedFile)
-		(source &[]u8) (fact EntityOwner) (expected &[]u8)) (returns bool)
+		(source &[]u8) (fact NamedEntity) (expected &[]u8)) (returns bool)
 		(body
 			(let slots &catalog/work/slots) (let rows &names/modules/rows)
-			(if (bool:or? fact/module.ltz? (fact/module.to-u32.not-lt? slots.len)) (then (return (bool false))))
-			(let module rows[slots[fact/module.to-u32]])
+			(let-mut slot 0i32)
+			(match fact/placement (case Module (let index) (set slot index)) (case Structural (return false)))
+			(if (bool:or? slot.ltz? (slot.to-u32.not-lt? slots.len)) (then (return false)))
+			(let module rows[slots[slot.to-u32]])
 			(let file files[module/file.to-u32])
 			(return (call same_bytes &source file/path_start file/path_end &expected 0u32 expected.len))))
 
@@ -74,13 +76,18 @@
 			(let-mut callback_count 0u32) (let-mut snapshot_count 0u32)
 			(for (let index) (range 0u32 catalog/count)
 				(body
-					(let fact facts[index])
+					(let-mut fact (struct:alloc NamedEntity))
+					(match facts[index] (@doc "Only named entities supply declaration rows and symbol roles.")
+						(case Named (let item) (set fact item)) (case Runtime (set runtime_count runtime_count.inc) (continue))
+						(case Entry (let slot) (set entry_count entry_count.inc) (continue)) (case _ (continue)))
 					(for (let earlier) (range 0u32 index)
 						(body
-							(let old facts[earlier])
-							(if (bool:and? (old/support.eq? fact/support) (bool:and? (old/kind.eq? fact/kind) (bool:and? (old/row.eq? fact/row) (old/symbol.eq? fact/symbol))))
+							(let-mut old (struct:alloc NamedEntity))
+							(match facts[earlier] (@doc "Only named entities supply declaration rows and symbol roles.")
+								(case Named (let item) (set old item))  (case _ (continue)))
+							(if (:and? (:eq? old/kind fact/kind) (:eq? old/row fact/row) (:eq? old/symbol fact/symbol))
 								(then (return 5i32)))))
-					(if (fact/kind.eq? function_entity)
+					(if (:eq? fact/kind EntityKind:Function)
 						(then
 							(let function functions[fact/row.to-u32]) (let name nodes[function/name.to-u32])
 							(let role (if (call is_foreign_entry function) (then foreign_name_role)
@@ -95,37 +102,34 @@
 									(if (bool:not? (call provider_owner &catalog &names &snapshot/files &source fact &provider)) (then (return 7i32)))))
 							(if (call named &source name &handler_name)
 								(then (if (bool:not? (call provider_owner &catalog &names &snapshot/files &source fact &provider)) (then (return 8i32)))))))
-					(if (bool:or? (fact/kind.eq? layout_entity) (fact/kind.eq? layout_helper_entity))
+					(if (bool:or? (:eq? fact/kind EntityKind:Layout) (:eq? fact/kind EntityKind:LayoutHelper))
 						(then
 							(let layout records[fact/row.to-u32])
 							(if layout/file.ltz?
 								(then
 									(set structural_count structural_count.inc)
-									(if (bool:or? fact/module.not-ltz? (fact/support.not-eq? structural_support)) (then (return 9i32)))))
+									(if (match fact/placement (case Structural false) (case _ true)) (then (return 9i32)))))
 							(if layout/name.gtz?
 								(then
 									(if (call named &source nodes[layout/name.to-u32] &job_name)
 										(then
 											(if (bool:not? (call provider_owner &catalog &names &snapshot/files &source fact &provider)) (then (return 10i32)))
 											(if (fact/symbol.eq? owner_drop_role) (then (set drop_count drop_count.inc)))))))))
-					(if (fact/kind.eq? callback_entity)
+					(if (:eq? fact/kind EntityKind:Callback)
 						(then
 							(set callback_count callback_count.inc)
 							(if (bool:not? (call provider_owner &catalog &names &snapshot/files &source fact &provider)) (then (return 16i32)))))
-					(if (fact/kind.eq? snapshot_entity)
+					(if (:eq? fact/kind EntityKind:Snapshot)
 						(then
 							(set snapshot_count snapshot_count.inc)
 							(if (bool:not? (call provider_owner &catalog &names &snapshot/files &source fact &provider)) (then (return 17i32)))))
-					(if (fact/kind.eq? storage_entity)
+					(if (:eq? fact/kind EntityKind:Storage)
 						(then
 							(if (call named &source nodes[statements[fact/row.to-u32]/target.to-u32] &greeting_name)
 								(then
 									(set storage_count storage_count.inc)
 									(if (bool:not? (call provider_owner &catalog &names &snapshot/files &source fact &provider)) (then (return 12i32)))))))
-					(if (fact/kind.eq? support_entity)
-						(then
-							(if (fact/support.eq? runtime_support) (then (set runtime_count runtime_count.inc)))
-							(if (fact/support.eq? entry_support) (then (set entry_count entry_count.inc)))))))
+					))
 			(if (bool:and? (require_generics.or? require_owners) generic_count.eqz?) (then (return 13i32)))
 			(if (bool:or? (runtime_count.not-eq? 1u32) (entry_count.not-eq? 1u32)) (then (return 14i32)))
 			(if require_owners
@@ -133,21 +137,31 @@
 					(if (bool:or? drop_count.eqz? (bool:or? structural_count.eqz? storage_count.eqz?)) (then (return 15i32)))))
 			(if (bool:and? require_callbacks (bool:or? callback_count.eqz? (callback_count.not-eq? helpers/callback_count))) (then (return 18i32)))
 			(if (bool:and? require_snapshots (bool:or? snapshot_count.eqz? (snapshot_count.not-eq? helpers/snapshot_count))) (then (return 19i32)))
-			(for (let mode) (range 1u32 3u32)
+			(let modes ([]:new ([] SupportRole 2u32) SupportRole:Test SupportRole:Library))
+			(for (let mode) &modes
 				(body
 					(let variant (call prepare_module_ownership &source &checked/trees &checked/nodes &checked/functions
-						&checked/records &checked/statements &checked/expressions &names &helpers 0i32 (mode.eq? 1u32) (mode.eq? 2u32)))
+						&checked/records &checked/statements &checked/expressions &names &helpers 0i32 (:eq? mode SupportRole:Test) (:eq? mode SupportRole:Library)))
 					(if (variant/complete.not?.or? (variant/count.not-eq? catalog/count)) (then (return 21i32)))
 					(let rows &variant/entities)
 					(for (let index) (range 0u32 catalog/count)
 						(body
-							(let old facts[index]) (let actual rows[index])
-							(let role (if (bool:and? (old/kind.eq? support_entity) (old/support.eq? entry_support))
-								(then (if (mode.eq? 1u32) (then test_support) (else library_support))) (else old/support)))
-							(if (bool:or? (actual/kind.not-eq? old/kind) (bool:or? (actual/row.not-eq? old/row)
-								(bool:or? (actual/module.not-eq? old/module) (bool:or? (actual/symbol.not-eq? old/symbol)
-								(bool:or? (actual/support.not-eq? role) (bool:or? (actual/start.not-eq? old/start) (actual/end.not-eq? old/end)))))))
-								(then (return 22i32)))))))
+							(match facts[index]
+								(case Runtime (match rows[index] (case Runtime) (case _ (return 22i32))))
+								(case Entry (let slot)
+									(match rows[index]
+										(case Test (let actual) (if (:or? (:ne? mode SupportRole:Test) (:ne? actual slot)) (then (return 22i32))))
+										(case Library (let actual) (if (:or? (:ne? mode SupportRole:Library) (:ne? actual slot)) (then (return 22i32))))
+										(case _ (return 22i32))))
+								(case Named (let old)
+									(match rows[index]
+										(case Named (let actual)
+											(if (:or? (:ne? actual/kind old/kind) (:ne? actual/row old/row) (:ne? actual/symbol old/symbol) (:ne? actual/start old/start) (:ne? actual/end old/end)) (then (return 22i32)))
+											(match old/placement
+												(case Structural (match actual/placement (case Structural) (case _ (return 22i32))))
+												(case Module (let slot) (match actual/placement (case Module (let index_value) (if (:ne? index_value slot) (then (return 22i32)))) (case _ (return 22i32))))))
+										(case _ (return 22i32))))
+								(case _ (return 22i32)))))))
 			(let invalid_product (call prepare_module_ownership &source &checked/trees &checked/nodes &checked/functions
 				&checked/records &checked/statements &checked/expressions &names &helpers 0i32 (bool true) (bool true)))
 			(if (invalid_product/complete.or? invalid_product/count.not-eqz?) (then (return 23i32)))
