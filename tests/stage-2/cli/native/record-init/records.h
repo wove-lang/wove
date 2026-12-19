@@ -13,6 +13,7 @@ typedef int32_t wove_other_word;
 
 struct wove_child {
 	int32_t marker;
+	wove_word items[2];
 };
 
 struct wove_words {
@@ -22,6 +23,13 @@ struct wove_words {
 	struct wove_child nested;
 	void *hidden;
 };
+
+// A failed refresh leaves prior bytes intact without validating them.
+static inline int32_t query_words(int32_t value, struct wove_words *words) {
+	if (value < 0) return -1;
+	words->nested.marker = value;
+	return 0;
+}
 
 static int32_t calls;
 static int32_t word_calls;
