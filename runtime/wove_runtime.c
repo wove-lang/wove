@@ -2876,6 +2876,16 @@ uint8_t wvrt_slice_load_u8(const void *wvrtitems, uint32_t wvrtlength, uint32_t 
 	return ((const uint8_t *)wvrtitems)[wvrt_offset];
 }
 
+// Copy one terminated entry before the native callback returns.
+wvrt_array *wvrt_callback_string(const char *const *items, uintmax_t limit, uint32_t index,
+	int32_t file, uint32_t start, uint32_t end) {
+	// An absent table supplies no address even when the native count is positive.
+	if (!items || index >= limit) {
+		wvrt_trap_at_span(file, start, end, "callback string index out of bounds");
+	}
+	return wvrt_snapshot_borrowed_cstr_at_span(items[index], file, start, end);
+}
+
 // Read an initialized input byte without narrowing the supplied native capacity.
 uint8_t wvrt_callback_load(const void *items, uintmax_t limit, uint32_t index,
 	int32_t file, uint32_t start, uint32_t end) {

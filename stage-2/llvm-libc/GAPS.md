@@ -535,10 +535,19 @@ profiles differ.
   `Control` integer for `ICONV_TRIVIALP` and the get/set pairs for
   transliteration, discarding illegal sequences and reporting invalid
   sequences. Use a named request and check status before reading a query
-  result. Callback payloads need separate contracts. Other gaps include
-  caller-owned descriptor storage for `iconv_open_into`, nullable counted
-  names and callback context for `iconvlist`, and the lifetime of a returned
-  name from `iconv_canonicalize`.
+  result. Darwin `iconvlist` passes the original count, nullable name table
+  and caller context to a synchronous visitor. Test presence before copying
+  individual names with `(native:copy-cstr names index)`. The visitor takes a
+  present mutable context. A null context still needs a nullable callback loan.
+  Callback payloads for `iconvctl` still need a retention contract.
+  Darwin `iconv_open_into` accepts caller-owned descriptor storage. In a
+  native probe, closing the address of an automatic `iconv_allocation_t`
+  with `iconv_close` attempted to free that storage. A matching storage
+  and release contract is required. The Darwin SDK's `iconv_canonicalize`
+  documentation describes an unchanged canonical input and null for an
+  unknown encoding. The tested implementation returned a distinct empty
+  string for both `UTF-8` and an unknown name. Its result lifetime and
+  absence contract remain unresolved.
 * [ndbm.h](https://libc.llvm.org/headers/ndbm.html) uses Darwin's original
   `datum` fields and handle lifetime. Darwin declares `dbm_forder` but the
   system linker reports an undefined symbol. The Linux system include set

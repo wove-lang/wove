@@ -4,6 +4,8 @@
 	(@doc "Check native thread entry points against the completed concrete call graph.")
 
 	(use wove-file "../../c/mode.wove" (only (type CallbackBuffer) (type CallbackPair) (type CArgumentMode)))
+	(use wove-file "../../diagnostics/context.wove" (only (type DiagnosticContext)))
+	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/bindings.wove" (only (type BindingView)))
@@ -37,6 +39,8 @@
 		(fields
 			(source InputSource)
 			(copy i32)
+			(table_copy i32)
+			(other_use i32)
 			(load i32)
 			(store i32)))
 
@@ -68,6 +72,18 @@
 								(@doc "The signature grants the same readable range.")
 								(then (return left))))
 						(case _)))
+				(case Strings
+					(let first)
+
+					(match right
+						(@doc "String entries require an identical pointer and count on every incoming edge.")
+						(case Strings
+							(let second)
+
+							(if (call same_pair first second)
+								(@doc "The receiver uses one consistent table bound.")
+								(then (return left))))
+						(case _)))
 				(case Output
 					(let first)
 
@@ -86,11 +102,13 @@
 	(fn check_buffer (params (source &[]u8) (nodes &[]SourceNode) (child ScalarFunction) (proof CallbackBuffer) (inputs &[]InputProof) (expressions (mut []ScalarExpression))) (returns i32)
 		(@doc "Bind the original incoming buffer only after checking every access, including those in unreferenced bodies.")
 		(body
+			(let-mut table -1i32)
 			(let-mut readable -1i32)
 			(let-mut writable -1i32)
 
 			(match proof
 				(@doc "Only the declared callback direction grants access.")
+				(case Strings (let pair) (set table (:add child/params pair/pointer)))
 				(case Input (let pair) (set readable (:add child/params pair/pointer)))
 				(case Output (let pair) (set writable (:add child/params pair/pointer)))
 				(case Invalid (let _) (return child/name))
@@ -101,6 +119,14 @@
 				(body
 					(let need inputs[index.to-u32])
 
+					(if (:and? need/table_copy.not-ltz? (:ne? table index))
+						(@doc "Only the exact synchronous table formal has a count for indexed copies.")
+						(then (return need/table_copy)))
+
+					(if (:and? need/other_use.not-ltz? (:eq? table index))
+						(@doc "Table addresses cannot escape through a call, binding, projection or return.")
+						(then (return need/other_use)))
+
 					(if (:and? need/load.not-ltz? (:ne? readable index))
 						(@doc "A store-only destination contains no readable input.")
 						(then (return need/load)))
@@ -109,7 +135,7 @@
 						(@doc "A read-only source cannot be mutated.")
 						(then (return need/store)))))
 
-			(if (:or? readable.not-ltz? writable.not-ltz?)
+			(if (:or? readable.not-ltz? writable.not-ltz? table.not-ltz?)
 				(@doc "An exported entry also admits calls from outside the checked graph.")
 				(then
 					(if
@@ -362,7 +388,7 @@
 
 			(return true)))
 
-	(fn check_thread_entries (params (source &[]u8) (bindings (mut BindingView)) (records &[]ScalarRecord) (nodes &[]SourceNode) (functions &[]ScalarFunction) (count i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression))) (returns EntryFailure)
+	(fn check_thread_entries (params (source &[]u8) (bindings (mut BindingView)) (records &[]ScalarRecord) (nodes &[]SourceNode) (functions &[]ScalarFunction) (count i32) (parameters &[]ScalarParameter) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (detail (mut DiagnosticContext))) (returns EntryFailure)
 		(@doc "Every admitted entry needs the same proof. Check the union of their reachable bodies to completion before accepting any cycle.")
 		(body
 			(let-mut visited ([]u8:alloc records.len))
@@ -383,12 +409,40 @@
 					(:set inputs
 						index
 						(InputProof:new
-							(source InputSource:Unseen) (copy -1i32) (load -1i32) (store -1i32)))))
+							(source InputSource:Unseen) (copy -1i32) (table_copy -1i32)
+							(other_use -1i32) (load -1i32) (store -1i32)))))
 
 			(for (let index) (range 0u32 expressions.len)
 				(@doc "A direct callback reference keeps its resolved concrete definition independently of source aliases.")
 				(body
 					(let row expressions[index])
+
+					(if
+						(:and?
+							(call is_operation row/kind Operation:ParameterReference)
+							row/target.not-ltz?
+							(call is_scoped_native_pointer &records row/type))
+						(@doc "Only a presence test or a direct indexed copy may observe an incoming table.")
+						(then
+							(let parent nodes[index]/parent)
+
+							(if
+								(:or?
+									parent.ltz?
+									(:and?
+										(:not?
+											(call is_operation
+												expressions[parent.to-u32]/kind
+												Operation:ScopedNativeIsNull))
+										(:not?
+											(call is_operation
+												expressions[parent.to-u32]/kind
+												Operation:NativeCopyCstr))))
+								(@doc "Keep the original offending reference for a precise rejection once callback roles are known.")
+								(then
+									(let-mut item inputs[row/target.to-u32])
+									(set item/other_use index.to-i32)
+									(:set inputs row/target.to-u32 item)))))
 
 					(if (call buffer_operation &records &expressions row)
 						(@doc "Collect both access requirements on the original formal before intersecting all invocation paths.")
@@ -408,11 +462,16 @@
 							(call is_operation row/kind Operation:NativeCopyCstr)
 							(call is_operation
 								expressions[row/first.to-u32]/kind Operation:ParameterReference))
-						(@doc "Defer only a direct single-formal copy until all original callers are known.")
+						(@doc "Defer direct formal copies until every incoming callback contract is known.")
 						(then
 							(let formal expressions[row/first.to-u32]/target)
 							(let-mut proof inputs[formal.to-u32])
-							(set proof/copy index.to-i32)
+
+							(if nodes[row/first.to-u32]/next_sibling.not-ltz?
+								(@doc "An indexed table copy needs an incoming count, independently of single static text payloads.")
+								(then (set proof/table_copy index.to-i32))
+								(else (set proof/copy index.to-i32)))
+
 							(:set inputs formal.to-u32 proof)))
 
 					(if
@@ -428,7 +487,13 @@
 							(let child functions[row/target.to-u32])
 							(let combined
 								(call combine
-									incoming[row/target.to-u32] CallbackBuffer:Opaque index.to-i32))
+									incoming[row/target.to-u32]
+									(match row/argument_mode
+										(@doc "Only a checked synchronous callback edge may contribute a counted table.")
+										(case CallbackBytes (let access) access)
+										(case _ CallbackBuffer:Opaque))
+
+									index.to-i32))
 							(:set incoming row/target.to-u32 combined)
 
 							(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
@@ -536,7 +601,25 @@
 
 							(if invalid.not-ltz?
 								(@doc "Keep the error in the original receiving body.")
-								(then (return (EntryFailure:new (function target) (site invalid)))))))
+								(then
+									(for (let slot)
+										(range
+											child/params
+											(:add child/params child/arity))
+										(@doc "Synchronous table copies and escapes are ordinary source errors, independent of native thread effects.")
+										(body
+											(let input inputs[slot.to-u32])
+
+											(if
+												(:or?
+													input/table_copy.not-ltz?
+													(:eq? input/other_use invalid))
+												(@doc "Keep the original site without incorrectly describing a synchronous callback as a thread entry.")
+												(then
+													(set detail/reason DiagnosticReason:None)
+													(break)))))
+
+									(return (EntryFailure:new (function target) (site invalid)))))))
 
 					(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
 						(@doc "A direct parameter copy was restricted to this shape by expression checking.")
