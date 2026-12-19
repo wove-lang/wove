@@ -926,6 +926,11 @@ authority. Bundled and equivalent user declarations use the same rules.
 
 `strchr`, `strrchr`, `strpbrk` and `strstr` return the actual native pointer,
 including native null, as a `CharCursor` borrowed from the original text.
+For these searches and `index`, `rindex`, `strcasestr`, `strchrnul` and
+`strcasestr_l`, use `native:copy-cstr` on the direct call to keep the
+matched suffix independently. Matching the terminator yields a present
+empty copy. A null result yields absence. Counted binary searches do
+not establish termination.
 Plain native `Char` is defined once in `stddef.h`; the existing stdio and unistd
 names, and the supported Linux dirent name, explicitly forward that identity.
 Independent user declarations remain nominally distinct.
@@ -1007,7 +1012,8 @@ readonly text window and lenders. Needle and supplied live-locale loans end
 with the call. Explicit null locale selects C independently of ambient state.
 The [Darwin substring contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/strcasestr.3.html)
 and [xlocale convenience rules](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/xlocale.3.html)
-remain native behavior; no owned snapshot or replacement implementation is added.
+remain native behavior. The direct call returns a borrowed pointer. Only
+an explicit `native:copy-cstr` creates an owned copy.
 
 Darwin `strnstr(input, needle, count)` preserves the original raw
 `ConstCharCursor` haystack, original checked terminated needle and full native
@@ -1181,7 +1187,9 @@ ambiguity of a minus-one result. `strftime` writes bounded original `Char`
 storage and retains its native count/empty/truncation behavior.
 
 Optional `strptime` updates an initialized record and retains its actual
-stopping pointer or null from original terminated text. Format and calendar
+stopping pointer or null from original terminated text. Use `native:position`
+on the same input to measure the consumed prefix, or `native:copy-cstr`
+on the direct call to save the unparsed suffix. Format and calendar
 loans are call-scoped. Optional `asctime_r` retains the actual original mutable
 output-buffer lender without granting pointer access; its native valid-domain
 and at-least-26-character storage requirements remain the caller's contract.
