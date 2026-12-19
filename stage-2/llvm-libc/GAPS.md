@@ -517,8 +517,10 @@ profiles differ.
   `SIGEV_THREAD` requires the integer arm, a checked callback and null
   attributes. Delivery never releases the request, its backing or the
   list attachment. Collect every accepted result independently.
-  Dynamic selectors, pointer payloads, non-null attributes
-  and Darwin vector requests remain outstanding.
+  Darwin `aio_readv` and `aio_writev` use a separate `VectorRequest` with
+  the native descriptor array and count. Poll, cancel and collect that
+  same local. Vector wait and submission lists, dynamic selectors, pointer
+  payloads and non-null attributes remain outstanding.
 
 * [complex.h](https://libc.llvm.org/headers/complex.html) covers the standard
   float, double and long double function families using the native `complex`
