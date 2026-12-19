@@ -5438,9 +5438,10 @@ needed by existing place admission. Opaque metadata
 payloads remain unchanged. In inactive bodies, enabling this rule may retain
 an existing parsed receiver operation as an inferred prefix without inventing
 a checked namespace. Generic functions use the same operation catalogs for
-arrays, optionals and scalar expressions. An explicit scalar constraint
-on a directly type-parametric formal, such as `(u32:inc value)` for
-`(value T)`, stays explicit. Strict expansion still requires checked facts.
+arrays, optionals and scalar expressions. Integer widths stay explicit
+unless fixed independently of specialization, for example by an ordinary
+function result or a matching typed literal in a comparison. Copying a
+generic argument to a local does not remove its width constraint. Strict expansion still requires checked facts.
 
 `format --git-changed` (profile `format.gitChanged: true`) narrows the normal
 formatter selection to Git's staged, unstaged and untracked files. Profile and

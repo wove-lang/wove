@@ -12,16 +12,18 @@
 	(use wove-file "../../enum_compare.wove" (only enum_comparison_operation enum_comparison_keyword))
 	(use wove-file "../../generics.wove" (only function_generic_list))
 	(use wove-file "../../integer_checks.wove" (only is_integer_check))
+	(use wove-file "../../integer_compare.wove" (only is_integer_comparison comparison_operand_type))
+	(use wove-file "../../integer_words.wove" (only integer_atom))
 	(use wove-file "../../module.wove" (only form_parts))
 	(use wove-file "../../node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../../postfix.wove" (only has_bracket_root))
 	(use wove-file "../../receiver_words.wove" (only is_inferred_operation_head shared_identity_head))
-	(use wove-file "../../scan.wove" (only (type SourceNode) first_ordinary_child head_matches))
+	(use wove-file "../../scan.wove" (only (type SourceNode) first_ordinary_child))
 	(use wove-file "../../types.wove" (only builtin_type_keyword numeric_prefix_width is_builtin_scalar))
+	(use wove-file "../calls.wove" (only call_target))
 	(use wove-file "./constructors.wove" (only constructor_field))
 	(use wove-file "./model.wove" (only (type CompactKind)))
 
-	(let params_word "params")
 	(let enum_namespace "enum")
 	(let array_namespace "[]")
 	(let record_namespace "struct")
@@ -125,55 +127,72 @@
 		(body
 			(return (:not-ltz? (call template_parameters &source &nodes form)))))
 
-	(fn generic_value_parameter (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (operand SourceNode)) (returns bool)
-		(@doc "A directly type-parametric formal may rely on the explicit operation as a constraint on its specialization.")
+	(fn fixed_call_result (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (operand SourceNode)) (returns bool)
+		(@doc "An ordinary named function has one return type. A function parameter or a specialization can instead return a template-dependent type.")
 		(body
-			(if (:ne? operand/kind SourceNodeKind:Atom)
-				(@doc "Only a bare name can refer directly to a formal.")
+			(let target (call call_target &source &nodes operand))
+
+			(if (:or? target.ltz? (:ne? nodes[target.to-u32]/kind SourceNodeKind:Atom))
+				(@doc "A local, nested operation or specialized call has no fixed callee signature here.")
 				(then (return false)))
 
-			(let signature (call first_ordinary_child &source &nodes nodes[generic.to-u32]))
-
-			(if
-				(:or?
-					signature.ltz?
-					nodes[signature.to-u32]/first_child.ltz?
-					(:not?
-						(call head_matches
-							&source nodes[nodes[signature.to-u32]/first_child.to-u32]
-							&params_word)))
-				(@doc "Retain the qualifier if the template has no recognizable parameter list.")
-				(then (return true)))
-
-			(let-mut row (:get (call form_parts &source &nodes nodes[signature.to-u32]) operands))
+			(let callee nodes[target.to-u32])
+			(let-mut row (:get (call form_parts &source &nodes nodes[generic.to-u32]) operands))
 
 			(while row.not-ltz?
-				(@doc "Inspect only the declared formal matching this operand.")
+				(@doc "Reject every name supplied by the caller of this template.")
 				(body
-					(let field nodes[row.to-u32])
-					(let name nodes[field/first_child.to-u32])
+					(let parts (call form_parts &source &nodes nodes[row.to-u32]))
+
+					(if parts/name.ltz?
+						(@doc "An incomplete declaration cannot rule out a dependent result.")
+						(then (return false)))
+
+					(let name nodes[parts/name.to-u32])
 
 					(if
 						(call same_bytes
-							&source operand/start operand/end &source name/start name/end)
-						(@doc "A builtin scalar annotation fixes the width independently of every type argument.")
-						(then
-							(let type (call first_ordinary_child &source &nodes name))
+							&source callee/start callee/end &source name/start name/end)
+						(@doc "The generic signature owns this operation.")
+						(then (return false)))
 
-							(if type.ltz?
-								(@doc "An incomplete declaration cannot establish a concrete type.")
-								(then (return true)))
+					(:set row nodes[row.to-u32]/next_sibling)))
 
-							(let word nodes[type.to-u32])
-							(return
-								(:not?
-									(call is_builtin_scalar
-										(call builtin_type_keyword
-											&source word/start (:sub word/end word/start)))))))
+			(return true)))
 
-					(:set row field/next_sibling)))
+	(fn template_scalar_operation (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (operand SourceNode) (kind ExpressionKind)) (returns bool)
+		(@doc "Require evidence independent of specialization. A local can carry a generic value through any number of copies.")
+		(body
+			(if
+				(:or?
+					(call is_operation kind Operation:BooleanNot)
+					(call is_operation kind Operation:BooleanAnd)
+					(call is_operation kind Operation:BooleanOr))
+				(@doc "Logical question-mark operators require Boolean operands in either spelling.")
+				(then (return true)))
 
-			(return false)))
+			(if (call fixed_call_result &source &nodes generic operand)
+				(@doc "The ordinary callee fixes the operand type independently of the caller's type parameters.")
+				(then (return true)))
+
+			(if (:not? (call is_integer_comparison kind))
+				(@doc "Other operations can accept asymmetric inputs, including shift counts.")
+				(then (return false)))
+
+			(let second (call first_ordinary_child &source &nodes operand))
+
+			(if (:or? second.ltz? (:ne? nodes[second.to-u32]/kind SourceNodeKind:Atom))
+				(@doc "A unary comparison or untyped right operand provides no width proof.")
+				(then (return false)))
+
+			(let rhs nodes[second.to-u32])
+			(let number (call integer_atom &source rhs/start rhs/end))
+			(return
+				(:and?
+					(:lt? number/digits number/end)
+					(:eq?
+						(call comparison_operand_type kind)
+						(call builtin_type_keyword &source number/end (:sub rhs/end number/end)))))))
 
 	(fn inferred_head_suffix (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns BytePosition)
 		(@doc "Select the existing colon of a canonical value operation while leaving opaque metadata, field wrappers and already inferred heads alone.")
@@ -249,8 +268,10 @@
 									(:not? (call is_operation kind Operation:RecordSame))
 									(:or?
 										scalar.not?
-										(call generic_value_parameter
-											&source &nodes generic nodes[parts/operands.to-u32])))
+										(:not?
+											(call template_scalar_operation
+												&source &nodes generic nodes[parts/operands.to-u32]
+												kind))))
 								(@doc "Keep the qualifier when it constrains an unknown formal or requires a checked nominal layout.")
 								(then (return absent)))
 
