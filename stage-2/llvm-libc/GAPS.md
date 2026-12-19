@@ -339,7 +339,16 @@ Enabling receipt does not provide access to ancillary buffers.
 For `setsockopt`, use the same provider for the selectors and the record.
 IPv4 add/drop membership takes `Membership4`. Source-specific add/drop
 and block/unblock take `SourceMembership4`. IPv6 join/leave takes
-`Membership6`. Indexed IPv4 and opaque variants have no typed row.
+`Membership6`. On Linux, add/drop membership also takes
+`IndexedMembership4`. For `IP_MULTICAST_IF`, the setter also accepts
+`IndexedMembership4` on both targets and `Membership4` on Linux.
+The getter still takes only `IPv4`. Opaque variants have no typed row.
+Linux also accepts the `IPV6_ADD_MEMBERSHIP` and `IPV6_DROP_MEMBERSHIP`
+spellings for `Membership6`. Linux `OptionInt` rows include
+`IP_MTU_DISCOVER`, `IP_MULTICAST_ALL`, `IP_FREEBIND`,
+`IP_BIND_ADDRESS_NO_PORT`, `IP_RECVERR`, `IP_RECVORIGDSTADDR`,
+`IP_PASSSEC`, `IPV6_MTU`, `IPV6_MTU_DISCOVER` and `IPV6_RECVERR`.
+`IP_MTU` is query-only. Path MTU queries need a connected socket.
 Other options retain the explicit byte view contract.
 
 ### File status timestamps

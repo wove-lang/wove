@@ -1423,34 +1423,161 @@
 					second.not-ltz?
 					(call selector_header_matches &source nodes[first.to-u32] nodes[second.to-u32])))))
 
-	(fn provider_array_type (params (source &[]u8) (nodes &[]SourceNode) (origin ArrayOrigin) (value SourceNode)) (returns i32)
-		(@doc "Read a single original type name from a qualified selector row without resolving a private import.")
+	(let array_alternatives "one-of")
+
+	(fn same_array_alternative (params (source &[]u8) (nodes &[]SourceNode) (left ArrayArm) (right ArrayArm)) (returns bool)
+		(@doc "Reject two spellings of the same storage type. Provider names are relative to the single header key shared by both alternatives.")
 		(body
-			(match origin
-				(@doc "Only rows naming a provider can defer storage type resolution.")
-				(case Declared (return -1i32))
-				(case Provider (let _)))
+			(match left/member
+				(@doc "A resolved declaration can also appear through a provider-qualified spelling.")
+				(case Declared
+					(let name)
+					(return (call same_array_member &source &nodes right name)))
+				(case Provider
+					(let first)
 
-			(let head value/first_child)
+					(match right/member
+						(@doc "Compare two deferred names in their common type namespace.")
+						(case Declared
+							(let name)
+							(return (call same_array_member &source &nodes left name)))
+						(case Provider
+							(let second)
+							(let a nodes[first.to-u32])
+							(let b nodes[second.to-u32])
+							(return (call same_bytes &source a/start a/end &source b/start b/end))))))))
 
-			(if
-				(:or?
-					head.ltz?
-					(:ne? (call import_keyword &source nodes[head.to-u32]) ImportKeyword:Type))
-				(@doc "The type namespace must be explicit.")
-				(then (return -1i32)))
+	(fn read_array_choices (params (source &[]u8) (nodes &[]SourceNode) (arg i32) (origin ArrayOrigin) (first i32) (second i32) (next i32) (name i32) (qualifier i32) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choices (mut NativeChoices))) (returns CMemberRead)
+		(@doc "Expand the active nominal alternatives of one selector pair into ordinary array choices. Each arm keeps the original formal positions and exact storage identity.")
+		(body
+			(let value nodes[arg.to-u32])
+			(let group (call form_parts &source &nodes value))
+			(let multiple
+				(:and?
+					group/head.not-ltz?
+					(call matches_pragma &source nodes[group/head.to-u32] &array_alternatives)))
+			(let-mut index arg)
 
-			(let member nodes[head.to-u32]/next_sibling)
+			(if multiple
+				(@doc "One explicit list requires at least two authored alternatives. Target selection can leave a single active choice.")
+				(then
+					(if
+						(:or?
+							group/metadata.not-ltz?
+							group/operands.ltz?
+							nodes[group/operands.to-u32]/next_sibling.ltz?)
+						(@doc "A guard belongs to a type, never to the list.")
+						(then (return (call c_member_error value/start value/end 23u32))))
 
-			(if
-				(:or?
-					member.ltz?
-					nodes[member.to-u32]/next_sibling.not-ltz?
-					(:not? (call is_value_name &source nodes[member.to-u32])))
-				(@doc "Only a caller can alias the provider's original name.")
-				(then (return -1i32)))
+					(set index group/operands)))
 
-			(return member)))
+			(let start (call choice_count &choices))
+
+			(while index.not-ltz?
+				(@doc "Read each type once without loading an unused provider.")
+				(body
+					(let item nodes[index.to-u32])
+					(set index item/next_sibling)
+					(let-mut member (ArrayMember:Declared -1i32))
+
+					(if (:eq? item/kind SourceNodeKind:Atom)
+						(@doc "Bare names resolve immediately through the ordinary bridge type namespace.")
+						(then
+							(let record
+								(call read_c_named_type
+									&source &nodes item bridge context &flags record_scope &records
+									record_count))
+
+							(if (:or? record/error.nez? (call c_member_pending record))
+								(@doc "Propagate a pending declaration to the established graph loader.")
+								(then (return record)))
+
+							(if record/declaration.ltz?
+								(@doc "An unresolved name grants no object permission.")
+								(then (return (call c_member_error item/start item/end 23u32))))
+
+							(set member
+								(ArrayMember:Declared
+									(:get
+										(call form_parts
+											&source &nodes nodes[record/declaration.to-u32])
+										name))))
+						(else
+							(match origin
+								(@doc "A deferred type name requires an explicit provider key.")
+								(case Declared
+									(return (call c_member_error item/start item/end 23u32)))
+								(case Provider (let _)))
+
+							(let form (call form_parts &source &nodes item))
+
+							(if
+								(:or?
+									form/head.ltz?
+									(:ne?
+										(call import_keyword &source nodes[form/head.to-u32])
+										ImportKeyword:Type)
+									form/operands.ltz?
+									(:not? (call is_value_name &source nodes[form/operands.to-u32]))
+									(:not-ltz?
+										(call next_form_operand
+											&source &nodes nodes[form/operands.to-u32]))
+									(:and? multiple.not? form/metadata.not-ltz?))
+								(@doc "Require one original exported name per qualified type.")
+								(then (return (call c_member_error item/start item/end 23u32))))
+
+							(if form/metadata.not-ltz?
+								(@doc "Use normal target selection before admitting an optional representation.")
+								(then
+									(let choice
+										(call select_form
+											&source &nodes item form true context &flags))
+
+									(if choice/error.nez?
+										(@doc "A malformed guard is a source error even when another member matches.")
+										(then
+											(return
+												(call c_member_selection_error
+													choice/start choice/end choice/error
+													choice/failure/reason))))
+
+									(if choice/active.not?
+										(@doc "An unavailable representation cannot grant a loan on this target.")
+										(then (continue)))))
+
+							(set member (ArrayMember:Provider form/operands))))
+
+					(let arm
+						(ArrayArm:new
+							(origin origin) (selector next) (constant qualifier) (member member)))
+
+					(for (let prior) (range start (call choice_count &choices))
+						(@doc "Within this row each active alternative must be unique.")
+						(body
+							(let seen &choices/rows)
+
+							(match seen[prior]/operand
+								(@doc "Only object choices belong to a joint selector.")
+								(case ArrayObject
+									(let previous)
+
+									(if (call same_array_alternative &source &nodes previous arm)
+										(@doc "A canonical duplicate remains ambiguous even under an import alias.")
+										(then
+											(return (call c_member_error item/start item/end 23u32)))))
+								(case _ (return (call c_member_error item/start item/end 23u32))))))
+
+					(:push
+						choices/rows
+						(NativeChoice:new
+							(selector first) (object second) (constant name)
+							(operand (NativeOperand:ArrayObject arm))))))
+
+			(if (:eq? start (call choice_count &choices))
+				(@doc "Never silently turn an empty selected signature into an unconstrained byte view.")
+				(then (return (call c_member_error value/start value/end 23u32))))
+
+			(return (call c_member_error 0u32 0u32 0u32))))
 
 	(fn read_choice_clause (params (source &[]u8) (nodes &[]SourceNode) (site SourceNode) (form FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choices (mut NativeChoices))) (returns CMemberRead)
 		(@doc "Resolve native command constants and operand types before checking the selected call.")
@@ -1636,6 +1763,52 @@
 
 							(set arg nodes[arg.to-u32]/next_sibling)))
 
+					(if joint
+						(@doc "Check pair uniqueness before expanding any explicit list of storage representations.")
+						(then
+							(if (:or? arg.ltz? nodes[arg.to-u32]/next_sibling.not-ltz?)
+								(@doc "A joint row contains exactly one storage declaration or list.")
+								(then (return (call c_member_error pair/start pair/end 23u32))))
+
+							(for (let previous) (range base (call choice_count &choices))
+								(@doc "Alternative storage types share one row, never multiple declarations of the same selector pair.")
+								(body
+									(let seen &choices/rows)
+
+									(match seen[previous]/operand
+										(@doc "Compare both selectors through their canonical provider.")
+										(case ArrayObject
+											(let arm)
+
+											(if
+												(:and?
+													(call same_array_key
+														&source &nodes arm/origin
+														seen[previous]/constant origin name)
+													(call same_array_key
+														&source &nodes arm/origin arm/constant
+														origin qualifier))
+												(@doc "A repeated pair would split the declared alternatives across multiple rows.")
+												(then
+													(return
+														(call c_member_error
+															pair/start pair/end 23u32)))))
+										(case _
+											(return (call c_member_error pair/start pair/end 23u32))))))
+
+							(let result
+								(call read_array_choices
+									&source &nodes arg origin first second next name qualifier
+									bridge context &flags record_scope &records record_count
+									(&mut choices)))
+
+							(if (:or? result/error.nez? (call c_member_pending result))
+								(@doc "Preserve the originating type or guard diagnostic.")
+								(then (return result)))
+
+							(set cursor pair/next_sibling)
+							(continue)))
+
 					(let-mut operand NativeOperand:Empty)
 
 					(if arg.not-ltz?
@@ -1647,158 +1820,107 @@
 								(@doc "Each command accepts at most one operand.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))
 
-							(if (:and? joint (:ne? value/kind SourceNodeKind:Atom))
-								(@doc "A qualified row can name the provider's storage type without loading its private prerequisites.")
-								(then
-									(let member
-										(call provider_array_type &source &nodes origin value))
+							(let builtin (call source_builtin_type &source value))
 
-									(if member.ltz?
-										(@doc "Reject an invalid type before recording either selector.")
-										(then
-											(return
-												(call c_member_error value/start value/end 23u32))))
-
-									(set operand
-										(NativeOperand:ArrayObject
-											(ArrayArm:new
-												(origin origin) (selector next) (constant qualifier)
-												(member (ArrayMember:Provider member))))))
+							(if (:and? tail.not? (call is_fixed_null &source value))
+								(@doc "A fixed pointer still requires one explicit operand on a null-only arm.")
+								(then (set operand NativeOperand:Null))
 								(else
-									(let builtin (call source_builtin_type &source value))
-
-									(if (:and? tail.not? (call is_fixed_null &source value))
-										(@doc "A fixed pointer still requires one explicit operand on a null-only arm.")
-										(then (set operand NativeOperand:Null))
+									(if
+										(:and?
+											tail
+											(:eq? value/kind SourceNodeKind:Atom)
+											(call is_builtin_integer builtin))
+										(@doc "A built-in integer arm needs no native declaration lookup.")
+										(then (set operand (NativeOperand:Builtin builtin)))
 										(else
+											(let reference (:ne? value/kind SourceNodeKind:Atom))
+											(let record
+												(if reference
+													(@doc "A record tail reuses native reference syntax and canonical dependency resolution.")
+													(then
+														(call read_c_reference_parameter
+															&source &nodes value bridge context
+															&flags record_scope &records
+															record_count))
+													(else
+														(call read_c_named_type
+															&source &nodes value bridge context
+															&flags record_scope &records
+															record_count))))
+
 											(if
-												(:and?
-													tail
-													(:eq? value/kind SourceNodeKind:Atom)
-													(call is_builtin_integer builtin))
-												(@doc "A built-in integer arm needs no native declaration lookup.")
-												(then (set operand (NativeOperand:Builtin builtin)))
-												(else
-													(let reference
-														(:ne? value/kind SourceNodeKind:Atom))
-													(let record
-														(if reference
-															(@doc "A record tail reuses native reference syntax and canonical dependency resolution.")
-															(then
-																(call read_c_reference_parameter
-																	&source &nodes value bridge
-																	context &flags record_scope
-																	&records record_count))
-															(else
-																(call read_c_named_type
-																	&source &nodes value bridge
-																	context &flags record_scope
-																	&records record_count))))
+												(:or?
+													record/error.nez?
+													(call c_member_pending record))
+												(@doc "Preserve the nominal dependency until its defining module is ready.")
+												(then (return record)))
 
-													(if
+											(if
+												(:or?
+													record/declaration.ltz?
+													(:and?
 														(:or?
-															record/error.nez?
-															(call c_member_pending record))
-														(@doc "Preserve the nominal dependency until its defining module is ready.")
-														(then (return record)))
-
-													(if
-														(:or?
-															record/declaration.ltz?
-															(:and?
-																(:or?
-																	(:and? reference tail)
-																	(:and?
-																		reference.not?
-																		tail.not?
-																		joint.not?))
-																(:not?
-																	(call is_c_record
-																		&source &nodes
-																		nodes[record/declaration.to-u32]))))
-														(@doc "Reverse specialization and open variadic references require native records. Fixed references are checked against the declared formal.")
-														(then
-															(return
-																(call c_member_error
-																	pair/start pair/end 23u32))))
-
-													(let member
-														(:get
-															(call form_parts
+															(:and? reference tail)
+															(:and? reference.not? tail.not?))
+														(:not?
+															(call is_c_record
 																&source &nodes
-																nodes[record/declaration.to-u32])
-															name))
+																nodes[record/declaration.to-u32]))))
+												(@doc "Reverse specialization and open variadic references require native records. Fixed references are checked against the declared formal.")
+												(then
+													(return
+														(call c_member_error
+															pair/start pair/end 23u32))))
 
-													(if reference
-														(@doc "Keep the original loan permission attached to this command.")
+											(let member
+												(:get
+													(call form_parts
+														&source &nodes
+														nodes[record/declaration.to-u32])
+													name))
+
+											(if reference
+												(@doc "Keep the original loan permission attached to this command.")
+												(then
+													(let access
+														(call reference_mode
+															&source &nodes
+															(:get
+																(call form_parts
+																	&source &nodes value)
+																head)))
+
+													(if (:eq? access TypeAccess:Shared)
+														(@doc "A shared loan promises input only.")
 														(then
-															(let access
-																(call reference_mode
-																	&source &nodes
-																	(:get
-																		(call form_parts
-																			&source &nodes value)
-																		head)))
-
-															(if (:eq? access TypeAccess:Shared)
-																(@doc "A shared loan promises input only.")
-																(then
-																	(set operand
-																		(NativeOperand:Input member)))
-																(else
-																	(set operand
-																		(NativeOperand:InOut member)))))
+															(set operand
+																(NativeOperand:Input member)))
 														(else
-															(if tail
-																(@doc "A named scalar tail is validated once the native registry is available.")
-																(then
-																	(set operand
-																		(NativeOperand:Integer
-																			member)))
-																(else
-																	(set operand
-																		(NativeOperand:Record
-																			member)))))))))))))
+															(set operand
+																(NativeOperand:InOut member)))))
+												(else
+													(if tail
+														(@doc "A named scalar tail is validated once the native registry is available.")
+														(then
+															(set operand
+																(NativeOperand:Integer member)))
+														(else
+															(set operand
+																(NativeOperand:Record member)))))))))))
 						(else
 							(if tail.not?
 								(@doc "A selected record cannot omit its nominal type.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))))
 
-					(if joint
-						(@doc "Joint choices name one nominal storage type per command pair. The registry checks its representation.")
-						(then
-							(match operand
-								(@doc "The array declaration already determines shared or exclusive access.")
-								(case Record
-									(let member)
-									(set operand
-										(NativeOperand:ArrayObject
-											(ArrayArm:new
-												(origin origin) (selector next) (constant qualifier)
-												(member (ArrayMember:Declared member))))))
-								(case ArrayObject (let _))
-								(case _ (return (call c_member_error pair/start pair/end 23u32))))))
-
 					(for (let previous) (range base (call choice_count &choices))
-						(@doc "Reject duplicate keys and duplicate destination records. Many commands may share a tail signature.")
+						(@doc "Other commands retain a single signature per selector and unique reverse record keys.")
 						(body
 							(let seen &choices/rows)
 
 							(if
 								(:or?
-									(match seen[previous]/operand
-										(@doc "Reject duplicate pairs across both implicit and qualified declarations.")
-										(case ArrayObject
-											(let arm)
-											(:and?
-												(call same_array_key
-													&source &nodes arm/origin
-													seen[previous]/constant origin name)
-												(call same_array_key
-													&source &nodes arm/origin arm/constant origin
-													qualifier)))
-										(case _ (:eq? seen[previous]/constant name)))
-
+									(:eq? seen[previous]/constant name)
 									(call same_record_choice seen[previous]/operand operand))
 								(@doc "A second spelling of the same declaration is still a duplicate.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))))
