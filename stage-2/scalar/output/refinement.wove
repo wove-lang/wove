@@ -3,11 +3,12 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Refine one original optional output formal without confusing absence with unknown state or initialized descriptor contents.")
 
+	(use wove-file "../../c/arguments.wove" (only writes_record_output))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Comparison) (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/integer_compare.wove" (only proves_positive_status comparison_is_zero comparison_is_negated has_integer_predicate is_integer_comparison))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
+	(use wove-file "../expression_rows.wove" (only immutable_origin_site (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
 	(use wove-file "../integer_literals.wove" (only checked_i32_zero))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
@@ -20,7 +21,7 @@
 	(use wove-file "../requests/state.wove" (only (type RequestPhase) change_phase))
 	(use wove-file "./permission.wove" (only (type AmbientSequence) same_sequence))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_calls_count output_calls_at))
-	(use wove-file "./states.wove" (only (type OutputStates) output_proven prove_output (type OutputValidity) (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
+	(use wove-file "./states.wove" (only forget_record (type OutputStates) output_proven prove_output (type OutputValidity) (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
 	(use wove-file "./steps.wove" (only refine_step))
 
 	(fn prove_initializer (params (states (mut OutputStates)) (owner ScalarExpression) (validity OutputValidity)) (returns void)
@@ -113,38 +114,56 @@
 						(parameter formal/parameter) (paths paths) (value carried)
 						(history history))))))
 
-	(fn prove_checked_write (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (states (mut OutputStates)) (value i32) (exact_zero bool)) (returns void)
-		(@doc "Follow one immutable status binding to the exact write, without granting stale status values permission to read replaced storage.")
+	(enum StatusProof
+		(@doc "The strongest fact about a native result established on the selected comparison edge.")
+		(variants
+			(Zero)
+			(Positive)
+			(Nonnegative)))
+
+	(fn record_operand (params (expressions &[]ScalarExpression) (item ScalarExpression)) (returns ScalarExpression)
+		(@doc "A command-selected union contributes only its checked reference, never its aggregate identity.")
 		(body
-			(let-mut site value)
-			(let result expressions[value.to-u32])
+			(match item/argument_mode
+				(@doc "Plain records already designate the exact output argument.")
+				(case SelectedUnion
+					(if (:or? item/first.ltz? (:not-lt? item/first.to-u32 expressions.len))
+						(@doc "A missing arm cannot grant an output proof.")
+						(then (return item)))
 
-			(if (call is_operation result/kind Operation:LocalReference)
-				(@doc "Only an immutable binding of the original call survives intervening pure operations.")
-				(then
-					(if (:or? result/target.ltz? (:not-lt? result/target.to-u32 nodes.len))
-						(@doc "An incomplete reference carries no proof.")
-						(then (return)))
-
-					(let parent nodes[result/target.to-u32]/parent)
-
-					(if (:or? parent.ltz? (:not-lt? parent.to-u32 statements.len))
-						(@doc "An argument or global cannot supply a local status declaration.")
-						(then (return)))
-
-					(let local statements[parent.to-u32])
+					(let value expressions[item/first.to-u32]/first)
 
 					(if
-						(:or?
-							(:ne? local/kind StatementKind:Let)
-							(:ne? local/target result/target)
-							local/value.ltz?
-							(:not-lt? local/value.to-u32 expressions.len))
-						(@doc "Reject mutable, copied or absent initializer values.")
-						(then (return)))
+						(:and?
+							value.not-ltz?
+							(:lt? value.to-u32 expressions.len)
+							(call is_operation expressions[value.to-u32]/kind Operation:PlaceBorrow))
+						(@doc "Only the loan carries the output success mode.")
+						(then (return expressions[value.to-u32]))))
+				(case _))
 
-					(set site local/value)))
+			(return item)))
 
+	(fn pending_record_write (params (states (mut OutputStates)) (expressions &[]ScalarExpression) (item ScalarExpression) (consumer i32)) (returns void)
+		(@doc "Bind each present record output to this call before testing its result. A retry supersedes all previous evidence.")
+		(body
+			(let actual (call record_operand &expressions item))
+
+			(if
+				(:or?
+					(:not? (call writes_record_output actual/argument_mode))
+					actual/target.ltz?
+					(call is_operation actual/kind Operation:CNullArgument))
+				(@doc "Absent storage cannot be initialized.")
+				(then (return)))
+
+			(call forget_record (&mut states) actual/target)
+			(call prove_output (&mut states) actual/target (OutputValidity:PendingWrite consumer))))
+
+	(fn prove_checked_write (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (states (mut OutputStates)) (value i32) (proof StatusProof)) (returns void)
+		(@doc "Require the same write on all reaching paths even when an immutable local stores its status.")
+		(body
+			(let site (call immutable_origin_site &nodes &statements &expressions value))
 			(let operation expressions[site.to-u32])
 
 			(if (:not? (call is_operation operation/kind Operation:DirectCall))
@@ -156,22 +175,30 @@
 			(while arg.not-ltz?
 				(@doc "Match the pending write of the same allocation on every incoming path.")
 				(body
-					(let actual expressions[arg.to-u32])
+					(let actual (call record_operand &expressions expressions[arg.to-u32]))
+					(let writes
+						(match actual/argument_mode
+							(@doc "A nonnegative status alone establishes neither exact zero nor strict positivity.")
+							(case NullableBoundedNonnegativeOutput (let _) true)
+							(case BoundedZeroOutput (let _) (:eq? proof StatusProof:Zero))
+							(case ZeroOutput (:eq? proof StatusProof:Zero))
+							(case NullableZeroOutput (:eq? proof StatusProof:Zero))
+							(case PositiveOutput (:eq? proof StatusProof:Positive))
+							(case NullablePositiveOutput (:eq? proof StatusProof:Positive))
+							(case _ false)))
+
+					(if
+						(:and?
+							writes
+							(:not? (call is_operation actual/kind Operation:CNullArgument))
+							(call output_proven
+								&states actual/target (OutputValidity:PendingWrite site)))
+						(@doc "A different slot, later write or lost proof cannot publish fresh fields.")
+						(then
+							(call prove_output (&mut states) actual/target OutputValidity:Written)))
 
 					(match actual/argument_mode
-						(@doc "An exact zero is also nonnegative. A sign check alone never certifies a zero-only query.")
-						(case NullableBoundedNonnegativeOutput
-							(let _)
-
-							(if
-								(:and?
-									(:not? (call is_operation actual/kind Operation:CNullArgument))
-									(call output_proven
-										&states actual/target (OutputValidity:PendingWrite site)))
-								(@doc "Require the same write on all reaching paths before allowing bounded field reads.")
-								(then
-									(call prove_output
-										(&mut states) actual/target OutputValidity:Written))))
+						(@doc "The allocation query publishes initialized bits separately from native records.")
 						(case BitTableLoan
 							(let table)
 
@@ -180,7 +207,7 @@
 								(case Query
 									(if
 										(:and?
-											exact_zero
+											(:eq? proof StatusProof:Zero)
 											(:eq? table/owner actual/type)
 											actual/first.not-ltz?)
 										(@doc "Only an allocated operand has a readable-state transition.")
@@ -238,17 +265,28 @@
 								(then (return)))))))
 
 			(let exact_zero (:and? positive equality))
+			(let strict (call proves_positive_status test/kind reversed selected))
 
 			(if
 				(:or?
 					exact_zero
-					(call proves_positive_status test/kind reversed selected)
+					strict
 					(call proves_positive_status test/kind reversed.not? selected.not?))
 				(@doc "A strict positive result or the complement of a strict negative comparison proves nonnegative status.")
 				(then
+					(let-mut proof StatusProof:Nonnegative)
+
+					(if exact_zero
+						(@doc "A zero-only writer requires an equality proof.")
+						(then (set proof StatusProof:Zero)))
+
+					(if strict
+						(@doc "A positive-only writer excludes both failure and zero.")
+						(then (set proof StatusProof:Positive)))
+
 					(call prove_checked_write
 						&nodes &statements &expressions (&mut context/flow/outputs) producer
-						exact_zero)))
+						proof)))
 
 			(let row expressions[producer.to-u32])
 
@@ -309,7 +347,7 @@
 								(case _))))))
 
 			(if (:not? (call is_operation row/kind Operation:DirectCall))
-				(@doc "A saved status could predate a subsequent overwrite.")
+				(@doc "Storage initialization and setter effects still require their own direct call.")
 				(then (return)))
 
 			(let-mut arg row/first)
@@ -317,21 +355,7 @@
 			(while arg.not-ltz?
 				(@doc "Grant each present output independently and skip absent destinations.")
 				(body
-					(let-mut actual expressions[arg.to-u32])
-
-					(match actual/argument_mode
-						(@doc "A command-selected union contributes only its checked reference, never its aggregate identity.")
-						(case SelectedUnion
-							(let value expressions[actual/first.to-u32]/first)
-
-							(if
-								(:and?
-									value.not-ltz?
-									(call is_operation
-										expressions[value.to-u32]/kind Operation:PlaceBorrow))
-								(@doc "Only the loan carries the output success mode.")
-								(then (set actual expressions[value.to-u32]))))
-						(case _))
+					(let actual expressions[arg.to-u32])
 
 					(if (:and? positive equality actual/first.not-ltz?)
 						(@doc "Only the observed zero return of a marked initializer can certify its exact local.")
@@ -377,27 +401,6 @@
 										(&mut context/flow/outputs) expressions[actual/first.to-u32]
 										OutputValidity:Qualified))
 								(case _))))
-
-					(let writes
-						(match actual/argument_mode
-							(@doc "Readers and unrelated parameters never establish output facts.")
-							(case BoundedZeroOutput (let _) (:and? positive equality))
-							(case ZeroOutput (:and? positive equality))
-							(case NullableZeroOutput (:and? positive equality))
-							(case PositiveOutput
-								(call proves_positive_status test/kind reversed selected))
-							(case NullablePositiveOutput
-								(call proves_positive_status test/kind reversed selected))
-							(case _ false)))
-
-					(if
-						(:and?
-							writes
-							(:not? (call is_operation actual/kind Operation:CNullArgument)))
-						(@doc "Retain a set of exact declaration identities.")
-						(then
-							(call prove_output
-								(&mut context/flow/outputs) actual/target OutputValidity:Written)))
 
 					(set arg nodes[arg.to-u32]/next_sibling)))))
 

@@ -80,6 +80,13 @@ and partially supported calls are tracked separately.
 
 ### Partial native contracts
 
+A saved immutable status can establish a record write for the same
+destination on every incoming path. For example, check a zero result
+from `sigaction` before reading the flags or a positive result from
+`sigtimedwait` before reading the signal number. Retrying the write
+invalidates the original status even when the retry fails. This proof
+does not extend to pointer results backed by separate storage.
+
 Linux `fopencookie` accepts a static or null cookie and an explicit
 `cookie_io_functions_t` table. The seek callback reads and updates the
 original `off64_t` through an exclusive reference. The read callback may initialize a

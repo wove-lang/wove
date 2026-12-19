@@ -2184,7 +2184,7 @@ of a whole local. The shared arm reads an initialized native value record.
 The native implementation must respect read-only access even if the C member
 type is an unqualified pointer. The mutable arm requires a
 `c-ext-query-record` and promises that zero initializes its exposed fields.
-Test the call directly for zero before reading. Another attempt invalidates
+Test the call or its immutable result for zero before reading. Another attempt invalidates
 the previous proof even if it fails. A reference arm cannot be used with a
 fixed parameter, embedded in a record or received as a callback payload.
 
@@ -4346,11 +4346,13 @@ synchronize access and preserve key stability.
 For opaque native records, `(out (@pragma (c-ext-positive-output)) (mut Info))`
 promises initialization when a fixed native call returns a positive `i32`.
 An explicitly nullable output may be omitted with `null`, which establishes
-no proof. Test the call directly against zero. On the positive edge,
+no proof. Compare the call or its immutable local result against zero.
+On the positive edge,
 `(info (@pragma (c-ext-positive-reader)) &Info)` permits repeated shared reads
 of the same mutable local. Assignment or exclusive borrowing invalidates that
 proof before the next write. All paths reaching a read must prove success.
-A stored status, another binding or a field projection cannot establish it.
+The status may pass through immutable locals. A mutable status, a computed
+value or a write to another binding cannot establish it.
 
 A native struct marked `(c-ext-query-record)` exposes built-in or native
 integers. A complete query can also expose one level of plain native
@@ -4362,7 +4364,8 @@ integer fields. Allocate it with `(let-mut prior (struct:alloc Action))`. The fo
 `i32` return initializes every declared field. A `c-ext-positive-output`
 formal makes the same promise for a positive return. On the proven
 success edge, fields and `c-ext-positive-reader` calls can read the same
-local repeatedly. Check the original call directly against zero. Each new write invalidates prior
+local repeatedly. Compare the original call or an immutable alias of its
+status with zero. Each new write invalidates prior
 success even on failure. Copies, field writes and escaping references are
 excluded. A nullable output passed as `null` establishes no proof.
 A separate `(c-ext-null request)` on a record reference requires an
@@ -4658,7 +4661,7 @@ two explicit null operands together. Payload buffers have their own bounds.
 For a required output pair, mark the native integer-field record with
 `(c-ext-bounded-query)` and the storage formal with `(c-ext-zero-output)`.
 The bridge promises that a zero `i32` return initializes the reported
-prefix up to the original offer. Test the direct call before reading a
+prefix up to the original offer. Test the call or its immutable status before reading a
 field of the same mutable local. Every incoming path must establish
 success. A failed or unchecked retry loses that permission. The native
 length stays unchanged by the checks. The saved readable count cannot
