@@ -1188,7 +1188,9 @@ See the [C searching/sorting contract](https://www.open-std.org/jtc1/sc22/wg14/w
 
 These generic declarations use the currently admitted primitive/native scalar
 receiver categories. `bsearch` returns an opaque `SearchResult` retaining the
-base lender, with null-state inspection only. Readable result projection remains
+base lender. It permits null checks and a checked `native:position` in the
+original shared integer window, bounded by the searched count. Readable
+result projection remains
 [issue #2714](https://github.com/wove-lang/wove/issues/2714).
 
 `qsort_r<T,C>` exposes the Darwin context-first and GNU context-last
@@ -1208,7 +1210,10 @@ native element size. Zero count invokes no comparator or element access;
 native pointer validity remains the caller's obligation.
 
 The opaque nullable `SearchResult` retains only the original base lender.
-It supports presence checks, with no readable projection or ownership.
+It supports presence checks and, for integer elements, `native:position`
+against the exact original shared window. A non-null match must be aligned
+and inside the initial count. No element read or ownership is implied.
+Mutable `lsearch` results remain presence-only.
 See the [native lfind contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/lfind.3.html).
 `lsearch<T>` exposes the actual five operands with the same canonical T for
 key and mutable base, since insertion copies one element-width key object.
@@ -1497,8 +1502,9 @@ Native pointer validity remains the caller's obligation, including at zero count
 there is no declared NULL+0 exception or synthesized backing.
 
 Ordinary Wove loans continue to restrict overlapping exclusive/shared views,
-including for `wmemmove`. Cursors allow null tests without pointer access,
-position recovery or independent ownership. The registered `wchar-memory` group
+including for `wmemmove`. All cursors allow null tests without pointer access or
+independent ownership. Only `wmemchr` supplies `native:position` in the
+original shared window, measured in native wide elements. The registered `wchar-memory` group
 compares native pointer identity, complete element values, guards and errno for
 both provider origins, with native sanitizer execution. See the native
 [wmemchr](https://man7.org/linux/man-pages/man3/wmemchr.3.html),
