@@ -736,8 +736,11 @@ afterward because a null address alone does not establish a lookup failure.
 The caller can explicitly copy a diagnostic with `native:copy-cstr`.
 The original symbol address permits a presence test or immediate `dladdr`
 query. Only positive status establishes the opaque image output. GNU
-`dlinfo` accepts the explicit `RTLD_DI_LMID` request and caller-initialized
-`Lmid_t` storage. Use the resulting namespace only on zero status.
+`dlinfo` accepts `RTLD_DI_LMID` and `RTLD_DI_TLS_MODID` with initialized
+`Lmid_t` and `size_t` storage respectively. Check zero status before using
+either result. A zero module ID is valid. `RTLD_DI_SERINFOSIZE` exposes
+only `dls_size` and `dls_cnt` after success on a standalone `Dl_serinfo`.
+`RTLD_DI_SERINFO` needs variable-sized storage and bounded path lifetimes.
 Other requests, escaping pointers, invocation and access
 to image-backed fields still need additional lifetime or type contracts.
 See the [native loader contract](https://man7.org/linux/man-pages/man3/dlopen.3.html).
