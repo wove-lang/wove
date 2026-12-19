@@ -939,8 +939,11 @@ Independent user declarations remain nominally distinct.
 views through the source's first NUL. The complete NUL-inclusive prefix must
 fit the nonoverlapping writable destination, which need not initially terminate.
 The actual destination-start or copied-NUL result retains only the destination;
-the source loan ends with the call. Both native operands and header-selected
-availability remain unchanged.
+the source loan ends with the call. An explicit `native:copy-cstr` on
+`strcpy` saves the written text. On `stpcpy` the returned pointer is at
+the terminator, so the copy is present and empty. The same operation on
+`strcat` or `strncat` copies the whole concatenated destination. The
+counted copies below do not guarantee a terminator.
 
 `strncpy(destination, source, count)` and independently optional `stpncpy` keep
 all three original native operands. The mutable canonical `Char` destination
@@ -1114,7 +1117,8 @@ behavior; the providers impose no replacement flags policy.
 
 `mkdtemp(template)` returns the actual opaque `CharCursor (from template)` or
 native null. Its result retains the original exclusive lender, including on
-failure, without an owned snapshot, copy-back or pointer access. Callers remove
+failure. An explicit `native:copy-cstr` on the call saves a successful
+directory name independently and preserves null on failure. Callers remove
 successful directories. The two compiler callers reserve a checked terminator,
 consume the pointer predicate, then reuse their original owned path without
 its logical trailing NUL. The registered `temporary-paths` group exercises
@@ -1516,8 +1520,8 @@ The full native `Size` operands/result and original buffers are preserved. A
 truncated prefix with no NUL inside capacity is not rewritten or silently sized.
 
 Linux optional `strfry(text)` shuffles the original bytes before NUL and returns
-the exact opaque `CharCursor (from text)`, retaining its exclusive lender. It
-adds no count argument, pointer access or view recovery. Native headers select
+the exact opaque `CharCursor (from text)`, retaining its exclusive lender.
+Use `native:copy-cstr` on the call for an independent copy up to the NUL. Native headers select
 availability; the tests use real GNU execution and check permutation, original
 identity and preserved guards/tail without fixing a random order.
 

@@ -4069,7 +4069,8 @@ class NativeDeclarations:
 
 	# Resolve the C signature and adapt only the contracts admitted by the seed.
 	def function(self, key: str, node: Form) -> NativeFunction:
-		symbol, operands, constants, result_node = read_native_function(node)
+		symbol, operands, constants, returns = read_native_function(node)
+		result_node, *origins = returns.operands
 		effect = None
 		# A condition wait may also declare the native result that releases a held lock.
 		for directive in native_pragmas(node):
@@ -4401,11 +4402,17 @@ class NativeDeclarations:
 			# Only the fixed direct call can carry this acquisition into an explicit copy.
 			if immediate or snapshot or macro or variadic_start is not None or not isinstance(result, NativeType) or not result.scoped_pointer:
 				raise SourceError(node.line)
-		elif immediate:
+		elif immediate or text_field == NativeStringResult():
 			result = self.call_value_type(key, result_node)
-			# Reject a bare ambient pointer or a borrowed record carrying contradictory lifetime markers.
+			# Terminated text must come from a fixed scoped pointer without an implicit copy.
 			if text_field != NativeStringResult() or snapshot or macro or variadic_start is not None or not isinstance(result, NativeType) or not result.scoped_pointer:
 				raise SourceError(node.line)
+			# The seed needs direct pointer checks only for a result borrowing the declared string view.
+			if not immediate:
+				# The sole from name must identify a c-ext-cstr-view. An unrelated origin cannot authorize direct pointer use.
+				if len(origins) != 1 or identifier(checked_form(origins[0], "from", 1).operands[0]) not in string_views:
+					raise SourceError(node.line)
+				text_field = None
 		elif text_field is not None:
 			payload, = checked_form(result_node, "optional", 1).operands
 			result = self.reference(key, checked_form(type_prefix_form(payload), "&", 1))
