@@ -91,6 +91,13 @@ The staged glibc headers expose `locale_t` in POSIX, X/Open and extension
 profiles, except that `stdlib.h` requires extensions. None of the nine
 standalone Darwin headers exposed the type in those profiles.
 
+Use `Stamp` from `semaphore.h` or `sys/select.h` and `Clock` from `pthread.h`
+with `time.h` calls. `Time` from `sys/select.h` or `utime.h` has the same
+identity as `time_t` from `time.h`. Linux also exports `Clock` in
+`semaphore.h`, `Time` in `sched.h`, `Pid` in `time.h` and `Stamp` in
+`poll.h`, `sched.h`, `sys/sem.h` and `sys/socket.h`. The staged glibc
+`poll.h`, `sys/sem.h` and `sys/socket.h` expose the record under extensions.
+
 The native `pthread_once` and Linux `call_once` controls use one static
 object per module binding and the actual native initializer. These calls
 do not enable retained callbacks or cancellation.
