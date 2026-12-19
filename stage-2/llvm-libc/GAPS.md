@@ -197,9 +197,11 @@ The `msgctl` and `shmctl` bindings cover `IPC_STAT` and `IPC_SET` with
 mutable native records and `IPC_RMID` with explicit null. Inspect status
 only after successful retrieval. Supply initialized permissions and queue
 limits for updates. On Linux, pass a table index and writable status to
-`shmctl` with `SHM_STAT` or `SHM_STAT_ANY`. Success returns a segment
-identifier. `SHM_LOCK` and `SHM_UNLOCK` take a segment identifier and
-explicit null. The `SHM_INFO` payload requires a different native record.
+`msgctl` with `MSG_STAT` or `MSG_STAT_ANY`, or to `shmctl` with `SHM_STAT` or
+`SHM_STAT_ANY`. Success returns the queue or segment identifier.
+`SHM_LOCK` and `SHM_UNLOCK` take a segment identifier and explicit null.
+The `IPC_INFO`, `MSG_INFO` and `SHM_INFO` payloads require different native
+records from the status types in the C prototypes.
 Semaphore command constants do not supply a `union semun` operand.
 The tested SDKs do not expose the `SHM_HUGE_*` size selectors through
 `sys/shm.h`. Read `SHMLBA` as a losslessly converted native expression
