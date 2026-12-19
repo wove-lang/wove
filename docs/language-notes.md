@@ -4092,10 +4092,11 @@ that a present slot is written on normal return for 2 through 36 and for 0.
 The range is nonempty and excludes its upper endpoint. The optional last
 operand adds one value. Use bare nonnegative decimal bounds in the declaration.
 
-Wove checks the actual integer literal at the call. A matching value lets
-a single known destination carry the original input window while preserving
-both lender histories. A missing slot receives no write. Other values and
-computed selectors keep the ordinary maybe-write rules and supply no new
+Wove follows immutable local bindings back to the original integer literal.
+When the literal matches the declared domain, a single known destination
+carries the original input window and preserves both lender histories.
+A missing slot receives no write. Other values and computed selectors keep
+the ordinary maybe-write rules and supply no new
 window. The compiler emits the original arguments once without a runtime
 selector test.
 
@@ -4193,11 +4194,11 @@ These APIs use the original NUL-terminated input view. A caller can make an
 ordinary owning copy, append NUL and lend that real owner. The copy does not
 borrow its original source. Argument views supplied to `main` exclude the host
 NUL, so they require explicit preparation before these calls. Invalid-base
-integer conversions leave the end pointer unspecified; do not read that slot
-after such a call. For a literal base of 0 or 2 through 36, a present
-slot supports `native:position` against the original text, including when
-conversion stops at the start or reports a range error. This also applies
-to the four narrow integer conversions with explicit locale arguments.
+integer conversions leave the end pointer unspecified. Do not read that
+slot after such a call. Supply 0 or 2 through 36 as a literal or through
+immutable local aliases to use `native:position` against the original text.
+A present slot keeps this guarantee even on no conversion or a range error.
+This also applies to the four narrow conversions with explicit locales.
 
 A fixed native function can publish a scoped alias into an initialized local:
 
