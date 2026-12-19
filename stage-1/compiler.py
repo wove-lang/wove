@@ -2905,7 +2905,7 @@ class FunctionEmitter:
 			return None, ()
 		check, failure = node.operands
 		# Only zero-success checks can introduce the seed's straight-line lock region.
-		if not isinstance(check, Form) or check.tag not in (":nez?", "i32:not-eqz?", "i32:nez?") or len(check.operands) != 1:
+		if not isinstance(check, Form) or check.tag not in (":nez?", ":not-eqz?", "i32:not-eqz?", "i32:nez?") or len(check.operands) != 1:
 			return None, ()
 		call, = check.operands
 		if not isinstance(call, Form) or call.tag != "call" or not call.operands:
