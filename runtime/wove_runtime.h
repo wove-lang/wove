@@ -630,6 +630,19 @@ void wvrt_check_c_element_size(bool wvrt_valid, int32_t wvrt_file,
 		wvrt_check_c_element_size(wvrt_width_valid, (file), (start), (end)); \
 	})
 
+// A scaled prefix fits when count * factor + bias is less than (bytes + 1) * divisor.
+// Invert the inequality before scaling. Both coefficients are positive and the
+// largest exclusive limit is 2^32 * (2^32 - 1), which fits in uint64_t.
+#define wvrt_check_c_scaled_object_native(count, bytes, factor, bias, divisor, file, start, end) \
+	__extension__ ({ \
+		uint32_t wvrt_units = 0; \
+		const uint64_t wvrt_bound = (uint64_t)(bytes) > UINT32_MAX ? UINT32_MAX : (uint64_t)(bytes); \
+		const uint64_t wvrt_max = (wvrt_bound + 1) * (divisor) - 1; \
+		const bool wvrt_fits = !__builtin_add_overflow((count), 0, &wvrt_units) && \
+			wvrt_max >= (bias) && wvrt_units <= (wvrt_max - (bias)) / (factor); \
+		wvrt_check_c_element_size(wvrt_fits, (file), (start), (end)); \
+	})
+
 // Validate snapshot dimensions before invoking the native producer.
 uint32_t wvrt_snapshot_extent_at_span(int64_t extent, int32_t file, uint32_t start, uint32_t end);
 #define wvrt_snapshot_extent(value, file, start, end) \

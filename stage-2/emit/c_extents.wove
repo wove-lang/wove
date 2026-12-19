@@ -6,8 +6,8 @@
 	Extent checks read the borrowed descriptors. The native call itself
 	uses their original backing pointers.`)
 
-	(use wove-file "../c/arguments.wove" (only record_input_tag (value c_constant_array_count) is_c_array_mode is_c_scanned_array_mode is_c_extent_mode is_c_nonpositive_bytes_mode is_c_string_view_mode is_c_bounded_string_view_mode))
-	(use wove-file "../c/mode.wove" (only input_count (type CArgumentMode)))
+	(use wove-file "../c/arguments.wove" (only c_array_count_formal record_input_tag (value c_constant_array_count) is_c_array_mode is_c_scanned_array_mode is_c_extent_mode is_c_nonpositive_bytes_mode is_c_string_view_mode is_c_bounded_string_view_mode))
+	(use wove-file "../c/mode.wove" (only input_count (type SelectedExtent) (type CArgumentMode)))
 	(use wove-file "../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
@@ -895,27 +895,38 @@
 										(then
 											(set cursor
 												(call write_record_size_check
-													&nodes argument actuals[table/bytes.to-u32]
-													caller (&mut output) cursor &name_plan
-													writing)))))))
+													SelectedExtent:Exact &nodes argument
+													actuals[table/bytes.to-u32] caller (&mut output)
+													cursor &name_plan writing)))))))
 						(case ExactRecordBytes
 							(let ordinal)
 							(set cursor
 								(call write_record_size_check
-									&nodes argument actuals[ordinal.to-u32] caller (&mut output)
-									cursor &name_plan writing)))
+									SelectedExtent:Exact &nodes argument actuals[ordinal.to-u32]
+									caller (&mut output) cursor &name_plan writing)))
 						(case SelectedArray
+							(let extent)
+
 							(if
 								(call is_operation
 									expressions[argument.to-u32]/kind Operation:PlaceBorrow)
-								(@doc "This checked native address has no descriptor. Its exact object size replaces only the ordinary extent check.")
+								(@doc "Use the captured address to check the original requirement against native sizeof.")
 								(then
 									(set cursor
 										(call write_record_size_check
-											&nodes argument actuals[parameter/c_count.to-u32] caller
-											(&mut output) cursor &name_plan writing))
+											extent &nodes argument
+											actuals[(:to-u32 (call c_array_count_formal mode parameter/c_count))]
+											caller (&mut output) cursor &name_plan writing))
 									(set index index.inc)
-									(continue))))
+									(continue)))
+
+							(match extent
+								(@doc "Byte views retain the original descriptor and count checks.")
+								(case Exact (set parameter/c_mode CArgumentMode:Array))
+								(case Bytes (set parameter/c_mode CArgumentMode:Bytes))
+								(case Scaled
+									(let bound)
+									(set parameter/c_mode (CArgumentMode:ScaledArray bound)))))
 						(case _))
 
 					(if
@@ -951,7 +962,7 @@
 													(call is_writable_slice parameter/type) caller
 													(&mut output) cursor &name_plan writing)))))
 								(else
-									(if (call is_c_array_mode mode)
+									(if (call is_c_array_mode parameter/c_mode)
 										(@doc "Array extents count elements. Byte extents check their product in bytes.")
 										(then
 											(:set cursor
@@ -993,7 +1004,7 @@
 
 			(return cursor)))
 
-	(fn write_c_nonnull_checks (params (nodes &[]SourceNode) (parameters &[]ScalarParameter) (actuals &[]CActual) (caller ScalarFunction) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn write_c_nonnull_checks (params (expressions &[]ScalarExpression) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (actuals &[]CActual) (caller ScalarFunction) (callee ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "After all existing bounds checks, require authored original backing in formal order.")
 		(body
 			(let-mut cursor offset)
@@ -1004,8 +1015,19 @@
 				(body
 					(let parameter parameters[(:add.to-u32 callee/params index.to-i32)])
 
-					(if parameter/c_nonnull
-						(@doc "Unannotated native APIs keep their existing NULL-plus-zero behavior.")
+					(if
+						(:and?
+							parameter/c_nonnull
+							(match parameter/c_mode
+								(@doc "Only a selected record may replace the ordinary descriptor with a direct object borrow.")
+								(case SelectedArray
+									(let _)
+									(:not?
+										(call is_operation
+											expressions[actuals[index]/node.to-u32]/kind
+											Operation:PlaceBorrow)))
+								(case _ true)))
+						(@doc "A checked object address is already non-null. Only original views need a backing check.")
 						(then
 							(let argument actuals[index]/node)
 							(:set cursor
@@ -1039,5 +1061,5 @@
 					(&mut output) offset &name_plan writing))
 			(return
 				(call write_c_nonnull_checks
-					&nodes &parameters &actuals caller callee (&mut output) checked &name_plan
-					writing)))))
+					&expressions &nodes &parameters &actuals caller callee (&mut output) checked
+					&name_plan writing)))))
