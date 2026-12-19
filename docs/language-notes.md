@@ -4899,6 +4899,15 @@ arguments, including buffer lengths, flags, descriptors and notifications.
 The bridge promises a zero result on acceptance and no retained access on
 single-request submission failure.
 
+A fixed poll, cancel or collect function can declare
+`(c-ext-request-view request VectorRequest)` to accept a second scoped
+record for that parameter. Both declarations must describe the same
+native control block. Construct one view and use that same local throughout
+the request. The alternative preserves the declared reference permission
+and never converts storage or changes which submission calls accept it.
+A checked gather on a shared submission borrows the control block
+exclusively and its payloads for reading.
+
 ```wove
 (if (call submit (&mut request)).nez? (then (return 1i32)))
 (while (:eq? (call status &request) EINPROGRESS) (body (continue)))
