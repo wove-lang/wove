@@ -10,77 +10,110 @@
 	(use wove-file "./order.wove" (only compare_owner compare_number))
 	(use wove-file "./types.wove" (only (type ModuleNames)))
 
-	(struct NameOwner
-		(@doc "Keep only references to an existing nominal declaration, or one closed builtin tag; file minus two denotes invalid facts.")
+	(struct NominalOwner
+		(@doc "Keep a declaration together with the file whose tree defines it.")
 		(fields
 			(file i32)
-			(declaration i32)
-			(builtin u32)))
+			(declaration i32)))
 
-	(fn name_owner (params (file i32) (declaration i32) (builtin u32)) (returns NameOwner)
-		(@doc "Build a small owner reference without allocating another identity or name registry.")
-		(body
-			(return (NameOwner:new (file file) (declaration declaration) (builtin builtin)))))
+	(enum NameOwner
+		(@doc "Builtin categories need no declaring file. Invalid ownership cannot enter ordering or spelling.")
+		(variants
+			(Invalid)
+			(Builtin u32)
+			(Nominal NominalOwner)))
 
 	(fn fact_name_owner (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (fact NameTypeFact) (budget u32)) (returns NameOwner)
 		(@doc "Prefer the first nominal leaf of a checked shape; otherwise retain its first builtin leaf as the helper's local owner category.")
 		(body
-			(if (:or? budget.eqz? fact/kind.eqz?)
-				(@doc "Unknown facts or an exhausted traversal budget cannot supply a readable owner.")
-				(then (return (call name_owner -2i32 -1i32 0u32))))
+			(if budget.eqz?
+				(@doc "Bound wrapper and callable descent by the checked graph.")
+				(then (return NameOwner:Invalid)))
 
-			(if (:eq? fact/kind 1u32)
-				(@doc "A builtin fact retains its exact builtin naming category.")
-				(then (return (call name_owner -1i32 -1i32 fact/value))))
-
-			(if (:eq? fact/kind 2u32)
-				(@doc "A nominal layout keeps its original template declaration even when the shape uses a specialization.")
-				(then
-					(let layout records[fact/row.to-u32])
+			(match fact
+				(@doc "Only declarations supply nominal ownership. Structural constructors delegate to their payload.")
+				(case Invalid (return NameOwner:Invalid))
+				(case Primitive (let builtin) (return (NameOwner:Builtin builtin)))
+				(case Nominal
+					(let layout_row)
+					(let layout records[layout_row.to-u32])
 
 					(if (:not-lt? layout/file.to-u32 trees.len)
 						(@doc "A nominal owner requires its original defining tree.")
-						(then (return (call name_owner -2i32 -1i32 0u32))))
+						(then (return NameOwner:Invalid)))
 
 					(return
-						(call name_owner
-							layout/file (:add trees[layout/file.to-u32]/base layout/declaration)
-							0u32))))
+						(NameOwner:Nominal
+							(NominalOwner:new
+								(file layout/file)
+								(declaration
+									(:add
+										trees[layout/file.to-u32]/base
+										layout/declaration))))))
+				(case NativeOwner
+					(let declaration)
+					(let file (call tree_owner &trees declaration))
 
-			(if (:eq? fact/kind 12u32)
-				(@doc "A captured nominal occurrence retains its defining tree owner.")
-				(then (return (call name_owner (call tree_owner &trees fact/row) fact/row 0u32))))
+					(if file.ltz?
+						(@doc "A native declaration must belong to a checked tree.")
+						(then (return NameOwner:Invalid)))
 
-			(let result (call type_name_owner &arena &nodes &trees &records fact/value budget.dec))
-
-			(if (:or? (:ne? fact/kind 5u32) (:ne? result/file -1i32))
-				(@doc "Only a callable with a builtin result needs parameter-owner fallback.")
-				(then (return result)))
-
-			(let shape (call callable_layout_shape records[fact/row.to-u32]))
-			(let-mut row shape/leaves)
-			(let-mut remaining budget)
-
-			(while row.not-ltz?
-				(@doc "A nominal callable parameter supplies a readable owner when the result has only a builtin leaf.")
-				(body
-					(if (:or? remaining.eqz? (:not-lt? row.to-u32 records.len))
-						(@doc "Each callable leaf requires a bounded original row and remaining traversal budget.")
-						(then (return (call name_owner -2i32 -1i32 0u32))))
-
-					(:set remaining remaining.dec)
-					(let owner
+					(return
+						(NameOwner:Nominal (NominalOwner:new (file file) (declaration declaration)))))
+				(case Array
+					(let array)
+					(return
 						(call type_name_owner
-							&arena &nodes &trees &records (call callable_leaf_type &records row)
-							budget.dec))
+							&arena &nodes &trees &records array/element budget.dec)))
+				(case Optional
+					(let payload)
+					(return (call type_name_owner &arena &nodes &trees &records payload budget.dec)))
+				(case Container
+					(let wrapper)
+					(return
+						(call type_name_owner
+							&arena &nodes &trees &records wrapper/value budget.dec)))
+				(case Indirect
+					(let wrapper)
+					(return
+						(call type_name_owner
+							&arena &nodes &trees &records wrapper/value budget.dec)))
+				(case Callable
+					(let signature)
+					(let result
+						(call type_name_owner
+							&arena &nodes &trees &records signature/result budget.dec))
 
-					(if (:ne? owner/file -1i32)
-						(@doc "The first nominal callable leaf supplies the readable owner.")
-						(then (return owner)))
+					(match result
+						(@doc "Only a builtin leaf permits searching for another owner.")
+						(case Builtin (let builtin))
+						(case _ (return result)))
 
-					(:set row (call callable_leaf_next &records row))))
+					(let shape (call callable_layout_shape records[signature/row.to-u32]))
+					(let-mut row shape/leaves)
+					(let-mut remaining budget)
 
-			(return result)))
+					(while row.not-ltz?
+						(@doc "A nominal callable parameter supplies a readable owner when the result has only a builtin leaf.")
+						(body
+							(if (:or? remaining.eqz? (:not-lt? row.to-u32 records.len))
+								(@doc "Each callable leaf requires a bounded original row and remaining traversal budget.")
+								(then (return NameOwner:Invalid)))
+
+							(:set remaining remaining.dec)
+							(let owner
+								(call type_name_owner
+									&arena &nodes &trees &records
+									(call callable_leaf_type &records row) budget.dec))
+
+							(match owner
+								(@doc "Only a builtin leaf permits searching for another owner.")
+								(case Builtin (let builtin))
+								(case _ (return owner)))
+
+							(:set row (call callable_leaf_next &records row))))
+
+					(return result)))))
 
 	(fn type_name_owner (params (arena &[]u8) (nodes &[]SourceNode) (trees &[]ScalarTree) (records &[]ScalarRecord) (type u32) (budget u32)) (returns NameOwner)
 		(@doc "Project a checked semantic type into an owner reference without retaining recursive spellings.")
@@ -93,24 +126,27 @@
 	(fn compare_name_owners (params (arena &[]u8) (nodes &[]SourceNode) (modules &ModuleNames) (left NameOwner) (right NameOwner)) (returns i32)
 		(@doc "Keep each nominal raw-name group or exact builtin category independent of unrelated owners in the graph.")
 		(body
-			(if (:or? (:eq? left/file -2i32) (:eq? right/file -2i32))
-				(@doc "An unavailable owner cannot participate in canonical ordering.")
-				(then (return 2i32)))
+			(match left
+				(@doc "Reject invalid identities and sort builtin categories before nominal declarations.")
+				(case Invalid (return 2i32))
+				(case Builtin
+					(let a)
 
-			(if left/file.ltz?
-				(@doc "Builtin helper groups occupy a separate namespace and never acquire a fabricated defining module.")
-				(then
-					(if right/file.not-ltz?
-						(@doc "Builtin categories sort before nominal right-hand owners.")
-						(then (return -1i32)))
+					(match right
+						(@doc "Builtin identity uses its checked category alone.")
+						(case Invalid (return 2i32))
+						(case Builtin (let b) (return (call compare_number a b)))
+						(case Nominal (let other) (return -1i32))))
+				(case Nominal
+					(let a)
 
-					(return (call compare_number left/builtin right/builtin))))
-
-			(if right/file.ltz?
-				(@doc "Nominal left-hand owners sort after builtin right-hand categories.")
-				(then (return 1i32)))
-
-			(return
-				(call compare_owner
-					&arena &nodes &modules left/file left/declaration right/file
-					right/declaration)))))
+					(match right
+						(@doc "Only nominal pairs have declaration identities to compare.")
+						(case Invalid (return 2i32))
+						(case Builtin (let other) (return 1i32))
+						(case Nominal
+							(let b)
+							(return
+								(call compare_owner
+									&arena &nodes &modules a/file a/declaration b/file
+									b/declaration)))))))))
