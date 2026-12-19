@@ -11,7 +11,7 @@
 	(use wove-file "../provenance/inline/shapes.wove" (only (type InlineShapes) find_inline_shape inline_shape))
 	(use wove-file "../provenance/types.wove" (only origin_free_value_type))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_record_type record_index is_generic_template is_nested_scoped_record is_scoped_record is_scoped_storage_value is_readable_slice is_writable_slice member_value_type is_shared_wove_reference is_optional_readonly_view record_slot_layout is_mutable_place_reference place_reference_target is_native_record slice_element_type array_owner_element))
-	(use wove-file "./shapes.wove" (only (type CallResultShape) (type CallShapes) call_shape_field_count call_shape_field call_result_shape (value owned_array_result_shape) (value ordinary_record_result_shape) (value readonly_value_result_shape) (value native_buffered_result_shape) (value native_owner_result_shape)))
+	(use wove-file "./shapes.wove" (only (type CallResultShape) (type CallBuffer) (type CallArray) (type CallRecord) (type CallLender) (type CallShapes) call_shape_field_count call_shape_field call_result_shape (type CallResultKind)))
 
 	(fn capture_native_owner_result_shape (params (shapes (mut CallShapes)) (site i32) (producer i32) (result u32)) (returns bool)
 		(@doc "Capture the selected checked owning-pointer result with no declared borrowed source or scratch. This witness records ownership transfer, not caller independence, allocation freshness or native referent contents.")
@@ -22,22 +22,18 @@
 
 			(let old (call call_result_shape &shapes site))
 
-			(if old/site.not-ltz?
+			(match old/kind
 				(@doc "A repeated planning pass must retain the identical selected producer, exact Owner and result role.")
-				(then
-					(return
-						(:and?
-							(:eq? old/kind native_owner_result_shape)
-							(:eq? old/producer producer)
-							(:eq? old/result result)
-							old/count.eqz?))))
+				(case Missing)
+				(case NativeOwner
+					(let prior)
+					(return (:and? (:eq? prior producer) (:eq? old/result result))))
+				(case _ (return false)))
 
 			(:push
 				shapes/calls
 				(CallResultShape:new
-					(site site) (producer producer) (result result) (argument -1i32) (lender 0u32)
-					(kind native_owner_result_shape) (first 0u32) (count 0u32) (scratch -1i32)
-					(scratch_type 0u32) (extent -1i32) (extent_type 0u32)))
+					(site site) (result result) (kind (CallResultKind:NativeOwner producer))))
 			(return true)))
 
 	(fn supports_owned_result_shape (params (records &[]ScalarRecord) (result u32)) (returns bool)
@@ -64,29 +60,32 @@
 			(let element (call array_owner_element &records result))
 			(let old (call call_result_shape &shapes site))
 
-			(if old/site.not-ltz?
+			(match old/kind
 				(@doc "A repeated planning visit must retain the identical producer, canonical result and complete element schema.")
-				(then
+				(case Missing)
+				(case OwnedArray
+					(let prior)
+
 					(if
 						(:or?
-							(:ne? old/kind owned_array_result_shape)
-							(:ne? old/producer producer)
+							(:ne? prior/producer producer)
 							(:ne? old/result result)
-							(:ne? old/count 1u32)
-							(:not-lt? old/first (call call_shape_field_count &shapes)))
-						(@doc "Another role or malformed interval cannot be accepted as an already captured owned call.")
+							(:not-lt? prior/first (call call_shape_field_count &shapes)))
+						(@doc "The selected producer and its sole element slot must still be valid.")
 						(then (return false)))
 
-					(return (:eq? (call call_shape_field &shapes old/first) element))))
+					(return (:eq? (call call_shape_field &shapes prior/first) element)))
+				(case _ (return false)))
 
 			(let first (call call_shape_field_count &shapes))
 			(:push shapes/fields element)
 			(:push
 				shapes/calls
 				(CallResultShape:new
-					(site site) (producer producer) (result result) (argument -1i32) (lender 0u32)
-					(kind owned_array_result_shape) (first first) (count 1u32) (scratch -1i32)
-					(scratch_type 0u32) (extent -1i32) (extent_type 0u32)))
+					(site site) (result result)
+					(kind
+						(CallResultKind:OwnedArray
+							(CallArray:new (producer producer) (first first))))))
 			(return true)))
 
 	(fn capture_inline_readonly_result_shape (params (shapes (mut CallShapes)) (records &[]ScalarRecord) (inline &InlineShapes) (site i32) (result u32) (argument i32) (lender u32)) (returns bool)
@@ -110,22 +109,25 @@
 
 			(let old (call call_result_shape &shapes site))
 
-			(if old/site.not-ltz?
+			(match old/kind
 				(@doc "A repeated planning visit cannot replace another source or result contract with an equal-looking schema.")
-				(then
+				(case Missing)
+				(case ReadonlyValue
+					(let prior)
 					(return
 						(:and?
-							(:eq? old/kind readonly_value_result_shape)
 							(:eq? old/result result)
-							(:eq? old/argument argument)
-							(:eq? old/lender lender)))))
+							(:eq? prior/argument argument)
+							(:eq? prior/lender lender))))
+				(case _ (return false)))
 
 			(:push
 				shapes/calls
 				(CallResultShape:new
-					(site site) (producer -1i32) (result result) (argument argument) (lender lender)
-					(kind readonly_value_result_shape) (first 0u32) (count 0u32) (scratch -1i32)
-					(scratch_type 0u32) (extent -1i32) (extent_type 0u32)))
+					(site site) (result result)
+					(kind
+						(CallResultKind:ReadonlyValue
+							(CallLender:new (argument argument) (lender lender))))))
 			(return true)))
 
 	(fn capture_buffered_result_shape (params (shapes (mut CallShapes)) (records &[]ScalarRecord) (site i32) (result u32) (argument i32) (lender u32) (scratch i32) (scratch_type u32) (extent i32) (extent_type u32)) (returns bool)
@@ -164,16 +166,22 @@
 
 			(let old (call call_result_shape &shapes site))
 
-			(if old/site.not-ltz?
+			(match old/kind
 				(@doc "A repeated buffered capture accepts only its already registered buffered-result role.")
-				(then (return (:eq? old/kind native_buffered_result_shape))))
+				(case Missing)
+				(case NativeBuffer (let prior) (return true))
+				(case _ (return false)))
 
 			(:push
 				shapes/calls
 				(CallResultShape:new
-					(site site) (producer -1i32) (result result) (argument argument) (lender lender)
-					(kind native_buffered_result_shape) (first 0u32) (count 0u32) (scratch scratch)
-					(scratch_type scratch_type) (extent extent) (extent_type extent_type)))
+					(site site) (result result)
+					(kind
+						(CallResultKind:NativeBuffer
+							(CallBuffer:new
+								(argument argument) (lender lender) (scratch scratch)
+								(scratch_type scratch_type) (extent extent)
+								(extent_type extent_type))))))
 			(return true)))
 
 	(fn capture_call_result_shape (params (shapes (mut CallShapes)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (site i32) (result u32) (argument i32) (lender u32)) (returns bool)
@@ -196,17 +204,18 @@
 				(then
 					(let old (call call_result_shape &shapes site))
 
-					(if old/site.not-ltz?
+					(match old/kind
 						(@doc "Reuse the readonly schema already captured for this exact call site.")
-						(then (return true)))
+						(case Missing)
+						(case _ (return true)))
 
 					(:push
 						shapes/calls
 						(CallResultShape:new
-							(site site) (producer -1i32) (result result) (argument argument)
-							(lender lender) (kind readonly_value_result_shape) (first 0u32)
-							(count 0u32) (scratch -1i32) (scratch_type 0u32) (extent -1i32)
-							(extent_type 0u32)))
+							(site site) (result result)
+							(kind
+								(CallResultKind:ReadonlyValue
+									(CallLender:new (argument argument) (lender lender))))))
 					(return true)))
 
 			(if
@@ -224,9 +233,10 @@
 
 			(let old (call call_result_shape &shapes site))
 
-			(if old/site.not-ltz?
+			(match old/kind
 				(@doc "An existing exact call-site schema does not need another capture entry.")
-				(then (return true)))
+				(case Missing)
+				(case _ (return true)))
 
 			(if (:not? (call is_record_type result))
 				(@doc "Ordinary record-field capture requires a nominal record result.")
@@ -288,7 +298,10 @@
 			(:push
 				shapes/calls
 				(CallResultShape:new
-					(site site) (producer -1i32) (result result) (argument argument) (lender lender)
-					(kind ordinary_record_result_shape) (first first) (count fields.len)
-					(scratch -1i32) (scratch_type 0u32) (extent -1i32) (extent_type 0u32)))
+					(site site) (result result)
+					(kind
+						(CallResultKind:Record
+							(CallRecord:new
+								(source (CallLender:new (argument argument) (lender lender)))
+								(first first) (count fields.len))))))
 			(return true))))

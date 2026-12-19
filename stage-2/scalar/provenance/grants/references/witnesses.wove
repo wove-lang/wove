@@ -14,6 +14,7 @@
 	(use wove-file "../bundles.wove" (only usable_carrier_value))
 	(use wove-file "../flow.wove" (only grant_state grant_ancestor grant_count))
 	(use wove-file "../incoming_domains.wove" (only incoming_backing_parameter))
+	(use wove-file "../origin_kind.wove" (only (type GrantOriginKind)))
 	(use wove-file "../places.wove" (only current_carrier_reference_place current_carrier_place))
 	(use wove-file "../recipes.wove" (only grant_recipe))
 	(use wove-file "../selectors.wove" (only original_carrier_selector current_selector_payload))
@@ -21,7 +22,7 @@
 	(use wove-file "../types.wove" (only (type GrantOwnerKind) (type GrantOwner) same_grant_owner))
 	(use wove-file "./access.wove" (only (type ReferenceAccess) (type ReferenceAccesses) checked_reference_target))
 	(use wove-file "./check.wove" (only checked_reference_payload))
-	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_node (value contract_formal) (value contract_field) (value contract_dereference) (value contract_address) (value contract_reborrow)))
+	(use wove-file "./graph.wove" (only reference_is_field (type ReferenceContractGraph) reference_contract_node))
 	(use wove-file "./locations.wove" (only reference_contract_location))
 	(use wove-file "./schema.wove" (only (type ReferenceWitness) referenced_record referenced_owner_kind))
 
@@ -124,11 +125,12 @@
 			(let-mut owner
 				(GrantOwner:new (kind GrantOwnerKind:Formal) (site location/parameter) (field 0u32)))
 
-			(if (:eq? pointer/kind contract_formal)
+			(match pointer/kind
 				(@doc "An original formal pointer retains its independently resolved formal owner.")
-				(then (return owner)))
+				(case Formal (let pointer_formal) (return owner))
+				(case _))
 
-			(if (:ne? pointer/kind contract_field)
+			(if (:not? (call reference_is_field pointer/kind))
 				(@doc "Only a canonical stored field can select another expected pointer owner.")
 				(then (return absent)))
 
@@ -250,23 +252,26 @@
 
 			(let node (call reference_contract_node &graph identity))
 
-			(if (:eq? node/kind contract_formal)
+			(match node/kind
 				(@doc "Only this exact incoming original parameter can supply the captured premise.")
-				(then
+				(case Formal
+					(let node_formal)
+
 					(for (let witness) &context/references/witnesses
 						(@doc "Same-typed formals remain independent contracts with independent current bindings.")
 						(body
 							(if
 								(:and?
 									(:eq? witness/contract identity)
-									(:eq? witness/parameter node/parameter)
+									(:eq? witness/parameter node_formal)
 									(:eq? witness/type node/type))
 								(@doc "The exact original witness supplies this root; same-typed sibling formals remain independent.")
 								(then
 									(return
 										(call current_original_witness &context &records witness))))))
 
-					(return 0u32)))
+					(return 0u32))
+				(case _))
 
 			(let parent
 				(call witnessed_contract_value
@@ -276,10 +281,12 @@
 				(@doc "An unresolved witnessed parent cannot establish a child value.")
 				(then (return 0u32)))
 
-			(if (:eq? node/kind contract_field)
-				(@doc "An original by-value field keeps its own exact component occurrence; unknown fields cannot obtain a witness from the enclosing type.")
-				(then
-					(match (call lookup_component_value &context/values parent node/ordinal)
+			(match node/kind
+				(@doc "Follow only represented fields, pointer boundaries and original loan evidence.")
+				(case Field
+					(let node_field)
+
+					(match (call lookup_component_value &context/values parent node_field)
 						(@doc "An original witnessed field retains its exact current complete payload, never an inferred component.")
 						(case Payload
 							(let value)
@@ -290,20 +297,19 @@
 								(then (return value))))
 						(case _))
 
-					(return 0u32)))
-
-			(if (:eq? node/kind contract_dereference)
-				(@doc "A real pointer path needs its represented current target; the graph never invents an opaque pointee in order to delegate it.")
-				(then
+					(return 0u32))
+				(case Dereference
 					(let pointer (call reference_contract_node &graph node/parent))
 
-					(if (:eq? pointer/kind contract_address)
+					(match pointer/kind
 						(@doc "Only this exact producer's address representation may cancel its corresponding dereference.")
-						(then
+						(case Address
+							(let pointer_address)
 							(return
 								(call witnessed_contract_value
 									(&mut context) &graph &records &expressions pointer/parent
-									remaining.dec))))
+									remaining.dec)))
+						(case _))
 
 					(let fact (call provenance_value &context/values parent))
 
@@ -318,17 +324,16 @@
 
 					(return
 						(call checked_reference_payload
-							(&mut context) &records &expressions parent node/type))))
+							(&mut context) &records &expressions parent node/type)))
+				(case Reborrow
+					(let node_reborrow)
 
-			(if (:eq? node/kind contract_reborrow)
-				(@doc "A permission-reducing adapter must be this canonical producer's actual primary shared child of the exact current mutable pointer association. Validate target access through the child, never through its suspended parent.")
-				(then
 					(if
 						(:or?
-							node/site.ltz?
-							node/source.ltz?
-							(:not-lt? node/site.to-u32 expressions.len)
-							(:not-lt? node/source.to-u32 expressions.len))
+							node_reborrow/site.ltz?
+							node_reborrow/source.ltz?
+							(:not-lt? node_reborrow/site.to-u32 expressions.len)
+							(:not-lt? node_reborrow/source.to-u32 expressions.len))
 						(@doc "A reborrow witness requires bounded original source and acquisition rows.")
 						(then (return 0u32)))
 
@@ -354,20 +359,20 @@
 						(then (return 0u32)))
 
 					(let from (call single_direct_grant &context parent))
-					(let acquisition node/site.to-u32.inc)
+					(let acquisition node_reborrow/site.to-u32.inc)
 					(let recipe (call grant_recipe &context/grant_recipes acquisition))
 					(let acquired (call grant_state &context/flow/grants acquisition))
-					(let source_row expressions[node/source.to-u32])
+					(let source_row expressions[node_reborrow/source.to-u32])
 					(let recipe_source
 						(if (call is_operation source_row/kind Operation:FieldProjection)
 							(@doc "A projected source retains its actual receiver as the witness boundary.")
 							(then source_row/first)
-							(else node/source)))
+							(else node_reborrow/source)))
 
 					(if
 						(:or?
 							(:ne? recipe/identity acquisition)
-							(:ne? recipe/site node/site)
+							(:ne? recipe/site node_reborrow/site)
 							(:ne? recipe/source recipe_source)
 							(:ne? recipe/type node/type)
 							recipe/exclusive)
@@ -378,7 +383,8 @@
 						(@doc "The shared acquisition must remain active under its exact original parent.")
 						(then (return 0u32)))
 
-					(let-mut value (call evaluated_provenance &context/evaluation node/site))
+					(let-mut value
+						(call evaluated_provenance &context/evaluation node_reborrow/site))
 
 					(if value.eqz?
 						(@doc "A later statement may retain the checked pointer in an immutable binding after its acquisition evaluation ends. Resolve only that current binding, then rerun the same producer, target and access checks.")
@@ -426,7 +432,7 @@
 
 					(let source
 						(call current_carrier_place
-							&context &records &expressions node/source expressions.len))
+							&context &records &expressions node_reborrow/source expressions.len))
 
 					(if
 						(:or?
@@ -436,40 +442,39 @@
 						(@doc "The current source must retain its exact selector and pointee payload.")
 						(then (return 0u32)))
 
-					(return value)))
+					(return value))
+				(case Address
+					(let evidence)
 
-			(if (:ne? node/kind contract_address)
-				(@doc "Only an original address adapter can enter the physical-address witness path.")
-				(then (return 0u32)))
+					(if
+						(:or?
+							evidence/site.ltz?
+							evidence/source.ltz?
+							(:not-lt? evidence/site.to-u32 expressions.len)
+							(:not-lt? evidence/source.to-u32 expressions.len))
+						(@doc "An address witness requires bounded original source and acquisition rows.")
+						(then (return 0u32)))
 
-			(if
-				(:or?
-					node/site.ltz?
-					node/source.ltz?
-					(:not-lt? node/site.to-u32 expressions.len)
-					(:not-lt? node/source.to-u32 expressions.len))
-				(@doc "An address witness requires bounded original source and acquisition rows.")
-				(then (return 0u32)))
+					(let value (call evaluated_provenance &context/evaluation evidence/site))
+					(let payload
+						(call checked_reference_payload
+							(&mut context) &records &expressions value
+							(call place_reference_target &records node/type)))
 
-			(let value (call evaluated_provenance &context/evaluation node/site))
-			(let payload
-				(call checked_reference_payload
-					(&mut context) &records &expressions value
-					(call place_reference_target &records node/type)))
+					(if (:ne? payload parent)
+						(@doc "The actual address payload must retain the witnessed original parent.")
+						(then (return 0u32)))
 
-			(if (:ne? payload parent)
-				(@doc "The actual address payload must retain the witnessed original parent.")
-				(then (return 0u32)))
+					(let source
+						(call current_carrier_place
+							&context &records &expressions evidence/source expressions.len))
 
-			(let source
-				(call current_carrier_place
-					&context &records &expressions node/source expressions.len))
+					(if (:or? source/known.not? (:ne? source/payload parent))
+						(@doc "The current physical source must still contain the exact witnessed payload.")
+						(then (return 0u32)))
 
-			(if (:or? source/known.not? (:ne? source/payload parent))
-				(@doc "The current physical source must still contain the exact witnessed payload.")
-				(then (return 0u32)))
-
-			(return value)))
+					(return value))
+				(case _ (return 0u32)))))
 
 	(fn same_witnessed_argument (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (expected u32) (actual u32)) (returns bool)
 		(@doc "An unchanged value may be copied, or acquire a checked shared primary reborrow of the same original pointer association. Matching payload alone never equates different physical slots or unrelated same-typed references.")
@@ -561,7 +566,7 @@
 					(let backing
 						(call checked_grant_backing (&mut context) &records &expressions identity))
 
-					(if backing/known.not?
+					(if (:eq? backing/kind GrantOriginKind:Unknown)
 						(@doc "Every active exclusive grant needs known normalized backing.")
 						(then (return false)))
 
