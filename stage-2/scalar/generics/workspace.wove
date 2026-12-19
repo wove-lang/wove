@@ -5,6 +5,7 @@
 
 	(use wove-lib "lib:bytes" (only (as bytes_equal_span same_bytes)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
+	(use wove-file "../../source/c_formals.wove" (only is_fixed_null))
 	(use wove-file "../../source/failure.wove" (only no_source_failure))
 	(use wove-file "../../source/generics.wove" (only function_generic_list has_specialization_head))
 	(use wove-file "../../source/imports.wove" (only declaration_kind (type ImportKeyword)))
@@ -36,6 +37,8 @@
 
 	(let generic_word "generic")
 	(let specialization_word "specialize")
+	(let reference_word "fn-ref")
+	(let context_rows 4i32)
 	(let function_workspace_full 4294967294u32)
 
 	(fn can_grow_function_workspace (params (rows i32) (functions i32)) (returns bool)
@@ -81,6 +84,55 @@
 					(:set cursor node/parent)))
 
 			(return file_limit)))
+
+	(fn context_candidate (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
+		(@doc "Only a bare call containing both an explicit null and a direct callback reference could need an inferred context.")
+		(body
+			(if
+				(:or?
+					(:ne? node/kind SourceNodeKind:Form)
+					node/first_child.ltz?
+					(:not?
+						(call is_operation
+							(call entry_keyword &source &nodes node/first_child) Operation:Call)))
+				(@doc "Nested expressions and ordinary value uses cannot request a native specialization.")
+				(then (return false)))
+
+			(let target (:get (call form_parts &source &nodes node) operands))
+
+			(if
+				(:or?
+					target.ltz?
+					(:ne? nodes[target.to-u32]/kind SourceNodeKind:Atom)
+					nodes[target.to-u32]/generic_kind.nez?)
+				(@doc "Leave explicit and previously resolved targets unchanged.")
+				(then (return false)))
+
+			(let-mut index nodes[target.to-u32]/next_sibling)
+			(let-mut absent false)
+			(let-mut reference false)
+
+			(while index.not-ltz?
+				(@doc "Count at most one potential context application per original call.")
+				(body
+					(let item nodes[index.to-u32])
+
+					(if (call is_fixed_null &source item)
+						(@doc "The null operand supplies no type information.")
+						(then (set absent true)))
+
+					(if
+						(:and?
+							item/first_child.not-ltz?
+							(call is_operation
+								(call entry_keyword &source &nodes item/first_child)
+								Operation:FnRef))
+						(@doc "The referenced declaration may supply a concrete pointer formal.")
+						(then (set reference true)))
+
+					(set index item/next_sibling)))
+
+			(return (:and? absent reference))))
 
 	(fn is_function_request (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (index i32)) (returns bool)
 		(@doc "Recognize a specialized call target or the function bound by a direct implementation member.")
@@ -258,6 +310,21 @@
 									(let hook (call drop_name &source &nodes node))
 									(set hooks hook/operand.not-ltz?)))
 
+							(if (call context_candidate &source &nodes node)
+								(@doc "Reserve an independent application key and at most one specialization for a nullable context.")
+								(then
+									(if (:lt? (:sub 268435392i32 carrier_rows) context_rows)
+										(@doc "Refuse an unrepresentable reservation before adding the private nodes.")
+										(then
+											(return
+												(FunctionFootprint:new
+													(largest 0i32) (requests 0i32)
+													(applications 0i32) (hooks false)
+													(carrier_rows -1i32)))))
+
+									(set carrier_rows (:add carrier_rows context_rows))
+									(set requests requests.inc)))
+
 							(if (call is_function_request &source &nodes node index)
 								(@doc "A closed site can request at most one new concrete signature.")
 								(then (:set requests requests.inc)))
@@ -306,6 +373,10 @@
 					(if
 						(:or?
 							(:and?
+								(:eq? first 102u8)
+								(call same_bytes
+									&source start (:add start 6u32) &reference_word 0u32 6u32))
+							(:and?
 								(:eq? first 103u8)
 								(call same_bytes
 									&source start (:add start 7u32) &generic_word 0u32 7u32))
@@ -315,7 +386,7 @@
 								(call same_bytes
 									&source start (:add start 10u32) &specialization_word 0u32
 									10u32)))
-						(@doc "Only the two spellings can contribute function demands.")
+						(@doc "An inferred callback application must contain a complete fn-ref form.")
 						(then (return true)))
 
 					(:set start start.inc)))

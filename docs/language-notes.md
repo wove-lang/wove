@@ -2587,8 +2587,17 @@ scalar arguments through a direct, exactly typed Wove function reference.
 The pointers grant no ownership or dereference and cannot escape the call.
 For Linux `<search.h>`, use a consistent comparator on the first byte of
 each immutable static key. Do not mutate the tree during traversal or
-release key storage from the explicit `tdestroy` callback. Supply null
-explicitly for the currently supported `twalk_r` context.
+release key storage from the explicit `tdestroy` callback. For a mutable counter use
+`(call (specialize twalk_r i32) root (fn-ref count_visit) (&mut count))`
+with a final `(mut i32)` receiver parameter. The tree and counter stay
+borrowed through the walk.
+
+A native template with a single type parameter shared by a nullable
+mutable object and one synchronous callback input can infer the scoped
+pointer type from a resolved Wove function reference. For example,
+`(call twalk_r root (fn-ref visit_r) null)` uses the final `TreePointer`
+parameter of `visit_r`. The null literal alone supplies no type. A live
+context still needs an explicit specialization.
 
 ### Process termination
 

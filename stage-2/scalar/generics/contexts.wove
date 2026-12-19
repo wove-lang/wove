@@ -1,0 +1,270 @@
+(module callback_context_inference
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Resolve a single nullable synchronous context from an ordinary named callback, before concrete bridge signatures are registered.")
+
+	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
+	(use wove-file "../../source/bindings.wove" (only (type BindingView) binding_view_row find_view_binding_use))
+	(use wove-file "../../source/c_arguments.wove" (only scoped_callback_signature (value callback_directive) (value nullable_directive) find_named_c_formal))
+	(use wove-file "../../source/c_callback_sources.wove" (only (type COperationKind) c_operation_for read_c_callback_source))
+	(use wove-file "../../source/c_formals.wove" (only is_fixed_null))
+	(use wove-file "../../source/generics.wove" (only function_generic_list))
+	(use wove-file "../../source/graph.wove" (only (type BindingOrigin)))
+	(use wove-file "../../source/module.wove" (only form_parts))
+	(use wove-file "../../source/namespace.wove" (only (type DeclarationNamespace)))
+	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
+	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../callable_types.wove" (only read_callable_syntax))
+	(use wove-file "../records.wove" (only context_parameter_inputs generic_type_operand is_scoped_native_pointer scope_at (type ScalarRecord) (type TypeScope)))
+	(use wove-file "../signatures.wove" (only read_signature_head))
+	(use wove-file "../syntax.wove" (only entry_keyword is_scalar_name))
+	(use wove-file "../trees.wove" (only (type ScalarTree)))
+
+	(struct ContextType
+		(@doc "Resolve an opaque type operand in the module that defines the named receiver.")
+		(fields
+			(type i32)
+			(scope TypeScope)))
+
+	(enum ContextWitness
+		(@doc "Distinguish a missing function reference from a resolved signature without a usable context. A concrete type belongs to its declaring namespace.")
+		(variants
+			(Absent)
+			(Missing SourceNode)
+			(Concrete ContextType)))
+
+	(fn argument_at (params (nodes &[]SourceNode) (first i32) (ordinal i32)) (returns i32)
+		(@doc "Find the caller operand corresponding to one resolved native formal.")
+		(body
+			(let-mut index first)
+
+			(for (let offset) (range 0i32 ordinal)
+				(@doc "Missing operands cannot prove a context.")
+				(body
+					(if index.ltz?
+						(@doc "Leave arity checking to the ordinary call path.")
+						(then (return -1i32)))
+
+					(set index nodes[index.to-u32]/next_sibling)))
+
+			(return index)))
+
+	(fn context_witness (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (scope TypeScope) (site SourceNode)) (returns ContextWitness)
+		(@doc "Only the resolved object relationship and an exact, concrete Wove receiver can supply the type. The null literal alone is never a witness.")
+		(body
+			(let absent ContextWitness:Absent)
+			(let call_parts (call form_parts &source &nodes site))
+			(let name nodes[call_parts/operands.to-u32])
+			(let selected
+				(call find_view_binding_use
+					&source &source name/start name/end (&mut bindings) scope/file scope/source_base
+					DeclarationNamespace:Function))
+
+			(if selected.ltz?
+				(@doc "An unresolved call cannot identify a template.")
+				(then (return absent)))
+
+			(let binding (call binding_view_row &bindings selected.to-u32))
+
+			(if (:ne? binding/origin BindingOrigin:CHeader)
+				(@doc "Ordinary Wove declarations retain their explicit application rules.")
+				(then (return absent)))
+
+			(let definition
+				nodes[(:add.to-u32 trees[binding/file.to-u32]/base binding/declaration)])
+			(let generic (call function_generic_list &source &nodes definition))
+
+			(if generic.ltz?
+				(@doc "Concrete bridges need no application.")
+				(then (return absent)))
+
+			(let formal (:get (call form_parts &source &nodes nodes[generic.to-u32]) operands))
+
+			(if (:or? formal.ltz? nodes[formal.to-u32]/next_sibling.not-ltz?)
+				(@doc "Never guess an independent argument, even when a second actual looks like a scalar.")
+				(then (return absent)))
+
+			(let inputs (call context_parameter_inputs &source &nodes formal))
+
+			(if
+				(:or?
+					inputs/outer.ltz?
+					inputs/inner.ltz?
+					(:not?
+						(call scoped_callback_signature
+							&nullable_directive &source &nodes inputs/outer)))
+				(@doc "The outer input must be the one explicitly admitting absence.")
+				(then (return absent)))
+
+			(let callback nodes[nodes[inputs/inner.to-u32]/parent.to-u32]/parent)
+
+			(if (:not? (call scoped_callback_signature &callback_directive &source &nodes callback))
+				(@doc "The inner input must belong to a synchronous callback.")
+				(then (return absent)))
+
+			(let parameter nodes[nodes[callback.to-u32]/parent.to-u32])
+			(let params (call form_parts &source &nodes nodes[parameter/parent.to-u32]))
+			(let target
+				(call find_named_c_formal
+					&source &nodes params/operands nodes[parameter/first_child.to-u32]))
+			(let operation
+				(call c_operation_for
+					&source &nodes (call form_parts &source &nodes definition) params/operands
+					COperationKind:CallbackSource target/position))
+
+			(if
+				(:or?
+					operation/error.not-ltz?
+					operation/operand.ltz?
+					nodes[operation/operand.to-u32]/next_sibling.not-ltz?)
+				(@doc "Require one unambiguous callback source before choosing an actual.")
+				(then (return absent)))
+
+			(let role
+				(call read_c_callback_source &source &nodes params/operands operation/operand))
+
+			(match role/role
+				(@doc "Element and indexed sources never identify a nullable object context.")
+				(case Object)
+				(case _ (return absent)))
+
+			(let outer nodes[nodes[inputs/outer.to-u32]/parent.to-u32])
+			(let parent
+				(call find_named_c_formal
+					&source &nodes params/operands nodes[outer/first_child.to-u32]))
+
+			(if (:or? role/error.not-ltz? parent/position.ltz? (:ne? parent/position role/parent))
+				(@doc "A malformed source cannot witness an argument.")
+				(then (return absent)))
+
+			(let context (call argument_at &nodes name/next_sibling role/parent))
+			(let actual (call argument_at &nodes name/next_sibling target/position))
+
+			(if
+				(:or?
+					context.ltz?
+					actual.ltz?
+					(:not? (call is_fixed_null &source nodes[context.to-u32])))
+				(@doc "Live mutable arguments keep the existing explicit specialization path.")
+				(then (return absent)))
+
+			(let ref (call form_parts &source &nodes nodes[actual.to-u32]))
+
+			(if
+				(:or?
+					ref/head.ltz?
+					(:not?
+						(call is_operation
+							(call entry_keyword &source &nodes ref/head) Operation:FnRef))
+					ref/operands.ltz?)
+				(@doc "An indirect callback or null address provides no type.")
+				(then (return absent)))
+
+			(let receiver nodes[ref/operands.to-u32])
+
+			(if
+				(:or?
+					receiver/next_sibling.not-ltz?
+					receiver/generic_kind.nez?
+					(:not? (call is_scalar_name &source receiver)))
+				(@doc "A single bare function reference must resolve independently of specialization.")
+				(then (return absent)))
+
+			(return
+				(call receiver_witness
+					&source &nodes &records (&mut bindings) &files &trees scope receiver callback
+					inputs/inner))))
+
+	(fn receiver_witness (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (scope TypeScope) (receiver SourceNode) (callback i32) (inner i32)) (returns ContextWitness)
+		(@doc "Read the corresponding input in the resolved receiver declaration, including imported aliases.")
+		(body
+			(let absent ContextWitness:Absent)
+			(let key
+				(call find_view_binding_use
+					&source &source receiver/start receiver/end (&mut bindings) scope/file
+					scope/source_base DeclarationNamespace:Function))
+
+			(if key.ltz?
+				(@doc "Report the original reference even when its missing declaration prevents specialization.")
+				(then (return (ContextWitness:Missing receiver))))
+
+			(let item (call binding_view_row &bindings key.to-u32))
+
+			(if (:ne? item/origin BindingOrigin:Wove)
+				(@doc "Native declarations have no Wove receiver body.")
+				(then (return absent)))
+
+			(let owner nodes[(:add.to-u32 trees[item/file.to-u32]/base item/declaration)])
+
+			(if (:not-ltz? (call function_generic_list &source &nodes owner))
+				(@doc "Another unresolved template cannot supply a concrete type.")
+				(then (return absent)))
+
+			(let signature
+				(call read_signature_head
+					&source &nodes owner (:get (call form_parts &source &nodes owner) operands)
+					false true))
+
+			(if signature/error.gtz?
+				(@doc "Only a well-formed signature can determine the corresponding input.")
+				(then (return absent)))
+
+			(let-mut expected
+				(:get (call read_callable_syntax &source &nodes nodes[callback.to-u32]) first))
+			(let-mut input signature/params)
+
+			(while (:and? expected.not-ltz? input.not-ltz?)
+				(@doc "Match the native and Wove parameters by ordinal, including fixed leading parameters.")
+				(body
+					(if (:eq? expected inner)
+						(@doc "Read only the exact opaque pointer spelling in the receiver's own namespace.")
+						(then
+							(let operand
+								(:get (call form_parts &source &nodes nodes[input.to-u32]) operands))
+							(let origin
+								(call scope_at item/file files[item/file.to-u32]/source_start))
+
+							(if
+								(:and?
+									operand.not-ltz?
+									(call is_scalar_name &source nodes[operand.to-u32])
+									(call is_scoped_native_pointer
+										&records
+										(call generic_type_operand
+											&source &nodes &records (&mut bindings) origin
+											operand)))
+								(@doc "The ordinary specialization and callback checks still verify the complete pair.")
+								(then
+									(return
+										(ContextWitness:Concrete
+											(ContextType:new (type operand) (scope origin))))))
+
+							(return absent)))
+
+					(set input nodes[input.to-u32]/next_sibling)
+					(set expected nodes[expected.to-u32]/next_sibling)))
+
+			(return absent)))
+
+	(fn context_key (params (source &[]u8) (nodes (mut []SourceNode)) (site SourceNode) (operand i32) (start i32)) (returns void)
+		(@doc "Give the specialization key its own rows. Runtime arguments remain attached to the original call without modification.")
+		(body
+			(let-mut application site)
+			(let-mut head nodes[site/first_child.to-u32])
+			(let-mut name nodes[(:get.to-u32 (call form_parts &source &nodes site) operands)])
+			(let-mut argument nodes[operand.to-u32])
+			(let first start.inc)
+			(let second first.inc)
+			(let third second.inc)
+			(set application/first_child first)
+			(set application/next_sibling -1i32)
+			(set head/parent start)
+			(set head/next_sibling second)
+			(set name/parent start)
+			(set name/next_sibling third)
+			(set argument/parent start)
+			(set argument/next_sibling -1i32)
+			(:set nodes start.to-u32 application)
+			(:set nodes first.to-u32 head)
+			(:set nodes second.to-u32 name)
+			(:set nodes third.to-u32 argument))))

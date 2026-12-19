@@ -19,6 +19,7 @@
 	(use wove-file "../../source/paths.wove" (only (type SuppliedFile)))
 	(use wove-file "../../source/scan.wove" (only is_metadata_form (type SourceNode)))
 	(use wove-file "../../source/target.wove" (only (type SelectionContext)))
+	(use wove-file "../calls/reference.wove" (only unresolved_function_reference_at))
 	(use wove-file "../drop_name.wove" (only drop_name))
 	(use wove-file "../records.wove" (only specialization_first scope_at read_checked_template_parameters next_layout_node is_disabled_statement read_specialization_arguments same_specialization_arguments (type ScalarRecord) (type TypeScope)))
 	(use wove-file "../specializations.wove" (only register_clone_type_layouts))
@@ -26,10 +27,11 @@
 	(use wove-file "../trees.wove" (only (type ScalarTree)))
 	(use wove-file "./carriers.wove" (only advance_instantiation_nodes advance_instantiation_records (type InstantiationCursor)))
 	(use wove-file "./clone.wove" (only generic_parameter_count collect_concrete_operands clone_function_nodes (type ConcreteOperand)))
+	(use wove-file "./contexts.wove" (only context_witness context_key))
 	(use wove-file "./operations.wove" (only resolve_function_operations))
 	(use wove-file "./requirements.wove" (only register_requirement_layouts))
 	(use wove-file "./type_operands.wove" (only prepare_argument_layouts))
-	(use wove-file "./workspace.wove" (only subtree_limit is_function_request (value function_workspace_full)))
+	(use wove-file "./workspace.wove" (only context_candidate (value context_rows) subtree_limit is_function_request (value function_workspace_full)))
 
 	(struct FunctionInstance
 		(@doc "Link one concrete function body to its template, specialization site, and emitted identity.")
@@ -134,13 +136,13 @@
 					(set layout/drop_name parts/name)
 					(:set records owner.to-u32 layout)))))
 
-	(fn request_function (params (directory (mut HashIndex)) (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (views &[]ModuleRead) (entry_file i32) (scope TypeScope) (site i32) (owner i32) (instances (mut []FunctionInstance)) (previous FunctionExpansion) (instantiation (mut []InstantiationCursor)) (target_context SelectionContext) (flags &[]u8)) (returns FunctionExpansion)
+	(fn request_function (params (directory (mut HashIndex)) (arena &[]u8) (nodes (mut []SourceNode)) (records (mut []ScalarRecord)) (bindings (mut BindingView)) (files &[]SuppliedFile) (trees &[]ScalarTree) (views &[]ModuleRead) (entry_file i32) (target_scope TypeScope) (scope TypeScope) (site i32) (owner i32) (instances (mut []FunctionInstance)) (previous FunctionExpansion) (instantiation (mut []InstantiationCursor)) (target_context SelectionContext) (flags &[]u8)) (returns FunctionExpansion)
 		(@doc "Resolve one call application, then clone and register its concrete types on the first request.")
 		(body
 			(let node nodes[site.to-u32])
 			(let parts (call form_parts &arena &nodes node))
 			(let-mut name parts/operands)
-			(let-mut lookup scope)
+			(let-mut lookup target_scope)
 
 			(if owner.not-ltz?
 				(@doc "An implicit hook takes the record application arguments in their original scope, but resolves the function name in the defining module.")
@@ -260,8 +262,8 @@
 							(let nested
 								(call request_function
 									(&mut directory) &arena (&mut nodes) (&mut records)
-									(&mut bindings) &files &trees &views entry_file scope inner
-									-1i32 (&mut instances) expanded (&mut instantiation)
+									(&mut bindings) &files &trees &views entry_file scope scope
+									inner -1i32 (&mut instances) expanded (&mut instantiation)
 									target_context &flags))
 
 							(if nested/error.gtz?
@@ -455,24 +457,75 @@
 				(@doc "Only selected syntax can request a concrete body.")
 				(body
 					(let node nodes[index.to-u32])
+					(let-mut request -1i32)
+					(let-mut argument_scope scope)
 
 					(if
 						(:and?
 							(:ne? node/generic_kind checked_function_operand)
 							(call is_function_request &arena &nodes node index))
-						(@doc "Instantiated type operands already have their checked values.")
+						(@doc "Keep explicit applications and their typed operands in their original namespace.")
+						(then (set request index))
+						(else
+							(if (call context_candidate &arena &nodes node)
+								(@doc "Only directly named synchronous receivers may supply a missing context type.")
+								(then
+									(let witness
+										(call context_witness
+											&arena &nodes &records (&mut bindings) &files &trees
+											scope node))
+
+									(match witness
+										(@doc "Keep failed receiver lookup distinct from an existing receiver with no concrete nullable input.")
+										(case Absent)
+										(case Missing
+											(let name)
+											(let failed
+												(call unresolved_function_reference_at name))
+											(let-mut problem
+												(call application_failure scope name failed/error))
+											(set problem/context/reason failed/reason)
+											(return problem))
+										(case Concrete
+											(let inferred)
+
+											(if (:lt? (:sub nodes.len.to-i32 next_row) context_rows)
+												(@doc "Partial application keys must never be published.")
+												(then
+													(return
+														(call application_failure
+															scope node function_workspace_full))))
+
+											(set request next_row)
+											(set argument_scope inferred/scope)
+											(call context_key
+												&arena (&mut nodes) node inferred/type request)
+											(set next_row (:add next_row context_rows))
+											(call advance_instantiation_nodes
+												(&mut instantiation) next_row)))))))
+
+					(if request.not-ltz?
+						(@doc "Use the same canonical application checker and clone registry in both cases.")
 						(then
 							(let checked
 								(call request_function
 									(&mut directory) &arena (&mut nodes) (&mut records)
-									(&mut bindings) &files &trees &views entry_file scope index
-									-1i32 (&mut instances)
+									(&mut bindings) &files &trees &views entry_file scope
+									argument_scope request -1i32 (&mut instances)
 									(call expansion_progress next_row next_function next_record)
 									(&mut instantiation) target_context &flags))
 
 							(if checked/error.gtz?
 								(@doc "Preserve the checked result's original failure before using its payload.")
 								(then (return checked)))
+
+							(if (:ne? request index)
+								(@doc "Annotate only the original bare target. The argument list and lexical binding lookup stay intact.")
+								(then
+									(let target
+										(:get (call form_parts &arena &nodes node) operands))
+									(let resolved nodes[request.to-u32]/generic_value.to-i32)
+									(call mark_application_target (&mut nodes) target resolved)))
 
 							(:set next_row checked/rows)
 							(:set next_function checked/count)
@@ -574,6 +627,8 @@
 										(call request_function
 											(&mut directory) &arena (&mut nodes) (&mut records)
 											(&mut bindings) &files &trees &views entry_file
+											(call scope_at
+												layout/argument_file layout/argument_source_base)
 											(call scope_at
 												layout/argument_file layout/argument_source_base)
 											layout/specialization row (&mut instances)
