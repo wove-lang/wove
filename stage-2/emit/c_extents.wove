@@ -12,7 +12,9 @@
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only place_reference_target is_native_integer is_writable_slice is_mutable_place_reference (type ScalarRecord)))
+	(use wove-file "../source/c_owners.wove" (only read_c_type_form))
 	(use wove-file "../source/c_snapshots.wove" (only input_guard))
+	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_128bit_integer))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
@@ -27,6 +29,7 @@
 	(use wove-file "./init_bits.wove" (only write_init_bit_count_open write_init_bit_count_close))
 	(use wove-file "./inline_extents.wove" (only write_c_native_extent_availability))
 	(use wove-file "./naming/plan.wove" (only (type NamePlan)))
+	(use wove-file "./owners.wove" (only write_native_type))
 	(use wove-file "./record_ranges.wove" (only write_record_range_selections write_record_range_check record_range_owner write_record_range_off_open write_record_range_off_close))
 	(use wove-file "./runtime.wove" (only open_native_suffix close_runtime_call write_slice_items))
 	(use wove-file "./source_ends.wove" (only write_source_end_check))
@@ -134,6 +137,84 @@
 				(call write_temporary_name &nodes argument (&mut output) start &name_plan writing))
 			(let access (call c_literal_text &field_access (&mut output) record writing))
 			(return (call c_span &source field/start field/end (&mut output) access writing))))
+
+	(let prefix_input "wvrt_prefix_input(")
+	(let prefix_case "wvrt_prefix_case(")
+	(let prefix_length "&&wvrt_prefix_length(")
+	(let prefix_or "||")
+
+	(fn write_prefix_input (params (source &[]u8) (nodes &[]SourceNode) (tag i32) (local i32) (argument i32) (count i32) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+		(@doc "Check the captured byte count against the original local and one matching native layout before exposing the pointer.")
+		(body
+			(let node nodes[argument.to-u32])
+			(let field nodes[tag.to-u32])
+			(let-mut cursor (call c_literal_text &prefix_input (&mut output) offset writing))
+			(set cursor
+				(call write_local_name
+					&source &nodes local caller/name_base (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor
+				(call write_temporary_name &nodes count (&mut output) cursor &name_plan writing))
+			(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+			(set cursor (call c_byte (&mut output) cursor 40u8 writing))
+			(let-mut index field/next_sibling)
+
+			(while index.not-ltz?
+				(@doc "Each case checks the tag within the readable prefix and compares the reported size with Clang's layout.")
+				(body
+					(let arm nodes[index.to-u32])
+					(let constant nodes[arm/first_child.to-u32])
+					(let type
+						(call read_c_type_form &source &nodes nodes[constant/next_sibling.to-u32]))
+
+					(if (:ne? index field/next_sibling)
+						(@doc "Any declared matching layout suffices.")
+						(then
+							(set cursor
+								(call c_literal_text &prefix_or (&mut output) cursor writing))))
+
+					(set cursor (call c_literal_text &prefix_case (&mut output) cursor writing))
+					(set cursor
+						(call write_local_name
+							&source &nodes local caller/name_base (&mut output) cursor &name_plan
+							writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor
+						(call c_span &source field/start field/end (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor
+						(call c_span
+							&source constant/start constant/end (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor
+						(call write_native_type
+							&source nodes[type/native.to-u32] (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 41u8 writing))
+					(set index arm/next_sibling)))
+
+			(set cursor (call c_byte (&mut output) cursor 41u8 writing))
+			(let guard nodes[field/parent.to-u32]/next_sibling)
+
+			(if guard.not-ltz?
+				(@doc "The optional native length is itself a checked field of the reported result.")
+				(then
+					(let length
+						nodes[nodes[nodes[guard.to-u32]/first_child.to-u32]/next_sibling.to-u32])
+					(set cursor (call c_literal_text &prefix_length (&mut output) cursor writing))
+					(set cursor
+						(call write_local_name
+							&source &nodes local caller/name_base (&mut output) cursor &name_plan
+							writing))
+					(set cursor (call c_byte (&mut output) cursor 44u8 writing))
+					(set cursor
+						(call c_span &source length/start length/end (&mut output) cursor writing))
+					(set cursor (call c_byte (&mut output) cursor 41u8 writing))))
+
+			(set cursor
+				(call close_runtime_call
+					(&mut output) cursor caller/file (:sub node/start caller/source_base)
+					(:sub node/end caller/source_base) writing))
+			(return (call c_byte (&mut output) cursor 59u8 writing))))
 
 	(fn write_record_capacity (params (source &[]u8) (nodes &[]SourceNode) (actuals &[]CActual) (actual ScalarExpression) (argument i32) (mode CArgumentMode) (caller ScalarFunction) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Check the captured address against its complete record before casting and preserve the original offer for readable outputs.")
@@ -513,102 +594,131 @@
 
 					(let tag
 						(call record_input_tag mode expressions[argument.to-u32]/argument_mode))
-					(let required
-						(match mode
-							(@doc "Only a present record supplies an address for the checked native member.")
-							(case RequiredField (let field) field)
-							(case NullableRequiredField
-								(let field)
 
-								(if
-									(call is_operation
-										expressions[argument.to-u32]/kind Operation:CNullArgument)
-									(@doc "Explicit null selects native defaults without any record load.")
-									(then -1i32)
-									(else field)))
-							(case _ tag)))
-
-					(if required.not-ltz?
-						(@doc "Compare the captured original field once before entering C.")
+					(if
+						(:and?
+							tag.not-ltz?
+							(:eq?
+								nodes[nodes[tag.to-u32]/next_sibling.to-u32]/kind
+								SourceNodeKind:Form))
+						(@doc "Forward only the original bounded query slot. Ordinary record guards have a single constant.")
 						(then
-							(let selected
-								(match expressions[argument.to-u32]/argument_mode
-									(@doc "Only a proven complete initializer can select an alternate constant at this use.")
+							(let position
+								(match mode
+									(@doc "Both input roles supply the checked index of the count argument.")
+									(case BoundedInput (let origin) (call input_count origin))
+									(case NullableBoundedInput
+										(let origin)
+										(call input_count origin))
+									(case _ -1i32)))
+							(set cursor
+								(call write_prefix_input
+									&source &nodes tag expressions[argument.to-u32]/target argument
+									actuals[position.to-u32]/node caller (&mut output) cursor
+									&name_plan writing)))
+						(else
+							(let required
+								(match mode
+									(@doc "Only a present record supplies an address for the checked native member.")
 									(case RequiredField (let field) field)
-									(case _ required)))
-							(let field nodes[selected.to-u32])
-							(let constant nodes[field/next_sibling.to-u32])
-							(let node nodes[argument.to-u32])
-							(set cursor
-								(call open_field_guard
-									&field_check &source &nodes argument field (&mut output) cursor
-									&name_plan writing))
-							(set cursor
-								(call c_literal_text &field_equal (&mut output) cursor writing))
-							(set cursor
-								(call c_span
-									&source constant/start constant/end (&mut output) cursor
-									writing))
-							(set cursor
-								(call close_runtime_call
-									(&mut output) cursor caller/file
-									(:sub node/start caller/source_base)
-									(:sub node/end caller/source_base) writing))
-							(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
+									(case NullableRequiredField
+										(let field)
 
-					(if tag.not-ltz?
-						(@doc "Check each optional guard on the captured original object before converting the pointer.")
-						(then
-							(let-mut guard nodes[nodes[tag.to-u32]/parent.to-u32]/next_sibling)
-							(let node nodes[argument.to-u32])
+										(if
+											(call is_operation
+												expressions[argument.to-u32]/kind
+												Operation:CNullArgument)
+											(@doc "Explicit null selects native defaults without any record load.")
+											(then -1i32)
+											(else field)))
+									(case _ tag)))
 
-							(while guard.not-ltz?
-								(@doc "The declaration permits at most one length and one text guard.")
-								(body
-									(let clause nodes[guard.to-u32])
-
-									(match (call input_guard &source &nodes clause)
-										(@doc "Each guard has its own native field operation and shares the original borrow span.")
-										(case Invalid (break))
-										(case Text
-											(let member)
-											(set cursor
-												(call open_field_guard
-													&text_check &source &nodes argument
-													nodes[member.to-u32] (&mut output) cursor
-													&name_plan writing)))
-										(case Length
-											(let member)
-											(set cursor
-												(call open_field_guard
-													&field_check &source &nodes argument
-													nodes[member.to-u32] (&mut output) cursor
-													&name_plan writing))
-											(let ordinal
-												(match mode
-													(@doc "Both direct input forms retain the exact position of the caller's supplied byte count.")
-													(case BoundedInput
-														(let origin)
-														(call input_count origin))
-													(case NullableBoundedInput
-														(let origin)
-														(call input_count origin))
-													(case _ -1i32)))
-											(set cursor
-												(call c_literal_text
-													&field_equal (&mut output) cursor writing))
-											(set cursor
-												(call write_temporary_name
-													&nodes actuals[ordinal.to-u32]/node
-													(&mut output) cursor &name_plan writing))))
-
+							(if required.not-ltz?
+								(@doc "Compare the captured original field once before entering C.")
+								(then
+									(let selected
+										(match expressions[argument.to-u32]/argument_mode
+											(@doc "Only a proven complete initializer can select an alternate constant at this use.")
+											(case RequiredField (let field) field)
+											(case _ required)))
+									(let field nodes[selected.to-u32])
+									(let constant nodes[field/next_sibling.to-u32])
+									(let node nodes[argument.to-u32])
+									(set cursor
+										(call open_field_guard
+											&field_check &source &nodes argument field (&mut output)
+											cursor &name_plan writing))
+									(set cursor
+										(call c_literal_text
+											&field_equal (&mut output) cursor writing))
+									(set cursor
+										(call c_span
+											&source constant/start constant/end (&mut output) cursor
+											writing))
 									(set cursor
 										(call close_runtime_call
 											(&mut output) cursor caller/file
 											(:sub node/start caller/source_base)
 											(:sub node/end caller/source_base) writing))
-									(set cursor (call c_byte (&mut output) cursor 59u8 writing))
-									(set guard clause/next_sibling)))))
+									(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
+
+							(if tag.not-ltz?
+								(@doc "Check each optional guard on the captured original object before converting the pointer.")
+								(then
+									(let-mut guard
+										nodes[nodes[tag.to-u32]/parent.to-u32]/next_sibling)
+									(let node nodes[argument.to-u32])
+
+									(while guard.not-ltz?
+										(@doc "The declaration permits at most one length and one text guard.")
+										(body
+											(let clause nodes[guard.to-u32])
+
+											(match (call input_guard &source &nodes clause)
+												(@doc "Each guard has its own native field operation and shares the original borrow span.")
+												(case Invalid (break))
+												(case Text
+													(let member)
+													(set cursor
+														(call open_field_guard
+															&text_check &source &nodes argument
+															nodes[member.to-u32] (&mut output)
+															cursor &name_plan writing)))
+												(case Length
+													(let member)
+													(set cursor
+														(call open_field_guard
+															&field_check &source &nodes argument
+															nodes[member.to-u32] (&mut output)
+															cursor &name_plan writing))
+													(let ordinal
+														(match mode
+															(@doc "Both direct input forms retain the exact position of the caller's supplied byte count.")
+															(case BoundedInput
+																(let origin)
+																(call input_count origin))
+															(case NullableBoundedInput
+																(let origin)
+																(call input_count origin))
+															(case _ -1i32)))
+													(set cursor
+														(call c_literal_text
+															&field_equal (&mut output) cursor
+															writing))
+													(set cursor
+														(call write_temporary_name
+															&nodes actuals[ordinal.to-u32]/node
+															(&mut output) cursor &name_plan
+															writing))))
+
+											(set cursor
+												(call close_runtime_call
+													(&mut output) cursor caller/file
+													(:sub node/start caller/source_base)
+													(:sub node/end caller/source_base) writing))
+											(set cursor
+												(call c_byte (&mut output) cursor 59u8 writing))
+											(set guard clause/next_sibling)))))))
 
 					(set cursor
 						(call write_record_capacity

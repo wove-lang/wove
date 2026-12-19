@@ -388,14 +388,15 @@ _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t 
 		} \
 	})
 
-// Keep the extent on the original automatic binding, outside the native layout.
-#define wvrt_prefix_local(local) size_t wvrt_prefix_##local __attribute__((unused)) = 0
+// Preserve both native counts on the original binding, outside the record layout.
+#define wvrt_prefix_local(local) \
+	struct { size_t offered, reported; } wvrt_prefix_##local __attribute__((unused)) = {0, 0}
 
 // The ordinary capacity guard validates the captured count before narrowing.
 #define wvrt_prefix_offer(local, record, length, file, start, end) \
 	do { \
 		wvrt_check_c_record_capacity(record, length, file, start, end); \
-		wvrt_prefix_##local = (size_t)*(length); \
+		wvrt_prefix_##local.offered = (size_t)*(length); \
 	} while (0)
 
 // Failed calls do not promise an initialized length. Never inspect it on that edge.
@@ -403,18 +404,43 @@ _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t 
 	do { \
 		size_t wvrt_returned; \
 		if (!(success) || __builtin_add_overflow(*(length), 0, &wvrt_returned)) { \
-			wvrt_prefix_##local = 0; \
-		} else if (wvrt_returned < wvrt_prefix_##local) { \
-			wvrt_prefix_##local = wvrt_returned; \
+			wvrt_prefix_##local.reported = 0; \
+		} else { \
+			wvrt_prefix_##local.reported = wvrt_returned; \
 		} \
 	} while (0)
 
-// Use the native member layout, including any padding before the requested field.
+// Account for padding before each field, even when testing a tag or embedded size.
+#define wvrt_prefix_fits(local, member) \
+	(__builtin_offsetof(__typeof__(local), member) + sizeof((local).member) <= wvrt_prefix_##local.offered && \
+	 __builtin_offsetof(__typeof__(local), member) + sizeof((local).member) <= wvrt_prefix_##local.reported)
+
+// A truncated result can still supply an individual complete field.
 #define wvrt_prefix_field(local, member, file, start, end) \
 	__extension__ ({ \
-		size_t wvrt_end = __builtin_offsetof(__typeof__(local), member) + sizeof((local).member); \
-		if (wvrt_end > wvrt_prefix_##local) wvrt_record_capacity_trap(file, start, end); \
+		if (!wvrt_prefix_fits(local, member)) wvrt_record_capacity_trap(file, start, end); \
 		(local).member; \
+	})
+
+// Forward only a complete result with an unchanged byte count and a matching native layout.
+#define wvrt_prefix_input(local, count, matches, file, start, end) \
+	do { \
+		size_t wvrt_count; \
+		if (__builtin_add_overflow((count), 0, &wvrt_count) || !wvrt_count || \
+		    wvrt_count != wvrt_prefix_##local.reported || wvrt_count > wvrt_prefix_##local.offered || \
+		    wvrt_count > sizeof(local) || !(matches)) wvrt_record_capacity_trap(file, start, end); \
+	} while (0)
+
+// Type names are used only for native sizing. No new view of the bytes is formed.
+#define wvrt_prefix_case(local, member, tag, type) \
+	(wvrt_prefix_fits(local, member) && (local).member == (tag) && wvrt_prefix_##local.reported == sizeof(type))
+
+// Some layouts carry a second byte count inside the returned record.
+#define wvrt_prefix_length(local, member) \
+	__extension__ ({ \
+		size_t wvrt_embedded; \
+		wvrt_prefix_fits(local, member) && !__builtin_add_overflow((local).member, 0, &wvrt_embedded) && \
+			wvrt_embedded == wvrt_prefix_##local.reported; \
 	})
 
 // Reduce a native product to the slice's u32 domain while retaining failure priority.
