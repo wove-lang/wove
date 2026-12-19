@@ -2568,7 +2568,8 @@ direct live local. Observation gives no conversion for storage or return.
 For the output form, supply an additional mutable `i32` local by exclusive
 reference, or explicit null if the bridge permits it. Use a fresh result
 slot for a retry. Test the original call directly against zero or the
-declared success constant from the same bridge. An unchecked result
+declared success constant from the same bridge. The constant may pass
+through immutable local aliases. An unchecked result
 permits neither reuse nor another discharge. A live or uncertain obligation
 cannot leave its scope on a returning path. There is no implicit release.
 
@@ -4387,9 +4388,10 @@ setter preserves the storage origin on every return and establishes the
 initializer's property on zero with the specified native constant. The
 selector formal, constant and status must be `i32`. The call invalidates the
 old setting. Test the direct return against zero and supply the constant
-directly, including through a renamed import. A saved or computed selector
-cannot establish the property. Neither a setter nor a preserving mutation
-can recover the origin after an unrelated exclusive access.
+directly, through a renamed import or through immutable local aliases.
+A mutable or computed selector cannot establish the property. Neither a
+setter nor a preserving mutation can recover the origin after an unrelated
+exclusive access.
 
 For example, `pthread_attr_init` establishes a joinable configuration for
 `pthread_create`. Guard size changes preserve it. After setting the detach
