@@ -1256,6 +1256,10 @@ invalidate the caller buffer's loan. Preserve native errno, EOF/error flags,
 stream orientation and locale conversion behavior. Failed output contents
 and termination remain governed by the native outcome; the bridge does not
 allocate a string snapshot or treat embedded NUL data as an early return.
+For these calls and their available unlocked forms, an explicit
+`native:copy-cstr` on a direct call copies only through the first terminator
+into an optional byte or wide array. The terminator itself is excluded.
+A null result skips the buffer read, including at EOF.
 See [POSIX fgets](https://man7.org/linux/man-pages/man3/fgets.3p.html) and
 [fgetws](https://man7.org/linux/man-pages/man3/fgetws.3p.html).
 
