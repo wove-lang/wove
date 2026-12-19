@@ -364,9 +364,16 @@ Other options retain the explicit byte view contract.
 
 ### File status timestamps
 
-`<sys/stat.h>` exposes `Stat.st_atime`, `st_mtime` and `st_ctime` as read-only
-seconds. Set the corresponding timestamp record or its `tv_sec` member to
-update the value. The aliases provide no separate initialization or address.
+`<sys/stat.h>` exposes `st_atime`, `st_mtime` and `st_ctime` as read-only
+seconds on `Stat` and Linux `Stat64`. Darwin also exposes `st_birthtime`
+through `st_birthtimespec`. These aliases have no independent storage.
+Use the target's timestamp record to write seconds where available.
+
+On glibc, X/Open 2008 and GNU profiles provide `st_atim`, `st_mtim` and
+`st_ctim`. Older X/Open profiles expose separate `st_atimensec`,
+`st_mtimensec` and `st_ctimensec` members of type `FileNanoseconds`.
+The explicit large-file record requires large-file support as well.
+Clang diagnoses projections absent from the selected profile.
 
 ### Signal dispositions
 
@@ -488,9 +495,10 @@ every element. None of these arrays guarantees a trailing NUL.
 The `ut_tv` field uses `LoginTime`. Clang derives its type, `LoginSeconds`
 and `LoginMicros` directly from the native members. In particular, glibc
 can store narrower seconds than `struct timeval`. Linux also exposes
-`ut_session` and the native signed words of `ut_addr_v6`. The public
-`ut_exit` member names remain gated because the glibc strict and extension
-profiles differ.
+`ut_session` and the native signed words of `ut_addr_v6`. On glibc with GNU extensions,
+`LoginExit` exposes the optional `ut_exit.e_termination` and `ut_exit.e_exit`
+members. Strict profiles can still use the rest of the record. Clang
+diagnoses access to unavailable members.
 
 ### Target-specific providers
 
