@@ -7,7 +7,7 @@
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/c_callback_sources.wove" (only (type COperationKind) next_c_operation read_c_operation c_operation_for read_c_callback_source))
-	(use wove-file "../source/c_markers.wove" (only (value text_slot_marker)))
+	(use wove-file "../source/c_markers.wove" (only (value text_slot_marker) (value text_pair_marker) read_c_marker))
 	(use wove-file "../source/c_records.wove" (only (value key_marker)))
 	(use wove-file "../source/c_snapshots.wove" (only native_operand))
 	(use wove-file "../source/generics.wove" (only (value checked_type_operand)))
@@ -206,6 +206,8 @@
 			(let-mut roots 0i32)
 			(let-mut keys 0i32)
 			(let-mut visits false)
+			(let-mut comparisons false)
+			(let-mut transient 0i32)
 
 			(for (let index) (range start limit)
 				(@doc "An arbitrary string or a different root cannot supply the static key promise.")
@@ -231,6 +233,7 @@
 					(match item/c_mode
 						(@doc "A retained key must be immutable, present and terminated for the full storage lifetime.")
 						(case StaticString (set keys keys.inc))
+						(case CheckedString (set transient transient.inc))
 						(case _))
 
 					(if (call is_c_sync_callback_mode item/c_mode)
@@ -239,12 +242,17 @@
 							(let param
 								(call form_parts
 									&source &nodes nodes[nodes[item/name.to-u32]/parent.to-u32]))
+							(let signature
+								(call form_parts &source &nodes nodes[param/operands.to-u32]))
 
-							(match
-								(call native_operand
-									&source &nodes
-									(call form_parts &source &nodes nodes[param/operands.to-u32])
-									&text_slot_marker)
+							(if
+								(:get
+									(call read_c_marker &source &nodes signature &text_pair_marker)
+									present)
+								(@doc "The probe and retained key each need a separate termination guarantee.")
+								(then (set comparisons true)))
+
+							(match (call native_operand &source &nodes signature &text_slot_marker)
 								(@doc "The signature reader validates the exact pointer input before granting a copy.")
 								(case Absent)
 								(case Invalid (let _) (return false))
@@ -252,9 +260,23 @@
 
 			(if root.ltz?
 				(@doc "Unrelated calls retain their existing contracts without gaining slot access.")
-				(then (return (:and? result_slot.not? visits.not?))))
+				(then (return (:and? comparisons.not? result_slot.not? visits.not?))))
 
 			(let item parameters[root.to-u32])
+
+			(if comparisons
+				(@doc "Require a unique present probe plus a keyed root. Destruction carries no probe.")
+				(then
+					(if (:or? fixed.not? visits (:ne? (:add keys transient) 1i32))
+						(@doc "Nullable or unbounded inputs cannot stand in for the incoming key.")
+						(then (return false)))
+
+					(match item/request
+						(@doc "Only these operations compare an incoming string with stored strings.")
+						(case RootInsert)
+						(case RootObserve)
+						(case RootRemove)
+						(case _ (return false)))))
 
 			(if (:ne? roots 1i32)
 				(@doc "A keyed operation cannot mix allocations from distinct roots.")
