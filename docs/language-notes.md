@@ -2082,10 +2082,14 @@ entire tail by command.
 
 A command alone requires an empty tail. An integer type requires one
 operand of that exact built-in or nominal integer type before C promotions.
-A synchronous record operand may be shared for input or exclusive for
-input and output. For example, `(F_SETLK (& Lock))` reads a lock and
+A synchronous reference to a native integer alias or a plain record may
+be shared for input or exclusive for input and output. For example,
+`(F_SETLK (& Lock))` reads a lock and
 `(F_GETLK (mut Lock))` reads the initialized request and updates it.
 The record must be complete and independent of borrowed or owned fields.
+For integer storage, `(F_GET_RW_HINT (mut UInt64))` requires a mutable
+loan of the exact native alias. A scalar value or a reference to a
+built-in integer of the same width cannot substitute for that loan.
 
 A command can also take one mutable contiguous view. For example,
 `(F_GETPATH (mut ([] Char PATH_MAX)))` requires the exact native integer

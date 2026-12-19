@@ -7,6 +7,23 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+enum { WRITE_SHORT, READ_SHORT };
+
+// Exercise both address roles independently of host descriptor command support.
+static inline int32_t test_reference(int32_t command, ...) {
+	va_list args;
+	va_start(args, command);
+	int32_t result = 0;
+	// Only the write command permits changing the caller's scalar.
+	if (command == WRITE_SHORT) {
+		*va_arg(args, unsigned short *) = 41;
+	} else {
+		result = *va_arg(args, const unsigned short *) + 1;
+	}
+	va_end(args);
+	return result;
+}
+
 // Read the target's promoted scalar types and the converted pointer from the native tail.
 static inline int32_t test_promotions(int32_t fixed, ...) {
 	va_list args;
