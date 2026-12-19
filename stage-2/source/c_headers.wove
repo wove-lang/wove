@@ -3791,6 +3791,55 @@
 				(call read_c_type_declaration
 					&source &nodes declaration context &flags record_scope &records record_count))))
 
+	(fn addressed_record (params (source &[]u8) (nodes &[]SourceNode) (resolved CMemberLookup) (context SelectionContext) (flags &[]u8)) (returns CMemberLookup)
+		(@doc "Follow an address alias to its original element record for both direct selections and fields in the record worklist.")
+		(body
+			(let node nodes[resolved/declaration.to-u32])
+			(let element
+				(match
+					(:get
+						(call read_cursor_construction
+							&source &nodes (call form_parts &source &nodes node))
+						contract)
+					(@doc "A pointer to a record needs the private dependencies of its fields even when the record is not imported directly.")
+					(case AuthoredObject (let site) site)
+					(case AuthoredVector (let site) site)
+					(case AuthoredBuffer (let site) site)
+					(case _ -1i32)))
+
+			(if element.ltz?
+				(@doc "Ordinary fields retain their original canonical dependency.")
+				(then (return resolved)))
+
+			(let name nodes[element.to-u32])
+			(let bridge (call declaring_c_bridge &source &nodes node))
+			(let-mut found (call find_c_type_binding &source &nodes name bridge context &flags))
+
+			(if found/error.gtz?
+				(@doc "Carry pending private imports back to the graph builder.")
+				(then (return found)))
+
+			(if found/declaration.not-ltz?
+				(@doc "A forwarded element belongs to its own provider and may have private fields there.")
+				(then
+					(set found
+						(call resolve_c_type_definition
+							&source &nodes found/declaration context &flags))
+
+					(if
+						(:or?
+							found/error.gtz?
+							(:and?
+								found/declaration.not-ltz?
+								(call is_c_record &source &nodes nodes[found/declaration.to-u32])))
+						(@doc "Forward either the lookup diagnostic or the original record identity.")
+						(then (return found)))))
+
+			(return
+				(CMemberLookup:new
+					(resolution CMemberResolution:Complete) (reason DiagnosticReason:None)
+					(declaration -1i32) (start name/start) (end name/end) (error 23u32)))))
+
 	(fn find_c_record_dependency (params (source &[]u8) (nodes &[]SourceNode) (declaration i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32)) (retained_limit i32)) (returns CMemberLookup)
 		(@doc "Follow reachable native record field identities through the existing record and inline-field readers, requesting private aliases before scalar layout preparation.")
 		(body
@@ -3896,23 +3945,31 @@
 									(if found/declaration.not-ltz?
 										(@doc "Missing unrelated field names remain the existing scalar admission failure; known types retain canonical forwards and owner metadata.")
 										(then
-											(let target
+											(let resolved_field
 												(call resolve_c_type_definition
 													&source &nodes found/declaration context
 													&flags))
 
-											(if target/error.gtz?
+											(if resolved_field/error.gtz?
 												(@doc "A forwarded field can demand a private alias in its original provider.")
-												(then (return target)))
+												(then (return resolved_field)))
 
 											(let borrowing
 												(call find_c_borrowed_owner
-													&source &nodes target/declaration context
-													&flags))
+													&source &nodes resolved_field/declaration
+													context &flags))
 
 											(if borrowing/error.gtz?
 												(@doc "Native owner metadata follows the same typed dependency continuation as ordinary signatures.")
 												(then (return borrowing)))
+
+											(let target
+												(call addressed_record
+													&source &nodes resolved_field context &flags))
+
+											(if target/error.gtz?
+												(@doc "An address selected through a field still demands its element from the declaring provider.")
+												(then (return target)))
 
 											(if
 												(call is_c_record
@@ -4174,57 +4231,21 @@
 						(call c_member_selection_error
 							checked/start checked/end checked/error checked/reason))))
 
-			(let element
-				(match
-					(:get
-						(call read_cursor_construction
-							&source &nodes (call form_parts &source &nodes node))
-						contract)
-					(@doc "A pointer to a record needs the private dependencies of its fields even when the record is not imported directly.")
-					(case AuthoredObject (let site) site)
-					(case AuthoredVector (let site) site)
-					(case AuthoredBuffer (let site) site)
-					(case _ -1i32)))
+			(let target (call addressed_record &source &nodes resolved context &flags))
 
-			(if element.not-ltz?
-				(@doc "Demand the defining record for object addresses, vector elements and aligned byte windows.")
+			(if target/error.gtz?
+				(@doc "Preserve the selected address type's private element lookup failure.")
+				(then (return (call c_member_lookup_error target))))
+
+			(if
+				(:and?
+					(:ne? target/declaration declaration)
+					(call record_demand_pending
+						record_scope &records record_count target/declaration))
+				(@doc "Resolve each descriptor's own nominal fields once through the existing record queue.")
 				(then
-					(let name nodes[element.to-u32])
-					(let bridge (call declaring_c_bridge &source &nodes node))
-					(let found (call find_c_type_binding &source &nodes name bridge context &flags))
-
-					(if found/error.gtz?
-						(@doc "Preserve the pending selector so the graph can load the exact private provider.")
-						(then (return (call c_member_lookup_error found))))
-
-					(if found/declaration.ltz?
-						(@doc "An unresolved name cannot supply a record address.")
-						(then (return (call c_member_error name/start name/end 23u32))))
-
-					(let target
-						(call resolve_c_type_definition
-							&source &nodes found/declaration context &flags))
-
-					(if target/error.gtz?
-						(@doc "Forward pending private imports and alias cycle diagnostics from the original definition.")
-						(then (return (call c_member_lookup_error target))))
-
-					(if
-						(:or?
-							target/declaration.ltz?
-							(:not?
-								(call is_c_record &source &nodes nodes[target/declaration.to-u32])))
-						(@doc "The address must name a native record.")
-						(then (return (call c_member_error name/start name/end 23u32))))
-
-					(if
-						(call record_demand_pending
-							record_scope &records record_count target/declaration)
-						(@doc "Resolve each descriptor's own nominal fields once through the existing record queue.")
-						(then
-							(return
-								(call request_record
-									nodes[target/declaration.to-u32] target/declaration))))))
+					(return
+						(call request_record nodes[target/declaration.to-u32] target/declaration))))
 
 			(if checked/borrow_as.not-ltz?
 				(@doc "An alternate loan needs a different, directly declared pointer owner with the same null policy.")
