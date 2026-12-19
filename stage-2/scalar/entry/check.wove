@@ -16,6 +16,7 @@
 	(use wove-file "../../source/types.wove" (only is_builtin_scalar void_type))
 	(use wove-file "../array/types.wove" (only optional_byte_owner_type))
 	(use wove-file "../callables/buffers.wove" (only buffer_operation))
+	(use wove-file "../callback_borrows.wove" (only callback_borrow_formal callback_borrow_leaf))
 	(use wove-file "../capabilities.wove" (only can_send))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../flow.wove" (only (type ScalarStatement)))
@@ -28,10 +29,11 @@
 	(use wove-file "./exits.wove" (only (type EntryFailure) check_thread_exits))
 
 	(enum InputSource
-		(@doc "Every potential caller must provide the same nullable static string guarantee.")
+		(@doc "Intersect incoming pointer permissions, retaining any explicit presence-only restriction.")
 		(variants
 			(Unseen)
 			(StaticText)
+			(PresenceOnly)
 			(Unproved)))
 
 	(struct InputProof
@@ -123,8 +125,17 @@
 						(@doc "Only the exact synchronous table formal has a count for indexed copies.")
 						(then (return need/table_copy)))
 
-					(if (:and? need/other_use.not-ltz? (:eq? table index))
-						(@doc "Table addresses cannot escape through a call, binding, projection or return.")
+					(if
+						(:and?
+							need/other_use.not-ltz?
+							(:or?
+								(:eq? table index)
+
+								(match need/source
+									(@doc "A null context may only be tested, even if another caller passes a present value.")
+									(case PresenceOnly true)
+									(case _ false))))
+						(@doc "Table and context addresses cannot escape through a call, binding, projection or return.")
 						(then (return need/other_use)))
 
 					(if (:and? need/load.not-ltz? (:ne? readable index))
@@ -153,11 +164,49 @@
 
 			(return -1i32)))
 
+	(fn unproved_input (params (previous InputSource)) (returns InputSource)
+		(@doc "An additional caller without a text promise cannot remove a null context restriction.")
+		(body
+			(match previous
+				(@doc "Presence-only use applies to the whole receiving body.")
+				(case PresenceOnly (return previous))
+				(case _ (return InputSource:Unproved)))))
+
+	(fn restrict_contexts (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (formal ScalarParameter) (child ScalarFunction) (inputs (mut []InputProof))) (returns void)
+		(@doc "Map an erased mutable source specialized to null onto its exact receiver parameter. Other opaque inputs retain their own contracts.")
+		(body
+			(let signature (call callback_borrow_formal &source &nodes &records formal/name))
+
+			(if signature.ltz?
+				(@doc "An ordinary callback has no object source.")
+				(then (return)))
+
+			(let-mut leaf records[signature.to-u32]/first)
+
+			(for (let offset) (range 0i32 child/arity)
+				(@doc "The matched callback has one leaf for each receiver parameter in native order.")
+				(body
+					(let item (call callback_borrow_leaf &records leaf))
+
+					(if
+						(:and?
+							(call is_mutable_place_reference item/type)
+							(call is_scoped_native_pointer &records item/receiver))
+						(@doc "This pointer has no live pointee and can only be tested for presence.")
+						(then
+							(let slot (:add.to-u32 child/params offset))
+							(let-mut input inputs[slot])
+							(set input/source InputSource:PresenceOnly)
+							(:set inputs slot input)))
+
+					(set leaf item/next)))))
+
 	(fn retained_input (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (callee ScalarFunction) (formal i32) (previous InputSource)) (returns InputSource)
 		(@doc "Intersect the entry's incoming guarantees. A caller without a payload promise permanently excludes reads.")
 		(body
 			(match previous
 				(@doc "A later marked caller cannot repair a different unproved use.")
+				(case PresenceOnly (return previous))
 				(case Unproved (return InputSource:Unproved))
 				(case _))
 
@@ -500,7 +549,7 @@
 								(@doc "Only a single-parameter receiver can request this proof.")
 								(then
 									(let-mut proof inputs[child/params.to-u32])
-									(set proof/source InputSource:Unproved)
+									(set proof/source (call unproved_input proof/source))
 									(:set inputs child/params.to-u32 proof)))))
 
 					(if (call is_operation row/kind Operation:RecordBind)
@@ -512,6 +561,10 @@
 					(if (call is_operation row/kind Operation:CAdaptedCallbackArgument)
 						(@doc "The generated trampoline records its exact native formal. Check the original Wove receiver when it runs concurrently.")
 						(then
+							(call restrict_contexts
+								&source &nodes &records parameters[row/auxiliary_second.to-u32]
+								functions[row/target.to-u32] (&mut inputs))
+
 							(if (call concurrent parameters[row/auxiliary_second.to-u32]/c_mode)
 								(@doc "Synchronous trampolines keep their ordinary invocation contract.")
 								(then
@@ -548,7 +601,7 @@
 								(@doc "A separate trusted use of this receiver cannot prove the table's payload.")
 								(then
 									(let-mut input inputs[receiver/params.to-u32])
-									(set input/source InputSource:Unproved)
+									(set input/source (call unproved_input input/source))
 									(:set inputs receiver/params.to-u32 input)))
 
 							(set limit (call enqueue row/target (&mut seen) (&mut pending) limit))
