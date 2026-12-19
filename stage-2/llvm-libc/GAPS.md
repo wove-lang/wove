@@ -291,6 +291,9 @@ For native `int` options, use `OptionInt` with a declared level and name.
 `SO_SNDLOWAT` have typed query forms only. Availability varies by target.
 Both records and native integers require their exact byte size on entry.
 Check status and the returned length before interpreting the result.
+Import the selectors from `netinet/in.h` to use `OptionInt` with
+`IPPROTO_IP` and `IP_TTL` or `IP_TOS`, or with `IPPROTO_IPV6` and
+`IPV6_UNICAST_HOPS`, `IPV6_MULTICAST_HOPS`, `IPV6_V6ONLY` or `IPV6_TCLASS`.
 Other options retain the explicit byte view contract.
 
 ### File status timestamps
