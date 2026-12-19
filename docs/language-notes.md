@@ -771,6 +771,8 @@ an explicit move. A clone can outlive its source.
 `struct:same?` borrows two handles of the same shared type and returns
 `bool`. Clones share their allocation. Two independently allocated handles
 compare false even when both arrays are empty or their contents are equal.
+The shorthand `(:same? Handle &first &second)` keeps the type operand.
+Negating the result can be written `(:same?.not? Handle &first &second)`.
 
 A shared record marked `(scoped-loan)` lends a `Sync` record or a shared slice. Its
 array field declares the referent type and cannot be projected or constructed
@@ -5164,8 +5166,10 @@ receiver and nominal-constructor shorthand preferences may render the admitted
 parsed IR roles without resolving their type. Their operands and metadata still
 pass through IR serialization and the selected rules; source expression text is
 not copied as a substitute. Disabling the corresponding preference, including
-with `--no-defaults`, requires complete facts for explicit expansion. Unproved
-generic templates retain their existing missing-facts diagnostic. An unavailable
+with `--no-defaults`, requires complete facts for explicit expansion. Generic
+bodies can retain authored inferred heads, nominal constructors and
+unary chains. Unresolved method dispatch and computed type extents still
+require checked facts. An unavailable
 required fact reports its original source span. Every selected replacement is staged before publication;
 a canonical or semantic failure leaves all selected files unchanged. Filesystem
 publication still verifies each target's identity and preserves existing modes.
@@ -5433,8 +5437,11 @@ whose first receiver is a projection or indexed place also keep the namespace
 needed by existing place admission. Opaque metadata
 payloads remain unchanged. In inactive bodies, enabling this rule may retain
 an existing parsed receiver operation as an inferred prefix without inventing
-a checked namespace; strict expansion and unspecialized generic templates
-keep their existing fact requirements.
+a checked namespace. Generic functions use the same operation catalogs for
+arrays, optionals and scalar expressions. Integer widths stay explicit
+unless fixed independently of specialization, for example by an ordinary
+function result or a matching typed literal in a comparison. Copying a
+generic argument to a local does not remove its width constraint. Strict expansion still requires checked facts.
 
 `format --git-changed` (profile `format.gitChanged: true`) narrows the normal
 formatter selection to Git's staged, unstaged and untracked files. Profile and

@@ -12,12 +12,15 @@
 	(use wove-file "../../enum_compare.wove" (only enum_comparison_operation enum_comparison_keyword))
 	(use wove-file "../../generics.wove" (only function_generic_list))
 	(use wove-file "../../integer_checks.wove" (only is_integer_check))
+	(use wove-file "../../integer_compare.wove" (only is_integer_comparison comparison_operand_type))
+	(use wove-file "../../integer_words.wove" (only integer_atom))
 	(use wove-file "../../module.wove" (only form_parts))
 	(use wove-file "../../node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../../postfix.wove" (only has_bracket_root))
-	(use wove-file "../../receiver_words.wove" (only is_inferred_operation_head))
-	(use wove-file "../../scan.wove" (only (type SourceNode)))
+	(use wove-file "../../receiver_words.wove" (only is_inferred_operation_head shared_identity_head))
+	(use wove-file "../../scan.wove" (only (type SourceNode) first_ordinary_child is_wove_name))
 	(use wove-file "../../types.wove" (only builtin_type_keyword numeric_prefix_width is_builtin_scalar))
+	(use wove-file "../calls.wove" (only call_target))
 	(use wove-file "./constructors.wove" (only constructor_field))
 	(use wove-file "./model.wove" (only (type CompactKind)))
 
@@ -70,7 +73,12 @@
 
 			(if (call same_bytes &source start colon &record_namespace 0u32 record_namespace.len)
 				(@doc "Resolve record suffixes through the existing record operation catalog.")
-				(then (return (call record_operation &source suffix end))))
+				(then
+					(if (call shared_identity_head &source colon end SourceNodeKind:Atom)
+						(@doc "Identity keeps its explicit type operand even in its short form.")
+						(then (return (ExpressionKind:Simple Operation:RecordSame))))
+
+					(return (call record_operation &source suffix end))))
 
 			(if (call same_bytes &source start colon &owner_namespace 0u32 owner_namespace.len)
 				(@doc "Resolve owner suffixes through the existing ownership operation catalog.")
@@ -95,7 +103,7 @@
 
 			(return kind)))
 
-	(fn inside_generic_template (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns bool)
+	(fn template_parameters (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns i32)
 		(@doc "An unspecialized function body has no single set of checked receiver types.")
 		(body
 			(let-mut owner form/parent)
@@ -104,14 +112,81 @@
 				(@doc "Find the enclosing function through nested expression and control-flow forms.")
 				(body
 					(let parent nodes[owner.to-u32])
+					(let parameters (call function_generic_list &source &nodes parent))
 
-					(if (:not-ltz? (call function_generic_list &source &nodes parent))
+					(if parameters.not-ltz?
 						(@doc "A generic parameter list marks a template even when no caller specializes it.")
-						(then (return true)))
+						(then (return parameters)))
 
 					(:set owner parent/parent)))
 
-			(return false)))
+			(return -1i32)))
+
+	(fn inside_generic_template (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns bool)
+		(@doc "Test whether this form belongs to a generic function.")
+		(body
+			(return (:not-ltz? (call template_parameters &source &nodes form)))))
+
+	(fn fixed_call_result (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (operand SourceNode)) (returns bool)
+		(@doc "An ordinary named function has one return type. A function parameter or a specialization can instead return a template-dependent type.")
+		(body
+			(let target (call call_target &source &nodes operand))
+
+			(if (:or? target.ltz? (:not? (call is_wove_name &source nodes[target.to-u32])))
+				(@doc "Only an ordinary name can select a fixed function without specialization.")
+				(then (return false)))
+
+			(let callee nodes[target.to-u32])
+
+			(for (let row) (range generic target)
+				(@doc "A callable supplied by a generic binding, ordinary parameter or local must appear before its use. Conservatively retain the width on any possible binding.")
+				(body
+					(let prior nodes[row.to-u32])
+
+					(if
+						(:and?
+							(:eq? prior/kind SourceNodeKind:Atom)
+							(call same_bytes
+								&source callee/start callee/end &source prior/start prior/end)
+							(:ne? row (call call_target &source &nodes nodes[prior/parent.to-u32])))
+						(@doc "Earlier calls do not introduce a binding. Every other matching name can shadow the module function.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn template_scalar_operation (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (operand SourceNode) (kind ExpressionKind)) (returns bool)
+		(@doc "Require evidence independent of specialization. A local can carry a generic value through any number of copies.")
+		(body
+			(if
+				(:or?
+					(call is_operation kind Operation:BooleanNot)
+					(call is_operation kind Operation:BooleanAnd)
+					(call is_operation kind Operation:BooleanOr))
+				(@doc "Logical question-mark operators require Boolean operands in either spelling.")
+				(then (return true)))
+
+			(if (call fixed_call_result &source &nodes generic operand)
+				(@doc "The ordinary callee fixes the operand type independently of the caller's type parameters.")
+				(then (return true)))
+
+			(if (:not? (call is_integer_comparison kind))
+				(@doc "Other operations can accept asymmetric inputs, including shift counts.")
+				(then (return false)))
+
+			(let second (call first_ordinary_child &source &nodes operand))
+
+			(if (:or? second.ltz? (:ne? nodes[second.to-u32]/kind SourceNodeKind:Atom))
+				(@doc "A unary comparison or untyped right operand provides no width proof.")
+				(then (return false)))
+
+			(let rhs nodes[second.to-u32])
+			(let number (call integer_atom &source rhs/start rhs/end))
+			(return
+				(:and?
+					(:lt? number/digits number/end)
+					(:eq?
+						(call comparison_operand_type kind)
+						(call builtin_type_keyword &source number/end (:sub rhs/end number/end)))))))
 
 	(fn inferred_head_suffix (params (source &[]u8) (nodes &[]SourceNode) (index i32)) (returns BytePosition)
 		(@doc "Select the existing colon of a canonical value operation while leaving opaque metadata, field wrappers and already inferred heads alone.")
@@ -179,8 +254,19 @@
 								(@doc "Array and optional operations keep their element type on the operand even in a generic body.")
 								(then (return (call byte_position colon))))
 
-							(if (call inside_generic_template &source &nodes node)
-								(@doc "Other qualifiers can constrain an otherwise unknown type parameter.")
+							(let generic (call template_parameters &source &nodes node))
+
+							(if
+								(:and?
+									generic.not-ltz?
+									(:not? (call is_operation kind Operation:RecordSame))
+									(:or?
+										scalar.not?
+										(:not?
+											(call template_scalar_operation
+												&source &nodes generic nodes[parts/operands.to-u32]
+												kind))))
+								(@doc "Keep the qualifier when it constrains an unknown formal or requires a checked nominal layout.")
 								(then (return absent)))
 
 							(return (call byte_position colon))))
