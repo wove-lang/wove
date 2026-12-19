@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Prove output-only initialization and publish complete readonly descriptor effects into exact original slots after ordered operands finish normally.")
 
+	(use wove-file "../../diagnostics/reason.wove" (only (type DiagnosticReason)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type ExpressionKind) (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
@@ -29,6 +30,7 @@
 	(use wove-file "../scoped_native/values.wove" (only completed_scoped_native_lender))
 	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./access.wove" (only output_slot_origin))
+	(use wove-file "./result.wove" (only (type OutputAcceptance)))
 	(use wove-file "./roles.wove" (only (value output_forward_use)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_formals_count output_formals_at output_calls_count output_calls_at))
 	(use wove-file "./source.wove" (only (type OutputWindow) (type OutputSelector)))
@@ -126,14 +128,14 @@
 
 			(return true)))
 
-	(fn valid_output_lender (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns bool)
+	(fn valid_output_lender (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns OutputAcceptance)
 		(@doc "Every actual possible output write keeps the complete exact descriptor payload and promised original lender, independently of whether that destination is conditionally selected.")
 		(body
 			(let fact (call provenance_value &context/values incoming))
 
 			(if (:or? formal/parameter.ltz? fact/checked_shape.not? (:ne? fact/type formal/payload))
 				(@doc "Only this exact complete output payload can replace its caller-owned slot.")
-				(then (return false)))
+				(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 			(let captured
 				(call capture_value_loans
@@ -150,11 +152,11 @@
 								(&mut context) &records captured remaining lender))
 						(case _ false)))
 				(@doc "Another live formal or a local allocation is not the promised lender, even with compatible type and lexical lifetime.")
-				(then (return false)))
+				(then (return (OutputAcceptance:Rejected DiagnosticReason:OutputLenderUnavailable))))
 
-			(return true)))
+			(return OutputAcceptance:Accepted)))
 
-	(fn store_formal_output (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns bool)
+	(fn store_formal_output (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32)) (returns OutputAcceptance)
 		(@doc "After the RHS completes, require the exact declared lender independently of lifetime/type compatibility before initializing or replacing the output slot.")
 		(body
 			(if formal/optional
@@ -164,43 +166,53 @@
 
 					(if (:or? state/paths.eqz? (:and.nez? state/paths output_absent_path))
 						(@doc "Unknown or possibly absent destinations cannot acquire unconditional write authority.")
-						(then (return false)))))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))))
 
-			(if (:not? (call valid_output_lender (&mut context) &records formal incoming))
+			(match (call valid_output_lender (&mut context) &records formal incoming)
 				(@doc "Conditional presence never weakens type, lifetime-origin or declared lender authority.")
-				(then (return false)))
+				(case Accepted)
+				(case Rejected
+					(let output_reason)
+					(return (OutputAcceptance:Rejected output_reason))))
 
 			(if
 				(:not?
 					(call replace_binding_provenance (&mut context) formal/name.to-u32.inc incoming))
 				(@doc "The exact original caller-owned slot must exist before publishing a completed write.")
-				(then (return false)))
+				(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 			(if formal/optional
 				(@doc "Normal completion replaces all present alternatives with a written value and retains the binding's conservative backing histories.")
 				(then
 					(let binding (call provenance_binding &context/flow formal/name.to-u32.inc))
-					(return
+
+					(if
 						(call put_output_state
 							(&mut context/flow/outputs)
 							(OutputState:new
 								(parameter formal/parameter) (paths output_written_path)
-								(value incoming) (history binding/history))))))
+								(value incoming) (history binding/history)))
+						(@doc "Retain the existing publication predicate outcome without reconstructing a missing rejection cause.")
+						(then (return OutputAcceptance:Accepted))
+						(else (return (OutputAcceptance:Rejected DiagnosticReason:None))))))
 
-			(return true)))
+			(return OutputAcceptance:Accepted)))
 
-	(fn publish_formal_alternative (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32) (correlated bool)) (returns bool)
+	(fn publish_formal_alternative (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (formal OutputFormal) (incoming u32) (correlated bool)) (returns OutputAcceptance)
 		(@doc "A selected formal receives only a possible write unless exact nullable forwarding correlates the child's presence with that same original formal. Required unwritten paths remain unwritten.")
 		(body
-			(if (:not? (call valid_output_lender (&mut context) &records formal incoming))
+			(match (call valid_output_lender (&mut context) &records formal incoming)
 				(@doc "Every possible completed formal write retains its own original promised lender.")
-				(then (return false)))
+				(case Accepted)
+				(case Rejected
+					(let output_reason)
+					(return (OutputAcceptance:Rejected output_reason))))
 
 			(let old (call provenance_binding &context/flow formal/name.to-u32.inc))
 
 			(if old/identity.eqz?
 				(@doc "A missing output-entry binding cannot become initialized by a conditional effect.")
-				(then (return false)))
+				(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 			(let previous (call freeze_binding_provenance (&mut context) old/identity))
 			(let history
@@ -220,7 +232,7 @@
 								old_state/paths
 								(:or output_unwritten_path output_written_path)))
 						(@doc "Unknown state or a proved absent formal cannot receive an actual address write.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(if (:and.nez? old_state/paths output_written_path)
 						(@doc "Earlier actual writes and this possible replacement retain both complete values.")
@@ -247,7 +259,7 @@
 									(parameter formal/parameter) (paths paths) (value current)
 									(history history))))
 						(@doc "Presence/write correlation remains mandatory before descriptor readability can be published.")
-						(then (return false))))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None)))))
 				(else
 					(if old/has_value
 						(@doc "An already written required formal retains old or new contents; a previously unwritten required formal gains no unconditional write.")
@@ -262,15 +274,18 @@
 				(@doc "Only all-written normal predecessors restore readable current descriptor contents.")
 				(then (set value current)))
 
-			(return
+			(if
 				(call put_binding_fact
 					(&mut context/flow)
 					(ProvenanceBinding:new
 						(identity old/identity) (declaration old/declaration) (scope old/scope)
 						(type formal/payload) (has_value initialized) (value value)
-						(history history))))))
+						(history history)))
+				(@doc "Retain the existing publication predicate outcome without reconstructing a missing rejection cause.")
+				(then (return OutputAcceptance:Accepted))
+				(else (return (OutputAcceptance:Rejected DiagnosticReason:None))))))
 
-	(fn publish_output_destination (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (origin PlaceOrigin) (incoming u32) (conditional bool) (correlated bool) (window OutputWindow)) (returns bool)
+	(fn publish_output_destination (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (origin PlaceOrigin) (incoming u32) (conditional bool) (correlated bool) (window OutputWindow)) (returns OutputAcceptance)
 		(@doc "Publish into one original possible named destination only after its complete lender and lexical lifetime are known; conditional destinations retain old/new contents and conservative histories.")
 		(body
 			(if origin/local
@@ -287,7 +302,7 @@
 
 					(if (:or? lifetime/known.not? lifetime/valid.not?)
 						(@doc "Possible selection cannot bypass the original destination's lexical lifetime.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(let-mut value incoming)
 
@@ -305,7 +320,7 @@
 									previous/checked_shape.not?
 									(:ne? previous/type proposed/type))
 								(@doc "Every possible retained old value must already be initialized, complete and exactly typed; native maybe-write cannot create a missing slot value.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(set value
 								(call join_provenance_values
@@ -319,9 +334,12 @@
 											(&mut context/values) value proposed/window)))
 								(case _))))
 
-					(return
+					(if
 						(call replace_binding_provenance
-							(&mut context) origin/target.to-u32.inc value))))
+							(&mut context) origin/target.to-u32.inc value)
+						(@doc "Retain the existing publication predicate outcome without reconstructing a missing rejection cause.")
+						(then (return OutputAcceptance:Accepted))
+						(else (return (OutputAcceptance:Rejected DiagnosticReason:None))))))
 
 			(let formal (call output_formal &context/outputs origin/target))
 
@@ -383,7 +401,7 @@
 							(call same_name &source nodes[field.to-u32] nodes[member/field.to-u32]))))
 				(case _ (return false)))))
 
-	(fn publish_output_calls (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+	(fn publish_output_calls (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns OutputAcceptance)
 		(@doc "After normal completion, use evaluated nullable/reference facts and finite original address loans. None publishes nothing; conditional selection joins old/new contents without claiming an unconditional write.")
 		(body
 			(let count (call output_calls_count &context/outputs))
@@ -411,7 +429,7 @@
 
 					(if (:or? pointer/checked_shape.not? (:ne? pointer/type effect/reference))
 						(@doc "Only an evaluated exact complete role value can supply any output destination.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(let-mut address captured)
 					(let-mut maybe_absent false)
@@ -425,7 +443,7 @@
 
 							(if fact/valid.not?
 								(@doc "Unknown presence or an erased role cannot become a missing destination exemption.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(if (:eq? fact/paths reference_absent)
 								(@doc "Known None has no destination, output write, slot lease or publication lifetime; ordinary inputs already evaluated under their normal contracts.")
@@ -439,14 +457,14 @@
 
 					(if (:or? target/checked_shape.not? (:ne? target/type required))
 						(@doc "A real initialized complete required-address child is mandatory on every possible present path.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(if
 						(:not?
 							(call known_origin_set
 								&context/values/loan_sets target/direct_loans/identity))
 						(@doc "Unknown addresses cannot be reconstructed from source spelling or representation bits.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(let roots
 						(call origin_set_row &context/values/loan_sets target/direct_loans/identity))
@@ -472,7 +490,7 @@
 											source/target source/local loan/origin/target
 											loan/origin/local)))
 								(@doc "Every address keeps its original exact physical slot namespace and exclusive role.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(let-mut seen false)
 
@@ -492,7 +510,7 @@
 
 					(if destinations.len.eqz?
 						(@doc "A possible present destination cannot have an empty real address set.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(let payload (call place_reference_target &records effect/reference))
 
@@ -508,7 +526,7 @@
 									(:ne? destinations.len 1u32)
 									(:ne? slot/target expressions[effect/argument.to-u32]/target))
 								(@doc "Restrict the publication and its metadata to a whole local.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(let-mut checked 0u32)
 							(let-mut input -1i32)
@@ -531,7 +549,9 @@
 
 									(if view/known.not?
 										(@doc "Only evaluated record, scratch and count operands can establish the view.")
-										(then (return false)))
+										(then
+											(return
+												(OutputAcceptance:Rejected DiagnosticReason:None))))
 
 									(set checked view/value)))
 
@@ -549,7 +569,9 @@
 											origin/local.not?
 											origin/place.not-ltz?)
 										(@doc "Require one original local pointer destination and a whole named owner.")
-										(then (return false)))
+										(then
+											(return
+												(OutputAcceptance:Rejected DiagnosticReason:None))))
 
 									(match publication
 										(@doc "Invalidate the paired count before observing success, including after a prior successful query.")
@@ -564,7 +586,10 @@
 														(call initialized_record
 															&context/flow/outputs origin/target)))
 												(@doc "The source must still carry the initializer's qualification on every path.")
-												(then (return false)))
+												(then
+													(return
+														(OutputAcceptance:Rejected
+															DiagnosticReason:None))))
 
 											(let output expressions[next.to-u32])
 
@@ -577,7 +602,10 @@
 													output/projection.not-ltz?
 													output/target.ltz?)
 												(@doc "Only the address of a whole local can identify the pending count.")
-												(then (return false)))
+												(then
+													(return
+														(OutputAcceptance:Rejected
+															DiagnosticReason:None))))
 
 											(let declaration nodes[output/target.to-u32]/parent)
 
@@ -588,7 +616,10 @@
 														statements[declaration.to-u32]/kind
 														StatementKind:Mutable))
 												(@doc "A caller reference cannot become a locally gated output.")
-												(then (return false)))
+												(then
+													(return
+														(OutputAcceptance:Rejected
+															DiagnosticReason:None))))
 
 											(call set_request_phase
 												(&mut context/flow/requests) output/target
@@ -608,7 +639,9 @@
 													(path origin/place))
 												false))
 										(@doc "The returned address retains its original storage independently of the temporary call loan.")
-										(then (return false)))
+										(then
+											(return
+												(OutputAcceptance:Rejected DiagnosticReason:None))))
 
 									(let leaf
 										(call loan_leaf_value
@@ -646,7 +679,7 @@
 
 							(if (:or? lifetime/known.not? lifetime/valid.not?)
 								(@doc "Check the candidate's lifetime without publishing its contents or loan on failure.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(set pending/history
 								(call freeze_binding_provenance (&mut context) pending/identity))
@@ -655,7 +688,7 @@
 
 							(if (:not? (call put_binding_fact (&mut context/flow) pending))
 								(@doc "Until a success edge is selected even a formerly initialized slot is unreadable.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(continue))
 						(case Start
@@ -664,7 +697,7 @@
 
 							(if (:or? slot/local.not? (:ne? destinations.len 1u32))
 								(@doc "Only one definite local can own this sequence.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(let original
 								(call provenance_binding &context/flow slot/target.to-u32.inc))
@@ -675,7 +708,7 @@
 
 							(if acquired/known.not?
 								(@doc "The actual original mutable input must still supply an exclusive grant.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(let fresh (call provenance_value &context/values acquired/value))
 
@@ -694,15 +727,16 @@
 											(NativeCursorWitness:Pending
 												(PendingResume:new (site site) (proof proof)))))
 
-									(if
-										(:not?
-											(call publish_output_destination
-												&source_bytes (&mut context) &nodes &records
-												&statements slot pending false false
-												OutputWindow:Absent))
+									(match
+										(call publish_output_destination
+											&source_bytes (&mut context) &nodes &records &statements
+											slot pending false false OutputWindow:Absent)
 										(@doc "The original input must outlive the entire state local.")
-										(then (return false))))
-								(case _ (return false)))
+										(case Accepted)
+										(case Rejected
+											(let output_reason)
+											(return (OutputAcceptance:Rejected output_reason)))))
+								(case _ (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(continue))
 						(case Resume
@@ -722,7 +756,9 @@
 											destinations[0u32]/local.not?
 											(:ne? prior/slot destinations[0u32]/target))
 										(@doc "A different function or physical slot cannot consume the permission.")
-										(then (return false)))
+										(then
+											(return
+												(OutputAcceptance:Rejected DiagnosticReason:None))))
 
 									(let pending
 										(call retain_native_cursor_witness
@@ -735,11 +771,15 @@
 											(call replace_binding_provenance
 												(&mut context) prior/slot.to-u32.inc pending))
 										(@doc "The slot remains pending until this call's own result is tested.")
-										(then (return false))))
-								(case _ (return false)))
+										(then
+											(return
+												(OutputAcceptance:Rejected DiagnosticReason:None)))))
+								(case _ (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 							(continue))
-						(case Restartable (let _) (return false))
+						(case Restartable
+							(let _)
+							(return (OutputAcceptance:Rejected DiagnosticReason:None)))
 						(case _))
 
 					(let source
@@ -763,7 +803,7 @@
 							(:not? (call is_scoped_native_value &records payload))
 							(:ne? lender/type payload))
 						(@doc "The evaluated lender retains its exact complete readonly descriptor identity.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(let-mut window OutputWindow:Absent)
 
@@ -797,7 +837,7 @@
 
 					(if completed/known.not?
 						(@doc "Unknown backing cannot be published merely because a callee promises a write.")
-						(then (return false)))
+						(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
 					(match effect/lender
 						(@doc "A trusted write-through slot keeps the same backing acquisition after advancing. The ordinary completion already discarded exact address and position facts.")
@@ -833,18 +873,20 @@
 										destination/local
 										(:ne? destination/target argument/target)))
 								(@doc "A forwarding correlation belongs only to that same original nullable formal.")
-								(then (return false)))
+								(then (return (OutputAcceptance:Rejected DiagnosticReason:None))))
 
-							(if
-								(:not?
-									(call publish_output_destination
-										&source_bytes (&mut context) &nodes &records &statements
-										destination completed/value conditional correlated
-										(if (:or? maybe_absent (:ne? destinations.len 1u32))
-											(@doc "The selected output might not be this local. Never install a definite window for several possible addresses.")
-											(then OutputWindow:Absent)
-											(else window))))
+							(match
+								(call publish_output_destination
+									&source_bytes (&mut context) &nodes &records &statements
+									destination completed/value conditional correlated
+									(if (:or? maybe_absent (:ne? destinations.len 1u32))
+										(@doc "The selected output might not be this local. Never install a definite window for several possible addresses.")
+										(then OutputWindow:Absent)
+										(else window)))
 								(@doc "Any unsupported destination, missing write correlation or lifetime/lender failure rejects the entire publication.")
-								(then (return false)))))))
+								(case Accepted)
+								(case Rejected
+									(let output_reason)
+									(return (OutputAcceptance:Rejected output_reason))))))))
 
-			(return true))))
+			(return OutputAcceptance:Accepted))))
