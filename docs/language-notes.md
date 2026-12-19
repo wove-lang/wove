@@ -2557,7 +2557,9 @@ for an initially empty slot. The native call receives its address as `char **`.
 * A nonnegative result gives the readable byte count, excluding the trailing
   NUL. Embedded zeros count as data. Use `(native:tail-report &line)` and
   `(native:tail-load &line index)` for a checked `u32` length and single-byte
-  reads. Counts outside that domain stay unreadable.
+  reads. The report traps if the native length exceeds `u32`. A `u32` or
+  `u64` index is checked against the full initialized byte count before
+  accessing the allocation, independently of the report.
 * Each writer requires exclusive access and invalidates the previous count.
   A presence check reports allocation ownership alone. It never authorizes
   reads after failure. The slot cannot lend an escaping pointer or byte view.
@@ -2604,7 +2606,8 @@ parameter and an `i32` return, including for automatic cleanup.
 * After close, check the slot for presence. The count excludes the terminator
   and measures `char` elements for `open_memstream` and `wchar_t` elements for
   `open_wmemstream`. `native:tail-report` checks the native count fits `u32`.
-  Use `(native:tail-load &output index)` for a checked zero-based read.
+  Use `(native:tail-load &output index)` for a zero-based `u32` or `u64`
+  index checked against the native element count and addressable range.
   Declare `u8` for unsigned byte access or a native integer alias such as
   `WChar` for typed reads. Embedded NULs count as data. The trailing
   terminator is outside the readable range.

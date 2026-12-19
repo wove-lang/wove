@@ -1157,7 +1157,7 @@ struct wvrt_c_storage {
  wvrt_init_bit_evidence wvrt_init_bit;
  const unsigned char *wvrt_init_bit_key;
 	size_t wvrt_tail_capacity;
-	uint32_t payload_limit;
+	size_t payload_limit;
 	size_t wvrt_tail_offset;
 	size_t wvrt_count_offset;
 };
@@ -1254,8 +1254,13 @@ uint32_t wvrt_output_count(wvrt_c_storage *slot, int32_t file, uint32_t start, u
 }
 
 // Check the index against the final element count before accessing any native pointer.
-void *wvrt_output_at(wvrt_c_storage *slot, uint32_t index, int32_t file, uint32_t start, uint32_t end) {
-	if (index >= wvrt_output_count(slot, file, start, end)) wvrt_record_capacity_trap(file, start, end);
+void *wvrt_output_at(wvrt_c_storage *slot, uint64_t index, size_t stride,
+	int32_t file, uint32_t start, uint32_t end) {
+	wvrt_c_storage_access(slot, 0, file, start, end);
+	// Even a full-width element offset must fit in the target address space.
+	if (index >= slot->wvrt_tail_capacity || index >= SIZE_MAX / stride) {
+		wvrt_record_capacity_trap(file, start, end);
+	}
 	return slot->wvrt_data;
 }
 
@@ -1274,7 +1279,7 @@ void wvrt_records_finish(wvrt_c_storage *slot, int32_t result) {
 
 // Do not load the output pointer of a failed or unused slot.
 uint32_t wvrt_records_count(const wvrt_c_storage *slot) {
-	return wvrt_c_storage_active(slot) ? slot->payload_limit : 0;
+	return wvrt_c_storage_active(slot) ? (uint32_t)slot->payload_limit : 0;
 }
 
 // Keep automatic cleanup invisible to native error reporting.
@@ -1306,10 +1311,11 @@ void wvrt_allocated_finish(wvrt_c_storage *slot, const size_t *capacity, intmax_
 		*(char **)slot->wvrt_data = NULL;
 		return;
 	}
+	// A fresh allocation includes a terminator. Keep ownership even if the extent cannot be represented.
+	if (!capacity && (uintmax_t)result >= SIZE_MAX) return;
 	slot->wvrt_tail_capacity = capacity ? *capacity : (size_t)result + 1;
 	if (result < 0 || !*(char **)slot->wvrt_data || (uintmax_t)result >= slot->wvrt_tail_capacity) return;
-	if ((uintmax_t)result > UINT32_MAX) return;
-	slot->payload_limit = (uint32_t)result;
+	slot->payload_limit = (size_t)result;
 	slot->wvrt_active = 1;
 }
 
@@ -1527,7 +1533,7 @@ wvrt_c_storage *wvrt_c_storage_new_tail(size_t wvrt_size, size_t wvrt_alignment,
 }
 
 // Read the native count without treating it as a validated tail span.
-uint32_t wvrt_c_storage_tail_report(const wvrt_c_storage *wvrt_storage,
+static size_t wvrt_tail_length(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
 	// An initializer can report a required size even when the object is inactive.
 	if (wvrt_storage == NULL || wvrt_storage->tail_layout == WVRT_NO_TAIL) {
@@ -1547,6 +1553,14 @@ uint32_t wvrt_c_storage_tail_report(const wvrt_c_storage *wvrt_storage,
 	memcpy(&wvrt_count, (const unsigned char *)wvrt_storage->wvrt_data +
 		wvrt_storage->wvrt_count_offset, sizeof wvrt_count);
 	return wvrt_count;
+}
+
+// Keep the public u32 report checked independently of native-width indexed access.
+uint32_t wvrt_c_storage_tail_report(const wvrt_c_storage *storage,
+	int32_t file, uint32_t start, uint32_t end) {
+	size_t count = wvrt_tail_length(storage, file, start, end);
+	if (count > UINT32_MAX) wvrt_record_capacity_trap(file, start, end);
+	return (uint32_t)count;
 }
 
 // Require inactive storage for initialization and an active object for ordinary access.
@@ -1572,9 +1586,9 @@ void *wvrt_c_storage_prepare_data(wvrt_c_storage *wvrt_storage,
 }
 
 // Check the count that a read or native loan will use against the original capacity.
-static uint32_t wvrt_c_storage_checked_tail_count(const wvrt_c_storage *wvrt_storage,
+static size_t wvrt_c_storage_checked_tail_count(const wvrt_c_storage *wvrt_storage,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
-	uint32_t wvrt_count = wvrt_c_storage_tail_report(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
+	size_t wvrt_count = wvrt_tail_length(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
 	// The native report can grow independently of the allocation.
 	if (wvrt_count > wvrt_storage->wvrt_tail_capacity) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "native byte-tail length exceeds capacity");
@@ -1732,10 +1746,10 @@ void wvrt_c_storage_prepared_member(const void *wvrt_pointer,
 }
 
 // Load one byte from a successfully initialized, bounded native tail.
-uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *wvrt_storage, uint32_t wvrt_index,
+uint8_t wvrt_c_storage_tail_at(wvrt_c_storage *wvrt_storage, uint64_t wvrt_index,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end) {
 	wvrt_c_storage_require_state(wvrt_storage, 0, wvrt_file, wvrt_start, wvrt_end);
-	uint32_t wvrt_count = wvrt_c_storage_checked_tail_count(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
+	size_t wvrt_count = wvrt_c_storage_checked_tail_count(wvrt_storage, wvrt_file, wvrt_start, wvrt_end);
 	// Only the valid native length, within the original capacity, admits an index.
 	if (wvrt_index >= wvrt_count) {
 		wvrt_trap_at_span(wvrt_file, wvrt_start, wvrt_end, "C byte-tail index out of bounds");
