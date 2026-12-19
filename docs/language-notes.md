@@ -3736,6 +3736,16 @@ consumes the result and releases a present pointer once with its declared
 destructor. A bare call such as `(call strdup &text)` keeps the native owner.
 Only null can signal failure for a terminated text owner.
 
+An immutable local initialized directly by such a call may be transferred
+to an explicit copy. For example, after `(let saved (call strdup &text))`,
+`(native:copy-cstr (move saved))` consumes the owner and returns independent
+optional bytes. A null result stays absent. A wide producer keeps its native
+element type. A presence test before the move is allowed. A previous loan,
+even a shared handle loan, can expose the contents to native writes and
+prevents the copy. A move inside a loop requires the initializer in the
+same loop. Forwarded owners, mutable slots and stored borrowed pointers
+carry no allocation proof for this operation.
+
 A bridge can declare `(c-ext-allocated-when-null destination Owner)` together
 with `c-ext-cstr-result` on a fixed scoped pointer result `(from destination)`.
 The named destination must be a nullable writable array with a checked extent.
