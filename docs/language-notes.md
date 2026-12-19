@@ -1944,7 +1944,10 @@ exact size of its selected type.
 
 For a direct loan, all selectors and the nominal native record or
 integer alias must match the same row. A different alias with the same
-size cannot substitute for the declared object. Import aliases preserve identity. The original
+size cannot substitute for the declared object. For `c-ext-array-selects`,
+import aliases and immutable local chains preserve the original native
+declaration. Mutable locals, parameters, computations and equal-valued
+constants from other declarations cannot select typed storage. The original
 byte view determines whether the loan is shared or exclusive. Supply
 initialized storage and an exact byte size, for example
 `(int:convert SockLen (native:sizeof &setting))`. The call checks the

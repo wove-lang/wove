@@ -347,6 +347,8 @@ ancillary buffer, validated extents and loans for interior pointers.
 
 `getsockopt` and `setsockopt` accept a native `Linger` for `SO_LINGER`
 and a `Timeval` for `SO_RCVTIMEO` or `SO_SNDTIMEO` under `SOL_SOCKET`.
+Both the level and the option may be immutable local aliases of the
+declared constants. Matching integer values alone cannot select storage.
 For native `int` options, use `OptionInt` with a declared level and name.
 `SO_TYPE`, `SO_ERROR`, `SO_ACCEPTCONN`, `SO_DOMAIN` and `SO_PROTOCOL`
 have typed query forms only where available. Both targets support
@@ -496,8 +498,9 @@ On glibc, `gethostent_r`, `gethostbyname_r`, `gethostbyname2_r` and
 `gethostbyaddr_r` use the same trailing resolver error and a separate
 `HostResult`. Check the status and the result before reading the canonical
 name, address family or byte length. The binary address input uses the
-caller's `SockLen`, independently of the scratch capacity. A direct
-`AF_INET` or `AF_INET6` selection (including an import alias) also accepts
+caller's `SockLen`, independently of the scratch capacity. An
+`AF_INET` or `AF_INET6` selection through the original constant, an import
+alias or an immutable local chain also accepts
 a shared `IPv4` or `IPv6` record respectively. Its explicit byte count
 must equal the native size before entry. Computed families retain the
 bounded byte form. Read `h_aliases` as a
