@@ -22,11 +22,12 @@
 	(use wove-file "../provenance/loans.wove" (only register_provenance_loan provenance_loan_count provenance_loan))
 	(use wove-file "../provenance/results.wove" (only checked_source_loans))
 	(use wove-file "../provenance/sets.wove" (only known_origin_set origin_set_row origin_set_member))
-	(use wove-file "../provenance/values.wove" (only retain_exact_source_window loan_leaf_value retain_checked_shape (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
+	(use wove-file "../provenance/values.wove" (only (type PublishedField) single_direct_loan_value retain_exact_source_window loan_leaf_value retain_checked_shape (type NativeCursorWitness) (type ResumeProof) (type PendingResume) retain_native_cursor_witness (type LoanOrigins) provenance_value join_provenance_values output_reference_fact (value reference_absent)))
 	(use wove-file "../records.wove" (only (type ScalarRecord) is_scoped_native_value is_native_maybe_output_slot_reference place_reference_target required_output_slot_reference is_optional_output_slot_reference))
 	(use wove-file "../requests/state.wove" (only (type RequestPhase) set_request_phase))
 	(use wove-file "../scoped_native/mutable.wove" (only acquire_mutable_native_cursor))
 	(use wove-file "../scoped_native/values.wove" (only completed_scoped_native_lender))
+	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./access.wove" (only output_slot_origin))
 	(use wove-file "./roles.wove" (only (value output_forward_use)))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_formals_count output_formals_at output_calls_count output_calls_at))
@@ -350,6 +351,38 @@
 					(:eq? value domain/extra)
 					(:and? (:not-lt? value domain/start) (:lt? value domain/limit))))))
 
+	(fn published_text_field (params (source &[]u8) (context &ProvenanceContext) (nodes &[]SourceNode) (target i32) (field i32)) (returns bool)
+		(@doc "The original successful write must still be the sole live lender of this exact output slot.")
+		(body
+			(let binding (call provenance_binding &context/flow target.to-u32.inc))
+
+			(if binding/has_value.not?
+				(@doc "A failed retry can leave stale pointer bits but no readable output.")
+				(then (return false)))
+
+			(let identity (call single_direct_loan_value &context/values binding/value))
+			(let loan (call provenance_loan &context/loans identity))
+
+			(if
+				(:or?
+					loan/known.not?
+					loan/origin/local.not?
+					loan/origin/path.not-ltz?
+					loan/exclusive)
+				(@doc "A raw address, mixed origins and subobject loans cannot establish a storage-backed field.")
+				(then (return false)))
+
+			(match (:get (call provenance_value &context/values binding/value) cursor)
+				(@doc "Loan sets are unions across branches. Require a definite matching publication as well as a unique live loan.")
+				(case Published
+					(let member)
+					(return
+						(:and?
+							(:eq? member/site loan/site)
+							(:eq? member/slot target)
+							(call same_name &source nodes[field.to-u32] nodes[member/field.to-u32]))))
+				(case _ (return false)))))
+
 	(fn publish_output_calls (params (source_bytes &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32)) (returns bool)
 		(@doc "After normal completion, use evaluated nullable/reference facts and finite original address loans. None publishes nothing; conditional selection joins old/new contents without claiming an unconditional write.")
 		(body
@@ -484,7 +517,7 @@
 
 							(match publication
 								(@doc "Record pointers capture both caller loans. Other status outputs borrow a single owner.")
-								(case Nonzero (let selected) (set input selected))
+								(case Nonzero (let selected) (set input selected/lender))
 								(case QueryPair
 									(let selected)
 									(set input selected)
@@ -581,7 +614,24 @@
 										(call loan_leaf_value
 											(&mut context/values) payload identity))
 									(set checked
-										(call retain_checked_shape (&mut context/values) leaf true))))
+										(call retain_checked_shape (&mut context/values) leaf true))
+
+									(match publication
+										(@doc "Keep the exact destination and original write with the pending pointer. Only a proven nonzero edge publishes this value.")
+										(case Nonzero
+											(let pointer)
+
+											(if pointer/field.not-ltz?
+												(@doc "An ordinary status-gated pointer has no terminated field permission.")
+												(then
+													(set checked
+														(call retain_native_cursor_witness
+															(&mut context/values) checked
+															(NativeCursorWitness:Published
+																(PublishedField:new
+																	(site site) (slot slot/target)
+																	(field pointer/field))))))))
+										(case _))))
 
 							(let-mut pending
 								(call provenance_binding &context/flow slot/target.to-u32.inc))

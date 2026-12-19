@@ -4210,7 +4210,17 @@ with an exclusively borrowed storage owner. Pass a whole local pointer slot
 and a whole local table. Test the original call against zero. Only the nonzero
 edge makes the output readable, and the slot retains the table loan through
 its enclosing scope. A failed or untested call leaves the slot unreadable
-even if it previously contained a valid pointer. No pointee access is granted.
+even if it previously contained a valid pointer. The pointer alone grants no
+pointee access.
+
+An output formal may add `(c-ext-output-cstr key)` alongside
+`(c-ext-output-nonzero)`. On success the bridge promises a present record
+whose named field is a stable, readable, terminated string pointer throughout
+the storage loan. Use `(native:copy-cstr result key)` on the original output
+local after testing the call. The same publication and lender must hold on
+every incoming path. A cleared slot, alias or different member supplies no
+such proof. Only the owned copy may outlive the loan. The caller must
+synchronize access and preserve key stability.
 
 For opaque native records, `(out (@pragma (c-ext-positive-output)) (mut Info))`
 promises initialization when a fixed native call returns a positive `i32`.
