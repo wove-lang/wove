@@ -44,7 +44,7 @@
 	(use wove-file "./array/extents.wove" (only extent_check (type ArrayExtentRead)))
 	(use wove-file "./array/types.wove" (only is_array_owner is_array_storage_owner array_owner_type array_slot_code is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./array/witness.wove" (only (type ArraySyntaxWitness) completed_empty_array_syntax))
-	(use wove-file "./callable_types.wove" (only read_callable_type (type CallableShape)))
+	(use wove-file "./callable_types.wove" (only read_callable_syntax read_callable_type (type CallableShape)))
 	(use wove-file "./callables/leaves.wove" (only (type CallableLeaf)))
 	(use wove-file "./constants.wove" (only fold_u32))
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
@@ -54,6 +54,7 @@
 	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value buffered_record_limit) (value optional_reference_base) (value optional_array_base) native_owner_type native_owner_declaration is_native_owner))
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
 	(use wove-file "./parameter_types.wove" (only parameter_type_at parameter_owner_at parameter_type_from_entry (type ParameterTypeRead)))
+	(use wove-file "./signatures.wove" (only read_signature_head))
 	(use wove-file "./syntax.wove" (only entry_at entry_form entry_form_from_parts entry_keyword enum_operands enum_operands_with_form_reason is_scalar_name same_name scalar_type is_byte_view_type keyword_matches (type EntryRead) (type EnumOperands) (type FixedArrayShape) entry_span))
 
 	(struct ScalarRecord
@@ -4539,76 +4540,129 @@
 
 			(return (call constant_at node row.to-u32 0u32))))
 
-	(fn context_parameter_shape (params (source &[]u8) (nodes &[]SourceNode) (formal i32)) (returns bool)
-		(@doc "Reserve an opaque specialization for exactly two direct mutable operands of a native signature. Source matching must still prove the paired callback.")
+	(fn mentions_type_argument (params (source &[]u8) (nodes &[]SourceNode) (root i32) (name SourceNode)) (returns bool)
+		(@doc "Look only in an actual signature type. Metadata, form tags and formal names never refer to a type parameter.")
 		(body
-			(let owner (call type_use_function_owner &source &nodes formal 2u32))
+			(let-mut index root)
 
-			(if owner.ltz?
-				(@doc "A type or field cannot declare a callback operation.")
-				(then (return false)))
-
-			(let function nodes[owner.to-u32])
-
-			(if (:ne? (call declaration_context &source &nodes function 2u32) 2u32)
-				(@doc "Never admit a scoped type argument to a Wove body.")
-				(then (return false)))
-
-			(let declaration (call form_parts &source &nodes nodes[formal.to-u32]))
-			(let name nodes[declaration/name.to-u32])
-			(let-mut index owner.inc)
-			(let-mut outer -1i32)
-			(let-mut inner -1i32)
-
-			(while
-				(:and?
-					(:lt? index.to-u32 nodes.len)
-					(:lt? nodes[index.to-u32]/start function/end))
-				(@doc "A third reference, a nested type or a result would give the specialization another use.")
+			(while index.not-ltz?
+				(@doc "An occurrence nested under another type still prevents null specialization.")
 				(body
 					(let node nodes[index.to-u32])
 
 					(if
 						(:and?
-							(:ne? index declaration/name)
 							(:eq? node/kind SourceNodeKind:Atom)
+							(:or?
+								(:eq? index root)
+								(:ne? nodes[node/parent.to-u32]/first_child index))
 							(call same_name &source name node))
-						(@doc "Compare the defining template’s type parameter before substitution can equate distinct type operands.")
+						(@doc "The single enclosing generic list resolves this bare type operand.")
+						(then (return true)))
+
+					(set index
+						(call next_layout_node
+							&nodes index root
+							(:not? (call is_metadata_form &source &nodes node))))))
+
+			(return false)))
+
+	(fn context_reference (params (source &[]u8) (nodes &[]SourceNode) (index i32) (name SourceNode)) (returns bool)
+		(@doc "Require one direct mutable reference to the original formal before type substitution.")
+		(body
+			(let parts (call form_parts &source &nodes nodes[index.to-u32]))
+			(return
+				(:and?
+					(:eq? (call reference_mode &source &nodes parts/head) TypeAccess:Mutable)
+					parts/operands.not-ltz?
+					(:eq? nodes[parts/operands.to-u32]/kind SourceNodeKind:Atom)
+					(call same_name &source name nodes[parts/operands.to-u32])
+					(:ltz? (call next_form_operand &source &nodes nodes[parts/operands.to-u32]))))))
+
+	(fn context_parameter_shape (params (source &[]u8) (nodes &[]SourceNode) (formal i32)) (returns bool)
+		(@doc "Reserve an opaque specialization for one mutable native parameter and one synchronous receiver input. The source relationship must still pair those exact operands.")
+		(body
+			(let owner (call type_use_function_owner &source &nodes formal 2u32))
+
+			(if
+				(:or?
+					owner.ltz?
+					(:ne? (call declaration_context &source &nodes nodes[owner.to-u32] 2u32) 2u32))
+				(@doc "A record or Wove body cannot opt into the native callback rule.")
+				(then (return false)))
+
+			(let declaration (call form_parts &source &nodes nodes[formal.to-u32]))
+			(let name nodes[declaration/name.to-u32])
+			(let fields
+				(call next_form_operand &source &nodes nodes[nodes[formal.to-u32]/parent.to-u32]))
+			(let signature
+				(call read_signature_head &source &nodes nodes[owner.to-u32] fields false true))
+
+			(if
+				(:or?
+					signature/error.gtz?
+					(call mentions_type_argument &source &nodes signature/type_node name))
+				(@doc "No result may transport the scoped type.")
+				(then (return false)))
+
+			(let-mut outer -1i32)
+			(let-mut inner -1i32)
+			(let-mut index signature/params)
+
+			(while index.not-ltz?
+				(@doc "The parameter reader separates its name and pragmas from the actual type.")
+				(body
+					(let parameter (call form_parts &source &nodes nodes[index.to-u32]))
+					(let type parameter/operands)
+
+					(if (call mentions_type_argument &source &nodes type name)
+						(@doc "Each occurrence must be a direct mutable input, including within a callback.")
 						(then
-							(let use (call form_parts &source &nodes nodes[node/parent.to-u32]))
-
-							(if
-								(:or?
-									(:ne? use/operands index)
-									(:ne?
-										(call reference_mode &source &nodes use/head)
-										TypeAccess:Mutable))
-								(@doc "Only a bare mutable context can erase to the native pointer.")
-								(then (return false)))
-
-							(if
-								(:and?
-									outer.ltz?
-									(:eq?
-										owner
-										(call type_use_function_owner
-											&source &nodes node/parent 3u32)))
-								(@doc "A direct parameter of the native function supplies the context.")
-								(then (set outer index))
-								(else
-									(if
-										(:or?
-											inner.not-ltz?
-											(:ne?
-												owner
-												(call type_use_function_owner
-													&source &nodes node/parent 5u32)))
-										(@doc "Require one matching operand on the inline callback.")
+							(if (call context_reference &source &nodes type name)
+								(@doc "The native operation must have exactly one outer context slot.")
+								(then
+									(if outer.not-ltz?
+										(@doc "A second slot would duplicate the context.")
 										(then (return false)))
 
-									(set inner index)))))
+									(set outer type))
+								(else
+									(let callback
+										(call read_callable_syntax
+											&source &nodes nodes[type.to-u32]))
 
-					(set index index.inc)))
+									(if
+										(:or?
+											callback/error.gtz?
+											(call mentions_type_argument
+												&source &nodes callback/result name))
+										(@doc "Other nested types and callback results cannot carry this argument.")
+										(then (return false)))
+
+									(let-mut input callback/first)
+
+									(while input.not-ltz?
+										(@doc "Only the one paired receiver may observe the opaque pointer.")
+										(body
+											(if
+												(call mentions_type_argument
+													&source &nodes input name)
+												(@doc "A second receiver or a nested payload would grant additional access.")
+												(then
+													(if
+														(:or?
+															inner.not-ltz?
+															(:not?
+																(call context_reference
+																	&source &nodes input name)))
+														(@doc "Reject the ambiguous application before constructing a key.")
+														(then (return false)))
+
+													(set inner input)))
+
+											(set input nodes[input.to-u32]/next_sibling)))))))
+
+					(set index nodes[index.to-u32]/next_sibling)))
 
 			(return (:and? outer.not-ltz? inner.not-ltz?))))
 
