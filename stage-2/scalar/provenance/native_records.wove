@@ -5,11 +5,11 @@
 
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../loans.wove" (only is_c_inline_projection))
+	(use wove-file "../loans.wove" (only is_c_inline_projection writable_place))
 	(use wove-file "../native_record_reborrows.wove" (only is_native_record_formal_reborrow))
-	(use wove-file "../native_records.wove" (only is_readonly_native_record_reference))
+	(use wove-file "../native_records.wove" (only is_plain_native_record is_readonly_native_record_reference))
 	(use wove-file "../places.wove" (only (type PlaceOrigin)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference is_readable_slice is_writable_slice))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference is_readable_slice is_writable_slice slice_element_type))
 	(use wove-file "./capture.wove" (only capture_value_loans))
 	(use wove-file "./context.wove" (only (type ProvenanceContext)))
 	(use wove-file "./evaluation.wove" (only evaluated_provenance))
@@ -20,6 +20,69 @@
 	(use wove-file "./sets.wove" (only known_origin_set singleton_origin_set))
 	(use wove-file "./types.wove" (only origin_free_value_type))
 	(use wove-file "./values.wove" (only (type LoanOrigins) provenance_value proven_leaf_value retain_checked_shape))
+
+	(fn local_inline_receiver (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Only the original checked inline member of an independent writable local can receive an immediate scalar store.")
+		(body
+			(let view expressions[site.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_c_inline_projection view))
+					(:not? (call is_writable_slice view/type))
+					view/first.ltz?
+					(:ne? view/projection view/first))
+				(@doc "Parameters and indirect views require their own provenance.")
+				(then (return false)))
+
+			(let root expressions[view/first.to-u32])
+			(return
+				(:and?
+					(call is_operation root/kind Operation:LocalReference)
+					(call writable_place root)
+					(call is_plain_native_record &records root/type)
+					(call origin_free_value_type
+						&records (call slice_element_type &records view/type))))))
+
+	(fn inline_store_loan (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Hold the whole native local exclusively through evaluation of the index and value. Independent scalar reads stay disjoint from this exact binding.")
+		(body
+			(let view expressions[site.to-u32])
+			(let root expressions[view/first.to-u32])
+			(let identity site.to-u32.inc)
+
+			(if
+				(:not?
+					(call register_provenance_loan
+						(&mut context/loans) identity site
+						(PlaceOrigin:new (target root/target) (local true) (path -1i32)) true))
+				(@doc "A missing receiver loan cannot authorize the write.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(return
+				(call checked_native_borrow_value
+					(&mut context) view/type (LoanOrigins:new (identity lease))))))
+
+	(fn local_inline_store (params (context &ProvenanceContext) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (receiver u32) (incoming u32)) (returns bool)
+		(@doc "An immediate scalar write under the receiver loan has no heap allocation to update.")
+		(body
+			(if (:not? (call local_inline_receiver &records &expressions site))
+				(@doc "Genuine heap receivers keep the usual capture checks.")
+				(then (return false)))
+
+			(let view expressions[site.to-u32])
+			(let loan (call provenance_value &context/values receiver))
+			(let item (call provenance_value &context/values incoming))
+			(let input (call known_origin_transfer &context incoming))
+			(return
+				(:and?
+					loan/checked_shape
+					loan/loans/identity.nez?
+					(:eq? loan/type view/type)
+					(:eq? item/type (call slice_element_type &records view/type))
+					input/known
+					item/checked_shape))))
 
 	(fn is_native_record_formal_borrow (params (context &ProvenanceContext) (records &[]ScalarRecord) (row ScalarExpression)) (returns bool)
 		(@doc "Recognize an original readonly native-record formal role without granting its value proof. Even an invalid or incomplete retained signature cannot reinterpret that known borrowed formal as fresh storage.")
