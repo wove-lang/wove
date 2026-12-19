@@ -1880,7 +1880,19 @@ complete native record.
 
 A fixed native function can accept selected records in addition to its
 ordinary bounded byte view. Declare the original array relationship and a
-joint table of two earlier integer arguments, in signature order.
+table keyed by one integer argument anywhere in the signature, or by
+two earlier integer arguments in signature order. For example, a family
+argument following the buffer and its size can select the address type.
+
+```wove
+(@pragma
+  (c-ext-array address size)
+  (c-ext-array-selects family address
+    ("<sys/socket.h>" AF_INET (type "<netinet/in.h>" IPv4))
+    ("<sys/socket.h>" AF_INET6 (type "<netinet/in.h>" IPv6))))
+```
+
+With two selectors, the entire pair must match a row.
 
 ```wove
 (@pragma
@@ -1897,7 +1909,7 @@ joint table of two earlier integer arguments, in signature order.
 
 A header key before the first selector applies to both selectors unless
 the second has its own key. A key before just the second selector leaves
-the first local to the function's bridge. The caller imports both native
+the first local to the function's bridge. The caller imports the native
 constants. Each declaration must match its own provider and original
 name, even through an import alias. The row creates no import, include or prerequisite. Module-relative
 keys such as `"./options.h"` cannot establish provider identity across
@@ -1911,7 +1923,8 @@ do not participate in duplicate checks. At least one row must remain active.
 
 In a qualified row, a bare storage name still resolves in the function's
 bridge. Use `(type Name)` to require the named type from the same provider
-as the second selector. The caller supplies the actual native integer or
+as the last selector. Use `(type "<header.h>" Name)` to specify a type
+provider independently. The caller supplies the actual native integer or
 plain native record. An identical declaration in another provider does
 not match, even if it uses the same C spelling.
 
@@ -1929,7 +1942,7 @@ alternatives can carry a target guard. Repeating an active type through
 an alias or repeating a selector pair is an error. Each loan uses the
 exact size of its selected type.
 
-For a direct loan, both constants and the nominal native record or
+For a direct loan, all selectors and the nominal native record or
 integer alias must match the same row. A different alias with the same
 size cannot substitute for the declared object. Import aliases preserve identity. The original
 byte view determines whether the loan is shared or exclusive. Supply
