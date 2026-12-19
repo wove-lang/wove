@@ -707,7 +707,7 @@ Callers must copy before reuse if they need independent bytes.
 
 | Header | Removed surface and remaining requirement |
 | --- | --- |
-| `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_neta` and `inet_net_ntop` lend the destination. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. |
+| `arpa/inet.h` | Raw `inet_pton` and `inet_ntop` accept statically matched IPv4 and IPv6 families. Computed selectors remain unsupported. The optional network and NSAP parsers and formatters check caller storage. `inet_neta` and `inet_net_ntop` lend the destination. Use `native:copy-cstr` on a direct `inet_ntop`, `inet_neta` or `inet_net_ntop` call to preserve null or save an independent copy of the formatted text. `inet_nsap_ntoa` accepts null for native shared storage and restricts either result to immediate use. |
 | `dirent.h` | `readdir` and Linux `readdir64` now return nullable stream-backed records. Callers explicitly copy `d_name` within `d_reclen`. `scandir` and `scandirat` own counted rows and accept a synchronous filter and native `alphasort`. Linux extensions also include `versionsort` and the corresponding `64` forms. Wove comparators borrow both records through checked slots for one invocation. Selectors and comparators can read fixed fields and explicitly copy `d_name` during the call. Darwin uses the exact `d_namlen` plus a terminator because allocated rows can omit padding counted by `d_reclen`. The slots themselves stay opaque. Layouts without a proven readable text extent cannot grant copies. The deprecated `readdir_r` and `readdir64_r` take no capacity. A static `d_name` size check alone cannot establish the maximum native write across filesystems. `posix_getdents` needs a target exposing the native interface. |
 | `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` requires a writable static literal and synchronization covering all retained aliases until removal or replacement. Locals and computed strings remain unsupported. `getopt` accepts retained entry arguments with explicit resets on glibc and on Darwin with `optreset`. Exclude concurrent and reentrant use. Copy `optarg` only for a matched option taking an argument. Arbitrary vectors, dynamic specifications and escaping pointers remain unsupported. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
 | `stdlib.h` | `malloc`, `calloc`, `aligned_alloc` and `posix_memalign` produce opaque native allocations released by `free`. `realloc` and Linux `reallocarray` check each dynamic dimension for zero before entry. Zero-size replacement remains unavailable because failure does not establish ownership. Interior access and sized release need allocation extent and alignment evidence. |
@@ -1199,6 +1199,10 @@ output-buffer lender without granting pointer access; its native valid-domain
 and at-least-26-character storage requirements remain the caller's contract.
 Caller coordination of locale/timezone changes and native extension fields
 remains necessary. Native headers select compatibility/profile availability.
+
+For `asctime_r` and `ctime_r`, an explicit `native:copy-cstr` on the
+direct call preserves null or saves the formatted text including its newline.
+The native input range and output capacity requirements still apply.
 
 Optional `ctime_r` uses its original shared `Time` reference and mutable
 caller buffer, retaining only the latter through its opaque pointer result.
