@@ -839,9 +839,10 @@ The three floating conversions always write a present slot on normal return,
 including no-conversion and range cases, and expose their trusted original
 input relation for `native:position` and ordinary readonly parsing.
 
-For the six narrow integer conversions, a base literal of 0 or 2 through
-36 proves a present end slot is written into the original input on normal
-return. This includes no conversion and range errors. Use `native:position`
+For the six narrow integer conversions, a base of 0 or 2 through 36
+supplied as a literal or through immutable local aliases proves that a
+present end slot is written into the original input on normal return.
+This includes no conversion and range errors. Use `native:position`
 against that same input. A computed or out-of-domain base still reaches the
 native function and supplies no position proof. An invalid base can leave
 the output unspecified, so do not read it. Both lender histories remain
@@ -851,7 +852,8 @@ All sixteen wide numeric conversions below accept an explicit shared
 `WChar` view in addition to the original cursor. The compiler checks the
 view through the first wide NUL before native entry. A written end slot
 supports `native:position` in elements against that window for floating
-conversions and for integer conversions with literal base 0 or 2 through 36.
+conversions and for integer conversions with a base of 0 or 2 through 36
+supplied as a literal or through immutable local aliases.
 Raw cursor inputs and unproved bases supply no position proof.
 
 `wcstol`, `wcstoll`, `wcstoul` and `wcstoull` expose the original
