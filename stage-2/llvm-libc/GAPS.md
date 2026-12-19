@@ -32,6 +32,12 @@ and `WCHAR_MIN` and `WCHAR_MAX` from `stdint.h`. Use `limits.h` for
 `PTHREAD_STACK_MIN`. The audited `pthread.h` alone supplies that name
 only in the glibc extension profiles.
 
+Select pthread attributes, locks, conditions, keys and once controls through
+`sys/types.h` with the same ownership rules as `pthread.h`. Barrier types
+and spin locks require Linux. `unistd.h` and Darwin `sys/shm.h` forward
+`IntPtr` from `stdint.h`. These type exports load the defining provider
+only when selected.
+
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
