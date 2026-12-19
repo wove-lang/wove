@@ -388,6 +388,35 @@ _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t 
 		} \
 	})
 
+// Keep the extent on the original automatic binding, outside the native layout.
+#define wvrt_prefix_local(local) size_t wvrt_prefix_##local __attribute__((unused)) = 0
+
+// The ordinary capacity guard validates the captured count before narrowing.
+#define wvrt_prefix_offer(local, record, length, file, start, end) \
+	do { \
+		wvrt_check_c_record_capacity(record, length, file, start, end); \
+		wvrt_prefix_##local = (size_t)*(length); \
+	} while (0)
+
+// Failed calls do not promise an initialized length. Never inspect it on that edge.
+#define wvrt_prefix_commit(local, length, status) \
+	do { \
+		size_t wvrt_returned; \
+		if ((status) != 0 || __builtin_add_overflow(*(length), 0, &wvrt_returned)) { \
+			wvrt_prefix_##local = 0; \
+		} else if (wvrt_returned < wvrt_prefix_##local) { \
+			wvrt_prefix_##local = wvrt_returned; \
+		} \
+	} while (0)
+
+// Use the native member layout, including any padding before the requested field.
+#define wvrt_prefix_field(local, member, file, start, end) \
+	__extension__ ({ \
+		size_t wvrt_end = __builtin_offsetof(__typeof__(local), member) + sizeof((local).member); \
+		if (wvrt_end > wvrt_prefix_##local) wvrt_record_capacity_trap(file, start, end); \
+		(local).member; \
+	})
+
 // Reduce a native product to the slice's u32 domain while retaining failure priority.
 #define wvrt_check_c_bytes_native(view, size, count, file, start, end) \
 	__extension__ ({ \

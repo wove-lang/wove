@@ -299,6 +299,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Byte access | `(@pragma (c-ext-bytes buffer count))`; `c-ext-bytes-nonpositive buffer count` checks zero accessed bytes for a nonpositive count. |
 | Non-null byte backing | `(c-ext-nonnull buffer)` or `(c-ext-nonnull left right)` requires original bounded `u8` backing even at zero count; extent and permissions stay unchanged. |
 | Native query | Mark an integer-field struct with `(c-ext-query-record)` and the writer's formal with `(prior (@pragma (c-ext-zero-output)) (mut Action))`. Test the direct call for zero before reading fields. |
+| Bounded native query | Combine `(c-ext-bounded-query)` on an integer-field struct with `(c-ext-zero-output)` on the storage formal and `(c-ext-bounded-output address length)` on the writer. After a direct zero check, read complete fields within the offered and returned bytes. |
 | Native text inputs | Pair `(c-ext-variadic ...)` and `(c-ext-terminated-tail)` to mix promoted scalars with synchronous zero-terminated copies of shared native integer views. |
 | Native scalar outputs | Pair `(c-ext-variadic ...)` and `(c-ext-scalar-outputs)`. Pass distinct initialized scalar locals, as in `(call sscanf "42" "%d" (&mut number))`. Match every conversion to its exact native destination. |
 | Native record argument | `(params (value Pair))`; pass a complete non-owning native record by value under its declared C ABI. |
