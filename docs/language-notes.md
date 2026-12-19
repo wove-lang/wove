@@ -2192,6 +2192,19 @@ In addition to scalar signatures, an entry may accept one opaque scoped
 pointer. If it returns that pointer type, each return must supply the
 typed null directly. The input cannot escape through a return.
 
+A bridge can name a thread callback signature with its native typedef.
+For example, given the scoped pointer type `SpecificPointer`, declare
+
+```wove
+(type Start (fn-type (params SpecificPointer) (returns i32)) (c-type "thrd_start_t"))
+```
+
+Use `(run Start)` on a fixed native function with
+`(c-ext-callback-thread run)`. Clang initializes the declared native type
+from the checked argument. The same direct-reference, nullability and
+thread-entry rules apply as for an inline signature. The name grants
+no permission to store, return or indirectly call a callback.
+
 A fixed bridge may mark the parameter immediately following a single-pointer
 thread callback with `(c-ext-thread-input)`. Require `c-ext-static-mut-cstr`
 on this payload and optionally allow null with `c-ext-nullable`. The bridge

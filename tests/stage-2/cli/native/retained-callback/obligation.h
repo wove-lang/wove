@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 typedef int handle;
+typedef int (*worker_entry)(void *);
 #define OK 7
 static int saved;
 
 // Zero is a live identity and the result belongs to the entry.
-static inline int begin(handle *id, int (*run)(void *), void *data) {
+static inline int begin(handle *id, worker_entry run, void *data) {
     saved = run(data);
     *id = 0;
     return OK;
