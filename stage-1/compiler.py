@@ -4409,6 +4409,7 @@ class NativeDeclarations:
 				raise SourceError(node.line)
 			# The seed needs direct pointer checks only for a result borrowing the declared string view.
 			if not immediate:
+				# The sole from name must identify a c-ext-cstr-view. An unrelated origin cannot authorize direct pointer use.
 				if len(origins) != 1 or identifier(checked_form(origins[0], "from", 1).operands[0]) not in string_views:
 					raise SourceError(node.line)
 				text_field = None
