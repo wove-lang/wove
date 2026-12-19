@@ -2279,6 +2279,25 @@ wvrt_array *wvrt_snapshot_extended_cstr_at_span(const void *record, uintmax_t ex
 	return wvrt_snapshot_bounded_cstr_at_span(text, size - field_offset, wvrt_file, wvrt_start, wvrt_end);
 }
 
+// A reported record extent may include padding missing from an allocated copy.
+wvrt_array *wvrt_snapshot_exact_cstr_at_span(const void *record, uintmax_t extent,
+	uintmax_t length, size_t field_offset, size_t extent_end, size_t length_end,
+	int32_t file, uint32_t start, uint32_t end) {
+	const int saved_errno = errno;
+	// Prove room for the terminator before narrowing the length or forming the field pointer.
+	if (extent > UINT32_MAX || extent > SIZE_MAX || extent < extent_end || extent < length_end ||
+		field_offset >= extent || length >= extent - field_offset) {
+		wvrt_trap_at_span(file, start, end, "invalid C snapshot record extent");
+	}
+	const char *text = (const char *)record + field_offset;
+	const size_t count = (size_t)length;
+	// Never scan the alignment padding after the promised terminator.
+	if (memchr(text, 0, count) != NULL || text[count] != 0) {
+		wvrt_trap_at_span(file, start, end, "invalid C snapshot text length");
+	}
+	return wvrt_finish_cstr_snapshot(wvrt_try_copy_bytes(text, count), saved_errno, file, start, end);
+}
+
 // Copy the native text before invoking its release, including on copy failure.
 static wvrt_array *wvrt_snapshot_cstr(char *wvrttext, void (*wvrtrelease)(void *),
 	void (*wvrtchars_release)(char *), int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {

@@ -7,12 +7,13 @@
 	(use wove-file "../../c/mode.wove" (only (type CallbackBuffer) (type CallbackPair)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../../source/c_field_scope.wove" (only (value input_bytes) (value output_bytes)))
-	(use wove-file "../../source/c_snapshots.wove" (only native_name_pair))
+	(use wove-file "../../source/c_snapshots.wove" (only native_name_pair borrowed_text_field))
 	(use wove-file "../../source/module.wove" (only form_parts))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../callback_borrows.wove" (only callback_borrow_leaf))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression)))
-	(use wove-file "../records.wove" (only (type ScalarRecord) callable_leaf_type callable_leaf_next is_scoped_native_pointer is_native_integer))
+	(use wove-file "../native_records.wove" (only is_plain_native_record))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_place_reference is_mutable_place_reference place_reference_target callable_leaf_type callable_leaf_next is_scoped_native_pointer is_native_integer))
 
 	(fn buffer_operation (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (row ScalarExpression)) (returns bool)
 		(@doc "Identify an indexed byte operation on a direct scoped formal. The completed entry graph must establish direction and extent before emission.")
@@ -64,18 +65,60 @@
 
 	(let table_marker "c-ext-callback-cstrs")
 
-	(fn string_table (params (source &[]u8) (nodes &[]SourceNode) (signature SourceNode) (first i32)) (returns CallbackBuffer)
-		(@doc "Resolve an optional string table and its count by their unique native signature operands.")
+	(fn callback_text (params (source &[]u8) (nodes &[]SourceNode) (signature SourceNode) (first i32)) (returns CallbackBuffer)
+		(@doc "Resolve the one incoming text contract attached to a callback signature.")
 		(body
-			(match
-				(call native_name_pair
-					&source &nodes (call form_parts &source &nodes signature) &table_marker)
+			(let parts (call form_parts &source &nodes signature))
+			(let table (call native_name_pair &source &nodes parts &table_marker))
+
+			(match (call borrowed_text_field &source &nodes parts)
+				(@doc "Inline record text and indexed strings use distinct native layouts.")
+				(case Invalid (let site) (return (CallbackBuffer:Invalid site)))
+				(case Pair
+					(let field)
+
+					(match table
+						(@doc "Only one permission can describe this signature.")
+						(case Absent (return (CallbackBuffer:InlineText field)))
+						(case _ (return (CallbackBuffer:Invalid field)))))
+				(case Absent))
+
+			(match table
 				(@doc "Only an explicit pair of names can grant access to incoming text.")
 				(case Pair
 					(let name)
 					(return (CallbackBuffer:Strings (call pair &source &nodes first name))))
 				(case Invalid (let site) (return (CallbackBuffer:Invalid site)))
 				(case Absent (return CallbackBuffer:Opaque)))))
+
+	(fn valid_inline_text (params (records &[]ScalarRecord) (first i32)) (returns bool)
+		(@doc "A field contract applies uniformly to direct shared records or the checked projections of pointer slots.")
+		(body
+			(let-mut leaf first)
+			(let-mut identity 0u32)
+
+			(while leaf.not-ltz?
+				(@doc "Every receiver must be a shared reference to the same plain native record.")
+				(body
+					(let item (call callback_borrow_leaf &records leaf))
+					(let receiver item/receiver)
+
+					(if
+						(:or?
+							(:not? (call is_place_reference receiver))
+							(call is_mutable_place_reference receiver)
+							(:and? identity.nez? (:ne? identity receiver)))
+						(@doc "A mutable, heterogeneous or unprojected operand cannot inherit a text layout.")
+						(then (return false)))
+
+					(set identity receiver)
+					(set leaf item/next)))
+
+			(return
+				(:and?
+					identity.nez?
+					(call is_plain_native_record
+						&records (call place_reference_target &records identity))))))
 
 	(fn valid_table (params (records &[]ScalarRecord) (first i32) (relation CallbackPair)) (returns bool)
 		(@doc "Check the actual scoped pointer and independent integer count before registering the callback.")

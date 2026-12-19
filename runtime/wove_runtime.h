@@ -1171,6 +1171,22 @@ wvrt_array *wvrt_snapshot_extended_cstr_at_span(const void *record, uintmax_t ex
 			(file), (start), (end)); \
 	})
 
+wvrt_array *wvrt_snapshot_exact_cstr_at_span(const void *record, uintmax_t extent,
+	uintmax_t length, size_t field_offset, size_t extent_end, size_t length_end,
+	int32_t file, uint32_t start, uint32_t end);
+
+// A short allocation guarantees the text through length plus its terminator, even when extent includes padding.
+#define WVRT_SNAPSHOT_EXACT_CSTR_FIELD_AT_SPAN(result, field, extent, length, file, start, end) \
+	__extension__ ({ \
+		__auto_type wvrt_record = (result); \
+		wvrt_record == NULL ? NULL : wvrt_snapshot_exact_cstr_at_span( \
+			wvrt_record, (uintmax_t)WVRT_INTEGER_EXTENT(wvrt_record->extent), \
+			(uintmax_t)WVRT_INTEGER_EXTENT(wvrt_record->length), offsetof(__typeof__(*wvrt_record), field), \
+			offsetof(__typeof__(*wvrt_record), extent) + sizeof(wvrt_record->extent), \
+			offsetof(__typeof__(*wvrt_record), length) + sizeof(wvrt_record->length), \
+			(file), (start), (end)); \
+	})
+
 wvrt_array *wvrt_snapshot_cstr_at_span(char *wvrt_text, void (*wvrt_release)(void *),
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 wvrt_array *wvrt_snapshot_chars_at_span(char *wvrt_text, void (*wvrt_release)(char *),
