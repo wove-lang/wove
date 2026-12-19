@@ -131,6 +131,65 @@ class TransactionTests(unittest.TestCase):
         publish.recover(self.remote, self.remote.release(), self.remote.transaction())
         self.assertEqual(set(self.remote.assets(self.remote.info)), set(package.FILES))
 
+    # Finalization removes only scratch assets and can safely replay after losing its response.
+    def test_verified_cleanup_preserves_installed_assets(self):
+        self.deliver()
+        assets = self.remote.assets(self.remote.info)
+        expected = {name: assets[name] for name in package.FILES}
+        publish.finalize(self.remote, f"{20:040x}", 20, 1)
+        publish.finalize(self.remote, f"{20:040x}", 20, 1)
+        self.assertEqual(self.remote.assets(self.remote.info), expected)
+        self.assertEqual(self.remote.stable(), candidate(20))
+        self.assertEqual(self.remote.tag(), f"{20:040x}")
+
+    # A delayed job must leave a replacement from another run or attempt intact.
+    def test_stale_cleanup_leaves_current_marker_and_backups(self):
+        self.deliver()
+        before = copy.deepcopy(self.remote.rows)
+        publish.finalize(self.remote, f"{20:040x}", 19, 1)
+        publish.finalize(self.remote, f"{20:040x}", 20, 2)
+        publish.finalize(self.remote, f"{19:040x}", 20, 1)
+        self.assertEqual(self.remote.rows, before)
+
+    # A failed check must leave rollback to the serialized recovery path.
+    def test_uncertified_cleanup_preserves_rollback(self):
+        self.deliver()
+        before = copy.deepcopy(self.remote.rows)
+        # Both incomplete and terminal negative results must retain all recovery data.
+        for verdict in (None, False):
+            self.remote.verdict = verdict
+            with self.assertRaisesRegex(RuntimeError, "leave backups intact"):
+                publish.finalize(self.remote, f"{20:040x}", 20, 1)
+            self.assertEqual(self.remote.rows, before)
+        publish.recover(self.remote, self.remote.release(), self.remote.transaction())
+        self.assert_restored()
+
+    # Passing checks cannot authorize deletion after the public tag or payload changes.
+    def test_cleanup_rechecks_published_identity(self):
+        self.deliver()
+        self.remote.ref = f"{30:040x}"
+        with self.assertRaisesRegex(RuntimeError, "verification mismatch"):
+            publish.finalize(self.remote, f"{20:040x}", 20, 1)
+        self.remote.ref = f"{20:040x}"
+        asset = self.remote.assets(self.remote.info)[package.ARCHIVES[0]]
+        self.remote.rows[asset["id"]]["data"] = b"changed"
+        with self.assertRaisesRegex(RuntimeError, "verification mismatch"):
+            publish.finalize(self.remote, f"{20:040x}", 20, 1)
+        publish.recover(self.remote, self.remote.release(), self.remote.transaction())
+        self.assert_restored()
+
+    # Simulate interruption after deleting backups and before deleting the transaction marker.
+    def test_next_publisher_resumes_verified_cleanup(self):
+        self.deliver()
+        self.remote.fault = ("delete", publish.TRANSACTION)
+        with self.assertRaisesRegex(RuntimeError, "injected"):
+            publish.finalize(self.remote, f"{20:040x}", 20, 1)
+        self.assertEqual(self.remote.transaction()["run_id"], 20)
+        self.assertTrue(self.deliver(30))
+        self.assertEqual(self.remote.stable(), candidate(30))
+        self.assertEqual(self.remote.transaction()["before"], {
+            name: package.digest(data) for name, data in candidate(20).items()})
+
     def test_api_faults_restore_bytes_tag_and_metadata(self):
         for fault in (("rename", package.ARCHIVES[1]),
                       ("metadata", "Nightly"), ("rename", "SHA256SUMS")):

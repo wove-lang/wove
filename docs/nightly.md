@@ -68,9 +68,9 @@ Tar membership and regular-file modes are checked, including executable mode.
 
 Inside that group, `Publish` uploads releases and the `Verify` matrix downloads
 them; neither builds another compiler. One publisher downloads the complete artifact set, checks all source-commit and
-byte-hash records, and stages every release asset. Only this job has
-`contents: write` (and read access to previous workflow-job results). The caller
-grants that permission ceiling to the reusable workflow; it executes no steps.
+byte-hash records, and stages every release asset. Only the publisher and cleanup job have
+`contents: write` and read access to workflow-job results. The caller
+grants that permission ceiling to the reusable workflow.
 Actual build and post-publication verification jobs explicitly select read-only
 permissions, as do the ordinary CI tests. PR Zero also runs
 the isolated transaction tests.
@@ -114,9 +114,12 @@ identical candidate can repeat its read-only checks without replacing assets.
 
 A **post-publication native failure is not an immediate remote rollback**: those
 jobs cannot write releases. It fails the nightly workflow and retains the
-recoverable prior set until the next authorized publisher restores it. A pending
-transaction is not called last-known-good. Backups are removed only once native
-verification succeeded (by the next publisher), or after a complete restoration.
+recoverable prior set until the next authorized publisher restores it. After all three
+native checks pass, the cleanup job takes the same publication lock. It matches
+the run, publication attempt and commit against the marker, rechecks the tag,
+download hashes and job results, then deletes the recovery copies and the marker
+last. A delayed job leaves a newer transaction alone. If cleanup is interrupted,
+the next publisher can finish it.
 A failed build never starts publication and leaves the prior nightly untouched.
 There is no dated public release or retention workflow.
 
