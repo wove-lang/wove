@@ -119,9 +119,12 @@ The socket providers expose caller-owned generic, IPv4, IPv6 and Unix
 addresses, linger settings, Linux credentials, packet information, IPv4
 options and fixed multicast requests. Fill family, network-order values
 and any Darwin length fields explicitly. `bind`, `connect`, `sendto` and
-`getnameinfo` accept shared IPv4 and IPv6 records with the same local’s
-full byte size converted to `SockLen`, or a live resolver pair. Direct
-Unix addresses, variable lengths and generic storage stay gated. The storage in
+`getnameinfo` accept shared IPv4, IPv6 and Unix pathname records with the same
+local’s full byte size converted to `SockLen`, or a live resolver pair.
+Use `AF_UNIX`, a nonempty terminated `sun_path` and the full `sun_len` on
+Darwin. The glibc numeric service query returns the pathname. Darwin
+returns `EAI_FAMILY` for that query. Variable lengths, unnamed and binary
+abstract addresses and generic storage stay gated. The storage in
 group requests stays opaque. Variable-length source filters, control
 message tails and interpretation of truncated output remain unsupported.
 
