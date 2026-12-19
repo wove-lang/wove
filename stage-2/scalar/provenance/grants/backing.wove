@@ -14,12 +14,12 @@
 	(use wove-file "../loans.wove" (only provenance_loan))
 	(use wove-file "../result_bounds.wove" (only (type ResultBound) (type ResultBoundOrigins) absent_result_bound result_bound result_bound_count known_result_bounds))
 	(use wove-file "../sets.wove" (only origin_set_row origin_set_member))
-	(use wove-file "./backing_paths.wove" (only checked_relative_backing_path backing_path_depth append_backing_path backing_path_relation))
+	(use wove-file "./backing_paths.wove" (only (type BackingRelation) checked_relative_backing_path backing_path_depth append_backing_path backing_path_relation))
 	(use wove-file "./flow.wove" (only grant_state grant_count grant_ancestor))
 	(use wove-file "./holder_slots.wove" (only holder_slot))
 	(use wove-file "./incoming_domains.wove" (only incoming_backing_parameter))
 	(use wove-file "./local_storage.wove" (only independent_local_storage))
-	(use wove-file "./origin_kind.wove" (only (type GrantOriginKind)))
+	(use wove-file "./origin_kind.wove" (only (type GrantRoot) (type IncomingRoot) missing_root same_grant_root))
 	(use wove-file "./origins.wove" (only checked_grant_origin))
 	(use wove-file "./recipes.wove" (only (type GrantRecipe) grant_recipe))
 	(use wove-file "./result_current.wove" (only current_result_leaf))
@@ -28,20 +28,14 @@
 	(struct GrantBacking
 		(@doc "One access-local normalized span retains the untouched concrete storage namespace or an exact incoming root and checked relative static path. Independent marks a separately proved actual callee-owned local storage root, never permission or a generic concrete-versus-abstract exemption. Unknown path zero conservatively overlaps and never proves coverage.")
 		(fields
-			(kind GrantOriginKind)
-			(root u32)
-			(origin PlaceOrigin)
+			(root GrantRoot)
 			(path u32)
 			(independent bool)))
 
 	(fn unknown_grant_span (params) (returns GrantBacking)
 		(@doc "Missing, colliding or cyclic backing metadata cannot authorize access or certify disjointness.")
 		(body
-			(return
-				(GrantBacking:new
-					(kind GrantOriginKind:Unknown) (root 0u32)
-					(origin (PlaceOrigin:new (target -1i32) (local false) (path -1i32))) (path 0u32)
-					(independent false)))))
+			(return (GrantBacking:new (root GrantRoot:Unknown) (path 0u32) (independent false)))))
 
 	(fn concrete_backing_span (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (origin PlaceOrigin)) (returns GrantBacking)
 		(@doc "Normalize only original checked static Wove storage paths. Existing dynamic conflict normalization remains conservative; unsupported native or pointer-hop paths stay unknown rather than becoming whole or disjoint storage.")
@@ -115,8 +109,7 @@
 				(:and? path.nez? (call independent_local_storage &context &records origin)))
 			(return
 				(GrantBacking:new
-					(kind GrantOriginKind:Concrete) (root 0u32) (origin origin) (path path)
-					(independent independent)))))
+					(root (GrantRoot:Concrete origin)) (path path) (independent independent)))))
 
 	(fn concrete_pointer_binding_slot (params (context &ProvenanceContext) (statements &[]ScalarStatement) (origin PlaceOrigin)) (returns GrantBacking)
 		(@doc "A canonical whole local pointer write names the actual callee-owned descriptor slot. Its initialized declaration proves only physical slot independence; pointee backing, permissions, parents and replacement lifetime remain separate obligations.")
@@ -153,9 +146,7 @@
 				(then (return (call unknown_grant_span))))
 
 			(return
-				(GrantBacking:new
-					(kind GrantOriginKind:Concrete) (root 0u32) (origin origin) (path 1u32)
-					(independent true)))))
+				(GrantBacking:new (root (GrantRoot:Concrete origin)) (path 1u32) (independent true)))))
 
 	(fn checked_grant_backing (params (context (mut ProvenanceContext)) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (identity u32)) (returns GrantBacking)
 		(@doc "Follow only actual active primary parents and immutable checked subset recipes. Parent scope fences are deliberately absent from this resolver; they restrict permission/lifetime separately.")
@@ -178,30 +169,21 @@
 						(then
 							(let origin (call checked_grant_origin &context current))
 
-							(if (:eq? origin/kind GrantOriginKind:Unknown)
-								(@doc "Unknown original origin metadata cannot establish a span.")
-								(then (return (call unknown_grant_span))))
-
-							(if (:eq? origin/kind GrantOriginKind:ResultGroup)
-								(@doc "A result collector is a nonphysical lifetime fence and can never normalize as an address. Each output leaf instead has its own current opaque domain, whose source envelope is compared separately.")
-								(then (return (call unknown_grant_span))))
-
-							(if (:eq? origin/kind GrantOriginKind:ResultLeaf)
-								(@doc "Only an actual current output and retained original collector establish this opaque leaf root; metadata or history membership alone cannot recreate it.")
-								(then
+							(match origin/evidence
+								(@doc "Only a concrete grant carries a place. Opaque roots normalize by their own retained identity.")
+								(case Unknown (return (call unknown_grant_span)))
+								(case ResultGroup (return (call unknown_grant_span)))
+								(case ResultLeaf
 									(if (:not? (call current_result_leaf &context current))
 										(@doc "An opaque output leaf must still be current before its backing is used.")
 										(then (return (call unknown_grant_span))))
 
 									(set backing
 										(GrantBacking:new
-											(kind GrantOriginKind:ResultLeaf) (root current)
-											(origin origin/origin) (path 1u32) (independent false)))
-									(break)))
-
-							(if (:eq? origin/kind GrantOriginKind:HolderSlot)
-								(@doc "Every reference to the same actual materialized physical holder shares that holder's explicit backing root. Distinct acquisition IDs never certify disjointness within one slot.")
-								(then
+											(root (GrantRoot:ResultLeaf current)) (path 1u32)
+											(independent false)))
+									(break))
+								(case HolderSlot
 									(let held (call holder_slot &context/holder_slots current))
 
 									(if held/source.ltz?
@@ -210,21 +192,23 @@
 
 									(set backing
 										(GrantBacking:new
-											(kind GrantOriginKind:HolderSlot)
-											(root held/source.to-u32.inc) (origin origin/origin)
+											(root (GrantRoot:HolderSlot held/source.to-u32.inc))
 											(path held/relative) (independent true)))
-									(break)))
-
-							(if (:eq? origin/kind GrantOriginKind:Concrete)
-								(@doc "Concrete storage compares its original namespace; complete incoming fields and outer slots use their distinct abstract roots.")
-								(then
+									(break))
+								(case Concrete
+									(let place)
 									(set backing
 										(call concrete_backing_span
-											(&mut context) &records &expressions origin/origin)))
-								(else
+											(&mut context) &records &expressions place)))
+								(case Incoming
+									(let contract)
 									(set backing
 										(GrantBacking:new
-											(kind origin/kind) (root current) (origin origin/origin)
+											(root
+												(GrantRoot:Incoming
+													(IncomingRoot:new
+														(domain contract/domain)
+														(identity current))))
 											(path 1u32) (independent false)))))
 
 							(break)))
@@ -246,7 +230,7 @@
 					(:push recipes recipe)
 					(set current state/parent)))
 
-			(if (:eq? backing/kind GrantOriginKind:Unknown)
+			(if (call missing_root backing/root)
 				(@doc "An unknown parent backing cannot establish a derived span.")
 				(then (return (call unknown_grant_span))))
 
@@ -263,74 +247,64 @@
 
 			(return backing)))
 
-	(fn physical_grant_backing_relation (params (context &ProvenanceContext) (left GrantBacking) (right GrantBacking)) (returns u8)
+	(fn physical_grant_backing_relation (params (context &ProvenanceContext) (left GrantBacking) (right GrantBacking)) (returns BackingRelation)
 		(@doc "Compare only normalized spans in one proved original domain. Different concrete bindings are independent; different abstract roots retain the incoming complete-call compatibility contract. Cross-domain uncertainty remains conservative overlap.")
 		(body
-			(if
-				(:or?
-					(:eq? left/kind GrantOriginKind:Unknown)
-					(:eq? right/kind GrantOriginKind:Unknown))
+			(if (:or? (call missing_root left/root) (call missing_root right/root))
 				(@doc "Unknown spans conservatively overlap.")
-				(then (return 4u8)))
+				(then (return BackingRelation:Unknown)))
 
-			(if
-				(:or?
-					(:and?
-						(:eq? left/kind GrantOriginKind:HolderSlot)
-						(:ne? right/kind GrantOriginKind:HolderSlot))
-					(:and?
-						(:eq? right/kind GrantOriginKind:HolderSlot)
-						(:ne? left/kind GrantOriginKind:HolderSlot)))
-				(@doc "An actual materialized by-value Carrier occupies separate physical storage from named slots, incoming slots and buffer referents. Other references to that holder normalize to this same explicit holder domain and still compare their exact checked subpaths.")
-				(then (return 0u8)))
+			(match left/root
+				(@doc "Compare concrete bindings directly. Abstract roots compare within their exact identity namespace.")
+				(case Concrete
+					(let a)
 
-			(if
-				(:and?
-					(:eq? left/kind GrantOriginKind:Concrete)
-					(:eq? right/kind GrantOriginKind:Concrete))
-				(@doc "An abstract identity is never compared as a concrete SourceNode or physical variable slot.")
-				(then
-					(if
-						(:not?
-							(call same_binding
-								left/origin/target left/origin/local right/origin/target
-								right/origin/local))
-						(@doc "Distinct checked concrete bindings have independent storage.")
-						(then (return 0u8)))
+					(match right/root
+						(@doc "A distinct holder is disjoint. A raw parameter can still overlap incoming storage.")
+						(case Concrete
+							(let c)
 
-					(return
-						(call backing_path_relation &context/backing_paths left/path right/path))))
+							(if (:not? (call same_binding a/target a/local c/target c/local))
+								(@doc "Distinct checked bindings are independent.")
+								(then (return BackingRelation:Disjoint)))
 
-			(if
-				(:and?
-					(:ne? left/kind GrantOriginKind:Concrete)
-					(:ne? right/kind GrantOriginKind:Concrete))
-				(@doc "Distinct complete incoming roots coexist only under the mandatory caller compatibility premise, with field backing and outer slot identity kept separate.")
-				(then
-					(if (:or? (:ne? left/kind right/kind) (:ne? left/root right/root))
-						(@doc "Distinct proved abstract domains or roots have independent backing.")
-						(then (return 0u8)))
+							(return
+								(call backing_path_relation
+									&context/backing_paths left/path right/path)))
+						(case HolderSlot (let slot) (return BackingRelation:Disjoint))
+						(case _
+							(if (:and? left/independent left/path.nez?)
+								(@doc "Only an independently proved local can exclude incoming backing.")
+								(then (return BackingRelation:Disjoint))))))
+				(case HolderSlot
+					(let slot)
+
+					(if (:not? (call same_grant_root left/root right/root))
+						(@doc "A physical slot is distinct from other roots.")
+						(then (return BackingRelation:Disjoint)))
 
 					(return
-						(call backing_path_relation &context/backing_paths left/path right/path))))
+						(call backing_path_relation &context/backing_paths left/path right/path)))
+				(case _
+					(match right/root
+						(@doc "Compare incoming roots directly unless the right operand is concrete storage.")
+						(case Concrete
+							(let place)
 
-			(if
-				(:or?
-					(:and?
-						left/independent
-						left/path.nez?
-						(:ne? right/kind GrantOriginKind:Concrete))
-					(:and?
-						right/independent
-						right/path.nez?
-						(:ne? left/kind GrantOriginKind:Concrete)))
-				(@doc "A checked callee-local physical slot or genuine owned allocation cannot be the backing of an incoming caller borrow. This access-local typed proof excludes local pointer/view referents and every unsupported path; concrete naming alone proves nothing across these domains.")
-				(then (return 0u8)))
+							(if (:and? right/independent right/path.nez?)
+								(@doc "A proved local has no incoming aliases.")
+								(then (return BackingRelation:Disjoint))))
+						(case _
+							(if (:not? (call same_grant_root left/root right/root))
+								(@doc "Distinct incoming namespaces or identities are disjoint.")
+								(then (return BackingRelation:Disjoint)))
 
-			(let incoming_left
-				(call incoming_backing_parameter &context left/kind left/root left/origin))
-			(let incoming_right
-				(call incoming_backing_parameter &context right/kind right/root right/origin))
+							(return
+								(call backing_path_relation
+									&context/backing_paths left/path right/path))))))
+
+			(let incoming_left (call incoming_backing_parameter &context left/root))
+			(let incoming_right (call incoming_backing_parameter &context right/root))
 
 			(if
 				(:and?
@@ -338,69 +312,78 @@
 					incoming_right.not-ltz?
 					(:ne? incoming_left incoming_right))
 				(@doc "Every Carrier-aware caller now proves compatibility of all actual arguments, including ordinary raw and captured readonly arguments. Only distinct exact incoming parameters may use that premise across raw and Carrier domains; unknown/local referents and the same incoming parameter remain conservative overlap.")
-				(then (return 0u8)))
+				(then (return BackingRelation:Disjoint)))
 
-			(return 4u8)))
+			(return BackingRelation:Unknown)))
 
 	(fn result_bound_from_backing (params (context &ProvenanceContext) (backing GrantBacking)) (returns ResultBound)
 		(@doc "Freeze the current establishing envelope for a normalized opaque root before readonly comparison. Ordinary spans retain their original physical namespace; no output path is appended to unknown source offsets.")
 		(body
-			(if (:or? (:eq? backing/kind GrantOriginKind:Unknown) backing/path.eqz?)
+			(if (:or? (call missing_root backing/root) backing/path.eqz?)
 				(@doc "A frozen result bound requires known backing and a normalized path.")
 				(then (return (call absent_result_bound))))
 
 			(let-mut envelope (ResultBoundOrigins:new (identity 0u32)))
 			(let-mut actual 0u32)
 
-			(if (:eq? backing/kind GrantOriginKind:ResultLeaf)
-				(@doc "The output leaf's intrinsic mode determines its possible backing, even when the requested access is readonly. A shared use of a mutable output does not broaden its source meaning to unrelated history.")
-				(then
-					(if (:not? (call current_result_leaf &context backing/root))
+			(match backing/root
+				(@doc "Freeze the establishing envelope only for an actual opaque output.")
+				(case ResultLeaf
+					(let identity)
+
+					(if (:not? (call current_result_leaf &context identity))
 						(@doc "Only a current opaque result leaf can freeze its establishing envelope.")
 						(then (return (call absent_result_bound))))
 
-					(let leaf (call result_leaf &context/result_schemas backing/root))
+					(let leaf (call result_leaf &context/result_schemas identity))
 					(let budget (call result_budget &context/flow leaf/group))
 					(set envelope (if leaf/exclusive
 						(@doc "Select the envelope for the leaf's actual mutable or readonly mode.")
 						(then budget/mutable)
 						(else budget/readonly)))
-					(set actual backing/root)))
+					(set actual identity))
+				(case _))
 
 			(return
 				(ResultBound:new
-					(loan actual) (kind backing/kind) (root backing/root) (origin backing/origin)
-					(path backing/path) (independent backing/independent) (envelope envelope)
+					(loan actual) (root backing/root) (path backing/path)
+					(independent backing/independent) (envelope envelope)
 					(authority actual.nez?)))))
 
 	(fn current_result_bound_certificate (params (context &ProvenanceContext) (bound ResultBound)) (returns bool)
 		(@doc "Only an actual typed source occurrence still retained under the same establishing group envelope can use its canonical sibling certificate. Passive history and later reused call-site metadata never certify disjointness or current permission.")
 		(body
-			(if
-				(:or?
-					bound/authority.not?
-					(:ne? bound/kind GrantOriginKind:ResultLeaf)
-					bound/loan.eqz?
-					(:not? (call current_result_leaf &context bound/root))
-					(:and?
-						(:ne? bound/loan bound/root)
-						(:not? (call grant_ancestor &context/flow/grants bound/root bound/loan))))
-				(@doc "Current actual input and original opaque root remain separate identities; a checked derived source may retain the root only through its real primary backing chain.")
-				(then (return false)))
+			(match bound/root
+				(@doc "Only a retained result leaf can certify an establishing envelope.")
+				(case ResultLeaf
+					(let identity)
 
-			(let source (call grant_state &context/flow/grants bound/loan))
+					(if
+						(:or?
+							bound/authority.not?
+							bound/loan.eqz?
+							(:not? (call current_result_leaf &context identity))
+							(:and?
+								(:ne? bound/loan identity)
+								(:not?
+									(call grant_ancestor &context/flow/grants identity bound/loan))))
+						(@doc "Current actual input and original opaque root remain separate identities; a checked derived source may retain the root only through its real primary backing chain.")
+						(then (return false)))
 
-			(if source/active.not?
-				(@doc "An inactive source occurrence cannot certify a result bound.")
-				(then (return false)))
+					(let source (call grant_state &context/flow/grants bound/loan))
 
-			(let leaf (call result_leaf &context/result_schemas bound/root))
-			(let budget (call result_budget &context/flow leaf/group))
-			(let envelope (if leaf/exclusive
-				(@doc "Read the establishing budget in the leaf's exact access mode.")
-				(then budget/mutable)
-				(else budget/readonly)))
-			(return (:eq? envelope/identity bound/envelope/identity))))
+					(if source/active.not?
+						(@doc "An inactive source occurrence cannot certify a result bound.")
+						(then (return false)))
+
+					(let leaf (call result_leaf &context/result_schemas identity))
+					(let budget (call result_budget &context/flow leaf/group))
+					(let envelope (if leaf/exclusive
+						(@doc "Read the establishing budget in the leaf's exact access mode.")
+						(then budget/mutable)
+						(else budget/readonly)))
+					(return (:eq? envelope/identity bound/envelope/identity)))
+				(case _ (return false)))))
 
 	(fn result_bound_backing (params (bound ResultBound)) (returns GrantBacking)
 		(@doc "Convert immutable normalized physical data for the original domain comparison only. An opaque envelope remains separate and cannot acquire a physical containment assertion through this conversion.")
@@ -411,61 +394,65 @@
 
 			(return
 				(GrantBacking:new
-					(kind bound/kind) (root bound/root) (origin bound/origin) (path bound/path)
-					(independent bound/independent)))))
+					(root bound/root) (path bound/path) (independent bound/independent)))))
 
-	(fn result_bound_relation (params (context &ProvenanceContext) (left ResultBound) (right ResultBound) (remaining u32)) (returns u8)
+	(fn result_bound_relation (params (context &ProvenanceContext) (left ResultBound) (right ResultBound) (remaining u32)) (returns BackingRelation)
 		(@doc "Compare every possible frozen source pair conservatively. This worker returns disjoint or unknown overlap only; an envelope never proves equality or either containment direction. Nested opaque inputs use their immutable establishing snapshots, never a later flow budget lookup for meaning.")
 		(body
 			(if
 				(:or?
 					remaining.eqz?
-					(:eq? left/kind GrantOriginKind:Unknown)
-					(:eq? right/kind GrantOriginKind:Unknown)
+					(call missing_root left/root)
+					(call missing_root right/root)
 					left/path.eqz?
-					right/path.eqz?
-					(:eq? left/kind GrantOriginKind:ResultGroup)
-					(:eq? right/kind GrantOriginKind:ResultGroup))
+					right/path.eqz?)
 				(@doc "Absent paths, nonphysical collectors and exhausted expansion cannot become disjoint through an empty or malformed traversal.")
-				(then (return 4u8)))
+				(then (return BackingRelation:Unknown)))
 
-			(let first (:eq? left/kind GrantOriginKind:ResultLeaf))
-			(let second (:eq? right/kind GrantOriginKind:ResultLeaf))
+			(match left/root
+				(@doc "Expand the frozen envelope of an opaque result before comparing ordinary physical backing.")
+				(case ResultLeaf
+					(let first)
 
-			(if
-				(:and?
-					first
-					second
-					(call current_result_bound_certificate &context left)
-					(call current_result_bound_certificate &context right))
-				(@doc "Current same-group output occurrences may use the mandatory callee certificate independently of conservative envelope overlap. Frozen passive histories and stale snapshots cannot supply that certificate.")
-				(then
-					(let a (call result_leaf &context/result_schemas left/root))
-					(let b (call result_leaf &context/result_schemas right/root))
+					(match right/root
+						(@doc "Only two current opaque leaves can establish disjointness by their original collector.")
+						(case ResultLeaf
+							(let second)
 
-					(if (:eq? left/root right/root)
-						(@doc "An exact current leaf has checked relative static subpaths; this data-only comparison still supplies no coverage result.")
-						(then
-							(let relation
-								(call backing_path_relation
-									&context/backing_paths left/path right/path))
-							(return (if relation.eqz?
-								(@doc "An envelope proves only disjointness; every other physical relation remains overlap.")
-								(then 0u8)
-								(else 4u8)))))
+							(if
+								(:and?
+									(call current_result_bound_certificate &context left)
+									(call current_result_bound_certificate &context right))
+								(@doc "Current same-group output occurrences may use the mandatory callee certificate independently of conservative envelope overlap. Frozen passive histories and stale snapshots cannot supply that certificate.")
+								(then
+									(let a (call result_leaf &context/result_schemas first))
+									(let b (call result_leaf &context/result_schemas second))
 
-					(if (:and? (:eq? a/group b/group) (:or? a/exclusive b/exclusive))
-						(@doc "Distinct canonical siblings of one exclusive result group are disjoint.")
-						(then (return 0u8)))))
+									(if (:eq? first second)
+										(@doc "An exact current leaf has checked relative static subpaths; this data-only comparison still supplies no coverage result.")
+										(then
+											(let relation
+												(call backing_path_relation
+													&context/backing_paths left/path right/path))
+											(return
+												(if (:eq? relation BackingRelation:Disjoint)
+													(@doc "An envelope proves only disjointness; every other physical relation remains overlap.")
+													(then BackingRelation:Disjoint)
+													(else BackingRelation:Unknown)))))
 
-			(if first
-				(@doc "Expand one immutable possible-source envelope at a time; all candidate pairs must be disjoint before the complete comparison can be disjoint.")
-				(then
+									(if
+										(:and?
+											(:eq? a/group b/group)
+											(:or? a/exclusive b/exclusive))
+										(@doc "Distinct canonical siblings of one exclusive result group are disjoint.")
+										(then (return BackingRelation:Disjoint))))))
+						(case _))
+
 					(if
 						(:not?
 							(call known_result_bounds &context/values/result_bounds left/envelope))
 						(@doc "An unknown frozen envelope cannot prove disjointness.")
-						(then (return 4u8)))
+						(then (return BackingRelation:Unknown)))
 
 					(let rows
 						(call origin_set_row
@@ -480,68 +467,78 @@
 							(let child (call result_bound &context/values/result_bounds identity))
 
 							(if
-								(:nez?
-									(call result_bound_relation &context child right remaining.dec))
+								(:ne?
+									(call result_bound_relation &context child right remaining.dec)
+									BackingRelation:Disjoint)
 								(@doc "Every candidate in the frozen envelope must be disjoint.")
-								(then (return 4u8)))))
+								(then (return BackingRelation:Unknown)))))
 
-					(return 0u8)))
-
-			(if second
-				(@doc "Compare a right-side opaque envelope through the same bounded symmetric proof.")
-				(then (return (call result_bound_relation &context right left remaining.dec))))
+					(return BackingRelation:Disjoint))
+				(case _
+					(match right/root
+						(@doc "Put the only opaque side first for envelope expansion.")
+						(case ResultLeaf
+							(let second)
+							(return (call result_bound_relation &context right left remaining.dec)))
+						(case _))))
 
 			(let relation
 				(call physical_grant_backing_relation
 					&context (call result_bound_backing left) (call result_bound_backing right)))
-			(return (if relation.eqz?
-				(@doc "Retain only a proved disjoint relation from an envelope comparison.")
-				(then 0u8)
-				(else 4u8)))))
+			(return
+				(if (:eq? relation BackingRelation:Disjoint)
+					(@doc "Retain only a proved disjoint relation from an envelope comparison.")
+					(then BackingRelation:Disjoint)
+					(else BackingRelation:Unknown)))))
 
-	(fn grant_backing_relation (params (context &ProvenanceContext) (left GrantBacking) (right GrantBacking)) (returns u8)
+	(fn grant_backing_relation (params (context &ProvenanceContext) (left GrantBacking) (right GrantBacking)) (returns BackingRelation)
 		(@doc "Opaque result envelopes are handled before every original distinct-domain shortcut. Only the same actual current output leaf supplies exact path equality/coverage; other envelopes prove disjointness only when all frozen candidate pairs are disjoint.")
 		(body
-			(if
-				(:or?
-					(:eq? left/kind GrantOriginKind:Unknown)
-					(:eq? right/kind GrantOriginKind:Unknown))
-				(@doc "Unknown backing conservatively overlaps.")
-				(then (return 4u8)))
+			(if (:or? (call missing_root left/root) (call missing_root right/root))
+				(@doc "Unknown origins cannot prove disjointness.")
+				(then (return BackingRelation:Unknown)))
 
-			(if
-				(:or?
-					(:eq? left/kind GrantOriginKind:ResultGroup)
-					(:eq? right/kind GrantOriginKind:ResultGroup))
-				(@doc "A whole result group cannot stand in for a normalized leaf span.")
-				(then (return 4u8)))
+			(match left/root
+				(@doc "An opaque result must be current before using its relative path or retained envelope.")
+				(case ResultLeaf
+					(let first)
 
-			(let first (:eq? left/kind GrantOriginKind:ResultLeaf))
-			(let second (:eq? right/kind GrantOriginKind:ResultLeaf))
+					(if (:not? (call current_result_leaf &context first))
+						(@doc "A stale left output cannot establish a relation.")
+						(then (return BackingRelation:Unknown)))
 
-			(if (:or?.not? first second)
-				(@doc "Ordinary spans use their original physical-domain relation.")
-				(then (return (call physical_grant_backing_relation &context left right))))
+					(match right/root
+						(@doc "Two spans within one output share its relative path space.")
+						(case ResultLeaf
+							(let second)
 
-			(if (:and? first (:not? (call current_result_leaf &context left/root)))
-				(@doc "A stale left output leaf cannot prove backing independence.")
-				(then (return 4u8)))
+							(if (:not? (call current_result_leaf &context second))
+								(@doc "A stale right output supplies no proof.")
+								(then (return BackingRelation:Unknown)))
 
-			(if (:and? second (:not? (call current_result_leaf &context right/root)))
-				(@doc "A stale right output leaf cannot prove backing independence.")
-				(then (return 4u8)))
+							(if (:eq? first second)
+								(@doc "Compare paths directly for the same current leaf.")
+								(then
+									(return
+										(call backing_path_relation
+											&context/backing_paths left/path right/path)))))
+						(case _)))
+				(case _
+					(match right/root
+						(@doc "Two physical spans need no result envelope.")
+						(case ResultLeaf
+							(let second)
 
-			(if (:and? first second (:eq? left/root right/root))
-				(@doc "Coverage is justified by one actual current E root and its real checked derived subpaths, never by overlap of source envelopes or a collector fence.")
-				(then
-					(return
-						(call backing_path_relation &context/backing_paths left/path right/path))))
+							(if (:not? (call current_result_leaf &context second))
+								(@doc "Reject an expired result before expansion.")
+								(then (return BackingRelation:Unknown))))
+						(case _ (return (call physical_grant_backing_relation &context left right))))))
 
 			(let count (call result_bound_count &context/values/result_bounds))
 
 			(if (:gt? count (:sub u32:MAX 2u32))
 				(@doc "The recursive comparison bound must fit its unsigned representation.")
-				(then (return 4u8)))
+				(then (return BackingRelation:Unknown)))
 
 			(return
 				(call result_bound_relation
