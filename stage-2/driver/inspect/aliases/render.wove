@@ -14,7 +14,7 @@
 	(use wove-file "../presentation.wove" (only (type InspectPresentation)))
 	(use wove-file "../render.wove" (only write_navigation_declaration_fields_with_presentation write_navigation_scope write_navigation_span))
 	(use wove-file "../types.wove" (only write_checked_type))
-	(use wove-file "./facts.wove" (only (type CallableAliasSelection) callable_alias_binding))
+	(use wove-file "./facts.wove" (only (type AliasSource) (type AliasDeclaration) (type CallableAliasSelection) callable_alias_binding))
 
 	(let namespace_key "namespace")
 	(let type_word "type")
@@ -34,25 +34,26 @@
 	(let name_span_key "name_span")
 	(let requested_key "requested_span")
 
-	(fn write_alias_identity (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (kind u32)) (returns JsonWriter)
+	(fn write_alias_identity (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (kind AliasSource)) (returns JsonWriter)
 		(@doc "Label each declaration row domain explicitly, including independent graph bindings after a normal signature failure.")
 		(body
-			(if kind.eqz?
-				(@doc "Published graph bindings retain their distinct identity domain.")
-				(then
+			(match kind
+				(@doc "Serialize the identity space that actually supplied the selected declaration.")
+				(case Graph
 					(return
 						(call field_string
-							writer (&mut output) (&mut stack) &identity_key &graph_word))))
-
-			(if (:eq? kind 1u32)
-				(@doc "Independently admitted authored declarations retain their distinct identity domain.")
-				(then
+							writer (&mut output) (&mut stack) &identity_key &graph_word)))
+				(case Authored
+					(let identity)
 					(return
 						(call field_string
-							writer (&mut output) (&mut stack) &identity_key &authored_word))))
-
-			(return
-				(call field_string writer (&mut output) (&mut stack) &identity_key &checked_word))))
+							writer (&mut output) (&mut stack) &identity_key &authored_word)))
+				(case Checked
+					(let checked)
+					(return
+						(call field_string
+							writer (&mut output) (&mut stack) &identity_key &checked_word)))
+				(case Missing (return writer)))))
 
 	(fn write_alias_binding (params (initial JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (arena &[]u8) (snapshot &ProjectSnapshot) (plan &FunctionPlan) (index i32) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(@doc "Only an actual published binding supplies a named identity; canonical layout origins are never consulted.")
@@ -68,13 +69,14 @@
 			(set writer
 				(call field_string writer (&mut output) (&mut stack) &namespace_key &type_word))
 			(set writer
-				(call write_alias_identity
-					writer (&mut output) (&mut stack)
-
-					(if plan/signatures_valid
-						(@doc "Only completed signatures expose the checked binding identity domain.")
-						(then 2u32)
-						(else 0u32))))
+				(if plan/signatures_valid
+					(@doc "Only completed signatures expose checked binding identities.")
+					(then
+						(call field_string
+							writer (&mut output) (&mut stack) &identity_key &checked_word))
+					(else
+						(call field_string
+							writer (&mut output) (&mut stack) &identity_key &graph_word))))
 			(set writer (call field_i32 writer (&mut output) (&mut stack) &file_key binding/owner))
 			(set writer
 				(call field_string
@@ -115,17 +117,22 @@
 	(fn write_alias_declaration (params (initial JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (arena &[]u8) (snapshot &ProjectSnapshot) (plan &FunctionPlan) (selected CallableAliasSelection) (nodes &[]SourceNode) (context &InspectContext) (presentation InspectPresentation)) (returns JsonWriter)
 		(@doc "Keep the alias's own name, documentation and source identity even when another declaration supplied its interned shape.")
 		(body
-			(if selected/source_kind.eqz?
-				(@doc "An unavailable authored alias source has no declaration contract to serialize.")
-				(then (return (call json_null initial (&mut output) (&mut stack)))))
+			(let-mut identity (struct:alloc AliasDeclaration))
+			(let-mut type 0u32)
+
+			(match selected/source_kind
+				(@doc "Only declaration-bearing alternatives authorize indexing the corresponding file and source rows.")
+				(case Authored (let authored) (set identity authored))
+				(case Checked (let checked) (set identity checked/identity) (set type checked/type))
+				(case _ (return (call json_null initial (&mut output) (&mut stack)))))
 
 			(let files &snapshot/files)
-			(let input files[selected/file.to-u32])
+			(let input files[identity/file.to-u32])
 			(let source &arena[input/source_start..input/source_end])
 			(let-mut writer
 				(call write_navigation_declaration_fields_with_presentation
-					initial (&mut output) (&mut stack) &source &nodes selected/file
-					&arena[input/path_start..input/path_end] selected/declaration selected/name
+					initial (&mut output) (&mut stack) &source &nodes identity/file
+					&arena[input/path_start..input/path_end] identity/declaration identity/name
 					presentation))
 			(set writer
 				(call field_string writer (&mut output) (&mut stack) &namespace_key &type_word))
@@ -133,16 +140,16 @@
 				(call write_alias_identity writer (&mut output) (&mut stack) selected/source_kind))
 			(set writer
 				(call write_navigation_scope
-					writer (&mut output) (&mut stack) &source &nodes selected/file
-					selected/declaration
-					(call navigation_lexical_owner &source &nodes selected/declaration.to-u32)))
-			(let name nodes[selected/name.to-u32])
+					writer (&mut output) (&mut stack) &source &nodes identity/file
+					identity/declaration
+					(call navigation_lexical_owner &source &nodes identity/declaration.to-u32)))
+			(let name nodes[identity/name.to-u32])
 			(set writer
 				(call write_inspect_context
-					writer (&mut output) (&mut stack) &arena &files &context selected/file
+					writer (&mut output) (&mut stack) &arena &files &context identity/file
 					name/start presentation))
 
-			(if selected/type.gtz?
+			(if type.gtz?
 				(@doc "Authored identity alone does not establish a callable signature.")
 				(then
 					(set writer
@@ -155,13 +162,13 @@
 
 			(set writer (call json_key writer (&mut output) (&mut stack) &checked_type_key))
 
-			(if selected/type.gtz?
+			(if type.gtz?
 				(@doc "A failed signature owner cannot publish a partly registered callable layout.")
 				(then
 					(set writer
 						(call write_checked_type
 							writer (&mut output) (&mut stack) &arena &plan/nodes &plan/records
-							&files &context selected/type 0u32)))
+							&files &context type 0u32)))
 				(else (set writer (call json_null writer (&mut output) (&mut stack)))))
 
 			(return (call json_end_object writer (&mut output) &stack)))))
