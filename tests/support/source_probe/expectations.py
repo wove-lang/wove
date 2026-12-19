@@ -124,7 +124,17 @@ def expand_provider_expectations(probe, arguments, expected):
 			if owner not in trees:
 				trees[owner] = provider_tree(probe, files[owner])
 			source, nodes = trees[owner]
-			matches = [node[0] for node in nodes if node[1] == "form" and spelling(source, node) == row["selector"]]
+			matches = []
+			# A public re-export can repeat a private selector with exactly the same spelling.
+			for index, node in enumerate(nodes):
+				if node[1] != "form" or spelling(source, node) != row["selector"]:
+					continue
+				only = node[4]
+				if only < 0 or nodes[only][4] < 0:
+					continue
+				directive = nodes[only][4]
+				if spelling(source, nodes[nodes[only][5]]) == "only" and spelling(source, nodes[nodes[directive][5]]) == "use":
+					matches.append(index)
 			assert len(matches) == 1, (row, matches)
 			expanded.append(f'type-binding {owner}  {row["file"]} {matches[0]} -1 -1')
 			continue
