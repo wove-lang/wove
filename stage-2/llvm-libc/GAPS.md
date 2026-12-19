@@ -539,7 +539,12 @@ profiles differ.
   and caller context to a synchronous visitor. Test presence before copying
   individual names with `(native:copy-cstr names index)`. The visitor takes a
   present mutable context. A null context still needs a nullable callback loan.
-  Callback payloads for `iconvctl` still need a retention contract.
+  For `ICONV_SET_HOOKS`, supply a complete mutable `Hooks` table before
+  opening the converter. Both callbacks may be null. The data operand must
+  be explicit null. Every submitted table stays borrowed until close,
+  including on failed replacement. `ICONV_SET_FALLBACKS` accepts explicit
+  null to clear fallbacks. Installing a non-null fallback table still needs
+  support for nested callback signatures.
   Darwin `iconv_open_into` accepts caller-owned descriptor storage. In a
   native probe, closing the address of an automatic `iconv_allocation_t`
   with `iconv_close` attempted to free that storage. A matching storage
