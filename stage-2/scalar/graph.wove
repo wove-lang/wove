@@ -35,7 +35,7 @@
 	(use wove-file "../source/c_records.wove" (only (value obligation_marker)))
 	(use wove-file "../source/c_return_offsets.wove" (only read_c_return_offset check_c_return_offset))
 	(use wove-file "../source/c_scope.wove" (only connect_bridge_overlay declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only bounded_text_member native_operand terminated_result native_name_pair storage_alternative (type NativeNamePair) record_bytes nullable_output bounded_output nullable_input bounded_input record_copy_contract allocation_when_null borrowed_text_field read_c_snapshot is_optional_byte_owner array_snapshot_element))
+	(use wove-file "../source/c_snapshots.wove" (only bounded_text_member native_operand terminated_result native_name_pair request_view storage_alternative (type NativeNamePair) record_bytes nullable_output bounded_output nullable_input bounded_input record_copy_contract allocation_when_null borrowed_text_field read_c_snapshot is_optional_byte_owner array_snapshot_element))
 	(use wove-file "../source/c_source_relations.wove" (only check_c_source_relation))
 	(use wove-file "../source/exports.wove" (only c_export_directive))
 	(use wove-file "../source/failure.wove" (only admission_reason_context no_source_failure))
@@ -91,7 +91,7 @@
 	(use wove-file "./preparation/contracts.wove" (only resolve_prepared_consumer_contracts))
 	(use wove-file "./prepared.wove" (only matching_prepared_tree))
 	(use wove-file "./records.wove" (only valid_delivery_guard has_callback_case callback_record plain_initializer_record mutable_scalar_target cursor_zero_view is_native_maybe_output_slot_reference owning_array_type handle_slot is_independent_native_value obligation_type callable_index callable_layout_shape callable_leaf query_record union_input find_member native_field_type is_native_pointer_owner_layout is_optional_record_borrow place_reference_type is_scoped_native_record_type is_readable_slice is_writable_slice is_scoped_native_record_layout is_scoped_native_pointer is_scoped_native_value is_output_slot_reference register_native_output_slots storage_value_type record_option_type layout_count scope_at specialization_first read_checked_template_parameters register_callable_alias declaration_generic_list register_module_records register_module_records_with_capture register_module_record_arrays register_module_record_arrays_with_witnesses register_owned_rows order_record_layouts validate_record_array_fields find_native_node find_native_definition native_value_type is_borrowed_descriptor_layout is_native_integer native_scalar_kind native_exact_scalar_type is_native_record is_record_type record_type record_index record_slot_layout optional_record_borrow_type is_place_reference is_mutable_place_reference place_reference_target byte_rows_owner_type slice_element_type is_callable_type check_array_extent intern_fixed_array find_fixed_array_type (value native_storage_owner_tag) (type ScalarRecord)))
-	(use wove-file "./requests/effect.wove" (only (type RequestEffect)))
+	(use wove-file "./requests/effect.wove" (only (type RequestEffect) (type RequestView)))
 	(use wove-file "./retention.wove" (only complete_retained_records))
 	(use wove-file "./scoped_native/types.wove" (only scoped_native_source scoped_native_result_source))
 	(use wove-file "./sequence_rules.wove" (only sequence_role (value permutation_marker)))
@@ -1195,7 +1195,19 @@
 										(:or?
 											(:not?
 												(call accepts_vector_storage
-													(:eq? access NativeVectorAccess:CheckedWrite)
+													(:or?
+														(:eq?
+															access
+															NativeVectorAccess:CheckedWrite)
+														(:and?
+															(:eq?
+																access
+																NativeVectorAccess:CheckedRead)
+
+															(match previous/request
+																(@doc "A shared submission updates its control block while reading retained payloads.")
+																(case SubmitShared true)
+																(case _ false))))
 													(call is_mutable_place_reference previous/type)))
 											(:not?
 												(call is_scoped_native_record_layout
@@ -3180,6 +3192,71 @@
 								(then (return (call entry_at nodes[param/name.to-u32] -1i32 23u32))))))))
 
 			(let-mut result_type concrete_result)
+
+			(match (call request_view &arena &nodes parts)
+				(@doc "Permit a second concrete view only for a fixed lifecycle operation with no result loan.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let site)
+					(let slot nodes[site.to-u32])
+					(let position
+						(call find_parameter &arena &nodes slot &parameters next_param limit))
+
+					(if
+						(:or?
+							position.ltz?
+							contracts/macro
+							contracts/variadic.nez?
+							result_node/next_sibling.not-ltz?
+							snapshot/active)
+						(@doc "Exclude hidden, open or result-lending signatures.")
+						(then (return (call entry_at slot -1i32 23u32))))
+
+					(let-mut param parameters[position.to-u32])
+					(let name nodes[slot/next_sibling.to-u32])
+					(let other
+						(call read_c_named_type
+							&arena &nodes name (call declaring_c_bridge &arena &nodes node) context
+							&flags CRecordScope:Prepared &no_c_record_cache 0i32))
+
+					(if (:or? other/error.nez? other/declaration.ltz?)
+						(@doc "Keep lookup failure at the authored alternate name.")
+						(then (return (call entry_at name -1i32 23u32))))
+
+					(let target (call form_parts &arena &nodes nodes[other/declaration.to-u32]))
+					(let row (call find_native_node &records target/name))
+					(let-mut view RequestView:Original)
+
+					(if row.not-ltz?
+						(@doc "Only registered records can occur as actual operands. An unused private view needs no storage.")
+						(then
+							(let alternate (call record_type row))
+
+							(if
+								(:or?
+									(:not? (call is_scoped_native_record_type &records alternate))
+									(:not? (call is_place_reference param/type))
+									(:eq?
+										(call place_reference_target &records param/type)
+										alternate))
+								(@doc "Require a distinct retaining record. This contract does not convert an existing value.")
+								(then (return (call entry_at name -1i32 23u32))))
+
+							(set view (RequestView:Alternative alternate))))
+
+					(match param/request
+						(@doc "Preserve the exact operation, pending constant and original local through the transition.")
+						(case Poll
+							(let query)
+							(let-mut updated query)
+							(set updated/view view)
+							(set param/request (RequestEffect:Poll updated)))
+						(case Cancel (let _) (set param/request (RequestEffect:Cancel view)))
+						(case Collect (let _) (set param/request (RequestEffect:Collect view)))
+						(case _ (return (call entry_at slot -1i32 23u32))))
+
+					(:set parameters position.to-u32 param)))
 
 			(match (call storage_alternative &arena &nodes parts)
 				(@doc "The alternate owner supplies storage only to one shared handle parameter of a fixed native call.")
