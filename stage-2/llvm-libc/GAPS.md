@@ -1012,7 +1012,8 @@ readonly text window and lenders. Needle and supplied live-locale loans end
 with the call. Explicit null locale selects C independently of ambient state.
 The [Darwin substring contract](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/strcasestr.3.html)
 and [xlocale convenience rules](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/xlocale.3.html)
-remain native behavior; no owned snapshot or replacement implementation is added.
+remain native behavior. The direct call returns a borrowed pointer. Only
+an explicit `native:copy-cstr` creates an owned copy.
 
 Darwin `strnstr(input, needle, count)` preserves the original raw
 `ConstCharCursor` haystack, original checked terminated needle and full native
