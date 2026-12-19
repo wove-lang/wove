@@ -4,6 +4,7 @@
 #ifndef WOVE_RECORD_INIT_FIXTURE_H
 #define WOVE_RECORD_INIT_FIXTURE_H
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -48,6 +49,17 @@ union wove_choice {
 // Read only the active member of each by-value operand.
 static inline int32_t check_choices(union wove_choice left, union wove_choice right) {
 	return left.small == -7 && right.large == INT64_C(4294967297) ? 42 : 1;
+}
+
+#define READ_CHOICE 7
+
+// Recover the actual by-value union from the selected variadic slot.
+static inline int32_t read_choice(int command, ...) {
+	va_list args;
+	va_start(args, command);
+	union wove_choice choice = va_arg(args, union wove_choice);
+	va_end(args);
+	return command == READ_CHOICE && number_calls == 1 ? choice.small : -1;
 }
 
 #endif

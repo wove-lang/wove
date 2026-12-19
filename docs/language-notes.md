@@ -2126,7 +2126,11 @@ For example, `(call consume (Choice:new (large 42i64)))` initializes
 The caller must choose the arm expected by the native function. Wove adds
 no tag. Use a payload enum for tagged alternatives in Wove.
 
-Fixed native function inputs accept these constructors. The integer
+Fixed native function inputs accept these constructors. A variadic bridge
+may also name the union in a selected operand, for example
+`(c-ext-selects command ... (SETVAL SemaphoreValue))`. The caller must pass
+a direct constructor of that exact type for this command. An unrestricted
+variadic tail does not accept unions or ordinary records. The integer
 expression is evaluated once. There is no separate ownership or cleanup
 for the overlapping members. A single-arm view may also initialize a field
 of a native record with `c-ext-complete-case` below. Reading or borrowing
