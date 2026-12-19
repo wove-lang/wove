@@ -241,6 +241,37 @@ def restore(remote, release, transaction):
     finish_restore(remote, release, transaction)
 
 
+# Require the exact published bytes, tag and native job results on both cleanup paths.
+def verified_candidate(remote, transaction, hashes):
+    complete = hashes == transaction["after"] and remote.tag() == transaction["commit"]
+    verdict = remote.verified(transaction["run_id"], transaction["run_attempt"]) if complete else False
+    # Pending native checks cannot promote a transaction or authorize backup removal.
+    if verdict is None:
+        raise RuntimeError("nightly native verification is still pending; leave backups intact")
+    return verdict
+
+
+# A delayed cleanup job has no authority over a different publication or a restored release.
+def finalize(remote, commit, run_id, run_attempt):
+    release = remote.release()
+    # Never touch a missing release or one promoted to a stable release.
+    if not release or not release["prerelease"]:
+        return
+    assets = remote.assets(release)
+    # An earlier cleanup may already have succeeded.
+    if TRANSACTION not in assets:
+        return
+    transaction = json.loads(remote.read(assets[TRANSACTION]))
+    # A new writer may have retired this marker and published another candidate first.
+    if (transaction["run_id"], transaction["run_attempt"], transaction["commit"]) != (run_id, run_attempt, commit):
+        return
+    hashes = {name: digest(remote.read(assets[name])) for name in FILES}
+    # Leave any damaged or uncertified set to the existing recovery path.
+    if not verified_candidate(remote, transaction, hashes):
+        raise RuntimeError("nightly verification mismatch; leave backups intact")
+    cleanup(remote, release, transaction)
+
+
 # A surviving marker represents a pending transaction, never a last-known-good nightly by itself.
 def recover(remote, release, transaction):
     assets = remote.assets(release)
@@ -254,13 +285,8 @@ def recover(remote, release, transaction):
             verify_set(current)
         finish_restore(remote, release, transaction)
         return
-    complete = hashes == transaction["after"] and remote.tag() == transaction["commit"]
-    verdict = remote.verified(transaction["run_id"], transaction["run_attempt"]) if complete else False
-    # Pending native checks cannot promote a transaction or authorize backup removal.
-    if verdict is None:
-        raise RuntimeError("previous nightly native verification is still pending; leave backups intact")
     # Only successful native verification retires the previous recoverable set.
-    if verdict:
+    if verified_candidate(remote, transaction, hashes):
         cleanup(remote, release, transaction)
     else:
         restore(remote, release, transaction)
@@ -382,19 +408,27 @@ def publish(remote, files, commit, run_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
-    parser.add_argument("--input", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--input", type=Path)
+    mode.add_argument("--finalize", action="store_true")
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--run-attempt", type=int, required=True)
     args = parser.parse_args()
     args.scratch.mkdir(parents=True, exist_ok=True)
+    remote = GitHub(args.repository, args.scratch)
+    # Cleanup runs on a separate runner without the build artifacts.
+    if args.finalize:
+        finalize(remote, args.commit, args.run_id, args.run_attempt)
+        return
     assembled = args.scratch / "assembled"
     assemble(args.input, assembled, args.commit, args.run_id, args.run_attempt)
     files = {name: (assembled / name).read_bytes() for name in FILES}
-    changed = publish(GitHub(args.repository, args.scratch), files, args.commit, args.run_id)
+    changed = publish(remote, files, args.commit, args.run_id)
     # Read-only native jobs run only for a newly committed or explicitly resumed candidate.
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"attempt={args.run_attempt}\n")
         output.write(f"published={'true' if changed else 'false'}\n")
 
 
