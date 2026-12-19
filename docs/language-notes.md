@@ -4259,8 +4259,27 @@ when the actual argument is a direct `fn-ref` to a fixed native function
 with identical input and result types. This passes the original address.
 The callback cannot be saved as a Wove function value. For example,
 `alphasort` takes two opaque slots of type `const struct dirent **`.
-The selection callback to `scandir` can instead be a Wove function borrowing
-one readonly directory entry. Either callback may be explicitly null.
+A Wove comparator can borrow the records through a declared slot relationship.
+
+```wove
+(fn-type
+    (@pragma (c-ext-callback-slot DirectorySlot DirectoryEntry))
+    (params DirectorySlot DirectorySlot)
+    (returns i32))
+```
+
+On an inline `c-ext-callback-sync` signature, the first name identifies a
+scoped native alias used in the inputs. The second names a plain native
+record. The bridge promises that each such slot points to a stable, readable
+record pointer and that the record's declared fields remain readable for
+the invocation. Both pointers are checked for null, outermost first, before
+the Wove body receives a shared reference. It cannot change the slot or
+record or let a view escape. An original native comparator still receives
+the exact slot arguments.
+
+For `scandir`, a Wove comparator takes two `&DirectoryEntry` inputs and
+returns `i32`. The selection callback takes one `&DirectoryEntry`. Either
+callback may be explicitly null.
 
 Two optional owner declarations describe readable fields of a live walk item.
 

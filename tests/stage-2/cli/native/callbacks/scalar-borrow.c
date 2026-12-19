@@ -61,3 +61,12 @@ int32_t borrow_mixed(double (*callback)(const int *, const double *, int32_t)) {
     const double right = 23.5;
     return callback(&left, &right, 0) == 42.5 ? 42 : 5;
 }
+
+// Supply a valid pair, an absent slot or a slot without a record.
+int32_t borrow_slots(int32_t (*callback)(const struct scored **, const struct scored **), int32_t mode) {
+    // The private selection control permits a null callback.
+    if (!callback) return 0;
+    const struct scored a = {19}, b = {23};
+    const struct scored *left = &a, *right = mode == 2 ? NULL : &b;
+    return callback(mode == 1 ? NULL : &left, &right);
+}

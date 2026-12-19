@@ -12,6 +12,7 @@
 	(use wove-file "../../source/c_markers.wove" (only (value async_callback_directive) (value thread_callback_directive)))
 	(use wove-file "../../source/c_records.wove" (only is_c_record))
 	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
+	(use wove-file "../../source/c_snapshots.wove" (only callback_slot (type NativeNamePair)))
 	(use wove-file "../../source/generics.wove" (only (value checked_type_operand)))
 	(use wove-file "../../source/module.wove" (only form_parts next_form_operand))
 	(use wove-file "../../source/node_kind.wove" (only (type SourceNodeKind)))
@@ -504,7 +505,7 @@
 							checked/operand.to-u32 (:eq? access TypeAccess:Mutable)))
 					0u32))))
 
-	(fn register_callback_borrow_signature (params (source &[]u8) (nodes &[]SourceNode) (index i32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (file i32) (source_base u32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns EntryRead)
+	(fn register_callback_borrow_signature (params (pair NativeNamePair) (source &[]u8) (nodes &[]SourceNode) (index i32) (records (mut []ScalarRecord)) (start i32) (bindings (mut BindingView)) (file i32) (source_base u32) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns EntryRead)
 		(@doc "Publish a native-only signature when at least one input needs invocation-scoped access. No ordinary callable mapping is created.")
 		(body
 			(let node nodes[index.to-u32])
@@ -524,6 +525,42 @@
 			(if (:or? signature_abi/present signature_abi/error.gtz?)
 				(@doc "Object-pointer ABI erasure belongs to one complete reference leaf, never the whole private signature.")
 				(then (return (call entry_at node -1i32 23u32))))
+
+			(let-mut slot 0u32)
+			(let-mut view 0u32)
+
+			(match pair
+				(@doc "An indirect loan belongs to one exact native alias on a synchronous signature.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let name)
+					(let target nodes[name.to-u32]/next_sibling)
+					(let pointer
+						(call resolve_callable_leaf
+							&source &nodes &records (&mut bindings) file source_base bridge context
+							&flags name))
+					(let record
+						(call resolve_callable_leaf
+							&source &nodes &records (&mut bindings) file source_base bridge context
+							&flags target))
+
+					(if
+						(:or?
+							pointer/error.gtz?
+							record/error.gtz?
+							(:not?
+								(call scoped_callback_signature
+									&callback_directive &source &nodes index))
+							(:not? (call is_scoped_native_value &records pointer/operand.to-u32))
+							(:not? (call is_plain_native_record &records record/operand.to-u32)))
+						(@doc "Only an opaque slot can lend a plain native record without transferring storage.")
+						(then
+							(return
+								(call entry_at nodes[nodes[name.to-u32]/parent.to-u32] -1i32 23u32))))
+
+					(set slot pointer/operand.to-u32)
+					(set view (call place_reference_type record/operand.to-u32 false))))
 
 			(let-mut result (call void_type))
 
@@ -548,6 +585,7 @@
 			(let-mut cursor start)
 			(let-mut arity 0i32)
 			(let-mut borrowed false)
+			(let-mut used_slot false)
 
 			(while formal.not-ltz?
 				(@doc "Every original ordered parameter contributes one exact semantic leaf before the private header is published.")
@@ -594,10 +632,17 @@
 						(@doc "The final semantic leaf terminates the retained chain.")
 						(then (set following cursor.inc)))
 
-					(:set records
-						cursor.to-u32
+					(let-mut input
 						(call callback_borrow_leaf_row
 							cursor checked/operand.to-u32 formal following abi))
+
+					(if (:eq? checked/operand.to-u32 slot)
+						(@doc "Retain the original slot ABI for native addresses and the shared view for a Wove body.")
+						(then
+							(set input/alias_of view.to-i32)
+							(set used_slot true)))
+
+					(:set records cursor.to-u32 input)
 
 					(if
 						(:or?
@@ -609,6 +654,12 @@
 					(set cursor cursor.inc)
 					(set arity arity.inc)
 					(set formal next)))
+
+			(if (:and? slot.gtz? used_slot.not?)
+				(@doc "A named slot must occur among this signature's actual inputs.")
+				(then
+					(call discard_callable_leaves (&mut records) start cursor)
+					(return (call entry_at node -1i32 23u32))))
 
 			(if borrowed.not?
 				(@doc "All-scalar signatures keep the ordinary function-value route exclusively.")
@@ -671,6 +722,15 @@
 								(call register_source_callable_type
 									&source &nodes index (&mut records) next (&mut bindings) file
 									source_base bridge context &flags))
+							(let pair (call callback_slot &source &nodes node))
+
+							(if (:or? read/error.eqz? bridge.ltz?)
+								(@doc "A slot projection is never part of a first-class callable or an ordinary Wove signature.")
+								(then
+									(match pair
+										(@doc "An explicit relationship requires the private callback checker below.")
+										(case Absent)
+										(case _ (return (call entry_at node -1i32 23u32))))))
 
 							(if (:or? (:eq? read/error 16u32) (:and? read/error.gtz? member))
 								(@doc "Selected table fields need exact signatures. Ordinary native formals retain their existing adaptation path.")
@@ -709,7 +769,7 @@
 										(then
 											(let borrowed
 												(call register_callback_borrow_signature
-													&source &nodes index (&mut records) next
+													pair &source &nodes index (&mut records) next
 													(&mut bindings) file source_base bridge context
 													&flags))
 
