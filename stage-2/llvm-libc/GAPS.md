@@ -1229,7 +1229,8 @@ payloads and Darwin queue storage remain open. The Darwin SDK leaves
 `struct qelem` incomplete.
 
 Linux tree calls use an explicit opaque root with caller-controlled
-destruction. Keys are immutable static strings ordered by their first byte.
+destruction. Keys are immutable static strings. Comparators can read the first byte
+or copy either terminated input with `native:copy-cstr`.
 Use `native:copy-cstr` on a direct `tsearch` or `tfind` result or on the
 node inside either synchronous visitor to copy the stored key. A miss
 returns absence. Discard the result of `tdelete` directly. The `tdestroy`

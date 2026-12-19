@@ -2583,6 +2583,15 @@ an immutable terminated key. Each `root-insert` declaration must have one
 or keep a previously inserted key and to preserve the same invariant
 during removal. A key need only compare equal to the lookup argument.
 
+For a synchronous comparator, place `(c-ext-cstr-pair)` on its `fn-type`
+with two readonly `&u8` arguments erased by `c-ext-void-ptr`. A fixed
+insertion, lookup or removal must supply exactly one non-null key through
+`c-ext-cstr` or `c-ext-static-cstr`. Insertion still requires static text.
+The bridge promises that both references start at terminated keys and
+stay valid throughout comparison. Either formal may be read as a byte
+or copied with `(native:copy-cstr a)`. Ordinary calls and unmarked
+callbacks prevent text copies through that receiver.
+
 A `root-insert` or `root-observe` function may mark its immediate scoped
 result with `(c-ext-cstr-slot)`. A synchronous callback on a `root-observe`
 function can declare `(c-ext-cstr-slot Node)` on its `fn-type`, naming

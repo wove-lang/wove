@@ -308,7 +308,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | Raw thread termination | Pair `(c-ext-thread-root)` on a concurrent launch with `(c-ext-thread-exit)` in the same bridge. [Caller restrictions](docs/language-notes.md#explicit-native-thread-termination) |
 | Intrusive list | Declare opaque `(c-ext-link-slot)` storage. Pair `(c-ext-request link)` with `(c-ext-request predecessor)` and remove each member with `(c-ext-request unlink)`. |
 | Native allocation root | Declare an opaque `(c-ext-root-slot)` record. Mark the slot formal with `(c-ext-request root-insert)`, `root-observe`, `root-remove` or `root-destroy`. |
-| Copy a stored key | Declare `(c-ext-cstr-keys)` on the root and `(c-ext-cstr-slot)` on an immediate result or `(c-ext-cstr-slot Node)` on the visitor signature. Use `(native:copy-cstr node)` in the visitor. |
+| Copy a stored key | Declare `(c-ext-cstr-keys)` on the root and `(c-ext-cstr-slot)` on an immediate result or `(c-ext-cstr-slot Node)` on the visitor signature. Use `(native:copy-cstr node)` in the visitor. A synchronous `(c-ext-cstr-pair)` comparator can copy either key directly. |
 | Unusable native result | A fixed native scoped pointer function with `(c-ext-discard-result)` can only be called as a direct statement. |
 | Signed handle | `(c-ext-integer-obligation)` on a fieldless native record. Bind with `let`, test `key.ltz?`, then use `(c-ext-request observe)` or `(c-ext-request discharge 0)` on the live value. |
 | Explicit handle | `(c-ext-obligation)` on an opaque record. Use `(c-ext-request acquire 0)`, `(c-ext-request discharge 0)` or `(c-ext-request discharge-output OK)` on the first formal and test the call directly. |
