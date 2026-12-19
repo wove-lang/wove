@@ -38,6 +38,13 @@ and spin locks require Linux. `unistd.h` and Darwin `sys/shm.h` forward
 `IntPtr` from `stdint.h`. These type exports load the defining provider
 only when selected.
 
+With extensions, `sys/types.h` also exports the block counts and sizes
+from `sys/stat.h` and `sys/statvfs.h`, `Key` from `sys/ipc.h` and `Id`
+from `sys/wait.h`. Its optional `Inode64` shares the `dirent.h` identity
+on Linux. `sys/time.h` forwards `DescriptorSet` for `select`. The
+`netinet/in.h` provider exports `UInt32` from `arpa/inet.h` for its
+byte-order calls and `UInt8` from `stdint.h`.
+
 ### Function inventory
 
 The 82-header checklist contains 1,124 function rows. Across all providers,
