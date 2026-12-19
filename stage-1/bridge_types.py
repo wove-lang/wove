@@ -88,7 +88,7 @@ def native_pragmas(node: Form) -> Iterator[Form]:
 
 
 # Read a fixed C function's signature and original symbol before resolving its types.
-def read_native_function(node: Form) -> tuple[str, dict[str, Node], dict[str, str], Node]:
+def read_native_function(node: Form) -> tuple[str, dict[str, Node], dict[str, str], Form]:
 	fields = {}
 	# A fixed signature has one parameter list, one result, and an optional C name.
 	for operand in node.operands:
@@ -117,8 +117,6 @@ def read_native_function(node: Form) -> tuple[str, dict[str, Node], dict[str, st
 		if not IDENTIFIER.fullmatch(name) or name in parameters:
 			raise SourceError(param.line)
 		parameters[name] = kind
-	# Stage 2 checks provenance; the seed keeps the value type without adding ownership.
-	result, *_origin = form(fields["returns"]).operands
 	symbol = identifier(node.names[0])
 	# A declaration may introduce a Wove alias for a differently named C function.
 	if "c-name" in fields:
@@ -127,4 +125,4 @@ def read_native_function(node: Form) -> tuple[str, dict[str, Node], dict[str, st
 		if not isinstance(spelling, Atom) or not spelling.quoted or not IDENTIFIER.fullmatch(spelling.text):
 			raise SourceError(spelling.line)
 		symbol = spelling.text
-	return symbol, parameters, constants, result
+	return symbol, parameters, constants, fields["returns"]
