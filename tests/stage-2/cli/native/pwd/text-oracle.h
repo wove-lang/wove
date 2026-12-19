@@ -8,6 +8,16 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifdef __APPLE__
+#include <time.h>
+
+// Compare both Darwin timestamps without assuming a particular account policy.
+static inline _Bool fixture_times(uid_t uid, time_t change, time_t expire) {
+	struct passwd *entry = getpwuid(uid);
+	return entry && entry->pw_change == change && entry->pw_expire == expire;
+}
+#endif
+
 // Compare one projected nullable field with a separate reentrant lookup's exact bytes.
 static inline _Bool fixture_text(uid_t uid, int32_t field, _Bool present,
 	const unsigned char *bytes, size_t length) {
@@ -26,6 +36,9 @@ static inline _Bool fixture_text(uid_t uid, int32_t field, _Bool present,
 	case 2: expected = result->pw_gecos; break;
 	case 3: expected = result->pw_dir; break;
 	case 4: expected = result->pw_shell; break;
+#ifdef __APPLE__
+	case 5: expected = result->pw_class; break;
+#endif
 	default: return 0;
 	}
 	// NULL and present-empty have distinct expected presence even at length zero.

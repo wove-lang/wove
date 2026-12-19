@@ -604,6 +604,9 @@ diagnoses access to unavailable members.
   glibc `getpwent_r`, `getgrent_r`, `fgetgrent_r` and Darwin `getgruuid_r`.
   Use a mutable `PasswdResult` or `GroupResult` and check zero status before
   testing absence or unwrapping. Saved status values do not prove readiness.
+  On Darwin the present caller-backed `Passwd` view also exposes read-only
+  `pw_change` and `pw_expire` values of type `Time` from `time.h`. Its nullable
+  `pw_class` uses the same bounded scratch storage as the portable text fields.
 * Direct `getpwnam`,
   `getpwuid` and `getpwent` return nullable pointers. Darwin callers may
   explicitly copy the portable ID and text fields. Linux still needs
