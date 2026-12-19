@@ -504,6 +504,10 @@ profiles differ.
   the `Offset64` identity from `sys/types.h`. Link with `--ldlib=rt` on
   Linux. Use named requests, valid byte
   counts and stable buffers. The caller must keep file descriptors valid.
+  On glibc, pass a complete `Tuning` record to
+  [`aio_init`](https://man7.org/linux/man-pages/man3/aio_init.3.html)
+  before other asynchronous I/O calls for the process-wide hints to take
+  effect. Initialize the unused fields to zero. The call returns void.
   Fixed lists require known member selectors and a literal submission count.
   On partial failure each possible submission remains pinned. Returning
   after partial failure still needs proof of individual acceptance and
@@ -513,8 +517,8 @@ profiles differ.
   `SIGEV_THREAD` requires the integer arm, a checked callback and null
   attributes. Delivery never releases the request, its backing or the
   list attachment. Collect every accepted result independently.
-  Dynamic selectors, pointer payloads, non-null attributes,
-  Darwin vector requests and Linux process-wide `aio_init` configuration remain outstanding.
+  Dynamic selectors, pointer payloads, non-null attributes
+  and Darwin vector requests remain outstanding.
 
 * [complex.h](https://libc.llvm.org/headers/complex.html) covers the standard
   float, double and long double function families using the native `complex`
