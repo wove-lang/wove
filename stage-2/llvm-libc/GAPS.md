@@ -399,9 +399,11 @@ read-write lock preference. Only successful initialization permits access
 and destruction. The scalar guard and stack sizes do not transfer storage.
 For `pthread_create`, pass null or borrow a local after a successful
 `pthread_attr_init`. Shared getters and the scalar size and scheduling
-setters preserve joinability. A detach-state setter, unknown mutable
-borrow or missing proof on any incoming path prevents creation with that
-object. A snapshot of a running thread cannot supply creation attributes.
+setters preserve joinability. A detach-state setter revokes that proof.
+On the original initialized object, a proven zero result from
+`pthread_attr_setdetachstate` with direct `PTHREAD_CREATE_JOINABLE` restores
+it. Unknown exclusive access loses the origin and a missing proof on any
+incoming path prevents creation. Stack reservations remain independent. A snapshot of a running thread cannot supply creation attributes.
 Linux `pthread_attr_getstack` accepts a local snapshot after a proven zero
 return from `pthread_getattr_np`. A successful query permits an opaque
 address presence test and a byte count. Plain `pthread_attr_init` supplies
