@@ -93,38 +93,38 @@
 			(if
 				(:and?
 					options/unary_receivers
-					(:eq? head/kind SourceNodeKind:ReceiverCall)
+					(:or?
+						(:eq? head/kind SourceNodeKind:ReceiverCall)
+						(:eq? head/kind SourceNodeKind:ReceiverChain))
 					(:eq? head/start form/start)
 					(:eq? head/end form/end)
 					operand/next_sibling.ltz?
 					(:or?
 						(:eq? operand/kind SourceNodeKind:Atom)
 						(:and?
-							options/field_paths
 							(:eq? operand/kind SourceNodeKind:Form)
 							operand/first_child.not-ltz?
-							(:eq?
-								nodes[operand/first_child.to-u32]/kind
-								SourceNodeKind:FieldPathGet))))
-				(@doc "A bare receiver covers the entire synthetic form. The last field ends immediately before its dot, just like a simple binding.")
+							(:or?
+								(:eq?
+									nodes[operand/first_child.to-u32]/kind
+									SourceNodeKind:ReceiverChain)
+								(:and?
+									options/field_paths
+									(:eq?
+										nodes[operand/first_child.to-u32]/kind
+										SourceNodeKind:FieldPathGet))))))
+				(@doc "A bare receiver covers the entire synthetic form. Each inner receiver ends immediately before its own suffix separator.")
 				(then
 					(return
 						(ParsedHead:new
 							(operand parts/operands) (start operand/end.inc) (end head/end)
 							(nominal false) (bare true) (inferred false)))))
 
-			(if (call inside_generic_template &source &nodes form)
-				(@doc "Only authored nominal and inferred value heads can retain their spelling without resolving generic trait dispatch.")
-				(then
-					(if
-						(:and?
-							(:ne? head/kind SourceNodeKind:TypeNew)
-							(:not?
-								(call is_inferred_operation_head
-									&source head/start head/end head/kind)))
-						(@doc "An unresolved dotted call still needs checked dispatch.")
-						(then (return absent)))
+			(let generic (call inside_generic_template &source &nodes form))
 
+			(if generic
+				(@doc "Keep type extents separate from value operations in a generic body.")
+				(then
 					(let-mut owner form/parent)
 
 					(while owner.gtz?
@@ -162,6 +162,22 @@
 				(then (return absent)))
 
 			(let start separator/value.inc)
+			(let chained
+				(:and?
+					(:eq? head/kind SourceNodeKind:PostfixOperation)
+					(:eq? form/start operand/start)
+					(:eq? operand/kind SourceNodeKind:Form)
+					(call parsed_unary_suffix &source start head/end)))
+
+			(if
+				(:and?
+					generic
+					chained.not?
+					(:not? (call is_inferred_operation_head &source head/start head/end head/kind))
+					(:not? (call reserved_trait_operation &source start head/end)))
+				(@doc "A reserved assignment cannot name a trait method. Other dotted calls still require checked dispatch.")
+				(then (return absent)))
+
 			(let last nodes[(:to-u32 (call condition_last &source &nodes parts/operands))])
 			(let unary
 				(:and?
@@ -178,15 +194,19 @@
 			(if enabled.not?
 				(@doc "Retain an authored inferred prefix only; an unresolved receiver may dispatch to a trait method, even when its name matches a builtin.")
 				(then
-					(if options/inferred_operations.not?
+					(if
+						(:and?
+							options/inferred_operations.not?
+							(:and?.not? chained options/unary_receivers))
 						(@doc "Keep the parsed canonical form when inferred operations are disabled.")
 						(then (return absent)))
 
 					(if
 						(:or?
+							chained
 							(call is_inferred_operation_head &source head/start head/end head/kind)
 							(call reserved_trait_operation &source start head/end))
-						(@doc "An authored inferred head or an operation forbidden as a trait method has an unambiguous builtin role.")
+						(@doc "A result suffix shares the original opener with its base. Restore the unary wrapper for the same compaction pass as an authored prefix.")
 						(then
 							(return
 								(ParsedHead:new

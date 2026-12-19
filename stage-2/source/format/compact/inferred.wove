@@ -15,12 +15,13 @@
 	(use wove-file "../../module.wove" (only form_parts))
 	(use wove-file "../../node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../../postfix.wove" (only has_bracket_root))
-	(use wove-file "../../receiver_words.wove" (only is_inferred_operation_head))
-	(use wove-file "../../scan.wove" (only (type SourceNode)))
+	(use wove-file "../../receiver_words.wove" (only is_inferred_operation_head shared_identity_head))
+	(use wove-file "../../scan.wove" (only (type SourceNode) first_ordinary_child head_matches))
 	(use wove-file "../../types.wove" (only builtin_type_keyword numeric_prefix_width is_builtin_scalar))
 	(use wove-file "./constructors.wove" (only constructor_field))
 	(use wove-file "./model.wove" (only (type CompactKind)))
 
+	(let params_word "params")
 	(let enum_namespace "enum")
 	(let array_namespace "[]")
 	(let record_namespace "struct")
@@ -70,7 +71,12 @@
 
 			(if (call same_bytes &source start colon &record_namespace 0u32 record_namespace.len)
 				(@doc "Resolve record suffixes through the existing record operation catalog.")
-				(then (return (call record_operation &source suffix end))))
+				(then
+					(if (call shared_identity_head &source colon end SourceNodeKind:Atom)
+						(@doc "Identity keeps its explicit type operand even in its short form.")
+						(then (return (ExpressionKind:Simple Operation:RecordSame))))
+
+					(return (call record_operation &source suffix end))))
 
 			(if (call same_bytes &source start colon &owner_namespace 0u32 owner_namespace.len)
 				(@doc "Resolve owner suffixes through the existing ownership operation catalog.")
@@ -95,7 +101,7 @@
 
 			(return kind)))
 
-	(fn inside_generic_template (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns bool)
+	(fn template_parameters (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns i32)
 		(@doc "An unspecialized function body has no single set of checked receiver types.")
 		(body
 			(let-mut owner form/parent)
@@ -104,12 +110,68 @@
 				(@doc "Find the enclosing function through nested expression and control-flow forms.")
 				(body
 					(let parent nodes[owner.to-u32])
+					(let parameters (call function_generic_list &source &nodes parent))
 
-					(if (:not-ltz? (call function_generic_list &source &nodes parent))
+					(if parameters.not-ltz?
 						(@doc "A generic parameter list marks a template even when no caller specializes it.")
-						(then (return true)))
+						(then (return parameters)))
 
 					(:set owner parent/parent)))
+
+			(return -1i32)))
+
+	(fn inside_generic_template (params (source &[]u8) (nodes &[]SourceNode) (form SourceNode)) (returns bool)
+		(@doc "Test whether this form belongs to a generic function.")
+		(body
+			(return (:not-ltz? (call template_parameters &source &nodes form)))))
+
+	(fn generic_value_parameter (params (source &[]u8) (nodes &[]SourceNode) (generic i32) (operand SourceNode)) (returns bool)
+		(@doc "A directly type-parametric formal may rely on the explicit operation as a constraint on its specialization.")
+		(body
+			(if (:ne? operand/kind SourceNodeKind:Atom)
+				(@doc "Only a bare name can refer directly to a formal.")
+				(then (return false)))
+
+			(let signature (call first_ordinary_child &source &nodes nodes[generic.to-u32]))
+
+			(if
+				(:or?
+					signature.ltz?
+					nodes[signature.to-u32]/first_child.ltz?
+					(:not?
+						(call head_matches
+							&source nodes[nodes[signature.to-u32]/first_child.to-u32]
+							&params_word)))
+				(@doc "Retain the qualifier if the template has no recognizable parameter list.")
+				(then (return true)))
+
+			(let-mut row (:get (call form_parts &source &nodes nodes[signature.to-u32]) operands))
+
+			(while row.not-ltz?
+				(@doc "Inspect only the declared formal matching this operand.")
+				(body
+					(let field nodes[row.to-u32])
+					(let name nodes[field/first_child.to-u32])
+
+					(if
+						(call same_bytes
+							&source operand/start operand/end &source name/start name/end)
+						(@doc "A builtin scalar annotation fixes the width independently of every type argument.")
+						(then
+							(let type (call first_ordinary_child &source &nodes name))
+
+							(if type.ltz?
+								(@doc "An incomplete declaration cannot establish a concrete type.")
+								(then (return true)))
+
+							(let word nodes[type.to-u32])
+							(return
+								(:not?
+									(call is_builtin_scalar
+										(call builtin_type_keyword
+											&source word/start (:sub word/end word/start)))))))
+
+					(:set row field/next_sibling)))
 
 			(return false)))
 
@@ -179,8 +241,17 @@
 								(@doc "Array and optional operations keep their element type on the operand even in a generic body.")
 								(then (return (call byte_position colon))))
 
-							(if (call inside_generic_template &source &nodes node)
-								(@doc "Other qualifiers can constrain an otherwise unknown type parameter.")
+							(let generic (call template_parameters &source &nodes node))
+
+							(if
+								(:and?
+									generic.not-ltz?
+									(:not? (call is_operation kind Operation:RecordSame))
+									(:or?
+										scalar.not?
+										(call generic_value_parameter
+											&source &nodes generic nodes[parts/operands.to-u32])))
+								(@doc "Keep the qualifier when it constrains an unknown formal or requires a checked nominal layout.")
 								(then (return absent)))
 
 							(return (call byte_position colon))))
