@@ -1832,10 +1832,13 @@ that declaration under the same ordered header context. Type and value selectors
 keep separate namespaces. Callable and mutable-global imports remain outside
 this bridge-local constant rule.
 
-A bridge can expose another provider's functions and values with
+A bridge can expose another provider's functions, values and types with
 `(re-export c-header "<sys/select.h>" (only select))` or
 `(re-export c-header "<stddef.h>" (only (value NULL)))`. Bare export names
 select functions. Write `(value NAME)` for a native constant, macro or global.
+Use `(re-export c-header "<pthread.h>" (only (type Mutex)))` to share
+a native type. Import it with `(type Mutex)` or `(type (as Mutex Lock))`.
+The original type keeps its identity, including ownership and cleanup rules.
 Each requested name resolves through the original provider and keeps
 its native spelling, types, availability, macros and argument contracts.
 A caller can rename the import with `as`. Unqualified imports prefer functions.
