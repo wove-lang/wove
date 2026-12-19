@@ -12,4 +12,6 @@ void borrow_record(int32_t value);
 int32_t borrow_mixed(double (*callback)(const int *, const double *, int32_t));
 int32_t borrow_real(double (*callback)(const double *));
 double borrow_real_read(const double *value);
+struct scored { int32_t points; };
+int32_t borrow_slots(int32_t (*callback)(const struct scored **, const struct scored **), int32_t mode);
 #endif
