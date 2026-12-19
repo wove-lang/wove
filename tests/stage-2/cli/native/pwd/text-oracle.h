@@ -8,6 +8,29 @@
 #include <stddef.h>
 #include <string.h>
 
+// Share the presence and byte comparison across the two native lookup paths.
+static inline _Bool fixture_bytes(const char *expected, _Bool present,
+	const unsigned char *bytes, size_t length) {
+	// NULL and present-empty have distinct expected presence even at length zero.
+	if (expected == NULL) {
+		return !present;
+	}
+	return present && strlen(expected) == length &&
+		(length == 0 || memcmp(expected, bytes, length) == 0);
+}
+
+#ifdef __APPLE__
+#include <time.h>
+
+// Compare the login class and both Darwin timestamps without assuming a particular account policy.
+static inline _Bool fixture_account(uid_t uid, time_t change, time_t expire,
+	_Bool present, const unsigned char *bytes, size_t length) {
+	struct passwd *entry = getpwuid(uid);
+	return entry && entry->pw_change == change && entry->pw_expire == expire &&
+		fixture_bytes(entry->pw_class, present, bytes, length);
+}
+#endif
+
 // Compare one projected nullable field with a separate reentrant lookup's exact bytes.
 static inline _Bool fixture_text(uid_t uid, int32_t field, _Bool present,
 	const unsigned char *bytes, size_t length) {
@@ -28,12 +51,7 @@ static inline _Bool fixture_text(uid_t uid, int32_t field, _Bool present,
 	case 4: expected = result->pw_shell; break;
 	default: return 0;
 	}
-	// NULL and present-empty have distinct expected presence even at length zero.
-	if (expected == NULL) {
-		return !present;
-	}
-	return present && strlen(expected) == length &&
-		(length == 0 || memcmp(expected, bytes, length) == 0);
+	return fixture_bytes(expected, present, bytes, length);
 }
 
 #endif
