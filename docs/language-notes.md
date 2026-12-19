@@ -3642,6 +3642,18 @@ whose contents may change concurrently. By default only a direct null test is pe
 even when the consumer declares `c-ext-immediate-reader`. This prevents
 copying or reading shared storage without proven exclusion.
 
+On a fixed immediate pointer producer, mark one nullable writable byte
+array with `(c-ext-text-destination)` on its formal. Its extent must be
+a native constant or a scaled bound that reserves at least one byte even
+at count zero. The bridge promises a null result or terminated text at
+the start of the supplied buffer. For example,
+`(native:copy-cstr (call tmpnam (&mut buffer)))` checks the native
+bounds before the call and copies from the captured buffer on success.
+The copy checks byte width, address identity and termination within the
+view. A null result leaves the destination unread. An explicit null
+argument never grants a copy, so a presence-only producer still permits
+only a null test when it selects private storage.
+
 A fixed native function with both markers may add `(c-ext-handle-query)`.
 Its sole parameter must be a shared native handle with `(c-ext-null name)`.
 The bridge promises that the scoped pointer result and read-only native

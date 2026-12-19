@@ -1219,6 +1219,8 @@ wvrt_array *wvrt_snapshot_bytes_at_span(const char *wvrt_source, const uint8_t *
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 wvrt_array *wvrt_snapshot_record_cstr_at_span(const char *wvrt_text, bool wvrt_required,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
+wvrt_array *wvrt_snapshot_destination_cstr_at_span(const char *text, wvrt_slice view,
+	int32_t file, uint32_t start, uint32_t end);
 wvrt_array *wvrt_snapshot_bounded_cstr_at_span(const char *wvrt_text, size_t wvrt_capacity,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 
