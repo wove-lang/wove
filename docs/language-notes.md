@@ -1869,10 +1869,10 @@ and record types in the declaring bridge's scope,
 requires an ordinary integer parameter `family` and a record loan
 `address`. Each constant and each record can occur only once in the
 relation. Wove resolves the record after specialization. Callers must
-supply the corresponding native constant directly, as in
+supply the corresponding native constant, as in
 `(call (specialize inet_pton IPv6) AF_INET6 &text (&mut address))`.
-Import aliases preserve the original declaration. Locals, arithmetic
-and equal numeric values supply no such proof. The native call receives
+Import aliases and immutable local chains preserve the original declaration.
+Mutable locals, parameters, arithmetic and equal numeric values supply no such proof. The native call receives
 the caller's selector and original storage unchanged. A mutable
 specialized record loan also supports `c-ext-record-storage` for an
 explicit native storage pointer type. The concrete pointee must be a
