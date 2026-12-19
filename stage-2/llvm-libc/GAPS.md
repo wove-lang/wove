@@ -1232,8 +1232,8 @@ Linux tree calls use an explicit opaque root with caller-controlled
 destruction. Keys are immutable static strings ordered by their first byte.
 The search result permits immediate presence only. Discard the result of
 `tdelete` directly. Both walks expose opaque nodes and `twalk_r` accepts
-only an explicit null context. General key storage, node access, non-null
-contexts and Darwin tree discharge remain open. Darwin
+an explicit null or an explicitly specialized mutable callback context.
+General key storage, node access and Darwin tree discharge remain open. Darwin
 lacks the consuming `tdestroy` operation on the tested SDK.
 General hash payloads and dereferencing entries also remain open. On the tested Darwin SDK, `hdestroy`
 attempts to free an inserted static key even with null data. Darwin
