@@ -1892,7 +1892,9 @@ argument following the buffer and its size can select the address type.
     ("<sys/socket.h>" AF_INET6 (type "<netinet/in.h>" IPv6))))
 ```
 
-With two selectors, the entire pair must match a row.
+With two selectors, the entire pair must match a row. A nonzero
+`c-ext-array-spare` requires a byte view. An exact native object has
+no spare elements beyond the declared size.
 
 ```wove
 (@pragma
@@ -1939,20 +1941,28 @@ For example, the following row accepts the indexed form on Linux.
 List at least two alternatives and keep at least one active on each
 target. Bare names use the function's bridge scope. Qualified type
 alternatives can carry a target guard. Repeating an active type through
-an alias or repeating a selector pair is an error. Each loan uses the
-exact size of its selected type.
+an alias or repeating a selector pair is an error. The selected type supplies the
+native size for the loan.
 
 For a direct loan, all selectors and the nominal native record or
 integer alias must match the same row. A different alias with the same
 size cannot substitute for the declared object. Import aliases preserve identity. The original
-byte view determines whether the loan is shared or exclusive. Supply
-initialized storage and an exact byte size, for example
+byte view determines whether the loan is shared or exclusive. For a named
+count on `c-ext-array` or count-only `c-ext-bytes`, supply initialized
+storage and an exact byte size, for example
 `(int:convert SockLen (native:sizeof &setting))`. The call checks the
 captured length or incoming mutable count against the complete object
 size before dispatch. The caller still checks native status and returned
 length before interpreting output fields. Success alone does not establish
 a full write. Ordinary byte views keep their existing bounds and allow
 dynamic selectors. This form excludes callback and element-size contracts.
+
+With a scaled byte array the caller supplies the original count. For
+example, `(c-ext-array network (scaled bits 1 7 8))` permits a prefix
+of a selected object. The captured count must fit the declared scale
+and the native object. A four-byte object accepts 0 through 32 bits.
+A negative count or 33 bits fails before native entry. The count and
+the explicit destination capacity remain separate.
 
 A fixed function can restrict a later reference to a native record or
 integer alias. For example, `(c-ext-selects request output (RTLD_DI_LMID
