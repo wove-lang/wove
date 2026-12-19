@@ -1230,10 +1230,12 @@ payloads and Darwin queue storage remain open. The Darwin SDK leaves
 
 Linux tree calls use an explicit opaque root with caller-controlled
 destruction. Keys are immutable static strings ordered by their first byte.
-The search result permits immediate presence only. Discard the result of
-`tdelete` directly. Both walks expose opaque nodes and `twalk_r` accepts
+Use `native:copy-cstr` on a direct `tsearch` or `tfind` result or on the
+node inside either synchronous visitor to copy the stored key. A miss
+returns absence. Discard the result of `tdelete` directly. The `tdestroy`
+callback can test presence only. The `twalk_r` context accepts
 an explicit null or an explicitly specialized mutable callback context.
-General key storage, node access and Darwin tree discharge remain open. Darwin
+General key storage, other node access and Darwin tree discharge remain open. Darwin
 lacks the consuming `tdestroy` operation on the tested SDK.
 General hash payloads and dereferencing entries also remain open. On the tested Darwin SDK, `hdestroy`
 attempts to free an inserted static key even with null data. Darwin
