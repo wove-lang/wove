@@ -5227,7 +5227,10 @@ fixed list and a checked `c-ext-array` count. End a wait list's borrow before
 collecting its members.
 
 `(c-ext-request submit-list opcode INPUT OUTPUT SKIP)` declares a selector
-field and three native constants. They select exclusive buffer access,
+field and three native constants. The operation and optional ignored mode
+must resolve to the declaring bridge to establish a proof. Import aliases
+and immutable local bindings preserve that identity. The operations select
+exclusive buffer access,
 shared access and no operation respectively. The next argument must be a
 nonnegative i32 count within the fixed list. Use a literal prefix or
 `(int:convert i32 slots.len)` for that exact list. Immutable local aliases

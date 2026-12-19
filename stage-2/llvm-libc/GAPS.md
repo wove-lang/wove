@@ -572,6 +572,8 @@ diagnoses access to unavailable members.
   Fixed lists require known member selectors and a proven submission count.
   Use an i32 literal prefix or the checked i32 length of the submitted
   list itself. Both permit immutable local aliases.
+  List operations and the ignored notification mode also admit immutable
+  aliases of constants from the same provider as the submission function.
   On partial failure each possible submission remains pinned. Returning
   after partial failure still needs proof of individual acceptance and
   non-submission. Use `SIGEV_NONE` without a payload or `SIGEV_SIGNAL`

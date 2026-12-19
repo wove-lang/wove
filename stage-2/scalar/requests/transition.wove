@@ -7,6 +7,7 @@
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Comparison) (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/array_extent.wove" (only (type ArrayExtent) array_extent no_array_extent))
+	(use wove-file "../../source/c_scope.wove" (only declaring_c_bridge))
 	(use wove-file "../../source/integer_compare.wove" (only negative_test is_integer_comparison comparison_is_zero comparison_is_negated has_integer_predicate))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer immutable_origin))
@@ -285,6 +286,39 @@
 
 			(return true)))
 
+	(fn list_constant (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (selector i32)) (returns i32)
+		(@doc "Require the list contract's own provider before comparing the canonical name of an operation or ignored mode.")
+		(body
+			(if site.ltz?
+				(@doc "A missing operand establishes no selector.")
+				(then (return -1i32)))
+
+			(let op (call immutable_origin &nodes &statements &expressions site))
+
+			(if (:or? (:not? (call is_operation op/kind Operation:CValueExpression)) op/target.ltz?)
+				(@doc "A dynamic or forwarded integer cannot select a loan or suppress notification checks.")
+				(then (return -1i32)))
+
+			(let bridge (call declaring_c_bridge &source &nodes nodes[selector.to-u32]))
+
+			(if
+				(:or?
+					bridge.ltz?
+					(:ne? bridge (call declaring_c_bridge &source &nodes nodes[op/target.to-u32])))
+				(@doc "Even an identical name in a different bridge supplies no proof.")
+				(then (return -1i32)))
+
+			(return op/target)))
+
+	(fn ignored_list_mode (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (site i32) (ignored i32)) (returns bool)
+		(@doc "Skip the auxiliary input check only for the bridge's declared ignored mode.")
+		(body
+			(let name (call list_constant &source &nodes &statements &expressions site ignored))
+			(return
+				(:and?
+					name.not-ltz?
+					(call same_name &source nodes[name.to-u32] nodes[ignored.to-u32])))))
+
 	(fn member_operation (params (source &[]u8) (context &ProvenanceContext) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (address i32) (selector i32)) (returns MemberOperation)
 		(@doc "Require a fresh named control block with its original selector unchanged up to the exclusive address capture.")
 		(body
@@ -326,16 +360,16 @@
 							nodes[selector.to-u32])
 						(@doc "The actual native constant must be a declared selector, independently of its numeric value.")
 						(then
-							(let op expressions[expressions[field.to-u32]/first.to-u32])
+							(let name
+								(call list_constant
+									&source &nodes &statements &expressions
+									expressions[field.to-u32]/first selector))
 
-							(if
-								(:or?
-									(:not? (call is_operation op/kind Operation:CValueExpression))
-									op/target.ltz?)
-								(@doc "Dynamic selectors require path-dependent request state.")
+							(if name.ltz?
+								(@doc "Only the provider's original operation can select the backing loan.")
 								(then (return MemberOperation:Unknown)))
 
-							(let constant nodes[op/target.to-u32])
+							(let constant nodes[name.to-u32])
 							(let write nodes[selector.to-u32]/next_sibling)
 							(let read nodes[write.to-u32]/next_sibling)
 							(let skip nodes[read.to-u32]/next_sibling)
@@ -486,8 +520,8 @@
 									(:or?
 										ignored.ltz?
 										(:not?
-											(call named_selector
-												&source &nodes &expressions
+											(call ignored_list_mode
+												&source &nodes &statements &expressions
 												expressions[request/site.to-u32]/first ignored)))
 									(:not?
 										(call checked_inputs
