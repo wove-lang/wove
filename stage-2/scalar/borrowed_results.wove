@@ -400,10 +400,26 @@
 
 			(return evidence)))
 
+	(enum BorrowSourceTraversal
+		(@doc "Constructor fields retain initializer tracing; an ordered readonly result may defer a mutable descriptor to the mandatory current-value loan proof.")
+		(variants
+			(Initializer)
+			(CurrentReadonlyResult)))
+
+	(fn mutable_readonly_descriptor (params (binding ScalarStatement)) (returns bool)
+		(@doc "Only a mutable shared slice stores a replaceable descriptor whose initializer cannot identify its current backing. Owners, records and mutable views retain their existing checks.")
+		(body
+			(return
+				(:and?
+					(:eq? binding/kind StatementKind:Mutable)
+					(call is_readable_slice binding/type)
+					(:not? (call is_writable_slice binding/type))))))
+
 	(enum BorrowSourceProof
-		(@doc "The existing view traversal either proves the promised source, cannot prove an origin, or reaches a different checked formal.")
+		(@doc "The view traversal proves a source, requires the ordered current-value proof, cannot prove an origin, or reaches a different checked formal.")
 		(variants
 			(Proven)
+			(CurrentValueRequired)
 			(Unproven)
 			(DifferentFormal i32)
 			(LocalStorage i32)))
@@ -435,6 +451,7 @@
 				(@doc "Each proof alternative preserves the original acceptance boundary without another origin walk.")
 				(case Proven (return ReturnOriginProof:Valid))
 				(case Unproven (return (ReturnOriginProof:Invalid primary)))
+				(case CurrentValueRequired (return (ReturnOriginProof:Invalid primary)))
 				(case LocalStorage
 					(let binding)
 					(return
@@ -446,7 +463,7 @@
 						(ReturnOriginProof:DifferentFormal
 							(ReturnSourceMismatch:new (primary primary) (actual actual))))))))
 
-	(fn view_from_parameter (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (parameter i32) (ordered bool) (evidence BorrowSourceEvidence)) (returns BorrowSourceProof)
+	(fn view_from_parameter (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (value i32) (parameter i32) (ordered bool) (evidence BorrowSourceEvidence) (traversal BorrowSourceTraversal)) (returns BorrowSourceProof)
 		(@doc "Trace a descriptor to a formal through explicit loans, scoped bindings, and checked Wove calls.")
 		(body
 			(let-mut index value)
@@ -536,6 +553,20 @@
 							(if initializer.ltz?
 								(@doc "A descriptor alias needs its original checked initializer before tracing can continue.")
 								(then (return BorrowSourceProof:Unproven)))
+
+							(match traversal
+								(@doc "Only a whole readonly return may stop at a mutable shared descriptor. Its current checked value, every backing loan and lifetime are still required by the ordered return pass; no initializer supplies source authority.")
+								(case CurrentReadonlyResult
+									(if
+										(:and?
+											ordered
+											(:not?
+												(call is_operation kind Operation:ScopedFieldLoan))
+											(call mutable_readonly_descriptor
+												statements[nodes[target.to-u32]/parent.to-u32]))
+										(@doc "The selected local is an actual mutable readonly descriptor, not storage owned by the function or a projected record field.")
+										(then (return BorrowSourceProof:CurrentValueRequired))))
+								(case Initializer))
 
 							(if (call is_operation kind Operation:ScopedFieldLoan)
 								(@doc "A projected scoped field follows its original initializer instead of the whole record.")
@@ -701,6 +732,16 @@
 						(@doc "A lexical edge must move strictly backward within the checked expression table, excluding cycles, forward references and synthetic storage.")
 						(then (return (ReturnOriginProof:Invalid value))))
 
+					(if
+						(:and?
+							ordered
+							(call is_readable_slice root/type)
+							(:not? (call is_writable_slice root/type))
+							(call mutable_readonly_descriptor
+								statements[nodes[current/target.to-u32]/parent.to-u32]))
+						(@doc "A bare mutable readonly descriptor has the same current-value obligation as its explicit reborrow. The mandatory ordered pass validates the actual value and all backing loans before accepting this return.")
+						(then (return ReturnOriginProof:Valid)))
+
 					(set evidence
 						(call alias_source_evidence
 							evidence statements[nodes[current/target.to-u32]/parent.to-u32]))
@@ -738,7 +779,8 @@
 										(call return_origin_proof
 											(call view_from_parameter
 												&nodes &statements &expressions &records view
-												parameter ordered evidence)
+												parameter ordered evidence
+												BorrowSourceTraversal:Initializer)
 											view))
 
 									(match proof
@@ -758,11 +800,27 @@
 
 					(return ReturnOriginProof:Valid)))
 
-			(let proof
-				(call return_origin_proof
-					(call view_from_parameter
-						&nodes &statements &expressions &records origin parameter ordered evidence)
-					value))
+			(let-mut traversal BorrowSourceTraversal:Initializer)
+
+			(if
+				(:and?
+					ordered
+					(call is_readable_slice root/type)
+					(:not? (call is_writable_slice root/type)))
+				(@doc "Only a readonly descriptor result can use the existing ordered current-value source proof in place of mutable initializer history.")
+				(then (set traversal BorrowSourceTraversal:CurrentReadonlyResult)))
+
+			(let source_proof
+				(call view_from_parameter
+					&nodes &statements &expressions &records origin parameter ordered evidence
+					traversal))
+
+			(match source_proof
+				(@doc "A deferred descriptor is provisional here. The caller's mandatory ordered return check must still establish its actual declared source and lifetime; constructor fields never request this alternative.")
+				(case CurrentValueRequired (return ReturnOriginProof:Valid))
+				(case _))
+
+			(let proof (call return_origin_proof source_proof value))
 
 			(match proof
 				(@doc "Do not turn an earlier alias initializer into ownership evidence at the current return.")
