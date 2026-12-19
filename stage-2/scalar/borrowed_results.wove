@@ -404,7 +404,8 @@
 		(@doc "Constructor fields retain initializer tracing; an ordered readonly result may defer a mutable descriptor to the mandatory current-value loan proof.")
 		(variants
 			(Initializer)
-			(CurrentReadonlyResult)))
+			(CurrentReadonlyResult)
+			(MutableReadonlyResult)))
 
 	(fn mutable_readonly_descriptor (params (binding ScalarStatement)) (returns bool)
 		(@doc "Only a mutable shared slice stores a replaceable descriptor whose initializer cannot identify its current backing. Owners, records and mutable views retain their existing checks.")
@@ -424,6 +425,14 @@
 			(DifferentFormal i32)
 			(LocalStorage i32)))
 
+	(fn unproven_borrow_source (params (traversal BorrowSourceTraversal)) (returns BorrowSourceProof)
+		(@doc "Only an otherwise unproven whole readonly result that actually crossed mutable descriptor history may request the separate positive current-source certificate. Existing proven origins retain their original contract.")
+		(body
+			(match traversal
+				(@doc "A recorded mutable descriptor edge creates an obligation, never source authority.")
+				(case MutableReadonlyResult (return BorrowSourceProof:CurrentValueRequired))
+				(case _ (return BorrowSourceProof:Unproven)))))
+
 	(struct ReturnLocalStorage
 		(@doc "Keep the original rejected operand and selected current local owner identity together, without reconstructing a lifetime from initializer text.")
 		(fields
@@ -437,9 +446,10 @@
 			(actual i32)))
 
 	(enum ReturnOriginProof
-		(@doc "A return is valid, has its original rejected operand, or has that operand and the actual formal captured by the same view traversal.")
+		(@doc "A return retains its established proof, needs a positive current-source certificate, or retains its original rejected operand and any checked source witness.")
 		(variants
 			(Valid)
+			(CurrentValueRequired)
 			(Invalid i32)
 			(DifferentFormal ReturnSourceMismatch)
 			(LocalStorage ReturnLocalStorage)))
@@ -468,6 +478,7 @@
 		(body
 			(let-mut index value)
 			(let-mut confidence evidence)
+			(let-mut current_traversal traversal)
 
 			(while index.not-ltz?
 				(@doc "A call follows its selected operand; a lexical reference follows an earlier declaration.")
@@ -491,7 +502,7 @@
 								(@doc "Reference lifetime proof remains opaque to the slice-formal explanation.")
 								(then (return BorrowSourceProof:Proven)))
 
-							(return BorrowSourceProof:Unproven)))
+							(return (call unproven_borrow_source current_traversal))))
 
 					(let-mut argument (call returned_call_argument view))
 					(let rows (call shared_byte_row_source &expressions view))
@@ -529,7 +540,7 @@
 										(call is_operation kind Operation:ScopedFieldLoan)
 										(call is_operation kind Operation:OwnedFieldLoan)))
 								(@doc "Only checked array loans preserve source identity; static and computed values are excluded.")
-								(then (return BorrowSourceProof:Unproven)))
+								(then (return (call unproven_borrow_source current_traversal))))
 
 							(let target view/target)
 
@@ -545,16 +556,16 @@
 										(case Stable
 											(return (BorrowSourceProof:DifferentFormal target)))
 										(case InitializerHistory
-											(return BorrowSourceProof:Unproven)))))
+											(return (call unproven_borrow_source current_traversal))))))
 
 							(let initializer
 								(call binding_initializer &nodes &statements target index))
 
 							(if initializer.ltz?
 								(@doc "A descriptor alias needs its original checked initializer before tracing can continue.")
-								(then (return BorrowSourceProof:Unproven)))
+								(then (return (call unproven_borrow_source current_traversal))))
 
-							(match traversal
+							(match current_traversal
 								(@doc "Only a whole readonly return may stop at a mutable shared descriptor. Its current checked value, every backing loan and lifetime are still required by the ordered return pass; no initializer supplies source authority.")
 								(case CurrentReadonlyResult
 									(if
@@ -565,8 +576,10 @@
 											(call mutable_readonly_descriptor
 												statements[nodes[target.to-u32]/parent.to-u32]))
 										(@doc "The selected local is an actual mutable readonly descriptor, not storage owned by the function or a projected record field.")
-										(then (return BorrowSourceProof:CurrentValueRequired))))
-								(case Initializer))
+										(then
+											(set current_traversal
+												BorrowSourceTraversal:MutableReadonlyResult))))
+								(case _))
 
 							(if (call is_operation kind Operation:ScopedFieldLoan)
 								(@doc "A projected scoped field follows its original initializer instead of the whole record.")
@@ -603,9 +616,11 @@
 																(BorrowSourceProof:LocalStorage
 																	target)))
 														(case InitializerHistory
-															(return BorrowSourceProof:Unproven)))))
+															(return
+																(call unproven_borrow_source
+																	current_traversal))))))
 
-											(return BorrowSourceProof:Unproven)))
+											(return (call unproven_borrow_source current_traversal))))
 
 									(set confidence
 										(call alias_source_evidence
@@ -613,7 +628,7 @@
 											statements[nodes[target.to-u32]/parent.to-u32]))
 									(:set index initializer)))))))
 
-			(return BorrowSourceProof:Unproven)))
+			(return (call unproven_borrow_source current_traversal))))
 
 	(fn invalid_return_origin (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (value i32) (parameter i32) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (ordered bool)) (returns ReturnOriginProof)
 		(@doc "Retain the first rejected original operand and any different formal proven by the existing traversal.")
@@ -807,7 +822,7 @@
 
 			(match source_proof
 				(@doc "A deferred descriptor is provisional here. The caller's mandatory ordered return check must still establish its actual declared source and lifetime; constructor fields never request this alternative.")
-				(case CurrentValueRequired (return ReturnOriginProof:Valid))
+				(case CurrentValueRequired (return ReturnOriginProof:CurrentValueRequired))
 				(case _))
 
 			(let proof (call return_origin_proof source_proof value))
