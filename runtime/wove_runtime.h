@@ -34,6 +34,8 @@ typedef struct { void *wvrt_items; uint32_t wvrt_length; size_t wvrt_element_siz
 	(wvrt_position_ready((cursor), (source), (present)) ? \
 		wvrt_position_distance((const T *)(cursor) - (const T *)(source).wvrt_items, \
 			(source).wvrt_length, (present)) : 0u)
+void wvrt_check_array_match(const void *cursor, wvrt_slice source, uint32_t count,
+	int32_t file, uint32_t start, uint32_t end);
 bool wvrt_position_ready(const void *cursor, wvrt_slice source, bool *present);
 uint32_t wvrt_position_distance(ptrdiff_t distance, uint32_t length, bool *present);
 

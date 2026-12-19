@@ -3992,6 +3992,13 @@ the exact same window to `native:position`. For example, a match at the
 second `WChar` of the searched text has position 1 regardless of its byte
 width. Mutable views and adapters that copy input remain excluded.
 
+A direct interior result can also refer to a shared `(c-ext-array input count)`.
+The call checks every non-null result against the original counted prefix,
+even if the native function updates the count. It must point to an aligned
+element strictly inside that prefix. An empty prefix permits only NULL.
+For integer elements, `native:position` reports the index relative to the
+same original view. The result grants no dereference or ownership.
+
 On a shared `(c-ext-array-cursor T)` formal, `(c-ext-array input (through-zero))`
 allows an explicit shared view of the same integer element type. Passing
 `&input` checks termination in place and lends the original array. Passing
@@ -4020,7 +4027,8 @@ promise by comparing pointer addresses. Violating it is outside the bridge
 contract.
 
 `(native:position cursor &input)` returns `(optional u32)`. NULL yields None;
-a valid non-null empty boundary yields Some(0), and one-past yields Some(length).
+for contracts permitting boundary pointers, a valid non-null empty boundary
+yields Some(0), and one-past yields Some(length).
 Before typed pointer subtraction, the runtime checks that the original window
 length fits the target's `PTRDIFF_MAX`; an oversized window yields None without
 subtraction or changing the native call's arguments. The helper neither scans
@@ -4067,7 +4075,8 @@ and `bsearch<K,T>` with all five. Supply the original array view, explicit nativ
 from T. The comparator must implement the native ordering contract; bsearch's
 array must already be sorted under that comparison. Zero count accesses no data
 and invokes no comparator, while native pointer-validity obligations remain.
-`SearchResult` exposes only null-state checks and retains the original base loan.
+`SearchResult` retains the original base loan. It supports null checks and,
+for integer elements, `native:position` against that same shared window.
 It grants no element access or ownership. End its enclosing block before
 mutating or consuming the borrowed base; the key's call loan ends on return.
 
