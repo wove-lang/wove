@@ -2170,6 +2170,30 @@ the memory behind them. Pass the table by value directly or from an
 immutable local. Individual addresses cannot be read, replaced or called
 through the table.
 
+A fixed native command can retain the address of a callback table when
+its bridge declares both the selector and the handle that keeps it alive.
+
+```wove
+(@pragma (c-ext-nullable payload)
+         (c-ext-retain-selected owner payload)
+         (c-ext-selects request payload
+           (QUERY (mut Number)) (INSTALL (mut Actions)) (CLEAR null)))
+```
+
+The prototype takes a mutable pointer owner and a mutable native integer
+reference. Integer commands borrow for the call. A selected callback table
+must be a complete mutable local initialized before the owner. In the owner’s
+block, supply a direct exclusive reference and bind the call status.
+A scoped pointer field marked `(c-ext-null)` requires explicit `null`.
+Only an explicit null arm admits a null payload.
+
+The owner cannot move or be replaced while it retains a table. Every
+installation attempt pins its original table until automatic cleanup or
+an unconditional close in the same block, even if a later command fails
+or replaces it. The bridge promises that close ends all uses of those
+addresses before returning. Bind the close status separately before
+reusing the tables.
+
 A callback field can borrow an initialized scalar as `(mut T)`. The native
 caller must supply an exclusive, non-null pointer to the exact scalar type
 for the duration of the invocation. The receiver can read the original
