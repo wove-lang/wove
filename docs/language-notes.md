@@ -5250,7 +5250,11 @@ never inserts a wait, cancellation, collection or failure handler.
 A native record marked `(c-ext-request-selector field CONSTANT)` requires
 a named native selector when used as a submission input, as a direct
 record field of that input or as its final auxiliary record. Use a direct
-constructor or an immutable binding to one. Request operations promise
+constructor or an immutable binding to one. Declare each case constant
+in the record's bridge or privately import it there. Import aliases and
+immutable local aliases preserve the selected declaration. A constant
+with the same spelling from another provider cannot select the case.
+Request operations promise
 to preserve these inputs across submission, cancellation and collection.
 Other mutable loans or assignments invalidate the proof. When the same
 field has a `c-ext-complete-case`, supplying all ordinary fields explicitly

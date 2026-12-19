@@ -584,7 +584,9 @@ diagnoses access to unavailable members.
   On partial failure each possible submission remains pinned. Returning
   after partial failure still needs proof of individual acceptance and
   non-submission. Use `SIGEV_NONE` without a payload or `SIGEV_SIGNAL`
-  with an explicit signal number and integer `EventValue`. Only active
+  with an explicit signal number and integer `EventValue`. Notification
+  selectors must originate in `<signal.h>`, including through immutable aliases.
+  Only active
   requests and a non-ignored list notification require this proof.
   `SIGEV_THREAD` requires the integer arm, a checked callback and null
   attributes. Delivery never releases the request, its backing or the

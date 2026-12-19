@@ -17,7 +17,7 @@
 	(use wove-file "../source/c_extents.wove" (only resolve_c_extent))
 	(use wove-file "../source/c_field_scope.wove" (only read_c_field_scope c_record_field_scope))
 	(use wove-file "../source/c_formals.wove" (only next_c_value_formal))
-	(use wove-file "../source/c_headers.wove" (only native_callback_signature read_c_bare_value c_member_has_exact_scalar_type (type CRecordScope) (value no_c_record_cache) read_c_array_element read_c_native_parameter read_c_parameter_with_effects read_c_record_field_type read_c_scoped_type find_c_borrowed_owner))
+	(use wove-file "../source/c_headers.wove" (only read_c_extent native_callback_signature read_c_bare_value c_member_has_exact_scalar_type (type CRecordScope) (value no_c_record_cache) read_c_array_element read_c_native_parameter read_c_parameter_with_effects read_c_record_field_type read_c_scoped_type find_c_borrowed_owner))
 	(use wove-file "../source/c_init_bits.wove" (only read_init_bit_declaration))
 	(use wove-file "../source/c_markers.wove" (only read_c_marker))
 	(use wove-file "../source/c_names.wove" (only c_function_opening))
@@ -35,7 +35,7 @@
 	(use wove-file "../source/type_forms.wove" (only reference_mode))
 	(use wove-file "../source/types.wove" (only (type TypeAccess) is_builtin_integer))
 	(use wove-file "./callable_types.wove" (only read_callable_syntax))
-	(use wove-file "./records.wove" (only native_field_type is_native_integer is_native_record find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
+	(use wove-file "./records.wove" (only request_selector complete_case callback_case native_field_type is_native_integer is_native_record find_member find_native_definition native_value_type native_scalar_kind is_borrowed_descriptor_layout (value native_pointer_owner_tag) (value native_storage_owner_tag) (value native_long_double_count) (value native_nullptr_count) (value native_scoped_pointer_count) (value native_borrowed_descriptor_count) (type ScalarRecord)))
 	(use wove-file "./syntax.wove" (only scalar_type entry_at (type EntryRead) entry_span))
 	(use wove-file "./trees.wove" (only tree_owner (type ScalarTree)))
 
@@ -664,11 +664,56 @@
 
 			(return -1i32)))
 
+	(fn link_request_case (params (arena &[]u8) (nodes (mut []SourceNode)) (choice NativeNamePair) (bridge i32) (context SelectionContext) (flags &[]u8)) (returns EntryRead)
+		(@doc "Bind the case to the selected native declaration once, including private value imports from another provider.")
+		(body
+			(match choice
+				(@doc "An absent alternative needs no dependency. Keep malformed cases at their authored location.")
+				(case Absent (return (call entry_at nodes[bridge.to-u32] -1i32 0u32)))
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let field)
+					(let site nodes[field.to-u32]/next_sibling)
+					(let constant
+						(call read_c_extent
+							&arena &nodes site bridge context &flags CRecordScope:Prepared
+							&no_c_record_cache 0i32))
+
+					(if (:or? constant/error.nez? constant/value_macro)
+						(@doc "Neither an unresolved spelling nor a runtime expression establishes a notification selector.")
+						(then (return (call entry_at nodes[site.to-u32] -1i32 23u32))))
+
+					(call connect_bridge_dependency (&mut nodes) site constant/declaration)
+					(return (call entry_at nodes[site.to-u32] site 0u32))))))
+
 	(fn register_record_dependencies (params (arena &[]u8) (nodes (mut []SourceNode)) (row ScalarRecord) (base i32) (files &[]SuppliedFile) (trees &[]ScalarTree) (context SelectionContext) (records (mut []ScalarRecord)) (start i32) (flags &[]u8)) (returns EntryRead)
 		(@doc "Resolve a native record's field types in its defining bridge and register each required representation.")
 		(body
 			(let declaration (:add base row/declaration))
 			(let bridge (call declaring_c_bridge &arena &nodes nodes[declaration.to-u32]))
+			(let required (call request_selector &arena &nodes row))
+
+			(match required
+				(@doc "Only statically checked request inputs need declaration identity. Direct field guards still check the captured native value.")
+				(case Absent)
+				(case Invalid (let site) (return (call entry_at nodes[site.to-u32] -1i32 23u32)))
+				(case Pair
+					(let _)
+					(let cases
+						([]NativeNamePair{3u32}:new
+							required (call complete_case &arena &nodes row)
+							(call callback_case &arena &nodes row)))
+
+					(for (let choice) &cases
+						(@doc "Each supported field set has its own canonical constant.")
+						(body
+							(let checked
+								(call link_request_case
+									&arena (&mut nodes) choice bridge context &flags))
+
+							(if checked/error.nez?
+								(@doc "Report the original provider operand before publishing the record.")
+								(then (return checked)))))))
 
 			(if (:eq? row/native native_storage_owner_tag)
 				(@doc "Link the declared integer element in its own bridge, even for a private imported spelling.")
