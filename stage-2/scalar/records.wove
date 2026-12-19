@@ -29,7 +29,7 @@
 	(use wove-file "../source/c_snapshots.wove" (only native_name_pair (type NativeNamePair)))
 	(use wove-file "../source/failure.wove" (only selection_reason_context))
 	(use wove-file "../source/flags.wove" (only (value no_cfg_flags)))
-	(use wove-file "../source/generics.wove" (only has_generic_head has_specialization_head function_generic_list read_generic_parameter generic_parameter_kind_reason (type GenericParameterContext) generic_argument_kind read_generic_i32 read_generic_u32 read_u32_constant read_generic_bool constant_at constant_type_operand is_checked_non_type_operand with_checked_generic_argument (value checked_type_operand) (value checked_i32_operand) (value checked_u32_operand) (value generic_u32_kind) (value checked_bool_operand) (value checked_enum_operand) (value generic_bool_kind) (value generic_enum_kind) (value generic_operation_kind) (value checked_operation_operand) (type GenericConstant)))
+	(use wove-file "../source/generics.wove" (only has_generic_head has_specialization_head function_generic_list read_generic_parameter generic_parameter_kind_reason (type GenericParameterContext) generic_argument_kind read_generic_i32 read_generic_u32 read_u32_constant read_generic_bool constant_at constant_type_operand is_checked_non_type_operand with_checked_generic_argument (type GenericConstant)))
 	(use wove-file "../source/imports.wove" (only is_record_keyword declaration_kind (type ImportKeyword)))
 	(use wove-file "../source/module.wove" (only form_parts next_form_operand validate_form_metadata (type FormParts) (type SelectedDeclaration)))
 	(use wove-file "../source/namespace.wove" (only (type DeclarationNamespace)))
@@ -37,7 +37,7 @@
 	(use wove-file "../source/numeric_ops.wove" (only read_named_conversion integer_byte_width is_integer_byte_encoder receiver_may_encode_bytes))
 	(use wove-file "../source/owned.wove" (only owned_element_node owned_element_from_parts optional_type_operand optional_type_operand_from_parts optional_array_operand (value optional_keyword)))
 	(use wove-file "../source/receiver_words.wove" (only type_receiver_operation type_new_separator))
-	(use wove-file "../source/scan.wove" (only declaration_context is_disabled_form is_metadata_form (type SourceNode) new_source_node))
+	(use wove-file "../source/scan.wove" (only (type GenericKind) declaration_context is_disabled_form is_metadata_form (type SourceNode) new_source_node))
 	(use wove-file "../source/type_forms.wove" (only reference_mode read_type_structure read_type_shape is_borrowed_array_target))
 	(use wove-file "../source/type_uses.wove" (only (type TypeUse) (type TypeUseContext) retain_type_use type_use_context set_type_use_context))
 	(use wove-file "../source/types.wove" (only (type TypeAccess) builtin_type_keyword is_reserved_type_name is_builtin_integer is_builtin_float is_builtin_scalar (value i256_type) is_array_type_name))
@@ -187,7 +187,10 @@
 
 			(let node nodes[operand.to-u32])
 
-			(if (:or? (:ne? node/kind SourceNodeKind:Atom) node/generic_kind.nez?)
+			(if
+				(:or?
+					(:ne? node/kind SourceNodeKind:Atom)
+					(:ne? node/generic_kind GenericKind:None))
 				(@doc "Only original unsubstituted identifier atoms contribute direct nominal-use facts.")
 				(then (return)))
 
@@ -753,7 +756,7 @@
 						(:and?
 							bindings/complete
 							(:gtz? (call binding_view_len &bindings))
-							name/generic_kind.eqz?
+							(:eq? name/generic_kind GenericKind:None)
 							(call is_scalar_name &source name))
 						(@doc "Capture the exact lookup-site name span and Source23; never classify another zero type or native representation failure as missing.")
 						(then
@@ -1839,13 +1842,13 @@
 	(fn read_array_extent (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (bindings (mut BindingView)) (file i32) (source_base u32)) (returns ArrayExtent)
 		(@doc "Read a bare u32 extent, exact typed constant, or visible immutable u32 binding.")
 		(body
-			(if (:eq? node/generic_kind checked_u32_operand)
+			(if (:eq? node/generic_kind GenericKind:Unsigned)
 				(@doc "A substituted u32 argument retains every bit of its checked count.")
 				(then (return (call array_extent node/generic_value))))
 
 			(if
 				(:or?
-					(:eq? node/generic_kind checked_type_operand)
+					(:eq? node/generic_kind GenericKind:Type)
 					(call is_checked_non_type_operand node/generic_kind))
 				(@doc "Other substituted types cannot fall through to a module value with the same spelling.")
 				(then (return (call no_array_extent))))
@@ -4221,7 +4224,7 @@
 	(fn read_native_owner_layout (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (file i32) (source_base u32) (name SourceNode)) (returns NativeOwnerRead)
 		(@doc "Retain the original owner decision and this exact call's completed raw named lookup; no fact is inferred from an owner miss.")
 		(body
-			(if (:eq? name/generic_kind checked_type_operand)
+			(if (:eq? name/generic_kind GenericKind:Type)
 				(@doc "A forwarded type retains its defining native owner even when it has no independent stored-value capability.")
 				(then
 					(return
@@ -4229,7 +4232,10 @@
 							(owner (call native_owner_layout_index &records name/generic_value))
 							(named (call no_named_layout_read))))))
 
-			(if (:or? (:ne? name/kind SourceNodeKind:Atom) name/generic_kind.nez?)
+			(if
+				(:or?
+					(:ne? name/kind SourceNodeKind:Atom)
+					(:ne? name/generic_kind GenericKind:None))
 				(@doc "Only an explicitly bound bare type can supply an owner identity.")
 				(then
 					(return (NativeOwnerRead:new (owner -1i32) (named (call no_named_layout_read))))))
@@ -4344,14 +4350,33 @@
 
 			(return nodes[name.to-u32]/next_sibling)))
 
-	(fn resolved_generic_kind (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (definition_scope TypeScope) (parameter SourceNode)) (returns u32)
+	(struct GenericFormal
+		(@doc "Pair an argument category with its resolved semantic type at the template definition.")
+		(fields
+			(kind GenericKind)
+			(type u32)))
+
+	(fn checked_argument_type (params (formal GenericFormal) (value u32)) (returns u32)
+		(@doc "A type argument supplies its own identity. Other arguments inherit the resolved formal type.")
+		(body
+			(if (:eq? formal/kind GenericKind:Type)
+				(@doc "Use the concrete type selected by the caller.")
+				(then (return value)))
+
+			(return formal/type)))
+
+	(fn resolved_generic_kind (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (definition_scope TypeScope) (parameter SourceNode)) (returns GenericFormal)
 		(@doc "Resolve a named constant type in its template's defining namespace.")
 		(body
 			(let kind (call generic_argument_kind &source &nodes parameter))
 
-			(if (:ne? kind generic_enum_kind)
-				(@doc "Only enum constants require additional nominal generic-kind resolution.")
-				(then (return kind)))
+			(match kind
+				(@doc "Primitive constants carry their compiler type identities. Named enums require nominal resolution.")
+				(case Signed (return (GenericFormal:new (kind kind) (type 5u32))))
+				(case Unsigned (return (GenericFormal:new (kind kind) (type 11u32))))
+				(case Boolean (return (GenericFormal:new (kind kind) (type 12u32))))
+				(case Enumeration)
+				(case _ (return (GenericFormal:new (kind kind) (type 0u32)))))
 
 			(let annotation (call constant_type_operand &source &nodes parameter))
 			(let type
@@ -4364,9 +4389,9 @@
 					(call is_record_type type)
 					(call is_fieldless_enum records[(:to-u32 (call record_index type))]))
 				(@doc "Every variant in the resolved nominal type must be fieldless.")
-				(then (return type)))
+				(then (return (GenericFormal:new (kind kind) (type type)))))
 
-			(return 0u32)))
+			(return (GenericFormal:new (kind GenericKind:None) (type 0u32)))))
 
 	(fn type_constructor_conflict (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (word SourceNode)) (returns EntryRead)
 		(@doc "Reject a colon operation that is also a variant of the already selected enum. Canonical intrinsic heads keep their explicit operands and never collide.")
@@ -4420,7 +4445,7 @@
 
 			(let name arguments/qualifier)
 
-			(if (:eq? name/generic_kind checked_type_operand)
+			(if (:eq? name/generic_kind GenericKind:Type)
 				(@doc "A cloned qualifier carries its checked type across module boundaries.")
 				(then
 					(if
@@ -4454,7 +4479,7 @@
 		(body
 			(let layout records[(:to-u32 (call record_index type))])
 
-			(if (:eq? node/generic_kind checked_enum_operand)
+			(if (:eq? node/generic_kind GenericKind:Enumeration)
 				(@doc "A forwarded variant belongs to the exact formal's original enum, independent of aliases.")
 				(then
 					(let value node/generic_value)
@@ -4684,7 +4709,7 @@
 			(let inputs (call context_parameter_inputs &source &nodes formal))
 			(return (:and? inputs/outer.not-ltz? inputs/inner.not-ltz?))))
 
-	(fn checked_key_argument (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (argument i32) (kind u32) (record_arguments bool)) (returns GenericConstant)
+	(fn checked_key_argument (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (argument i32) (resolved GenericFormal) (record_arguments bool)) (returns GenericConstant)
 		(@doc "An already checked application keeps the resolved identity of a null context even though it cannot be read as an independent stored value.")
 		(body
 			(let node nodes[argument.to-u32])
@@ -4692,48 +4717,47 @@
 			(if
 				(:and?
 					record_arguments.not?
-					(:eq? kind 1u32)
-					(:eq? node/generic_kind checked_type_operand)
+					(:eq? resolved/kind GenericKind:Type)
+					(:eq? node/generic_kind GenericKind:Type)
 					(call is_scoped_native_pointer &records node/generic_value))
 				(@doc "Only clone construction and comparisons of completed keys may reuse this identity. Fresh applications still check their own signature.")
 				(then (return (call constant_at node node/generic_value 0u32))))
 
 			(return
 				(call check_generic_argument
-					&source &nodes &records (&mut bindings) scope argument kind record_arguments
+					&source &nodes &records (&mut bindings) scope argument resolved record_arguments
 					-1i32))))
 
-	(fn check_generic_argument (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (argument i32) (kind u32) (record_arguments bool) (formal i32)) (returns GenericConstant)
+	(fn check_generic_argument (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (argument i32) (resolved GenericFormal) (record_arguments bool) (formal i32)) (returns GenericConstant)
 		(@doc "Normalize a constant or resolve a concrete type in the application's namespace.")
 		(@expect
 			(tests "stage-2/cli/native/generic-native-integers/cases.tsv" "stage-2/cli/native/generic-native-owners/cases.tsv")
 			(issues "gh:wove-lang/wove:1401" "gh:wove-lang/wove:1863"))
 		(body
 			(let node nodes[argument.to-u32])
-			(let operation (:eq? node/generic_kind checked_operation_operand))
 
-			(if (:or? operation (:eq? kind generic_operation_kind))
+			(if
+				(:or?
+					(:eq? node/generic_kind GenericKind:Operation)
+					(:eq? resolved/kind GenericKind:Operation))
 				(@doc "An operation must have been resolved to an ordinary defining function before checking the key.")
 				(then
-					(if (:and? operation (:eq? kind generic_operation_kind))
+					(if (:eq? node/generic_kind resolved/kind)
 						(@doc "Only a function parameter accepts a checked operation identity.")
 						(then (return (call constant_at node node/generic_value 0u32))))
 
 					(return (call constant_at node 0u32 23u32))))
 
-			(if (:eq? kind generic_u32_kind)
-				(@doc "Unsigned constant parameters preserve their exact type and full word value.")
-				(then
-					(if (:eq? node/generic_kind checked_u32_operand)
+			(match resolved/kind
+				(@doc "Read each constant with its declared type. Only a type formal may fall through to type resolution.")
+				(case Unsigned
+					(if (:eq? node/generic_kind GenericKind:Unsigned)
 						(@doc "Forwarded unsigned constants retain their checked application value.")
 						(then (return (call constant_at node node/generic_value 0u32))))
 
-					(return (call read_generic_u32 &source &nodes node))))
-
-			(if (:eq? kind 2u32)
-				(@doc "Only explicitly typed i32 literals inhabit the constant parameter kind.")
-				(then
-					(if (:eq? node/generic_kind checked_i32_operand)
+					(return (call read_generic_u32 &source &nodes node)))
+				(case Signed
+					(if (:eq? node/generic_kind GenericKind:Signed)
 						(@doc "A cloned constant operand carries its checked application value.")
 						(then
 							(return
@@ -4742,12 +4766,9 @@
 									(value node/generic_value) (start node/start) (end node/end)
 									(error 0u32) (literal_reason DiagnosticReason:None)))))
 
-					(return (call read_generic_i32 &source &nodes node))))
-
-			(if (:eq? kind generic_bool_kind)
-				(@doc "A forwarded Boolean or exact bool literal normalizes to the same typed argument word.")
-				(then
-					(if (:eq? node/generic_kind checked_bool_operand)
+					(return (call read_generic_i32 &source &nodes node)))
+				(case Boolean
+					(if (:eq? node/generic_kind GenericKind:Boolean)
 						(@doc "A function clone retains the exact type and value of its Boolean argument.")
 						(then
 							(return
@@ -4756,18 +4777,13 @@
 									(value node/generic_value) (start node/start) (end node/end)
 									(error 0u32) (literal_reason DiagnosticReason:None)))))
 
-					(return (call read_generic_bool &source &nodes node))))
-
-			(if (call is_record_type kind)
-				(@doc "An enum formal carries its exact resolved nominal type.")
-				(then
+					(return (call read_generic_bool &source &nodes node)))
+				(case Enumeration
 					(return
 						(call check_enum_argument
-							&source &nodes &records (&mut bindings) scope node kind))))
-
-			(if (:ne? kind 1u32)
-				(@doc "After constant cases, only a type parameter can accept a resolved type argument.")
-				(then (return (call constant_at node 0u32 23u32))))
+							&source &nodes &records (&mut bindings) scope node resolved/type)))
+				(case Type)
+				(case _ (return (call constant_at node 0u32 23u32))))
 
 			(let owner
 				(call find_native_owner_layout
@@ -4791,7 +4807,7 @@
 				(:and?
 					record_arguments.not?
 					formal.not-ltz?
-					node/generic_kind.eqz?
+					(:eq? node/generic_kind GenericKind:None)
 					(:eq? node/kind SourceNodeKind:Atom)
 					(call is_scoped_native_pointer &records type)
 					(call context_parameter_shape &source &nodes formal))
@@ -4948,27 +4964,28 @@
 
 			(return (EnumConstant:new (type 0u32) (ordinal -1i32)))))
 
-	(fn key_argument_identity (params (nodes &[]SourceNode) (records &[]ScalarRecord) (identity u32) (kind u32) (value u32)) (returns u32)
+	(fn key_argument_identity (params (nodes &[]SourceNode) (records &[]ScalarRecord) (identity u32) (resolved GenericFormal) (value u32)) (returns u32)
 		(@doc "Hash a typed argument by its stable identity, independent of file or layout table order.")
 		(body
-			(if (call is_record_type kind)
+			(if (:eq? resolved/kind GenericKind:Enumeration)
 				(@doc "Hash the defining enum and ordinal, independent of file table order or alias spelling.")
 				(then
-					(let layout records[(:to-u32 (call record_index kind))])
+					(let layout records[(:to-u32 (call record_index resolved/type))])
 					(let ordinal (call enum_variant_ordinal &nodes layout value.to-i32))
 					(return
 						(call fnv1a_u32_le
 							(call fnv1a_u32_le
-								(call fnv1a_u32_le identity generic_enum_kind) layout/identity)
+								(call fnv1a_u32_le identity (enum:ordinal resolved/kind))
+								layout/identity)
 							ordinal.to-u32))))
 
-			(let prefix (call fnv1a_u32_le identity kind))
+			(let prefix (call fnv1a_u32_le identity (enum:ordinal resolved/kind)))
 
-			(if (:eq? kind generic_operation_kind)
+			(if (:eq? resolved/kind GenericKind:Operation)
 				(@doc "Use the defining function's source-derived identity instead of its flattened row.")
 				(then (return (call fnv1a_u32_le prefix nodes[value]/generic_value))))
 
-			(if (:eq? kind 1u32)
+			(if (:eq? resolved/kind GenericKind:Type)
 				(@doc "Type arguments hash their exact structure instead of temporary table indices.")
 				(then (return (call hash_generic_type &records prefix value))))
 
@@ -5029,56 +5046,6 @@
 
 			(return (call fnv1a_u32_le (call fnv1a_u32_le hash 0u32) element))))
 
-	(fn checked_argument_tag (params (kind u32)) (returns u8)
-		(@doc "Classify the already accepted formal once so name preparation never checks or resolves its argument again.")
-		(body
-			(if (:eq? kind 1u32)
-				(@doc "A checked type argument retains the type-operand role used by later name preparation.")
-				(then (return checked_type_operand)))
-
-			(if (:eq? kind 2u32)
-				(@doc "A signed constant argument retains its distinct checked operand role.")
-				(then (return checked_i32_operand)))
-
-			(if (:eq? kind generic_u32_kind)
-				(@doc "An unsigned constant argument retains its full-width checked operand role.")
-				(then (return checked_u32_operand)))
-
-			(if (:eq? kind generic_bool_kind)
-				(@doc "A Boolean constant argument retains its Boolean checked operand role.")
-				(then (return checked_bool_operand)))
-
-			(if (:eq? kind generic_operation_kind)
-				(@doc "An operation argument retains its already checked declaration role.")
-				(then (return checked_operation_operand)))
-
-			(return checked_enum_operand)))
-
-	(fn checked_argument_type (params (kind u32) (value u32)) (returns u32)
-		(@doc "Store compiler type identities, keeping i32/u32/bool distinct from formal-kind and diagnostic-name numbering.")
-		(body
-			(if (:eq? kind 1u32)
-				(@doc "A type argument carries its complete checked semantic type identity.")
-				(then (return value)))
-
-			(if (:eq? kind 2u32)
-				(@doc "A signed constant argument keeps the compiler's exact i32 type identity.")
-				(then (return 5u32)))
-
-			(if (:eq? kind generic_u32_kind)
-				(@doc "An unsigned constant argument keeps the compiler's exact u32 type identity.")
-				(then (return 11u32)))
-
-			(if (:eq? kind generic_bool_kind)
-				(@doc "A Boolean constant argument keeps the compiler's exact Boolean type identity.")
-				(then (return 12u32)))
-
-			(if (:eq? kind generic_operation_kind)
-				(@doc "An operation declaration is not encoded as a scalar value type.")
-				(then (return 0u32)))
-
-			(return kind)))
-
 	(fn read_specialization_arguments (params (source &[]u8) (nodes (mut []SourceNode)) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (use i32) (enclosing i32) (template i32) (parameters i32) (definition_scope TypeScope) (definition u32) (record_arguments bool)) (returns SpecializationKey)
 		(@doc "Validate arguments in source order, retaining exact kind/type/value facts for later naming without another resolution pass.")
 		(body
@@ -5127,18 +5094,18 @@
 
 					(if
 						(:and?
-							argument/generic_kind.eqz?
+							(:eq? argument/generic_kind GenericKind:None)
 							(call names_enclosing_parameter
 								&source &nodes &records enclosing actual))
 						(@doc "Only immutable checked carriers may forward enclosing parameters; authored dependent nodes cannot share a global source-row mapping.")
 						(then (return (call specialization_at argument -1i32 0u32 23u32))))
 
-					(let kind
+					(let resolved
 						(call resolved_generic_kind
 							&source &nodes &records (&mut bindings) definition_scope parameter))
 					(let checked
 						(call check_generic_argument
-							&source &nodes &records (&mut bindings) scope actual kind
+							&source &nodes &records (&mut bindings) scope actual resolved
 							record_arguments formal))
 
 					(if checked/error.gtz?
@@ -5156,7 +5123,7 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(:eq? kind 1u32)
+									(:eq? resolved/kind GenericKind:Type)
 									(:eq? checked/error 23u32)
 									(call reason_is_none checked/literal_reason))
 								(@doc "Only this explicit function/type-formal Source23 rejection establishes the supported concrete-type requirement; no actual kind or unresolved-name cause is inferred.")
@@ -5175,7 +5142,7 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(:eq? kind generic_operation_kind)
+									(:eq? resolved/kind GenericKind:Operation)
 									(:eq? checked/error 23u32)
 									(call reason_is_none checked/literal_reason))
 								(@doc "Only the selected function operation formal establishes the concrete Wove function requirement; failed resolution does not establish an unresolved-name or supplied-type cause.")
@@ -5194,7 +5161,7 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(:eq? kind generic_bool_kind)
+									(:eq? resolved/kind GenericKind:Boolean)
 									(call reason_is_generic_boolean_argument_required
 										checked/argument_reason)
 									(:eq? checked/error 23u32)
@@ -5215,7 +5182,7 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(:eq? kind 2u32)
+									(:eq? resolved/kind GenericKind:Signed)
 									(:eq? checked/error 23u32)
 									(call reason_is_generic_constant_argument_required
 										checked/argument_reason)
@@ -5236,7 +5203,7 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(:eq? kind generic_u32_kind)
+									(:eq? resolved/kind GenericKind:Unsigned)
 									(:eq? checked/error 23u32)
 									(call reason_is_generic_u32_argument_required
 										checked/argument_reason)
@@ -5257,7 +5224,7 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(call is_record_type kind)
+									(:eq? resolved/kind GenericKind:Enumeration)
 									(:eq? checked/error 23u32)
 									(call reason_is_generic_enum_argument_required
 										checked/argument_reason)
@@ -5278,14 +5245,15 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(call is_record_type kind)
+									(:eq? resolved/kind GenericKind:Enumeration)
 									(:eq? checked/error 23u32)
 									(call reason_is_enum_unknown_variant checked/argument_reason))
 								(@doc "Only the completed function enum-member lookup miss supplies this cause; the already selected enum row supplies its own optional original definition.")
 								(then
 									(:set rejected/context/reason
 										DiagnosticReason:EnumUnknownVariant)
-									(let definition records[(:to-u32 (call record_index kind))])
+									(let definition
+										records[(:to-u32 (call record_index resolved/type))])
 									(:set rejected/context/related
 										(call enum_definition_location
 											&source &nodes definition/file definition/source_base
@@ -5294,8 +5262,10 @@
 							(if
 								(:and?
 									(:or?
-										(:eq? kind 2u32)
-										(:and? record_arguments.not? (:eq? kind generic_u32_kind)))
+										(:eq? resolved/kind GenericKind:Signed)
+										(:and?
+											record_arguments.not?
+											(:eq? resolved/kind GenericKind:Unsigned)))
 									(:or?
 										(call reason_is_invalid_integer_spelling
 											checked/literal_reason)
@@ -5305,7 +5275,7 @@
 								(then
 									(:set rejected/literal_reason checked/literal_reason)
 									(let literal_type
-										(if (:eq? kind generic_u32_kind)
+										(if (:eq? resolved/kind GenericKind:Unsigned)
 											(@doc "The checked exact-u32 function formal selects U32; the existing i32 path retains its own type.")
 											(then BuiltinName:U32)
 											(else BuiltinName:I32)))
@@ -5322,7 +5292,7 @@
 							(if
 								(:and?
 									record_arguments.not?
-									(:eq? kind generic_bool_kind)
+									(:eq? resolved/kind GenericKind:Boolean)
 									(:eq? checked/error 25u32)
 									(call reason_is_literal_boolean_value_invalid
 										checked/literal_reason))
@@ -5334,10 +5304,10 @@
 					(:set nodes
 						actual.to-u32
 						(call with_checked_generic_argument
-							argument (call checked_argument_tag kind)
-							(call checked_argument_type kind checked/value) checked/value))
+							argument resolved/kind
+							(call checked_argument_type resolved checked/value) checked/value))
 					(:set identity
-						(call key_argument_identity &nodes &records identity kind checked/value))
+						(call key_argument_identity &nodes &records identity resolved checked/value))
 					(:set actual argument/next_sibling)
 					(:set formal parameter/next_sibling)))
 
@@ -5391,7 +5361,7 @@
 
 			(if
 				(:or?
-					spelling/generic_kind.nez?
+					(:ne? spelling/generic_kind GenericKind:None)
 					(:not? (call is_scalar_name &source spelling))
 					(call names_enclosing_parameter &source &nodes &records enclosing name))
 				(@doc "A type application head names a template directly, with no fallback from an enclosing or substituted parameter.")
@@ -5651,7 +5621,7 @@
 
 			(let name nodes[index.to-u32])
 
-			(if (:eq? name/generic_kind checked_type_operand)
+			(if (:eq? name/generic_kind GenericKind:Type)
 				(@doc "A concrete function clone can bind this type operand to a declaration from another file.")
 				(then
 					(if
@@ -5883,7 +5853,7 @@
 	(fn may_introduce_owned_row (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns bool)
 		(@doc "Avoid decomposing ordinary expression forms that cannot name an owner, optional payload or fixed array. Substituted nodes and synthetic heads retain the complete existing readers.")
 		(body
-			(if node/generic_kind.nez?
+			(if (:ne? node/generic_kind GenericKind:None)
 				(@doc "Checked substitutions may resolve an owner independently of the written head.")
 				(then (return true)))
 
@@ -5927,7 +5897,7 @@
 								(then
 									(if
 										(:or?
-											node/generic_kind.nez?
+											(:ne? node/generic_kind GenericKind:None)
 											(:not-ltz?
 												(call optional_type_operand_from_parts
 													&source &nodes parts))
@@ -6045,7 +6015,7 @@
 				(:and?
 					carrier_formal
 					(:eq? mode TypeAccess:Shared)
-					(:eq? element_node/generic_kind checked_type_operand)
+					(:eq? element_node/generic_kind GenericKind:Type)
 					(call is_array_owner type))
 				(@doc "Substituting an array for a shared generic formal lends its element view, just as a concrete shared slice does.")
 				(then
@@ -6321,7 +6291,11 @@
 
 					(return (call parameter_type_at node value 0u32))))
 
-			(if (:and? wove (:eq? node/kind SourceNodeKind:Atom) node/generic_kind.eqz?)
+			(if
+				(:and?
+					wove
+					(:eq? node/kind SourceNodeKind:Atom)
+					(:eq? node/generic_kind GenericKind:None))
 				(@doc "Only an unsubstituted Wove name can resolve through the module's callable type bindings.")
 				(then
 					(let read
@@ -6565,7 +6539,7 @@
 						(:lt? -1i32 (call owned_element_node &source &nodes nodes[type.to-u32]))
 						(:lt? -1i32 (call optional_array_operand &source &nodes nodes[type.to-u32])))))))
 
-	(fn generic_parameter_argument (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (name SourceNode) (kind u32)) (returns i32)
+	(fn generic_parameter_argument (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord) (name SourceNode) (kind GenericKind)) (returns i32)
 		(@doc "Find the actual argument of a named parameter. Kind zero matches any declared kind.")
 		(body
 			(if (:not? (call is_scalar_name &source name))
@@ -6586,7 +6560,7 @@
 						(then
 							(if
 								(:or?
-									kind.eqz?
+									(:eq? kind GenericKind:None)
 									(:eq?
 										(call generic_argument_kind &source &nodes parameter)
 										kind))
@@ -6632,15 +6606,18 @@
 					(return
 						(:not-ltz?
 							(call generic_parameter_argument
-								&source &nodes layout operands/qualifier 0u32)))))
+								&source &nodes layout operands/qualifier GenericKind:None)))))
 
-			(return (:not-ltz? (call generic_parameter_argument &source &nodes layout name 0u32)))))
+			(return
+				(:not-ltz?
+					(call generic_parameter_argument &source &nodes layout name GenericKind:None)))))
 
 	(fn substituted_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (layout ScalarRecord) (index i32)) (returns u32)
 		(@doc "Resolve a type parameter in the application's file and a concrete type in the template's file.")
 		(body
 			(let node nodes[index.to-u32])
-			(let argument (call generic_parameter_argument &source &nodes layout node 1u32))
+			(let argument
+				(call generic_parameter_argument &source &nodes layout node GenericKind:Type))
 
 			(if (:eq? argument -2i32)
 				(@doc "A matching parameter of the wrong kind cannot be reinterpreted as a concrete type.")
@@ -6653,7 +6630,8 @@
 						(:get
 							(call check_generic_argument
 								&source &nodes &records (&mut bindings) (call use_scope layout)
-								argument 1u32 true -1i32)
+								argument (GenericFormal:new (kind GenericKind:Type) (type 0u32))
+								true -1i32)
 							value))))
 
 			(if (call has_specialization_head &source &nodes node)
@@ -6674,7 +6652,7 @@
 		(body
 			(let node nodes[index.to-u32])
 			(let argument
-				(call generic_parameter_argument &source &nodes layout node generic_u32_kind))
+				(call generic_parameter_argument &source &nodes layout node GenericKind:Unsigned))
 
 			(if (:eq? argument -2i32)
 				(@doc "An enclosing parameter of a different kind cannot be reinterpreted as an array count.")
@@ -7153,7 +7131,8 @@
 					(:or?
 						layout/specialization.ltz?
 						(:eq?
-							(call generic_parameter_argument &source &nodes layout spelling 0u32)
+							(call generic_parameter_argument
+								&source &nodes layout spelling GenericKind:None)
 							-1i32)))
 				(@doc "Resolve the field owner in its defining module so aliases cannot change the storage contract.")
 				(then
@@ -7388,7 +7367,7 @@
 					(if
 						(:and?
 							(:eq? declaration_context GenericParameterContext:Record)
-							(:eq? parameter/kind generic_operation_kind))
+							(:eq? parameter/kind GenericKind:Operation))
 						(@doc "Only function templates can declare a compile-time operation; preserve this existing record restriction after parameter syntax validation.")
 						(then
 							(let-mut rejected (call entry_at form -1i32 22u32))
@@ -7430,9 +7409,12 @@
 					(let param nodes[row.to-u32])
 
 					(if
-						(:eqz?
-							(call resolved_generic_kind
-								&source &nodes &records (&mut bindings) scope param))
+						(:eq?
+							(:get
+								(call resolved_generic_kind
+									&source &nodes &records (&mut bindings) scope param)
+								kind)
+							GenericKind:None)
 						(@doc "Built-in constant and type parameters need no nominal lookup.")
 						(then
 							(let annotation (call constant_type_operand &source &nodes param))
