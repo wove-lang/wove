@@ -3568,3 +3568,19 @@ The repair requires complete values on paths reaching the read, including option
 outputs when present. No particular missing write, formal name, type, declaration
 or lender is inferred. Native positive-reader and unrelated unavailable-value
 checks retain their own paths. No syntax, flow rule or bridge validation is added.
+
+## Output values retain their declared source (#3979)
+
+The existing post-shape `checked_source_loans` failure in output acceptance retains
+`OutputLenderUnavailable` / `output.lender_unavailable`. The same typed acceptance
+result carries that cause through formal storage, conditional alternatives and
+call publication to the existing Source24 statement or call primary. Accepted
+outcomes and uncaptured rejections remain distinct enum alternatives; generic
+rejections retain `DiagnosticReason:None`.
+
+The original payload, presence, destination, lifetime, access and publication
+checks keep their order and state changes. Earlier failures and unrelated native
+publication paths do not acquire a lender explanation. Fresh cause-only diagnostic
+transport and owned normalization discard stale names, types and declarations.
+The repair refers to the authored `from` clause without inventing a formal name,
+an actual source, a declaration or a new lifetime rule.
