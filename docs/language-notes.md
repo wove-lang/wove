@@ -2379,11 +2379,13 @@ cannot leave its scope on a returning path. There is no implicit release.
 ```
 
 A raw thread root with an acquiring first parameter and a trailing
-`c-ext-thread-input` may also accept a direct void receiver over a mutable
-`Send` record. The callback must take and return the same opaque pointer
-type at the native boundary. The adapter passes the original record address
-to the Wove function and returns null. The bridge must invoke the callback
-once on success and never use its input after a successful `join`.
+`c-ext-thread-input` may also accept a direct receiver over a mutable
+`Send` record. The entry receives the original record address through a
+single opaque pointer. When the native result is the same pointer type,
+the Wove receiver returns `void` and the entry returns null. For an `i32`
+result, as in `thrd_create`, the receiver must return `i32`. Its value passes
+unchanged to the native thread implementation. The bridge must invoke the
+callback once on success and never use its input after a successful join.
 
 ```wove
 (let-mut frame (Frame:new (value 41i32)))

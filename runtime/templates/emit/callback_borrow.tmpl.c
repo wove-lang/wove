@@ -1,6 +1,10 @@
 // Copyright (c) 2026 wove contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+@integer-result@int @integer-result-end@
+@integer-call@(arg);
+}
+@integer-call-end@
 @opaque-result@void *@opaque-result-end@
 @opaque-input@(void *arg) {
     @opaque-input-end@
