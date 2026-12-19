@@ -37,14 +37,14 @@
 	(use wove-file "../source/numeric_ops.wove" (only read_named_conversion integer_byte_width is_integer_byte_encoder receiver_may_encode_bytes))
 	(use wove-file "../source/owned.wove" (only owned_element_node owned_element_from_parts optional_type_operand optional_type_operand_from_parts optional_array_operand (value optional_keyword)))
 	(use wove-file "../source/receiver_words.wove" (only type_receiver_operation type_new_separator))
-	(use wove-file "../source/scan.wove" (only is_disabled_form is_metadata_form (type SourceNode) new_source_node))
+	(use wove-file "../source/scan.wove" (only declaration_context is_disabled_form is_metadata_form (type SourceNode) new_source_node))
 	(use wove-file "../source/type_forms.wove" (only reference_mode read_type_structure read_type_shape is_borrowed_array_target))
 	(use wove-file "../source/type_uses.wove" (only (type TypeUse) (type TypeUseContext) retain_type_use type_use_context set_type_use_context))
 	(use wove-file "../source/types.wove" (only (type TypeAccess) builtin_type_keyword is_reserved_type_name is_builtin_integer is_builtin_float is_builtin_scalar (value i256_type) is_array_type_name))
 	(use wove-file "./array/extents.wove" (only extent_check (type ArrayExtentRead)))
 	(use wove-file "./array/types.wove" (only is_array_owner is_array_storage_owner array_owner_type array_slot_code is_optional_owner optional_owner_type optional_owner_payload))
 	(use wove-file "./array/witness.wove" (only (type ArraySyntaxWitness) completed_empty_array_syntax))
-	(use wove-file "./callable_types.wove" (only read_callable_type (type CallableShape)))
+	(use wove-file "./callable_types.wove" (only read_callable_syntax read_callable_type (type CallableShape)))
 	(use wove-file "./callables/leaves.wove" (only (type CallableLeaf)))
 	(use wove-file "./constants.wove" (only fold_u32))
 	(use wove-file "./descriptor/kinds.wove" (only (value optional_descriptor_name)))
@@ -54,6 +54,7 @@
 	(use wove-file "./native_owner_types.wove" (only (value buffered_record_base) (value buffered_record_limit) (value optional_reference_base) (value optional_array_base) native_owner_type native_owner_declaration is_native_owner))
 	(use wove-file "./optional/kinds.wove" (only (value optional_record_name)))
 	(use wove-file "./parameter_types.wove" (only parameter_type_at parameter_owner_at parameter_type_from_entry (type ParameterTypeRead)))
+	(use wove-file "./signatures.wove" (only read_signature_head))
 	(use wove-file "./syntax.wove" (only entry_at entry_form entry_form_from_parts entry_keyword enum_operands enum_operands_with_form_reason is_scalar_name same_name scalar_type is_byte_view_type keyword_matches (type EntryRead) (type EnumOperands) (type FixedArrayShape) entry_span))
 
 	(struct ScalarRecord
@@ -4539,7 +4540,152 @@
 
 			(return (call constant_at node row.to-u32 0u32))))
 
-	(fn check_generic_argument (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (argument i32) (kind u32) (record_arguments bool)) (returns GenericConstant)
+	(fn mentions_type_argument (params (source &[]u8) (nodes &[]SourceNode) (root i32) (name SourceNode)) (returns bool)
+		(@doc "Look only in an actual signature type. Metadata, form tags and formal names never refer to a type parameter.")
+		(body
+			(let-mut index root)
+
+			(while index.not-ltz?
+				(@doc "An occurrence nested under another type still prevents null specialization.")
+				(body
+					(let node nodes[index.to-u32])
+
+					(if
+						(:and?
+							(:eq? node/kind SourceNodeKind:Atom)
+							(:or?
+								(:eq? index root)
+								(:ne? nodes[node/parent.to-u32]/first_child index))
+							(call same_name &source name node))
+						(@doc "The single enclosing generic list resolves this bare type operand.")
+						(then (return true)))
+
+					(set index
+						(call next_layout_node
+							&nodes index root
+							(:not? (call is_metadata_form &source &nodes node))))))
+
+			(return false)))
+
+	(fn context_reference (params (source &[]u8) (nodes &[]SourceNode) (index i32) (name SourceNode)) (returns bool)
+		(@doc "Require one direct mutable reference to the original formal before type substitution.")
+		(body
+			(let parts (call form_parts &source &nodes nodes[index.to-u32]))
+			(return
+				(:and?
+					(:eq? (call reference_mode &source &nodes parts/head) TypeAccess:Mutable)
+					parts/operands.not-ltz?
+					(:eq? nodes[parts/operands.to-u32]/kind SourceNodeKind:Atom)
+					(call same_name &source name nodes[parts/operands.to-u32])
+					(:ltz? (call next_form_operand &source &nodes nodes[parts/operands.to-u32]))))))
+
+	(fn context_parameter_shape (params (source &[]u8) (nodes &[]SourceNode) (formal i32)) (returns bool)
+		(@doc "Reserve an opaque specialization for one mutable native parameter and one synchronous receiver input. The source relationship must still pair those exact operands.")
+		(body
+			(let owner (call type_use_function_owner &source &nodes formal 2u32))
+
+			(if
+				(:or?
+					owner.ltz?
+					(:ne? (call declaration_context &source &nodes nodes[owner.to-u32] 2u32) 2u32))
+				(@doc "A record or Wove body cannot opt into the native callback rule.")
+				(then (return false)))
+
+			(let declaration (call form_parts &source &nodes nodes[formal.to-u32]))
+			(let name nodes[declaration/name.to-u32])
+			(let fields
+				(call next_form_operand &source &nodes nodes[nodes[formal.to-u32]/parent.to-u32]))
+			(let signature
+				(call read_signature_head &source &nodes nodes[owner.to-u32] fields false true))
+
+			(if
+				(:or?
+					signature/error.gtz?
+					(call mentions_type_argument &source &nodes signature/type_node name))
+				(@doc "No result may transport the scoped type.")
+				(then (return false)))
+
+			(let-mut outer -1i32)
+			(let-mut inner -1i32)
+			(let-mut index signature/params)
+
+			(while index.not-ltz?
+				(@doc "The parameter reader separates its name and pragmas from the actual type.")
+				(body
+					(let parameter (call form_parts &source &nodes nodes[index.to-u32]))
+					(let type parameter/operands)
+
+					(if (call mentions_type_argument &source &nodes type name)
+						(@doc "Each occurrence must be a direct mutable input, including within a callback.")
+						(then
+							(if (call context_reference &source &nodes type name)
+								(@doc "The native operation must have exactly one outer context slot.")
+								(then
+									(if outer.not-ltz?
+										(@doc "A second slot would duplicate the context.")
+										(then (return false)))
+
+									(set outer type))
+								(else
+									(let callback
+										(call read_callable_syntax
+											&source &nodes nodes[type.to-u32]))
+
+									(if
+										(:or?
+											callback/error.gtz?
+											(call mentions_type_argument
+												&source &nodes callback/result name))
+										(@doc "Other nested types and callback results cannot carry this argument.")
+										(then (return false)))
+
+									(let-mut input callback/first)
+
+									(while input.not-ltz?
+										(@doc "Only the one paired receiver may observe the opaque pointer.")
+										(body
+											(if
+												(call mentions_type_argument
+													&source &nodes input name)
+												(@doc "A second receiver or a nested payload would grant additional access.")
+												(then
+													(if
+														(:or?
+															inner.not-ltz?
+															(:not?
+																(call context_reference
+																	&source &nodes input name)))
+														(@doc "Reject the ambiguous application before constructing a key.")
+														(then (return false)))
+
+													(set inner input)))
+
+											(set input nodes[input.to-u32]/next_sibling)))))))
+
+					(set index nodes[index.to-u32]/next_sibling)))
+
+			(return (:and? outer.not-ltz? inner.not-ltz?))))
+
+	(fn checked_key_argument (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (argument i32) (kind u32) (record_arguments bool)) (returns GenericConstant)
+		(@doc "An already checked application keeps the resolved identity of a null context even though it cannot be read as an independent stored value.")
+		(body
+			(let node nodes[argument.to-u32])
+
+			(if
+				(:and?
+					record_arguments.not?
+					(:eq? kind 1u32)
+					(:eq? node/generic_kind checked_type_operand)
+					(call is_scoped_native_pointer &records node/generic_value))
+				(@doc "Only clone construction and comparisons of completed keys may reuse this identity. Fresh applications still check their own signature.")
+				(then (return (call constant_at node node/generic_value 0u32))))
+
+			(return
+				(call check_generic_argument
+					&source &nodes &records (&mut bindings) scope argument kind record_arguments
+					-1i32))))
+
+	(fn check_generic_argument (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (scope TypeScope) (argument i32) (kind u32) (record_arguments bool) (formal i32)) (returns GenericConstant)
 		(@doc "Normalize a constant or resolve a concrete type in the application's namespace.")
 		(@expect
 			(tests "stage-2/cli/native/generic-native-integers/cases.tsv" "stage-2/cli/native/generic-native-owners/cases.tsv")
@@ -4622,6 +4768,17 @@
 
 			(let type
 				(call generic_type_operand &source &nodes &records (&mut bindings) scope argument))
+
+			(if
+				(:and?
+					record_arguments.not?
+					formal.not-ltz?
+					node/generic_kind.eqz?
+					(:eq? node/kind SourceNodeKind:Atom)
+					(call is_scoped_native_pointer &records type)
+					(call context_parameter_shape &source &nodes formal))
+				(@doc "Only an explicit type argument of a paired native context can specialize to a scoped pointer. The resolved sources must still authorize that exact receiver.")
+				(then (return (call constant_at node type 0u32))))
 
 			(if (call is_array_storage_owner type)
 				(@doc "Written and forwarded owner composites retain the same recursively checked independent-storage capability in record and helper arguments.")
@@ -4964,7 +5121,7 @@
 					(let checked
 						(call check_generic_argument
 							&source &nodes &records (&mut bindings) scope actual kind
-							record_arguments))
+							record_arguments formal))
 
 					(if checked/error.gtz?
 						(@doc "A bad argument points to its original operand, with its own type or literal error.")
@@ -5261,11 +5418,11 @@
 						(call resolved_generic_kind
 							&source &nodes &records (&mut bindings) definition_scope parameter))
 					(let a
-						(call check_generic_argument
+						(call checked_key_argument
 							&source &nodes &records (&mut bindings) scope left kind
 							record_arguments))
 					(let b
-						(call check_generic_argument
+						(call checked_key_argument
 							&source &nodes &records (&mut bindings) previous_scope right kind
 							record_arguments))
 
@@ -6478,7 +6635,7 @@
 						(:get
 							(call check_generic_argument
 								&source &nodes &records (&mut bindings) (call use_scope layout)
-								argument 1u32 true)
+								argument 1u32 true -1i32)
 							value))))
 
 			(if (call has_specialization_head &source &nodes node)

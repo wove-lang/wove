@@ -537,8 +537,8 @@ profiles differ.
   sequences. Use a named request and check status before reading a query
   result. Darwin `iconvlist` passes the original count, nullable name table
   and caller context to a synchronous visitor. Test presence before copying
-  individual names with `(native:copy-cstr names index)`. The visitor takes a
-  present mutable context. A null context still needs a nullable callback loan.
+  individual names with `(native:copy-cstr names index)`. Supply an exclusive
+  scalar context or specialize with `HookData` and pass explicit `null`.
   For `ICONV_SET_HOOKS`, supply a complete mutable `Hooks` table before
   opening the converter. Both callbacks may be null. The data operand must
   be explicit null. Every submitted table stays borrowed until close,
@@ -1192,10 +1192,10 @@ base lender, with null-state inspection only. Readable result projection remains
 [issue #2714](https://github.com/wove-lang/wove/issues/2714).
 
 `qsort_r<T,C>` exposes the Darwin context-first and GNU context-last
-comparator signatures in their native argument order. The context is a
-distinct exclusive scalar reference scoped to the synchronous sort.
-Null contexts, retained contexts and mutable composite contexts remain
-unsupported. Native header and feature profiles determine availability.
+comparator signatures in their native argument order. Use a distinct
+exclusive scalar reference or specialize `C` to `SortContext` and supply
+explicit `null`. Only a presence test is available on that opaque input.
+Retained contexts and mutable composite contexts remain unsupported. Native header and feature profiles determine availability.
 
 ## Native linear search
 

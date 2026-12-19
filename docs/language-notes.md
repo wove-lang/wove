@@ -1747,9 +1747,18 @@ takes `(mut C)`. The source must be present and exclusive, and cannot
 supply any other input of that invocation. Array elements stay readonly for synchronous comparators.
 For `qsort_r` on macOS, the context precedes the comparator and is
 its first input. On GNU/Linux it follows the comparator and is its last
-input. Both forms use the caller's original context storage.
+input.
 
-The trusted source promise supplies a nonnull, aligned, live, initialized object
+A synchronous bridge can also declare `(c-ext-nullable context)` on this
+pair. Use the same generic type parameter only in the two direct mutable
+positions above. An ordinary scalar specialization still requires an exclusive
+borrow. To supply literal `null`, specialize that parameter to a named
+`(c-ext-scoped pointer)` alias for `void *`. The Wove callback receives this
+alias by value and may only test presence. For example, specialize the
+context as `SortContext` for `qsort_r` or `HookData` for Darwin `iconvlist`.
+The native function must pass the original context unchanged, including null.
+
+For a present source the trusted promise supplies a nonnull, aligned, live, initialized object
 from that source for each receiver invocation. The original source loans remain
 active for the whole native call; readonly callback children may alias and end
 with each invocation. They grant no mutable, stored, retained, dynamic, worker,
