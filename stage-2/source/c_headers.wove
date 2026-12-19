@@ -10,7 +10,7 @@
 	(use wove-lib "lib:collections/hash_filter" (only hash_filter_may_contain))
 	(use wove-lib "lib:path/posix" (only directory_width))
 	(use wove-file "../c/arguments.wove" (only is_c_null_mode (value c_open_variadic_tail) (value c_constant_array_count)))
-	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type ArrayOrigin) (type ArrayArm) (type ArrayMember) (type NativeOperand)))
+	(use wove-file "../c/choice.wove" (only (type NativeChoice) (type ArrayOrigin) (type ArrayArm) (type BufferArm) (type ArrayMember) (type NativeOperand)))
 	(use wove-file "../c/count_domain.wove" (only (type NativeCountBound) (type NativeCountInterval)))
 	(use wove-file "../c/gather.wove" (only (type NativeCountDomain)))
 	(use wove-file "../c/headers.wove" (only c_header_form module_relative_header))
@@ -48,7 +48,7 @@
 	(use wove-file "./strings.wove" (only decode_string))
 	(use wove-file "./target.wove" (only (type SelectionContext)))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
-	(use wove-file "./type_forms.wove" (only reference_mode read_type_shape))
+	(use wove-file "./type_forms.wove" (only reference_mode read_type_shape type_borrow_access))
 	(use wove-file "./types.wove" (only (type TypeAccess) source_builtin_type void_type is_builtin_integer is_builtin_integer_value is_builtin_float is_builtin_scalar is_256bit_integer))
 	(use wove-file "./use_kind.wove" (only (type UseKind)))
 
@@ -1579,6 +1579,74 @@
 
 			(return (call c_member_error 0u32 0u32 0u32))))
 
+	(fn append_command (params (choices (mut NativeChoices)) (base u32) (pair SourceNode) (choice NativeChoice)) (returns CMemberRead)
+		(@doc "Every ordinary command has one signature, including commands that lend arrays.")
+		(body
+			(for (let previous) (range base (call choice_count &choices))
+				(@doc "Other commands retain a single signature per selector and unique reverse record keys.")
+				(body
+					(let seen &choices/rows)
+
+					(if
+						(:or?
+							(:eq? seen[previous]/constant choice/constant)
+							(call same_record_choice seen[previous]/operand choice/operand))
+						(@doc "A second spelling of the same declaration is still a duplicate.")
+						(then (return (call c_member_error pair/start pair/end 23u32))))))
+
+			(:push choices/rows choice)
+			(return (call c_member_error 0u32 0u32 0u32))))
+
+	(fn read_buffer_choice (params (source &[]u8) (nodes &[]SourceNode) (value SourceNode) (view FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choice (mut NativeChoice))) (returns CMemberRead)
+		(@doc "Resolve both private dependencies of a bounded tail before publishing its command.")
+		(body
+			(let array nodes[view/operands.to-u32])
+			(let shape (call read_c_inline_field &source &nodes array))
+
+			(if
+				(:or?
+					view/head.ltz?
+					view/metadata.not-ltz?
+					array/next_sibling.not-ltz?
+					(:ne?
+						(call type_borrow_access &source nodes[view/head.to-u32])
+						TypeAccess:Mutable)
+					(:get.not-ltz? (call form_parts &source &nodes array) metadata)
+					shape/error.nez?
+					shape/native_element.not?
+					shape/extent_node.ltz?
+					(:not? (call is_value_name &source nodes[shape/extent_node.to-u32])))
+				(@doc "Require one writable view with a named native integer element and a native constant bound.")
+				(then (return (call c_member_error value/start value/end 23u32))))
+
+			(let element
+				(call read_c_named_type
+					&source &nodes nodes[shape/element.to-u32] bridge context &flags record_scope
+					&records record_count))
+
+			(if (:or? element/error.nez? (call c_member_pending element))
+				(@doc "Preserve the defining provider's dependency and diagnostic.")
+				(then (return element)))
+
+			(if element/declaration.ltz?
+				(@doc "A builtin cannot establish a nominal native element.")
+				(then (return (call c_member_error array/start array/end 23u32))))
+
+			(let limit
+				(call read_c_extent
+					&source &nodes shape/extent_node bridge context &flags record_scope &records
+					record_count))
+
+			(if (:or? limit/error.nez? (call c_member_pending limit))
+				(@doc "Only a selected native integer constant can set the minimum capacity.")
+				(then (return limit)))
+
+			(let member
+				(:get (call form_parts &source &nodes nodes[element/declaration.to-u32]) name))
+			(set choice/operand
+				(NativeOperand:Buffer (BufferArm:new (member member) (bound limit/declaration))))
+			(return (call c_member_error 0u32 0u32 0u32))))
+
 	(fn read_choice_clause (params (source &[]u8) (nodes &[]SourceNode) (site SourceNode) (form FormParts) (bridge i32) (context SelectionContext) (flags &[]u8) (record_scope CRecordScope) (records &[]i32) (record_count i32) (choices (mut NativeChoices))) (returns CMemberRead)
 		(@doc "Resolve native command constants and operand types before checking the selected call.")
 		(body
@@ -1820,6 +1888,37 @@
 								(@doc "Each command accepts at most one operand.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))
 
+							(let view (call form_parts &source &nodes value))
+
+							(if
+								(:and?
+									tail
+									view/operands.not-ltz?
+									(:ne? nodes[view/operands.to-u32]/kind SourceNodeKind:Atom))
+								(@doc "Only an open command tail can select a bounded mutable array instead of a bare reference.")
+								(then
+									(let-mut row
+										(NativeChoice:new
+											(selector first) (object second) (constant name)
+											(operand NativeOperand:Empty)))
+									(let result
+										(call read_buffer_choice
+											&source &nodes value view bridge context &flags
+											record_scope &records record_count (&mut row)))
+
+									(if (:or? result/error.nez? (call c_member_pending result))
+										(@doc "Preserve failed or incomplete lookup before testing uniqueness.")
+										(then (return result)))
+
+									(let added (call append_command (&mut choices) base pair row))
+
+									(if added/error.nez?
+										(@doc "A command cannot name a second buffer or another tail kind.")
+										(then (return added)))
+
+									(set cursor pair/next_sibling)
+									(continue)))
+
 							(let builtin (call source_builtin_type &source value))
 
 							(if (:and? tail.not? (call is_fixed_null &source value))
@@ -1913,22 +2012,17 @@
 								(@doc "A selected record cannot omit its nominal type.")
 								(then (return (call c_member_error pair/start pair/end 23u32))))))
 
-					(for (let previous) (range base (call choice_count &choices))
-						(@doc "Other commands retain a single signature per selector and unique reverse record keys.")
-						(body
-							(let seen &choices/rows)
+					(let added
+						(call append_command
+							(&mut choices) base pair
+							(NativeChoice:new
+								(selector first) (object second) (constant name)
+								(operand operand))))
 
-							(if
-								(:or?
-									(:eq? seen[previous]/constant name)
-									(call same_record_choice seen[previous]/operand operand))
-								(@doc "A second spelling of the same declaration is still a duplicate.")
-								(then (return (call c_member_error pair/start pair/end 23u32))))))
+					(if added/error.nez?
+						(@doc "All single-selector rows share the same uniqueness check.")
+						(then (return added)))
 
-					(:push
-						choices/rows
-						(NativeChoice:new
-							(selector first) (object second) (constant name) (operand operand)))
 					(set cursor pair/next_sibling)))
 
 			(return (call c_member_error 0u32 0u32 0u32))))

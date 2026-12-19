@@ -1087,7 +1087,10 @@ errno, and release every descriptor on normal and early exits. See the
 its import alias. Production callers pass `F_SETFL` or `F_DUPFD_CLOEXEC`
 explicitly. Lock queries borrow initialized mutable requests and lock setters
 read shared requests. Linux supports explicit large-file and signal-owner
-records. Darwin also accepts timed lock inputs. Unlisted commands and computed
+records. Darwin also accepts timed lock inputs. `F_GETPATH`,
+`F_GETPATH_NOFIRMLINK` and `F_GETPATH_MTMINFO` on Darwin take writable
+`Char` views of at least `PATH_MAX` elements. Check the returned status
+before inspecting the buffer. Unlisted commands and computed
 selectors cannot supply a proven signature. Native errors and descriptor
 ownership remain the caller's responsibility.
 
