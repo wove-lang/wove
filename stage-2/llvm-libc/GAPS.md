@@ -716,7 +716,7 @@ Callers must copy before reuse if they need independent bytes.
 | `libproc.h` | Darwin `proc_pid_rusage` now accepts V0 through V6 and CURRENT with the matching native record. Computed selectors and unrelated process APIs remain outside this provider. |
 | `locale.h`, `xlocale.h` | Linux `newlocale` replaces a live owning local only on success. Darwin `freelocale` preserves its integer result for live owners, null and the global sentinel. Only the null query of `uselocale` is supported. |
 | `math.h` | Type-suffixed companions for native classification and comparison macros. The native classification and comparison macros infer independent scalar input widths, including native long double. Optional macros still require a providing target. Type-dependent results require explicit specialization. |
-| `sys/sem.h` | Both targets expose `struct semid_ds`, including permissions and timestamps. GNU profiles also expose `struct seminfo`. `semctl` supports the four single-semaphore queries and `IPC_RMID` with no variadic operand. Linux `semtimedop` accepts a counted operation prefix and nullable timeout. Darwin `SETVAL` accepts a direct `SemaphoreValue` constructor for the native `union semun` integer arm. The glibc header leaves this union to the application. Pointer arms still need member-specific storage bounds. The caller must remove private sets. |
+| `sys/sem.h` | Both targets expose `struct semid_ds`, including permissions and timestamps. GNU profiles also expose `struct seminfo`. `semctl` supports the four single-semaphore queries and `IPC_RMID` with no variadic operand. Linux `semtimedop` accepts a counted operation prefix and nullable timeout. Darwin `SETVAL` accepts a direct `SemaphoreValue` constructor for the native `union semun` integer arm. The glibc header leaves this union to the application. Darwin `IPC_STAT` borrows a mutable `SemaphoreQuery` through `SemaphoreStatArgument.buf`. Only a proven zero status permits reading the count and timestamps. `IPC_SET` reads an initialized `SemaphoreStatus` through `SemaphoreSetArgument.buf`. `GETALL` and `SETALL` need an array capacity proven against the live set size. The caller must remove private sets. |
 | `ulimit.h` | `ulimit` takes the original command, no tail for `UL_GETFSIZE` and one native long for `UL_SETFSIZE`. Computed commands cannot establish the tail signature. |
 | `wordexp.h` | `wordexp` now accepts fresh, append and reuse calls with the original flags and reserved prefix. `WRDE_NOSPACE` permits partial words and cleanup. Other failed appends retain cleanup without granting further reads. Updates after partial returns and changes of prefix mode during reuse remain unsupported. |
 
@@ -1348,9 +1348,12 @@ The following boundaries remain relevant to future native API work:
   invalidation rules need explicit representation and lifetime contracts.
 - Retained callbacks, callback record graphs, C Blocks, local `va_list` construction and indirect
   borrows require their corresponding generic language support.
-- Native unions admit direct by-value inputs with one explicit integer arm.
-  Nested and returned unions, references, reads and pointer arms remain open
-  under #1204.
+- Native unions admit a direct by-value constructor with one selected
+  integer arm. A command-selected variadic operand can also carry a single
+  record loan for the duration of the call. Shared inputs require an
+  initialized record. Exclusive query outputs require a proven zero result
+  before reading. Nested or returned unions, stored pointers, inactive
+  member reads and array arms remain open under #1204.
 - Runtime-sized records, flexible storage and nested mutable
   buffer loans must preserve the target layout and real storage extent.
 - Original `mbsinit`, `mbrlen`, `mbrtowc` and `wcrtomb` retain opaque caller-supplied
