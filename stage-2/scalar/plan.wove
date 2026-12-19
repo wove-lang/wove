@@ -214,7 +214,7 @@
 	(use wove-file "./enums/coverage.wove" (only missing_enum_case_context))
 	(use wove-file "./enums/payload_types.wove" (only enum_payload_type_context))
 	(use wove-file "./enums/variants.wove" (only unknown_enum_variant_at unknown_enum_variant_context))
-	(use wove-file "./expression_rows.wove" (only (type FieldSpan) (type BoundSites) trait_call_head is_trait_call_head binding_initializer (type NativeCompletion) (type AmbientEffect) (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row reference_element_value_row is_reference_element_value expression_with_payload unsigned_constant_row signed_constant_row receiver_fact receiver_fact_type is_static_array_view))
+	(use wove-file "./expression_rows.wove" (only text_copy_origin (type FieldSpan) (type BoundSites) trait_call_head is_trait_call_head binding_initializer (type NativeCompletion) (type AmbientEffect) (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row reference_element_value_row is_reference_element_value expression_with_payload unsigned_constant_row signed_constant_row receiver_fact receiver_fact_type is_static_array_view))
 	(use wove-file "./fields.wove" (only read_field_projection resolve_field_member plan_field_read check_owned_record_path))
 	(use wove-file "./fields/calls.wove" (only direct_call_field_initializer_mismatch call_field_initializer_mismatch pending_call_field_initializer_context))
 	(use wove-file "./fields/duplicate.wove" (only duplicate_initializer_at))
@@ -4141,6 +4141,25 @@
 			(set loan_context/requires_flow true)
 			(return base)))
 
+	(fn finish_text_copy (params (parent i32) (origin i32) (producer ScalarFunction) (expressions (mut []ScalarExpression))) (returns bool)
+		(@doc "Infer one optional array result from the resolved direct producer, whether called here or captured by an explicit transfer.")
+		(body
+			(let-mut copy expressions[parent.to-u32])
+			(let outcome
+				(if (call is_optional_owner producer/c_copy_outcome)
+					(@doc "An explicit terminated result retains its exact original element type.")
+					(then producer/c_copy_outcome)
+					(else (call optional_byte_owner_type))))
+
+			(if (:and? (:ne? copy/type 42u32) (:ne? copy/type outcome))
+				(@doc "An expected byte owner cannot erase another native element type.")
+				(then (return false)))
+
+			(set copy/type outcome)
+			(set copy/projection origin)
+			(:set expressions parent.to-u32 copy)
+			(return true)))
+
 	(fn plan_call (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode) (written i32) (expected u32) (index i32) (caller ScalarFunction) (statement i32) (local_assignment i32) (view_start u32) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions (mut []ScalarExpression)) (loan_context (mut ProvenanceContext))) (returns EntryRead)
 		(@doc `Resolve the callee and seed each argument from its formal type.
 
@@ -4462,22 +4481,12 @@
 						expressions[node/parent.to-u32]/kind Operation:NativeCopyCstr)
 					(:eq? expressions[node/parent.to-u32]/first index)))
 
-			(if copy_input
-				(@doc "Finish a direct text copy from the resolved declaration before the enclosing local infers its type.")
-				(then
-					(let-mut copy expressions[node/parent.to-u32])
-					(let outcome
-						(if (call is_optional_owner callee/c_copy_outcome)
-							(@doc "An explicit terminated result retains its exact original element type.")
-							(then callee/c_copy_outcome)
-							(else (call optional_byte_owner_type))))
-
-					(if (:and? (:ne? copy/type 42u32) (:ne? copy/type outcome))
-						(@doc "An expected byte owner cannot erase another native element type.")
-						(then (return (call entry_at node -1i32 24u32))))
-
-					(set copy/type outcome)
-					(:set expressions node/parent.to-u32 copy)))
+			(if
+				(:and?
+					copy_input
+					(:not? (call finish_text_copy node/parent index callee (&mut expressions))))
+				(@doc "Diagnose a direct copy type mismatch at the original call.")
+				(then (return (call entry_at node -1i32 24u32))))
 
 			(let discarded
 				(:and?
@@ -12005,11 +12014,20 @@
 												(@doc "Only a bare field name can borrow from a record.")
 												(then (return (call entry_at node -1i32 24u32))))))))
 
+							(let input
+								(if
+									(:and?
+										field.ltz?
+										(:eq? nodes[first.to-u32]/kind SourceNodeKind:Form)
+										(call is_operation
+											(call place_keyword &source &nodes nodes[first.to-u32])
+											Operation:Move))
+									(@doc "Use the normal evaluating move checker before resolving the saved producer and its exact copy type.")
+									(then (ExpressionKind:Simple Operation:PendingExactMove))
+									(else (ExpressionKind:Simple Operation:UnvisitedExpression))))
 							(:set expressions
 								first.to-u32
-								(call expression_row
-									(ExpressionKind:Simple Operation:UnvisitedExpression) request
-									-1i32 -1i32 0u32 0u32 false))
+								(call expression_row input request -1i32 -1i32 0u32 0u32 false))
 							(:set expressions
 								index.to-u32
 								(call runtime_expression
@@ -13351,6 +13369,69 @@
 					(call is_operation
 						expressions[binding/value.to-u32]/kind Operation:CTypedMacroExpression)))))
 
+	(fn saved_text_origin (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (functions &[]ScalarFunction) (transfer ScalarExpression) (site i32) (caller ScalarFunction)) (returns i32)
+		(@doc "Recover the exact native initializer only while the whole unexposed allocation still carries its original terminator.")
+		(body
+			(if
+				(:or?
+					(:not? (call is_operation transfer/kind Operation:OwnedArrayTake))
+					transfer/projection.not-ltz?
+					transfer/target.ltz?
+					(:not? (call is_native_owner transfer/type)))
+				(@doc "Exclude field, element and optional payload transfers.")
+				(then (return -1i32)))
+
+			(let local transfer/target)
+			(let initializer (call binding_initializer &nodes &statements local site))
+
+			(if
+				(:or?
+					initializer.ltz?
+					(:ne? statements[nodes[local.to-u32]/parent.to-u32]/kind StatementKind:Let))
+				(@doc "A mutable binding can acquire a different value without the original termination guarantee.")
+				(then (return -1i32)))
+
+			(let origin expressions[initializer.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_operation origin/kind Operation:DirectCall))
+					(:ne? origin/type transfer/type)
+					origin/target.ltz?)
+				(@doc "Copies cannot inherit a text contract across forwarding or user-defined returns.")
+				(then (return -1i32)))
+
+			(let producer functions[origin/target.to-u32])
+
+			(if (:or? producer/body.not-ltz? producer/c_snapshot producer/c_snapshot_drop.ltz?)
+				(@doc "Only a nullable terminated allocation has a resolved copy destructor on a direct owner result.")
+				(then (return -1i32)))
+
+			(if
+				(:ne?
+					(call enclosing_loop &nodes &statements local caller/body)
+					(call enclosing_loop &nodes &statements site caller/body))
+				(@doc "A back edge reaching this move must also execute a fresh initializer.")
+				(then (return -1i32)))
+
+			(for (let i) (range local.to-u32.inc site.to-u32)
+				(@doc "Even a shared native handle loan can expose mutable contents. Allow only an identity-preserving presence check before the transfer.")
+				(body
+					(let row expressions[i])
+
+					(if
+						(:and?
+							(call is_operation row/kind Operation:LocalReference)
+							(:eq? row/target local)
+							(:not?
+								(call is_operation
+									expressions[nodes[i]/parent.to-u32]/kind
+									Operation:OwnerIsNull)))
+						(@doc "Reject a prior exposure of this exact binding, including through a native handle alias.")
+						(then (return -1i32)))))
+
+			(return initializer)))
+
 	(fn plan_move (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (root i32) (statement i32) (expected u32) (take_local bool) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (bindings (mut BindingView)) (records &[]ScalarRecord) (statements (mut []ScalarStatement)) (expressions (mut []ScalarExpression)) (site_count i32) (view_start u32) (loan_context (mut ProvenanceContext))) (returns BodyPlan)
 		(@doc `Transfer a local owner into a declaration or through a return.
 
@@ -14605,6 +14686,37 @@
 									(if move/error.gtz?
 										(@doc "Preserve the original move diagnostic before checking the destination type.")
 										(then (return move)))
+
+									(let parent nodes[index.to-u32]/parent)
+
+									(if
+										(:and?
+											parent.not-ltz?
+											(call is_operation
+												expressions[parent.to-u32]/kind
+												Operation:NativeCopyCstr)
+											(:eq? expressions[parent.to-u32]/first index))
+										(@doc "Resolve the copy outcome before its enclosing local infers an optional array type.")
+										(then
+											(let original
+												(call saved_text_origin
+													&nodes &statements &expressions &functions
+													expressions[index.to-u32] index caller))
+											(let site nodes[parent.to-u32])
+
+											(if
+												(:or?
+													original.ltz?
+													(:not?
+														(call finish_text_copy
+															parent original
+															functions[expressions[original.to-u32]/target.to-u32]
+															(&mut expressions))))
+												(@doc "Require the direct producer's termination proof and its exact copy type.")
+												(then
+													(return
+														(call body_error
+															caller site/start site/end 24u32))))))
 
 									(if
 										(:and?
@@ -16513,7 +16625,7 @@
 						(@doc "Validate a direct borrowed native producer before granting a copy. Locals and forwarded values cannot supply its field proof.")
 						(then
 							(let site nodes[call_index.to-u32])
-							(let child expressions[invocation/first.to-u32])
+							(let child (call text_copy_origin &expressions invocation))
 
 							(if
 								(:and?
