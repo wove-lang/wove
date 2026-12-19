@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #define TRANSFER_CAPACITY sizeof(struct sockaddr_storage)
 int transfer_partial(void);
+int transfer_listener(void);
 int transfer_setup(void);
 int transfer_descriptor(int side);
 int transfer_nonblock(int enable);

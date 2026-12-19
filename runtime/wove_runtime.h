@@ -399,10 +399,10 @@ _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t 
 	} while (0)
 
 // Failed calls do not promise an initialized length. Never inspect it on that edge.
-#define wvrt_prefix_commit(local, length, status) \
+#define wvrt_prefix_commit(local, length, success) \
 	do { \
 		size_t wvrt_returned; \
-		if ((status) != 0 || __builtin_add_overflow(*(length), 0, &wvrt_returned)) { \
+		if (!(success) || __builtin_add_overflow(*(length), 0, &wvrt_returned)) { \
 			wvrt_prefix_##local = 0; \
 		} else if (wvrt_returned < wvrt_prefix_##local) { \
 			wvrt_prefix_##local = wvrt_returned; \

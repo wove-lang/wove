@@ -589,12 +589,15 @@ capacity. A connected `sendto` can take null with zero address length.
 
 `accept`, Linux `accept4`, `getsockname`, `getpeername` and `recvfrom`
 write into aligned `SocketStorage` through the caller's in/out
-`SockLen`. A returned length can exceed the supplied capacity. After a proven zero return from `getsockname` or
-`getpeername`, read `ss_family` or Darwin's `ss_len` directly on the same
-local. The complete field must fit both the original offer and the
+`SockLen`. A returned length can exceed the supplied capacity.
+Read `ss_family` or Darwin's `ss_len` on the same local after a
+proven zero return from `getsockname` or `getpeername`, or a nonnegative
+return from `accept` or `accept4` with a supplied output pair. Close a
+successful descriptor even when the pair was omitted.
+The complete field must fit both the original offer and the
 returned length. Changing the length later cannot extend that prefix.
 Other writers invalidate the result. In particular, a successful
-`recvfrom` need not supply an address. Accept results, byte reads and
+`recvfrom` need not supply an address. Byte reads and
 family-specific address projections remain unsupported. Message vectors
 have separate payload bounds and no ancillary storage.
 `struct ifreq` requires support for request-dependent union members.
