@@ -2577,6 +2577,34 @@ formal per operation with `(c-ext-request ROLE)`.
   Any possible allocation requires this explicit operation on returning
   paths. A consumed binding cannot be reused.
 
+Add `(c-ext-cstr-keys)` to a root record when every insertion retains
+an immutable terminated key. Each `root-insert` declaration must have one
+`(c-ext-static-cstr KEY)` input. The bridge promises to retain that key
+or keep a previously inserted key and to preserve the same invariant
+during removal. A key need only compare equal to the lookup argument.
+
+For a synchronous comparator, place `(c-ext-cstr-pair)` on its `fn-type`
+with two readonly `&u8` arguments erased by `c-ext-void-ptr`. A fixed
+insertion, lookup or removal must supply exactly one non-null key through
+`c-ext-cstr` or `c-ext-static-cstr`. Insertion still requires static text.
+The bridge promises that both references start at terminated keys and
+stay valid throughout comparison. Either formal may be read as a byte
+or copied with `(native:copy-cstr a)`. Ordinary calls and unmarked
+callbacks prevent text copies through that receiver.
+
+A `root-insert` or `root-observe` function may mark its immediate scoped
+result with `(c-ext-cstr-slot)`. A synchronous callback on a `root-observe`
+function can declare `(c-ext-cstr-slot Node)` on its `fn-type`, naming
+one unique scoped pointer input by type. The bridge promises that a
+present address starts with the stored key pointer and remains readable
+for the immediate copy or throughout the callback. Every call to a
+copying receiver must supply this same guarantee at the same position.
+
+Use `(native:copy-cstr (call tfind key (&mut root) (fn-ref compare)))`
+or `(native:copy-cstr node)` in a visitor. A missing node produces an
+absent result. A present node requires a non-null key. The owned bytes
+remain usable after destruction. The node address cannot escape.
+
 A fixed native scoped pointer return with `(c-ext-discard-result)` is
 usable only as a direct call statement. This preserves the actual C
 signature and checks every operand without storing or testing a possibly

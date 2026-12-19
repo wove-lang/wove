@@ -2137,6 +2137,15 @@ wvrt_array *wvrt_snapshot_elements_at_span(const void *source, uint32_t length, 
 	return wvrt_finish_cstr_snapshot(result, saved_errno, file, start, end);
 }
 
+// A null producer has no slot. Copy the leading pointer without assuming the native record's alias type.
+wvrt_array *wvrt_snapshot_slot_cstr_at_span(const void *slot,
+	int32_t file, uint32_t start, uint32_t end) {
+	if (slot == NULL) { return NULL; }
+	const void *key;
+	memcpy(&key, slot, sizeof key);
+	return wvrt_snapshot_record_cstr_at_span(key, true, file, start, end);
+}
+
 // Copy a borrowed result while its C backing remains live.
 wvrt_array *wvrt_snapshot_borrowed_cstr_at_span(const char *wvrttext,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {
