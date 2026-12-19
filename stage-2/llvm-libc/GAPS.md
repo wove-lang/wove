@@ -437,8 +437,14 @@ reports status directly. Only success supplies a readable calendar.
 Neither staged SDK exposes the reentrant `utmpx` lookup variants. Caller-owned
 records expose `ut_type`, `ut_pid` and the native arrays `ut_user`, `ut_line`,
 `ut_id` and `ut_host`. Their capacities come from each target field and include
-every element. None of these arrays guarantees a trailing NUL. The timestamp
-and target-specific fields remain outside this surface.
+every element. None of these arrays guarantees a trailing NUL.
+
+The `ut_tv` field uses `LoginTime`. Clang derives its type, `LoginSeconds`
+and `LoginMicros` directly from the native members. In particular, glibc
+can store narrower seconds than `struct timeval`. Linux also exposes
+`ut_session` and the native signed words of `ut_addr_v6`. The public
+`ut_exit` member names remain gated because the glibc strict and extension
+profiles differ.
 
 ### Target-specific providers
 
