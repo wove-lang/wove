@@ -4521,14 +4521,27 @@ The six Linux scheduler and pthread affinity operations use these contracts.
 
 For a fixed synchronous writer, combine
 `(c-ext-record-storage address (c-type "struct sockaddr *"))` with
-`(c-ext-bounded-output address length)`. The first operand borrows an
-opaque native record exclusively. The second borrows a native integer
+`(c-ext-bounded-output address length)`. The first operand borrows a
+native record exclusively. The second borrows a native integer
 exclusively. Each call checks the incoming byte count against the size of
 the original record before the cast. The native operation writes the actual
 length directly, including a larger length on truncation. Reuse checks
 that length again. No readable fields or initialized output are inferred.
 `(c-ext-nullable-bounded-output address length)` additionally accepts
 two explicit null operands together. Payload buffers have their own bounds.
+
+For a required output pair, mark the native integer-field record with
+`(c-ext-bounded-query)` and the storage formal with `(c-ext-zero-output)`.
+The bridge promises that a zero `i32` return initializes the reported
+prefix up to the original offer. Test the direct call before reading a
+field of the same mutable local. Every incoming path must establish
+success. A failed or unchecked retry loses that permission. The native
+length stays unchanged by the checks. The saved readable count cannot
+exceed the record size, incoming capacity or returned length. Each field
+read checks the native offset plus its complete width against this count.
+Changing the length variable later cannot change the saved count.
+Copies and embedded records retain the native layout without inheriting
+read permission. Field stores and field loans are unavailable.
 
 A pointer owner can lend its handle to another owner type in the same
 bridge with `(c-ext-owned (drop pclose) (borrow-as File))`. The bridge
