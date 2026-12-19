@@ -78,3 +78,17 @@ bool fixture_match(int slot, const unsigned char *text, uint32_t length, bool ac
 	return actual_present == present[slot] && length == lengths[slot]
 		&& (length == 0 || memcmp(text, copies[slot], length) == 0);
 }
+
+#if defined(__linux__) && defined(_GNU_SOURCE)
+/* The error-only consumer uses the first oracle slot and the usual comparison and cleanup. */
+bool fixture_capture_error(int number, locale_t locale)
+{
+	const char *message = strerror_l(number, locale);
+	if (message == NULL) return false;
+	copies[0] = (unsigned char *)strdup(message);
+	if (copies[0] == NULL) return false;
+	lengths[0] = strlen(message);
+	present[0] = true;
+	return true;
+}
+#endif
