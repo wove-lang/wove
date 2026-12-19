@@ -22,8 +22,11 @@ Sanitizer cases use the same public compiler path and native oracle.
 All capacities and native field observations belong to the native fixture.
 No C text is inspected and no bridge compatibility audit is performed. The
 provider contains no platform capacity, wrapper or implicit address length.
-The full-size pathname case calls `bind`, `connect` and `sendto` with an
+The pathname case calls `bind`, `connect` and `sendto` with an
 invalid descriptor. It creates no socket or filesystem entry. A local
 `getnameinfo` service query returns the pathname on glibc and `EAI_FAMILY`
 on Darwin. A leading zero or an unterminated field fails before dispatch.
-No test calls `SUN_LEN` or supplies a partial address.
+The first call passes the full size. The remaining consumers use the
+same object's direct `SUN_LEN` measurement. A standalone scan rejects a
+missing terminator before entering the macro. Another record of the
+same type cannot supply the length.
