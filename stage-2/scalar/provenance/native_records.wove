@@ -21,8 +21,8 @@
 	(use wove-file "./types.wove" (only origin_free_value_type))
 	(use wove-file "./values.wove" (only (type LoanOrigins) provenance_value proven_leaf_value retain_checked_shape))
 
-	(fn local_inline_store (params (context &ProvenanceContext) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (incoming u32)) (returns bool)
-		(@doc "An immediate scalar write inside an independent native local has no heap allocation to update. The normal receiver loan stays exclusive across the index and value.")
+	(fn local_inline_receiver (params (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32)) (returns bool)
+		(@doc "Only the original checked inline member of an independent writable local can receive an immediate scalar store.")
 		(body
 			(let view expressions[site.to-u32])
 
@@ -32,24 +32,57 @@
 					(:not? (call is_writable_slice view/type))
 					view/first.ltz?
 					(:ne? view/projection view/first))
-				(@doc "Only the original checked inline member can supply this writable descriptor.")
+				(@doc "Parameters and indirect views require their own provenance.")
 				(then (return false)))
 
 			(let root expressions[view/first.to-u32])
-			(let item (call provenance_value &context/values incoming))
+			(return
+				(:and?
+					(call is_operation root/kind Operation:LocalReference)
+					(call writable_place root)
+					(call is_plain_native_record &records root/type)
+					(call origin_free_value_type
+						&records (call slice_element_type &records view/type))))))
+
+	(fn inline_store_loan (params (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (site i32)) (returns ProvenanceTransfer)
+		(@doc "Hold the whole native local exclusively through evaluation of the index and value. Independent scalar reads stay disjoint from this exact binding.")
+		(body
+			(let view expressions[site.to-u32])
+			(let root expressions[view/first.to-u32])
+			(let identity site.to-u32.inc)
 
 			(if
-				(:or?
-					(:not? (call is_operation root/kind Operation:LocalReference))
-					(:not? (call writable_place root))
-					(:not? (call is_plain_native_record &records root/type))
-					(:ne? item/type (call slice_element_type &records view/type))
-					(:not? (call origin_free_value_type &records item/type)))
-				(@doc "Do not grant access through a parameter or an unrelated element type.")
+				(:not?
+					(call register_provenance_loan
+						(&mut context/loans) identity site
+						(PlaceOrigin:new (target root/target) (local true) (path -1i32)) true))
+				(@doc "A missing receiver loan cannot authorize the write.")
+				(then (return (call unknown_provenance_transfer))))
+
+			(let lease (call singleton_origin_set (&mut context/values/loan_sets) identity))
+			(return
+				(call checked_native_borrow_value
+					(&mut context) view/type (LoanOrigins:new (identity lease))))))
+
+	(fn local_inline_store (params (context &ProvenanceContext) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (site i32) (receiver u32) (incoming u32)) (returns bool)
+		(@doc "An immediate scalar write under the receiver loan has no heap allocation to update.")
+		(body
+			(if (:not? (call local_inline_receiver &records &expressions site))
+				(@doc "Genuine heap receivers keep the usual capture checks.")
 				(then (return false)))
 
+			(let view expressions[site.to-u32])
+			(let loan (call provenance_value &context/values receiver))
+			(let item (call provenance_value &context/values incoming))
 			(let input (call known_origin_transfer &context incoming))
-			(return (:and? input/known item/checked_shape))))
+			(return
+				(:and?
+					loan/checked_shape
+					loan/loans/identity.nez?
+					(:eq? loan/type view/type)
+					(:eq? item/type (call slice_element_type &records view/type))
+					input/known
+					item/checked_shape))))
 
 	(fn is_native_record_formal_borrow (params (context &ProvenanceContext) (records &[]ScalarRecord) (row ScalarExpression)) (returns bool)
 		(@doc "Recognize an original readonly native-record formal role without granting its value proof. Even an invalid or incomplete retained signature cannot reinterpret that known borrowed formal as fresh storage.")
