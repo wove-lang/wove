@@ -496,7 +496,11 @@ On glibc, `gethostent_r`, `gethostbyname_r`, `gethostbyname2_r` and
 `gethostbyaddr_r` use the same trailing resolver error and a separate
 `HostResult`. Check the status and the result before reading the canonical
 name, address family or byte length. The binary address input uses the
-caller's `SockLen`, independently of the scratch capacity. Read `h_aliases` as a
+caller's `SockLen`, independently of the scratch capacity. A direct
+`AF_INET` or `AF_INET6` selection (including an import alias) also accepts
+a shared `IPv4` or `IPv6` record respectively. Its explicit byte count
+must equal the native size before entry. Computed families retain the
+bounded byte form. Read `h_aliases` as a
 bounded string table and `h_addr_list` as fixed-width byte rows. Each
 address borrows the original record and scratch storage for exactly
 `h_length` bytes. Raw forwarding of this record remains unsupported.
