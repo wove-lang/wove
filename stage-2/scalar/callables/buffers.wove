@@ -7,7 +7,8 @@
 	(use wove-file "../../c/mode.wove" (only (type CallbackBuffer) (type CallbackPair)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../../source/c_field_scope.wove" (only (value input_bytes) (value output_bytes)))
-	(use wove-file "../../source/c_snapshots.wove" (only native_name_pair borrowed_text_field))
+	(use wove-file "../../source/c_markers.wove" (only (value text_slot_marker)))
+	(use wove-file "../../source/c_snapshots.wove" (only native_operand native_name_pair borrowed_text_field))
 	(use wove-file "../../source/module.wove" (only form_parts))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../callback_borrows.wove" (only callback_borrow_leaf))
@@ -70,8 +71,35 @@
 		(body
 			(let parts (call form_parts &source &nodes signature))
 			(let table (call native_name_pair &source &nodes parts &table_marker))
+			(let inline (call borrowed_text_field &source &nodes parts))
 
-			(match (call borrowed_text_field &source &nodes parts)
+			(match (call native_operand &source &nodes parts &text_slot_marker)
+				(@doc "The one named pointer leaf contains an immutable terminated string pointer, never a table or inline record.")
+				(case Invalid (let site) (return (CallbackBuffer:Invalid site)))
+				(case Name
+					(let name)
+
+					(if
+						(:or?
+							nodes[name.to-u32]/next_sibling.not-ltz?
+							(match inline
+								(@doc "Only one native layout may supply the copy.")
+								(case Absent false)
+								(case _ true))
+
+							(match table
+								(@doc "An indexed table cannot double as a slot.")
+								(case Absent false)
+								(case _ true)))
+						(@doc "Conflicting layouts cannot grant access to native bytes.")
+						(then (return (CallbackBuffer:Invalid name))))
+
+					(return
+						(CallbackBuffer:TextSlot
+							(call position &source &nodes first nodes[name.to-u32]))))
+				(case Absent))
+
+			(match inline
 				(@doc "Inline record text and indexed strings use distinct native layouts.")
 				(case Invalid (let site) (return (CallbackBuffer:Invalid site)))
 				(case Pair
@@ -119,6 +147,30 @@
 					identity.nez?
 					(call is_plain_native_record
 						&records (call place_reference_target &records identity))))))
+
+	(fn valid_slot (params (records &[]ScalarRecord) (first i32) (position i32)) (returns bool)
+		(@doc "Require the exact bare pointer at the selected ordinal, excluding projected references and mutable contexts.")
+		(body
+			(let-mut leaf first)
+			(let-mut offset 0i32)
+
+			(while leaf.not-ltz?
+				(@doc "The private callback signature preserves the original ABI order.")
+				(body
+					(let item (call callback_borrow_leaf &records leaf))
+
+					(if (:eq? position offset)
+						(@doc "Only the native pointer itself can identify a stored key.")
+						(then
+							(return
+								(:and?
+									(:eq? item/type item/receiver)
+									(call is_scoped_native_pointer &records item/type)))))
+
+					(set leaf item/next)
+					(set offset offset.inc)))
+
+			(return false)))
 
 	(fn valid_table (params (records &[]ScalarRecord) (first i32) (relation CallbackPair)) (returns bool)
 		(@doc "Check the actual scoped pointer and independent integer count before registering the callback.")

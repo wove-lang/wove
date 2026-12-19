@@ -1140,6 +1140,8 @@ wvrt_array *wvrt_snapshot_elements_at_span(const void *source, uint32_t length, 
 		wvrt_copy; \
 	})
 
+wvrt_array *wvrt_snapshot_slot_cstr_at_span(const void *slot,
+	int32_t file, uint32_t start, uint32_t end);
 wvrt_array *wvrt_snapshot_borrowed_cstr_at_span(const char *wvrt_text,
 	int32_t wvrt_file, uint32_t wvrt_start, uint32_t wvrt_end);
 wvrt_array *wvrt_snapshot_bytes_at_span(const char *wvrt_source, const uint8_t *wvrt_terminators,

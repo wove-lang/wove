@@ -7,6 +7,9 @@
 	(use wove-file "../c/mode.wove" (only (type CArgumentMode)))
 	(use wove-file "../source/bindings.wove" (only (type BindingView)))
 	(use wove-file "../source/c_callback_sources.wove" (only (type COperationKind) next_c_operation read_c_operation c_operation_for read_c_callback_source))
+	(use wove-file "../source/c_markers.wove" (only (value text_slot_marker)))
+	(use wove-file "../source/c_records.wove" (only (value key_marker)))
+	(use wove-file "../source/c_snapshots.wove" (only native_operand))
 	(use wove-file "../source/generics.wove" (only (value checked_type_operand)))
 	(use wove-file "../source/module.wove" (only form_parts (type FormParts)))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
@@ -17,7 +20,8 @@
 	(use wove-file "./entry/check.wove" (only concurrent))
 	(use wove-file "./entry/context.wove" (only is_wove_record))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter)))
-	(use wove-file "./records.wove" (only is_scoped_native_pointer (type ScalarRecord) deferred_layout shared_layout member_value_type is_readable_slice is_owning_array_element record_index is_native_integer is_writable_slice is_place_reference is_mutable_place_reference place_reference_target slice_element_type))
+	(use wove-file "./records.wove" (only native_record_marker is_scoped_native_pointer (type ScalarRecord) deferred_layout shared_layout member_value_type is_readable_slice is_owning_array_element record_index is_native_integer is_writable_slice is_place_reference is_mutable_place_reference place_reference_target slice_element_type))
+	(use wove-file "./requests/effect.wove" (only root_effect))
 	(use wove-file "./syntax.wove" (only same_name))
 
 	(enum InvocationAccess
@@ -194,6 +198,73 @@
 					inner.not-ltz?
 					(:eq? nodes[inner.to-u32]/generic_kind checked_type_operand)
 					(call same_name &source nodes[outer.to-u32] nodes[inner.to-u32])))))
+
+	(fn valid_key_sources (params (source &[]u8) (nodes &[]SourceNode) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (start i32) (limit i32) (fixed bool) (result_slot bool)) (returns bool)
+		(@doc "A slot can only expose a key from one declared root. Check every insertion into that nominal storage, even if its own result is ignored.")
+		(body
+			(let-mut root -1i32)
+			(let-mut roots 0i32)
+			(let-mut keys 0i32)
+			(let-mut visits false)
+
+			(for (let index) (range start limit)
+				(@doc "An arbitrary string or a different root cannot supply the static key promise.")
+				(body
+					(let item parameters[index.to-u32])
+
+					(if (call root_effect item/request)
+						(@doc "Identify one canonical root, including its by-value observation form.")
+						(then
+							(set roots roots.inc)
+							(let type
+								(if (call is_place_reference item/type)
+									(@doc "Insertion takes the root address and traversal takes the original value.")
+									(then (call place_reference_target &records item/type))
+									(else item/type)))
+
+							(if
+								(call native_record_marker
+									&source &nodes &records type &key_marker true)
+								(@doc "Unmarked root operations retain their original admission rules.")
+								(then (set root index)))))
+
+					(match item/c_mode
+						(@doc "A retained key must be immutable, present and terminated for the full storage lifetime.")
+						(case StaticString (set keys keys.inc))
+						(case _))
+
+					(if (call is_c_sync_callback_mode item/c_mode)
+						(@doc "Look for a slot promise only on the checked callback signature.")
+						(then
+							(let param
+								(call form_parts
+									&source &nodes nodes[nodes[item/name.to-u32]/parent.to-u32]))
+
+							(match
+								(call native_operand
+									&source &nodes
+									(call form_parts &source &nodes nodes[param/operands.to-u32])
+									&text_slot_marker)
+								(@doc "The signature reader validates the exact pointer input before granting a copy.")
+								(case Absent)
+								(case Invalid (let _) (return false))
+								(case Name (let _) (set visits true)))))))
+
+			(if root.ltz?
+				(@doc "Unrelated calls retain their existing contracts without gaining slot access.")
+				(then (return (:and? result_slot.not? visits.not?))))
+
+			(let item parameters[root.to-u32])
+
+			(if (:ne? roots 1i32)
+				(@doc "A keyed operation cannot mix allocations from distinct roots.")
+				(then (return false)))
+
+			(match item/request
+				(@doc "Only insertion can add retained keys. Removal results and destruction callbacks never carry a readable slot.")
+				(case RootInsert (return (:and? fixed visits.not? (:eq? keys 1i32))))
+				(case RootObserve (return (:and? fixed (:and?.not? result_slot visits))))
+				(case _ (return (:and? result_slot.not? visits.not?))))))
 
 	(fn invalid_callback_sources (params (source &[]u8) (nodes &[]SourceNode) (function FormParts) (first i32) (parameters (mut []ScalarParameter)) (records &[]ScalarRecord) (start i32) (limit i32) (fixed bool)) (returns i32)
 		(@doc "Check each authored relationship against this exact fixed operation's canonical formals; ordinary whole-call loans and invocation leases retain their existing lifetimes.")

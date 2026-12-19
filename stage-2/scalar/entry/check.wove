@@ -81,6 +81,7 @@
 					(match right
 						(@doc "Ordinary calls carry no native byte permission.")
 						(case Opaque (return left))
+						(case TextSlot (let _) (return left))
 						(case InlineText (let _) (return left))
 						(case _)))
 				(case Input
@@ -94,6 +95,21 @@
 							(if (call same_pair first second)
 								(@doc "The signature grants the same readable range.")
 								(then (return left))))
+						(case _)))
+				(case TextSlot
+					(let position)
+
+					(match right
+						(@doc "All incoming callers must promise a stored string pointer at the same ordinal.")
+						(case TextSlot
+							(let other)
+
+							(if (:eq? position other)
+								(@doc "The same operand carries the slot on both paths.")
+								(then (return left)))
+
+							(return CallbackBuffer:Opaque))
+						(case Opaque (return right))
 						(case _)))
 				(case InlineText
 					(let field)
@@ -141,12 +157,14 @@
 		(@doc "Bind the original incoming buffer only after checking every access, including those in unreferenced bodies.")
 		(body
 			(let-mut table -1i32)
+			(let-mut slot -1i32)
 			(let-mut field -1i32)
 			(let-mut readable -1i32)
 			(let-mut writable -1i32)
 
 			(match proof
 				(@doc "Only the declared callback direction grants access.")
+				(case TextSlot (let position) (set slot (:add child/params position)))
 				(case InlineText (let member) (set field member))
 				(case Strings (let pair) (set table (:add child/params pair/pointer)))
 				(case Input (let pair) (set readable (:add child/params pair/pointer)))
@@ -158,6 +176,18 @@
 				(@doc "Unrelated formals and unproved incoming edges cannot supply the checked bound.")
 				(body
 					(let need inputs[index.to-u32])
+
+					(if
+						(:and?
+							need/copy.not-ltz?
+							(:ne? slot index)
+
+							(match need/source
+								(@doc "The independent single-argument entry contract still allows a direct retained string.")
+								(case StaticText false)
+								(case _ true)))
+						(@doc "A different parameter, an unmarked call or an unused receiver cannot establish the slot layout.")
+						(then (return need/copy)))
 
 					(if (:and? need/table_copy.not-ltz? (:ne? table index))
 						(@doc "Require either a counted table or the precise member of a shared record.")
@@ -179,6 +209,7 @@
 							need/other_use.not-ltz?
 							(:or?
 								(:eq? table index)
+								(:eq? slot index)
 								field.not-ltz?
 								(match need/source
 									(@doc "A null context may only be tested, even if another caller passes a present value.")
@@ -195,7 +226,13 @@
 						(@doc "A read-only source cannot be mutated.")
 						(then (return need/store)))))
 
-			(if (:or? field.not-ltz? readable.not-ltz? writable.not-ltz? table.not-ltz?)
+			(if
+				(:or?
+					slot.not-ltz?
+					field.not-ltz?
+					readable.not-ltz?
+					writable.not-ltz?
+					table.not-ltz?)
 				(@doc "An exported entry also admits calls from outside the checked graph.")
 				(then
 					(if
@@ -524,7 +561,7 @@
 							(call is_operation row/kind Operation:ParameterReference)
 							row/target.not-ltz?
 							(call is_scoped_native_pointer &records row/type))
-						(@doc "Only a presence test or a direct indexed copy may observe an incoming table.")
+						(@doc "A scoped pointer permits only presence tests and copies justified by the incoming role.")
 						(then
 							(let parent nodes[index]/parent)
 
@@ -742,29 +779,16 @@
 											(if
 												(:or?
 													input/table_copy.not-ltz?
+													(:and?
+														(:eq? input/copy invalid)
+														seen[target.to-u32].not?)
 													(:eq? input/other_use invalid))
 												(@doc "Keep the original site without incorrectly describing a synchronous callback as a thread entry.")
 												(then
 													(set detail/reason DiagnosticReason:None)
 													(break)))))
 
-									(return (EntryFailure:new (function target) (site invalid)))))))
-
-					(if (:and? child/body.not-ltz? (:eq? child/arity 1i32))
-						(@doc "A direct parameter copy was restricted to this shape by expression checking.")
-						(then
-							(let proof inputs[child/params.to-u32])
-
-							(if proof/copy.not-ltz?
-								(@doc "No ordinary or external invocation may provide an arbitrary address.")
-								(then
-									(match proof/source
-										(@doc "Null remains a valid absent input even on a proven edge.")
-										(case StaticText)
-										(case _
-											(return
-												(EntryFailure:new
-													(function target) (site proof/copy)))))))))))
+									(return (EntryFailure:new (function target) (site invalid)))))))))
 
 			(let-mut next 0u32)
 
