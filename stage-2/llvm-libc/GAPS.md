@@ -499,7 +499,10 @@ profiles differ.
 
 * [aio.h](https://libc.llvm.org/headers/aio.html) exposes the eight POSIX
   calls and their cancellation, mode and operation constants on Darwin and
-  Linux. Link with `--ldlib=rt` on Linux. Use named requests, valid byte
+  Linux. Linux large-file profiles also expose the eight explicit `64`
+  calls with distinct `Request64`, `Slot64` and `Observer64` types and
+  the `Offset64` identity from `sys/types.h`. Link with `--ldlib=rt` on
+  Linux. Use named requests, valid byte
   counts and stable buffers. The caller must keep file descriptors valid.
   Fixed lists require known member selectors and a literal submission count.
   On partial failure each possible submission remains pinned. Returning
@@ -511,7 +514,7 @@ profiles differ.
   attributes. Delivery never releases the request, its backing or the
   list attachment. Collect every accepted result independently.
   Dynamic selectors, pointer payloads, non-null attributes,
-  Darwin vector requests and Linux extension profiles remain outstanding.
+  Darwin vector requests and Linux process-wide `aio_init` configuration remain outstanding.
 
 * [complex.h](https://libc.llvm.org/headers/complex.html) covers the standard
   float, double and long double function families using the native `complex`
