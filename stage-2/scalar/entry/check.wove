@@ -23,8 +23,8 @@
 	(use wove-file "../frames/scope.wove" (only scoped_lock))
 	(use wove-file "../function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../provenance/order.wove" (only source_contains_site))
-	(use wove-file "../records.wove" (only concurrent_value_storage is_writable_slice slice_element_type is_native_integer is_mutable_place_reference place_reference_target (type ScalarRecord) is_scoped_native_pointer is_callable_type))
-	(use wove-file "../syntax.wove" (only is_byte_view_type))
+	(use wove-file "../records.wove" (only is_place_reference concurrent_value_storage is_writable_slice slice_element_type is_native_integer is_mutable_place_reference place_reference_target (type ScalarRecord) is_scoped_native_pointer is_callable_type))
+	(use wove-file "../syntax.wove" (only same_name is_byte_view_type))
 	(use wove-file "./context.wove" (only invocation_context shared_context))
 	(use wove-file "./exits.wove" (only (type EntryFailure) check_thread_exits))
 
@@ -51,17 +51,37 @@
 		(body
 			(return (:and? (:eq? left/pointer right/pointer) (:eq? left/count right/count)))))
 
-	(fn combine (params (left CallbackBuffer) (right CallbackBuffer) (site i32)) (returns CallbackBuffer)
+	(fn same_text_layout (params (source &[]u8) (nodes &[]SourceNode) (first i32) (other i32)) (returns bool)
+		(@doc "Compare field, record extent and optional exact length within the same nominal receiver type.")
+		(body
+			(let-mut left first)
+			(let-mut right other)
+
+			(while (:and? left.not-ltz? right.not-ltz?)
+				(@doc "Only identical ordered names can lend the same bytes across different invocations.")
+				(body
+					(if (:not? (call same_name &source nodes[left.to-u32] nodes[right.to-u32]))
+						(@doc "A different name changes which member supplies the proof.")
+						(then (return false)))
+
+					(set left nodes[left.to-u32]/next_sibling)
+					(set right nodes[right.to-u32]/next_sibling)))
+
+			(return (:and? left.ltz? right.ltz?))))
+
+	(fn combine (params (source &[]u8) (nodes &[]SourceNode) (left CallbackBuffer) (right CallbackBuffer) (site i32)) (returns CallbackBuffer)
 		(@doc "Every way to enter one body must agree. Neither edge order nor an unrelated caller can restore a lost proof.")
 		(body
 			(match left
 				(@doc "Track conflicting roles even when the receiver never dereferences its buffer. A counted output must still check its return.")
 				(case Unseen (return right))
 				(case Invalid (let _) (return left))
-				(case Opaque (match right
-					(@doc "Ordinary calls carry no native byte permission.")
-					(case Opaque (return left))
-					(case _)))
+				(case Opaque
+					(match right
+						(@doc "Ordinary calls carry no native byte permission.")
+						(case Opaque (return left))
+						(case InlineText (let _) (return left))
+						(case _)))
 				(case Input
 					(let first)
 
@@ -73,6 +93,21 @@
 							(if (call same_pair first second)
 								(@doc "The signature grants the same readable range.")
 								(then (return left))))
+						(case _)))
+				(case InlineText
+					(let field)
+
+					(match right
+						(@doc "A caller without this precise member contract cannot justify a copy.")
+						(case InlineText
+							(let other)
+
+							(if (call same_text_layout &source &nodes field other)
+								(@doc "All members agree, including the presence of an exact length.")
+								(then (return left)))
+
+							(return CallbackBuffer:Opaque))
+						(case Opaque (return right))
 						(case _)))
 				(case Strings
 					(let first)
@@ -105,11 +140,13 @@
 		(@doc "Bind the original incoming buffer only after checking every access, including those in unreferenced bodies.")
 		(body
 			(let-mut table -1i32)
+			(let-mut field -1i32)
 			(let-mut readable -1i32)
 			(let-mut writable -1i32)
 
 			(match proof
 				(@doc "Only the declared callback direction grants access.")
+				(case InlineText (let member) (set field member))
 				(case Strings (let pair) (set table (:add child/params pair/pointer)))
 				(case Input (let pair) (set readable (:add child/params pair/pointer)))
 				(case Output (let pair) (set writable (:add child/params pair/pointer)))
@@ -122,15 +159,26 @@
 					(let need inputs[index.to-u32])
 
 					(if (:and? need/table_copy.not-ltz? (:ne? table index))
-						(@doc "Only the exact synchronous table formal has a count for indexed copies.")
-						(then (return need/table_copy)))
+						(@doc "Require either a counted table or the precise member of a shared record.")
+						(then
+							(let receiver expressions[need/table_copy.to-u32]/first)
+							(let member nodes[receiver.to-u32]/next_sibling)
+
+							(if
+								(:or?
+									field.ltz?
+									(:not?
+										(call same_name
+											&source nodes[field.to-u32] nodes[member.to-u32])))
+								(@doc "No other entry path or field spelling may supply the copied bytes.")
+								(then (return need/table_copy)))))
 
 					(if
 						(:and?
 							need/other_use.not-ltz?
 							(:or?
 								(:eq? table index)
-
+								field.not-ltz?
 								(match need/source
 									(@doc "A null context may only be tested, even if another caller passes a present value.")
 									(case PresenceOnly true)
@@ -146,7 +194,7 @@
 						(@doc "A read-only source cannot be mutated.")
 						(then (return need/store)))))
 
-			(if (:or? readable.not-ltz? writable.not-ltz? table.not-ltz?)
+			(if (:or? field.not-ltz? readable.not-ltz? writable.not-ltz? table.not-ltz?)
 				(@doc "An exported entry also admits calls from outside the checked graph.")
 				(then
 					(if
@@ -517,8 +565,28 @@
 							(let-mut proof inputs[formal.to-u32])
 
 							(if nodes[row/first.to-u32]/next_sibling.not-ltz?
-								(@doc "An indexed table copy needs an incoming count, independently of single static text payloads.")
-								(then (set proof/table_copy index.to-i32))
+								(@doc "Two operands require a checked field or table contract on every incoming edge.")
+								(then
+									(if
+										(:and?
+											proof/table_copy.not-ltz?
+											(call is_place_reference
+												expressions[row/first.to-u32]/type))
+										(@doc "Every direct copy from the same shared record must request the very same member.")
+										(then
+											(let earlier expressions[proof/table_copy.to-u32])
+											(let previous nodes[earlier/first.to-u32]/next_sibling)
+											(let member nodes[row/first.to-u32]/next_sibling)
+
+											(if
+												(:not?
+													(call same_name
+														&source nodes[previous.to-u32]
+														nodes[member.to-u32]))
+												(@doc "Keep the conflicting site even if a later copy matches the contract.")
+												(then (set proof/other_use index.to-i32)))))
+
+									(set proof/table_copy index.to-i32))
 								(else (set proof/copy index.to-i32)))
 
 							(:set inputs formal.to-u32 proof)))
@@ -536,7 +604,7 @@
 							(let child functions[row/target.to-u32])
 							(let combined
 								(call combine
-									incoming[row/target.to-u32]
+									&source &nodes incoming[row/target.to-u32]
 									(match row/argument_mode
 										(@doc "Only a checked synchronous callback edge may contribute a counted table.")
 										(case CallbackBytes (let access) access)
@@ -589,7 +657,9 @@
 								(case CallbackBytes (let mode) (set access mode))
 								(case _))))
 
-					(let combined (call combine incoming[row/target.to-u32] access index.to-i32))
+					(let combined
+						(call combine
+							&source &nodes incoming[row/target.to-u32] access index.to-i32))
 					(:set incoming row/target.to-u32 combined)
 
 					(if (call is_operation invoke/kind Operation:RecordInitializer)

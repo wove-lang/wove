@@ -4297,9 +4297,17 @@ and retryable. Its output bits are never read. Zero is a successful result
 even if the table pointer is null. A successful slot cannot be filled again.
 A shared walk visits exactly the returned rows. Replacement and scope exit
 free each row before the outer allocation. All allocations must support
-`free`. The table may declare `(c-ext-cstr-field name length)` for inline
-text. An explicit `(native:copy-cstr item name)` uses that record's byte
-length and field offset and requires a terminator inside the remaining extent.
+`free`. The table may declare `(c-ext-cstr-field name extent)` for inline
+text. An explicit `(native:copy-cstr item name)` uses the native field offset
+and searches for a terminator only within the record's readable byte extent.
+
+For records whose reported extent includes padding outside an allocation,
+use `(c-ext-cstr-field name extent length)`. The bridge promises that both
+integer fields are readable and that the text field provides exactly
+`length` bytes followed by a readable terminator. The copy requires
+`offset < extent` and `length < extent - offset`. An early or missing NUL
+fails the copy without searching any padding. Darwin scan rows use
+`d_name d_reclen d_namlen`. The glibc forms use `d_name d_reclen`.
 
 A synchronous callback signature may take a scoped native alias by value
 when the actual argument is a direct `fn-ref` to a fixed native function
@@ -4326,7 +4334,11 @@ the exact slot arguments.
 
 For `scandir`, a Wove comparator takes two `&DirectoryEntry` inputs and
 returns `i32`. The selection callback takes one `&DirectoryEntry`. Either
-callback may be explicitly null.
+callback may be explicitly null. A synchronous `fn-type` can attach the same
+`c-ext-cstr-field` contract as a table when all its inputs borrow the same
+native record through shared references or projected slots. Every incoming
+call must agree on all member names for `(native:copy-cstr entry d_name)`
+to be valid. Only the owned copy may outlive the invocation.
 
 Two optional owner declarations describe readable fields of a live walk item.
 
