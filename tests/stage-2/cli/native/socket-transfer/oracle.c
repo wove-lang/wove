@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -157,4 +159,31 @@ int transfer_cleanup(void)
 	close_pairs();
 	return closed_count == 4 && close_failures == 0 &&
 		actual[0] == -1 && actual[1] == -1 && reference[0] == -1 && reference[1] == -1;
+}
+
+// Queue one loopback peer and transfer only the nonblocking listener to the test.
+int transfer_listener(void)
+{
+	int listener = socket(AF_INET, SOCK_STREAM, 0);
+	int peer = -1;
+	struct sockaddr_in local = {0};
+	socklen_t size = sizeof(local);
+	local.sin_family = AF_INET;
+	local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	// The kernel selects an ephemeral port. Neither connect nor accept can block.
+	if (listener < 0 || fcntl(listener, F_SETFL, O_NONBLOCK) < 0 ||
+	    bind(listener, (struct sockaddr *)&local, size) || listen(listener, 1) ||
+	    getsockname(listener, (struct sockaddr *)&local, &size)) goto fail;
+	peer = socket(AF_INET, SOCK_STREAM, 0);
+	// Wait only for a queued connection on the listener.
+	if (peer < 0 || fcntl(peer, F_SETFL, O_NONBLOCK) < 0 ||
+	    (connect(peer, (struct sockaddr *)&local, size) && errno != EINPROGRESS)) goto fail;
+	struct pollfd pending = {.fd = listener, .events = POLLIN};
+	if (poll(&pending, 1, 2000) != 1 || !(pending.revents & POLLIN)) goto fail;
+	close(peer);
+	return listener;
+fail:
+	if (peer >= 0) close(peer);
+	if (listener >= 0) close(listener);
+	return -1;
 }
