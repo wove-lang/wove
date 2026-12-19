@@ -84,6 +84,13 @@ and `ntohs` from `arpa/inet.h`. These count once each in the name audit.
 `getentropy` is available through
 `sys/random.h` on both targets and through `unistd.h` on Linux.
 
+On Linux, `ctype.h`, `langinfo.h`, `monetary.h`, `stdlib.h`, `string.h`,
+`strings.h`, `time.h`, `wchar.h` and `wctype.h` export `Locale` as an alias
+of the `locale.h` owner. Rename imports with `as` to avoid local collisions.
+The staged glibc headers expose `locale_t` in POSIX, X/Open and extension
+profiles, except that `stdlib.h` requires extensions. None of the nine
+standalone Darwin headers exposed the type in those profiles.
+
 The native `pthread_once` and Linux `call_once` controls use one static
 object per module binding and the actual native initializer. These calls
 do not enable retained callbacks or cancellation.
