@@ -2074,6 +2074,14 @@ input and output. For example, `(F_SETLK (& Lock))` reads a lock and
 `(F_GETLK (mut Lock))` reads the initialized request and updates it.
 The record must be complete and independent of borrowed or owned fields.
 
+A command can also take one mutable contiguous view. For example,
+`(F_GETPATH (mut ([] Char PATH_MAX)))` requires the exact native integer
+element type `Char` and a bridge constant `PATH_MAX`. Before the call,
+Wove checks the captured view's capacity in elements, including when
+the view spans only part of an allocation. C receives the original
+element pointer alone. The bound gives no guarantee about how many
+elements were written or whether they include a terminator.
+
 One selector controls the whole tail. Commands may share a signature.
 Pass a listed native constant or its import alias directly. A local,
 computed value or unlisted command cannot prove the signature, including
