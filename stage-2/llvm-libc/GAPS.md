@@ -317,7 +317,10 @@ name depends on the selected header profile. Neither tested SDK exposes
 `IPV6_FLOWINFO`, `IP_LOCAL_PORT_RANGE`, `MSG_CMSG_CLOFORK` or `SOCK_CLOFORK`.
 `IN6ADDR_ANY_INIT` and `IN6ADDR_LOOPBACK_INIT` initialize independent IPv6
 values. Only the original `in6addr_any` and `in6addr_loopback` objects
-lend native global storage. `CMSG_LEN` and `CMSG_SPACE` compute native sizes
+lend native global storage. The public [`s6_addr` array](https://man7.org/linux/man-pages/man0/netinet_in.h.0p.html)
+uses the native field extent. Read its network-order bytes on a named value
+and write them on a mutable local. Private union members remain hidden.
+`CMSG_LEN` and `CMSG_SPACE` compute native sizes
 for a caller-supplied representable payload length. Neither establishes
 buffer capacity, initialized bytes or a right to transfer descriptors.
 Darwin exposes the fixed fields of `struct cmsghdr`. The glibc record has
