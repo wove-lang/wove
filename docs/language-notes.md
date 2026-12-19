@@ -3673,8 +3673,11 @@ element remaining. The cursor keeps the original loan. An explicit
 suffix into an optional `[]WChar` and ends the call's loans. A match at
 the original zero produces a present empty copy. For a writer, copying starts
 at the actual returned pointer after the write. For example, `wcpcpy` returns
-the final zero and gives a present empty copy. A plain count bound such as
-that on `wcsncpy` cannot establish termination. An independent offset
+the final zero and gives a present empty copy. On a writable integer view with
+`(c-ext-array text count)`, the explicit result marker promises a terminator
+within the supplied count on every non-null return. For example, `fgetws`
+supplies that guarantee. A count bound alone, as on `wcsncpy`, cannot
+establish termination. An independent offset
 remains available to project declarations via `c-ext-return-offset`.
 
 For a fixed immediate pointer result, `(c-ext-terminated-result input)`
