@@ -15715,7 +15715,25 @@
 
 			(return (call native_owner_declaration statement/type))))
 
-	(fn bounded_input_reason (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions (mut []ScalarExpression)) (pointer i32) (first i32) (origin InputSource) (target u32)) (returns DiagnosticReason)
+	(fn checked_record_measure (params (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (value ScalarExpression)) (returns bool)
+		(@doc "Only the resolved direct native producer grants measured length authority.")
+		(body
+			(if (:or? (:not? (call is_operation value/kind Operation:DirectCall)) value/target.ltz?)
+				(@doc "A computed count or an indirect call has no measurement identity.")
+				(then (return false)))
+
+			(let producer functions[value/target.to-u32])
+
+			(if (:or? producer/body.not-ltz? (:ne? producer/arity 1i32))
+				(@doc "Only unary native producers have one original record loan.")
+				(then (return false)))
+
+			(match parameters[producer/params.to-u32]/c_mode
+				(@doc "The resolved formal records the member checked before measurement.")
+				(case RecordLength (let _) (return true))
+				(case _ (return false)))))
+
+	(fn bounded_input_reason (params (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions (mut []ScalarExpression)) (pointer i32) (first i32) (origin InputSource) (target u32)) (returns DiagnosticReason)
 		(@doc "Keep walk projections unchanged. A direct loan needs the canonical target and the same original binding under one checked size conversion.")
 		(body
 			(let ordinal (call input_count origin))
@@ -15753,18 +15771,31 @@
 				(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
 
 			(let size expressions[count/first.to-u32])
+			(let native (call checked_record_measure &functions &parameters size))
 
 			(if
 				(:or?
-					(:not? (call is_operation size/kind Operation:NativeRecordSize))
-					size/first.ltz?)
-				(@doc "Neither literals nor independent count aliases carry storage provenance.")
+					size/first.ltz?
+					(:and?
+						native.not?
+						(:not? (call is_operation size/kind Operation:NativeRecordSize)))
+					(:and? native (:ne? nodes[pointer.to-u32]/next_sibling length)))
+				(@doc "A measured prefix must immediately follow the record loan. Never accept a saved count or an intervening operation.")
 				(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
 
 			(let measured expressions[size/first.to-u32])
 
-			(if (:or? (:ne? measured/type address/type) (:ne? measured/target address/target))
-				(@doc "An equally sized second binding is not evidence about the supplied address.")
+			(if
+				(:or?
+					(:ne? measured/type address/type)
+					(:ne? measured/target address/target)
+					(:and?
+						native
+						(:or?
+							(:not? (call is_operation measured/kind Operation:PlaceBorrow))
+							measured/borrowed_owner.not?
+							measured/projection.not-ltz?)))
+				(@doc "Only the same whole local under the active shared loan supplies its own measurement.")
 				(then (return DiagnosticReason:NativeInputRecordSizeRequired)))
 
 			(let type (call place_reference_target &records address/type))
@@ -16728,9 +16759,9 @@
 												(then
 													(let reason
 														(call bounded_input_reason
-															&source &nodes &statements &records
-															(&mut expressions) argument
-															invocation/first ordinal
+															&functions &parameters &source &nodes
+															&statements &records (&mut expressions)
+															argument invocation/first ordinal
 															parameter/type))
 
 													(if (:not? (call reason_is_none reason))
@@ -16745,9 +16776,9 @@
 											(let ordinal)
 											(let reason
 												(call bounded_input_reason
-													&source &nodes &statements &records
-													(&mut expressions) argument invocation/first
-													ordinal parameter/type))
+													&functions &parameters &source &nodes
+													&statements &records (&mut expressions) argument
+													invocation/first ordinal parameter/type))
 
 											(if (:not? (call reason_is_none reason))
 												(@doc "A required native read retains the same proof failure and original pointer span without admitting absence.")

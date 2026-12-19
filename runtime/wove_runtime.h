@@ -340,6 +340,16 @@ void *wvrt_start_storage(void *data, size_t capacity, bool *attempted, uintmax_t
 	wvrt_start_storage((slot).data.wvrt_items, sizeof((slot).data.wvrt_items), \
 		&(slot).attempted, (uintmax_t)(count), (minimum), (file), (start), (end))
 
+// Check the inline bytes before the native scan, and the original integer before conversion.
+#define WVRT_RECORD_LENGTH(record, member, file, start, end, operation) \
+	__extension__ ({ \
+		WVRT_CHECK_NONEMPTY_CSTR((record)->member, file, start, end); \
+		__auto_type wvrt_measured = (operation); \
+		_Static_assert(sizeof(wvrt_measured) <= sizeof(uintmax_t), "record length requires a representable native integer"); \
+		wvrt_check_c_field(wvrt_measured > 0 && (uintmax_t)wvrt_measured <= sizeof(*(record)), file, start, end); \
+		wvrt_measured; \
+	})
+
 // Require native byte elements and use the real inline field size, including room for the terminator.
 #define WVRT_CHECK_NONEMPTY_CSTR(field, file, start, end) do { \
 	_Static_assert(sizeof((field)[0]) == 1, "terminated input requires byte elements"); \

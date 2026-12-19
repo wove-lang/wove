@@ -315,6 +315,7 @@ Bridges are trusted declarations. Wove checks the declared Wove contract; Clang 
 | C-string parameter | `(@pragma (c-ext-cstr path))` on the bridge function. |
 | Copy a thread-local native record | `(native:copy-record (call getgrnam &name))` uses the declared `c-ext-thread-local-record` layout and outcome. |
 | Bounded native record | Pair `(c-ext-bounded-as Pointer (kind TAG) (length bytes))` on a record with `(c-ext-bounded-input ptr count records)` on its reader. The length member clause is optional. |
+| Measured native record | Guard an inline field with `(nonempty-cstr path)` in `c-ext-bounded-as`. A unary producer marks its shared parameter with `(c-ext-record-length)`. Pass the same local to the consumer and the direct measurement. |
 | Native object size | `(native:sizeof &record)` gives the complete native local’s size in bytes as `u64`. |
 | Native allocation end | `(native:end (&mut allocation) size)` lends the aligned one-past address to a declared `(c-ext-request end-address 16)` parameter. Use the original allocation count. |
 | Native static control | Module-level `(let ready (native:static PTHREAD_ONCE_INIT))` lends `&ready` to synchronized native calls. |
