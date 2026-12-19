@@ -24,7 +24,7 @@
 	(use wove-file "../source/c_preparation.wove" (only next_c_preparation_field c_preparation_names_field))
 	(use wove-file "../source/c_records.wove" (only is_c_record read_c_record read_c_inline_field is_pointer_field))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge))
-	(use wove-file "../source/c_snapshots.wove" (only bounded_as buffer_field bounded_field field_span (type NativeNamePair) native_walk))
+	(use wove-file "../source/c_snapshots.wove" (only input_guard bounded_as buffer_field bounded_field field_span (type NativeNamePair) native_walk))
 	(use wove-file "../source/module.wove" (only next_form_operand form_parts))
 	(use wove-file "../source/node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "../source/numeric_ops.wove" (only integer_byte_width))
@@ -599,6 +599,13 @@
 				(@doc "Do not grant access to undeclared native members.")
 				(then (return -1i32)))
 
+			(let parts (call form_parts &arena &nodes nodes[member/row.to-u32]))
+			(let inline (call read_c_inline_field &arena &nodes nodes[parts/operands.to-u32]))
+
+			(if inline/element.not-ltz?
+				(@doc "An array of native integers has no single tag or size value.")
+				(then (return -1i32)))
+
 			(let type (call native_field_type &arena &nodes &records row member/row))
 
 			(if (:or? (call is_builtin_integer type) (call is_native_integer type))
@@ -1007,18 +1014,55 @@
 						(@doc "Require the tag on this very record.")
 						(then (return (call entry_at tag -1i32 23u32))))
 
-					(if tag/next_sibling.not-ltz?
-						(@doc "An optional length field must be an independent integer member.")
-						(then
-							(let clause nodes[tag/next_sibling.to-u32])
-							(let length
-								(call integer_member
-									&arena &nodes &records row
-									nodes[clause/first_child.to-u32]/next_sibling))
+					(let-mut guard tag/next_sibling)
 
-							(if (:or? length.ltz? (:eq? length key))
-								(@doc "One field cannot be both the discriminant and the storage length.")
-								(then (return (call entry_at clause -1i32 23u32))))))
+					(while guard.not-ltz?
+						(@doc "Validate each field in the original record namespace.")
+						(body
+							(let clause nodes[guard.to-u32])
+
+							(match (call input_guard &arena &nodes clause)
+								(@doc "A length needs a distinct integer and text needs an actual inline array.")
+								(case Invalid (return (call entry_at clause -1i32 23u32)))
+								(case Length
+									(let name)
+									(let length
+										(call integer_member &arena &nodes &records row name))
+
+									(if (:or? length.ltz? (:eq? length key))
+										(@doc "One field cannot be both the discriminant and the storage length.")
+										(then (return (call entry_at clause -1i32 23u32)))))
+								(case Text
+									(let name)
+									(let field
+										(call find_member
+											&arena &nodes row/first row/count nodes[name.to-u32]))
+
+									(if field/ordinal.ltz?
+										(@doc "Only an explicitly declared member may provide bytes.")
+										(then (return (call entry_at clause -1i32 23u32))))
+
+									(let parts
+										(call form_parts &arena &nodes nodes[field/row.to-u32]))
+									(let inline
+										(call read_c_inline_field
+											&arena &nodes nodes[parts/operands.to-u32]))
+
+									(if
+										(:or?
+											inline/error.nez?
+											inline/element.ltz?
+											(:and?
+												inline/native_element
+												(:not?
+													(call is_native_integer
+														(call native_field_type
+															&arena &nodes &records row
+															field/row)))))
+										(@doc "Require inline integer elements. Clang checks their native byte width at use.")
+										(then (return (call entry_at clause -1i32 23u32))))))
+
+							(set guard clause/next_sibling)))
 
 					(let type
 						(call read_c_scoped_type

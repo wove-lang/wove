@@ -340,6 +340,12 @@ void *wvrt_start_storage(void *data, size_t capacity, bool *attempted, uintmax_t
 	wvrt_start_storage((slot).data.wvrt_items, sizeof((slot).data.wvrt_items), \
 		&(slot).attempted, (uintmax_t)(count), (minimum), (file), (start), (end))
 
+// Require native byte elements and use the real inline field size, including room for the terminator.
+#define WVRT_CHECK_NONEMPTY_CSTR(field, file, start, end) do { \
+	_Static_assert(sizeof((field)[0]) == 1, "terminated input requires byte elements"); \
+	wvrt_check_nonempty_cstr((field), sizeof(field), (file), (start), (end)); \
+} while (0)
+void wvrt_check_nonempty_cstr(const void *, size_t, int32_t, uint32_t, uint32_t);
 void wvrt_check_c_field(int valid, int32_t file, uint32_t start, uint32_t end);
 _Noreturn void wvrt_record_capacity_trap(int32_t file, uint32_t start, uint32_t end);
 
