@@ -16,7 +16,7 @@
 	(use wove-file "../source/types.wove" (only is_builtin_integer))
 	(use wove-file "./function_rows.wove" (only (type ScalarParameter) find_parameter))
 	(use wove-file "./native_records.wove" (only is_native_command_object))
-	(use wove-file "./records.wove" (only native_equatable place_reference_type (type ScalarRecord) is_place_reference place_reference_target is_record_type record_index find_native_node native_row_type is_native_integer))
+	(use wove-file "./records.wove" (only plain_initializer_record native_equatable place_reference_type (type ScalarRecord) is_place_reference place_reference_target is_record_type record_index find_native_node native_row_type is_native_integer))
 	(use wove-file "./syntax.wove" (only is_byte_view_type))
 
 	(fn selected_reference (params (records &[]ScalarRecord) (member i32) (mutable bool)) (returns u32)
@@ -256,12 +256,17 @@
 								(@doc "Check the selector before its dependent argument and reject nonexistent formals.")
 								(then (return second)))
 
-							(let storage parameters[object.to-u32])
+							(let-mut storage parameters[object.to-u32])
 							(let-mut nullable false)
 
 							(match storage/c_mode
 								(@doc "Require an ordinary loan and remember whether the declaration permits absence.")
 								(case NullableNativeReference (set nullable true))
+								(case RecordStorage
+									(set storage/c_mode CArgumentMode:SelectedStorage))
+								(case NullableRecordStorage
+									(set nullable true)
+									(set storage/c_mode CArgumentMode:NullableSelectedStorage))
 								(case Value)
 								(case _ (return second)))
 
@@ -270,6 +275,23 @@
 								(then (return second)))
 
 							(let target (call place_reference_target &records storage/type))
+							(let carrier
+								(match storage/c_mode
+									(@doc "Only an explicit pointer carrier allows a different object.")
+									(case SelectedStorage true)
+									(case NullableSelectedStorage true)
+									(case _ false)))
+
+							(if
+								(:and?
+									carrier
+									(:not?
+										(call plain_initializer_record
+											&source &nodes &records target)))
+								(@doc "The original prototype must also use a plain record.")
+								(then (return second)))
+
+							(:set parameters object.to-u32 storage)
 
 							(if (:not? (call is_native_command_object &records target))
 								(@doc "Keep handles and scoped pointers out of fixed command storage.")
@@ -290,9 +312,35 @@
 										(case Null (if nullable.not?
 											(@doc "An absent arm needs a nullable formal.")
 											(then (return second))))
+										(case InOut
+											(let member)
+											(let id (call find_native_node &records member))
+
+											(if carrier
+												(@doc "A visible alternate needs its own plain native layout. Private unselected names cannot match an actual loan.")
+												(then
+													(if
+														(:and?
+															id.not-ltz?
+															(:not?
+																(call plain_initializer_record
+																	&source &nodes &records
+																	(call native_row_type
+																		&records id))))
+														(@doc "Owners and scalar aliases cannot be reinterpreted as carrier records.")
+														(then (return second))))
+												(else
+													(if
+														(:ne?
+															(call selected_tail_type
+																&records row/operand)
+															storage/type)
+														(@doc "A plain prototype always requires its original exact reference.")
+														(then (return second))))))
 										(case _
 											(if
 												(:or?
+													carrier
 													(:not? (call fixed_record_choice row/operand))
 													(:ne?
 														(call selected_tail_type
@@ -409,5 +457,13 @@
 					(let-mut param control)
 					(set param/c_mode (CArgumentMode:SelectedConstant selected))
 					(:set parameters selector.to-u32 param)))
+
+			(for (let index) (range start limit)
+				(@doc "Nullable carrier storage requires a fixed selector to specify the absent commands.")
+				(body
+					(match parameters[index.to-u32]/c_mode
+						(@doc "A matched carrier already has its selected mode.")
+						(case NullableRecordStorage (return parameters[index.to-u32]/name))
+						(case _))))
 
 			(return -1i32))))
