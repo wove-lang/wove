@@ -726,13 +726,14 @@ Callers must copy before reuse if they need independent bytes.
 
 ## Raw contracts awaiting generic support
 
-Linux `strerror_l(error, locale)` and `ptsname(fd)` expose original nullable
-pointers through the readonly `ConstCharCursor` contract. Their backing can
-change on later calls. A direct null test or an immediate nullable reader
-such as `mblen` consumes the result without a copy or a new owner. Neither
-the locale nor the descriptor supplies a lasting storage guarantee.
-Callers must serialize conflicting ambient operations. Storing results
-across calls would require invalidation and thread-lifetime tracking.
+Linux `strerror_l(error, locale)` and `ptsname(fd)` return the original nullable
+`ConstCharCursor`. Both require immediate use. A null test or a nullable
+reader such as `mblen` consumes the result without extending its lifetime.
+Use `native:copy-cstr` on a direct `strerror_l` call to keep the message after
+releasing the locale or performing another lookup. The copy keeps the
+locale loan through consumption. Copies of `ptsname` remain unsupported
+because of shared storage. Serialize conflicting operations or use
+`ptsname_r` with caller storage.
 See [glibc message lifetimes](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html)
 and the [native ptsname contract](https://man7.org/linux/man-pages/man3/ptsname.3.html).
 
@@ -741,6 +742,8 @@ now return the native nullable `ConstCharCursor` with immutable static
 storage, no destructor and no extent grant. Their original integer inputs
 remain explicit. Availability depends on the selected Linux header and
 feature profile. These results have no ambient invalidation contract.
+A direct `native:copy-cstr` preserves absence and copies present text.
+Static lifetime alone gives no termination guarantee to other bridges.
 See the [GNU error contract](https://sourceware.org/glibc/manual/latest/html_node/Error-Messages.html)
 and [GNU signal contract](https://man7.org/linux/man-pages/man3/sigabbrev_np.3.html).
 
