@@ -20,6 +20,13 @@
 	(use wove-file "./target.wove" (only (type SelectionContext)))
 	(use wove-file "./token_kind.wove" (only (type TokenKind)))
 
+	(enum ExpectationKind
+		(@doc "An unspecified namespace leaves a query unrestricted and marks unrecognized groups.")
+		(variants
+			(Unspecified)
+			(Issue)
+			(Test)))
+
 	(struct ExpectationLink
 		(@doc "A separate row for one written link, with every byte span relative to its defining file.")
 		(fields
@@ -31,7 +38,7 @@
 			(expectation_end u32)
 			(link_start u32)
 			(link_end u32)
-			(kind u32)))
+			(kind ExpectationKind)))
 
 	(struct ExpectationResult
 		(@doc "Report collected expectation rows or the source location where their collection failed.")
@@ -45,7 +52,7 @@
 	(struct ExpectationQuery
 		(@doc "Choose an expectation lookup and the original source path it queries.")
 		(fields
-			(kind u32)
+			(kind ExpectationKind)
 			(path i32)))
 
 	(struct ExpectationOwner
@@ -72,26 +79,26 @@
 		(body
 			(return (call same_bytes &source node/start node/end &key 0u32 key.len))))
 
-	(fn expectation_group_kind (params (source &[]u8) (nodes &[]SourceNode) (group SourceNode)) (returns u32)
+	(fn expectation_group_kind (params (source &[]u8) (nodes &[]SourceNode) (group SourceNode)) (returns ExpectationKind)
 		(@doc "Classify direct issues and tests groups. Other expectation payloads remain opaque.")
 		(body
 			(if (:ne? group/kind SourceNodeKind:Form)
 				(@doc "Only a direct group form can classify issue or test links; other payloads remain opaque.")
-				(then (return 0u32)))
+				(then (return ExpectationKind:Unspecified)))
 
 			(let head nodes[group/first_child.to-u32])
 
 			(if (call span_matches &source head &issues_tag)
 				(@doc "Mark the link kind by the complete group head.")
-				(then (return 1u32)))
+				(then (return ExpectationKind:Issue)))
 
 			(if (call span_matches &source head &tests_tag)
 				(@doc "A test link occupies a separate query namespace from an issue.")
-				(then (return 2u32)))
+				(then (return ExpectationKind:Test)))
 
-			(return 0u32)))
+			(return ExpectationKind:Unspecified)))
 
-	(fn collect_expectation_link (params (source &[]u8) (owner ExpectationOwner) (entry SourceNode) (link SourceNode) (group u32) (query u32) (key &[]u8) (count i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
+	(fn collect_expectation_link (params (source &[]u8) (owner ExpectationOwner) (entry SourceNode) (link SourceNode) (group ExpectationKind) (query ExpectationKind) (key &[]u8) (count i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
 		(@doc "Record an original string token if it matches the reverse key or belongs to a forward declaration.")
 		(body
 			(let file owner/file)
@@ -102,7 +109,7 @@
 				(@doc "Only declared string operands are provenance links.")
 				(then (return (call expectation_result count file 0u32 0u32 0u32))))
 
-			(if query.gtz?
+			(if (:ne? query ExpectationKind:Unspecified)
 				(@doc "Compare the link value exactly, without rewriting compact references, URLs, or paths.")
 				(then
 					(let-mut decoded ([]u8:alloc (:sub end start)))
@@ -137,7 +144,7 @@
 					(expectation_end entry/end) (link_start start) (link_end end) (kind group)))
 			(return (call expectation_result count.inc file 0u32 0u32 0u32))))
 
-	(fn collect_expectation_group (params (source &[]u8) (nodes &[]SourceNode) (owner ExpectationOwner) (entry SourceNode) (group SourceNode) (kind u32) (query u32) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
+	(fn collect_expectation_group (params (source &[]u8) (nodes &[]SourceNode) (owner ExpectationOwner) (entry SourceNode) (group SourceNode) (kind ExpectationKind) (query ExpectationKind) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
 		(@doc "Visit each link in the selected group, retaining duplicate occurrences and their distinct spans.")
 		(body
 			(let head nodes[group/first_child.to-u32])
@@ -161,7 +168,7 @@
 
 			(return (call expectation_result count owner/file 0u32 0u32 0u32))))
 
-	(fn collect_expectation_entry (params (source &[]u8) (nodes &[]SourceNode) (owner ExpectationOwner) (entry SourceNode) (query u32) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
+	(fn collect_expectation_entry (params (source &[]u8) (nodes &[]SourceNode) (owner ExpectationOwner) (entry SourceNode) (query ExpectationKind) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
 		(@doc "Read one directly attached expectation in its written group order.")
 		(body
 			(let head nodes[entry/first_child.to-u32])
@@ -174,7 +181,10 @@
 					(let group nodes[index.to-u32])
 					(let kind (call expectation_group_kind &source &nodes group))
 
-					(if (:and? kind.gtz? (:or? query.eqz? (:eq? query kind)))
+					(if
+						(:and?
+							(:ne? kind ExpectationKind:Unspecified)
+							(:or? (:eq? query ExpectationKind:Unspecified) (:eq? query kind)))
 						(@doc "Skip other metadata without descending into its payload.")
 						(then
 							(let result
@@ -192,7 +202,7 @@
 
 			(return (call expectation_result count owner/file 0u32 0u32 0u32))))
 
-	(fn collect_declaration_expectations (params (source &[]u8) (nodes &[]SourceNode) (owner ExpectationOwner) (parts FormParts) (query u32) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
+	(fn collect_declaration_expectations (params (source &[]u8) (nodes &[]SourceNode) (owner ExpectationOwner) (parts FormParts) (query ExpectationKind) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
 		(@doc "Find direct expectation attachments using the same metadata sibling view as module and function readers.")
 		(body
 			(let-mut index parts/metadata)
@@ -221,7 +231,7 @@
 
 			(return (call expectation_result count owner/file 0u32 0u32 0u32))))
 
-	(fn collect_file_declarations (params (source &[]u8) (nodes &[]SourceNode) (declarations &[]SelectedDeclaration) (length i32) (file i32) (query u32) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
+	(fn collect_file_declarations (params (source &[]u8) (nodes &[]SourceNode) (declarations &[]SelectedDeclaration) (length i32) (file i32) (query ExpectationKind) (key &[]u8) (first i32) (output (mut []ExpectationLink))) (returns ExpectationResult)
 		(@doc "Visit selected module definitions in source order and recognize the written names in their defining file.")
 		(body
 			(let-mut index 0i32)
@@ -242,7 +252,10 @@
 							(let name_index parts/name)
 							(let name nodes[name_index.to-u32])
 
-							(if (:or? query.gtz? (call span_matches &source name &key))
+							(if
+								(:or?
+									(:ne? query ExpectationKind:Unspecified)
+									(call span_matches &source name &key))
 								(@doc "A forward lookup selects the declaration's spelling. Reverse lookup visits every definition.")
 								(then
 									(:set found true)
@@ -262,7 +275,7 @@
 
 					(:set index index.inc)))
 
-			(if (:and? query.eqz? found.not?)
+			(if (:and? (:eq? query ExpectationKind:Unspecified) found.not?)
 				(@doc "An existing declaration with no links succeeds with zero rows. An unknown name points to the module.")
 				(then
 					(let module nodes[nodes[0u32]/first_child.to-u32])
@@ -270,7 +283,7 @@
 
 			(return (call expectation_result count file 0u32 0u32 0u32))))
 
-	(fn inspect_expectation_file (params (source &[]u8) (file i32) (context SelectionContext) (query u32) (key &[]u8) (first i32) (output (mut []ExpectationLink)) (flags &[]u8)) (returns ExpectationResult)
+	(fn inspect_expectation_file (params (source &[]u8) (file i32) (context SelectionContext) (query ExpectationKind) (key &[]u8) (first i32) (output (mut []ExpectationLink)) (flags &[]u8)) (returns ExpectationResult)
 		(@doc "Rebuild the file-local source rows and apply the graph's exact declaration selection.")
 		(body
 			(let checked (call check_source_form &source))
@@ -319,7 +332,7 @@
 			(let kind query/kind)
 			(let context (call graph_selection graph))
 
-			(if kind.eqz?
+			(if (:eq? kind ExpectationKind:Unspecified)
 				(@doc "Forward lookup resolves the supplied path to one defining file.")
 				(then
 					(let path query/path)

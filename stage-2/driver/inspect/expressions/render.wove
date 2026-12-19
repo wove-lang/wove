@@ -10,7 +10,7 @@
 	(use wove-file "../plan.wove" (only (type FunctionPlan)))
 	(use wove-file "../signatures.wove" (only write_function_signature))
 	(use wove-file "../types.wove" (only write_checked_type))
-	(use wove-file "./binding.wove" (only (type ExpressionBinding) binding_storage_access))
+	(use wove-file "./binding.wove" (only (type ExpressionBinding) missing_expression_binding binding_storage_access))
 	(use wove-file "./facts.wove" (only (type ExpressionFact) (type ExpressionLink)))
 	(use wove-file "./roles.wove" (only (type ExpressionRole)))
 	(use wove-file "./source.wove" (only write_expression_identity write_expression_function write_expression_fragment))
@@ -104,56 +104,50 @@
 			(let key (call json_key writer (&mut output) (&mut stack) &role_key))
 			(return (call json_null key (&mut output) (&mut stack)))))
 
-	(fn write_expression_binding (params (initial JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (arena &[]u8) (files &[]SuppliedFile) (context &InspectContext) (plan &FunctionPlan) (file i32) (binding ExpressionBinding)) (returns JsonWriter)
+	(fn write_expression_binding (params (initial JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (arena &[]u8) (files &[]SuppliedFile) (context &InspectContext) (plan &FunctionPlan) (file i32) (selected ExpressionBinding)) (returns JsonWriter)
 		(@doc "Separate declared storage capabilities from rebinding and from the selected value's projected type.")
 		(body
-			(if binding/known.not?
-				(@doc "An unavailable binding supplies no declared-storage identity to serialize.")
-				(then (return (call json_null initial (&mut output) (&mut stack)))))
-
-			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
-			(set writer (call json_key writer (&mut output) (&mut stack) &declaration_key))
-			(set writer
-				(call write_expression_identity
-					writer (&mut output) (&mut stack) &arena &files &plan file binding/declaration
-					binding/origin))
-			(set writer (call json_key writer (&mut output) (&mut stack) &declared_type_key))
-			(set writer
-				(call write_checked_type
-					writer (&mut output) (&mut stack) &arena &plan/nodes &plan/records &files
-					&context binding/type 0u32))
-			(set writer
-				(call field_bool
-					writer (&mut output) (&mut stack) &rebindable_key binding/rebindable))
-			(let access (call binding_storage_access binding))
-
-			(if access.eqz?
-				(@doc "Unknown referred-storage access remains explicitly unavailable.")
-				(then
-					(let key (call json_key writer (&mut output) (&mut stack) &access_key))
-					(set writer (call json_null key (&mut output) (&mut stack)))))
-
-			(if (:eq? access 1u32)
-				(@doc "An established absence of referred storage retains its explicit none capability.")
-				(then
+			(match selected
+				(@doc "An unavailable binding has no declaration to serialize.")
+				(case Missing (return (call json_null initial (&mut output) (&mut stack))))
+				(case Present
+					(let binding)
+					(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
+					(set writer (call json_key writer (&mut output) (&mut stack) &declaration_key))
 					(set writer
-						(call field_string writer (&mut output) (&mut stack) &access_key &none_word))))
-
-			(if (:eq? access 2u32)
-				(@doc "Established shared storage retains its declared capability.")
-				(then
+						(call write_expression_identity
+							writer (&mut output) (&mut stack) &arena &files &plan file
+							binding/declaration binding/origin))
 					(set writer
-						(call field_string
-							writer (&mut output) (&mut stack) &access_key &shared_word))))
-
-			(if (:eq? access 3u32)
-				(@doc "Established mutable storage retains its declared capability.")
-				(then
+						(call json_key writer (&mut output) (&mut stack) &declared_type_key))
 					(set writer
-						(call field_string
-							writer (&mut output) (&mut stack) &access_key &mutable_word))))
+						(call write_checked_type
+							writer (&mut output) (&mut stack) &arena &plan/nodes &plan/records
+							&files &context binding/type 0u32))
+					(set writer
+						(call field_bool
+							writer (&mut output) (&mut stack) &rebindable_key binding/rebindable))
+					(let access (call binding_storage_access binding))
 
-			(return (call json_end_object writer (&mut output) &stack))))
+					(match access
+						(@doc "Keep ownership uncertainty distinct from a known absence of referred storage.")
+						(case Unknown
+							(let key (call json_key writer (&mut output) (&mut stack) &access_key))
+							(set writer (call json_null key (&mut output) (&mut stack))))
+						(case None
+							(set writer
+								(call field_string
+									writer (&mut output) (&mut stack) &access_key &none_word)))
+						(case Shared
+							(set writer
+								(call field_string
+									writer (&mut output) (&mut stack) &access_key &shared_word)))
+						(case Mutable
+							(set writer
+								(call field_string
+									writer (&mut output) (&mut stack) &access_key &mutable_word))))
+
+					(return (call json_end_object writer (&mut output) &stack))))))
 
 	(fn write_expression_link (params (initial JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (arena &[]u8) (files &[]SuppliedFile) (context &InspectContext) (plan &FunctionPlan) (file i32) (link ExpressionLink)) (returns JsonWriter)
 		(@doc "An evaluated operand exposes only its cached authored origin and exact checked type; it is never evaluated or resolved again.")
@@ -181,7 +175,7 @@
 
 			(if
 				(:and?
-					place/binding/known.not?
+					(call missing_expression_binding place/binding)
 					place/field/known.not?
 					place/writable_known.not?
 					fact/receiver/origin.ltz?
@@ -244,40 +238,38 @@
 		(@doc "Publish only explicit loan sources and direct borrowed-result contracts with their actual evaluated argument links.")
 		(body
 			(let provenance fact/provenance)
+			(let-mut writer initial)
 
-			(if provenance/kind.eqz?
-				(@doc "An unproven origin supplies no invented provenance contract.")
-				(then (return (call json_null initial (&mut output) (&mut stack)))))
-
-			(let-mut writer (call json_begin_object initial (&mut output) (&mut stack)))
-
-			(if (:eq? provenance/kind 1u32)
-				(@doc "The retained provenance discriminator distinguishes an explicit source binding from a selected borrowed-result argument.")
-				(then
+			(match provenance/origin
+				(@doc "Publish only the evidence retained by this origin while preserving the nullable JSON fields.")
+				(case Unknown (return (call json_null initial (&mut output) (&mut stack))))
+				(case Explicit
+					(let binding)
+					(set writer (call json_begin_object initial (&mut output) (&mut stack)))
 					(set writer
 						(call field_string
-							writer (&mut output) (&mut stack) &kind_key &explicit_word)))
-				(else
+							writer (&mut output) (&mut stack) &kind_key &explicit_word))
+					(set writer (call json_key writer (&mut output) (&mut stack) &binding_key))
 					(set writer
-						(call field_string writer (&mut output) (&mut stack) &kind_key &result_word))))
-
-			(set writer (call json_key writer (&mut output) (&mut stack) &binding_key))
-			(set writer
-				(call write_expression_binding
-					writer (&mut output) (&mut stack) &arena &files &context &plan file
-					provenance/binding))
-			(set writer (call json_key writer (&mut output) (&mut stack) &callee_key))
-			(set writer
-				(call write_expression_function
-					writer (&mut output) (&mut stack) &arena &files &plan provenance/callee))
-
-			(if (:eq? provenance/kind 2u32)
-				(@doc "Borrowed-call results retain the declared source parameter ordinal.")
-				(then
+						(call write_expression_binding
+							writer (&mut output) (&mut stack) &arena &files &context &plan file
+							(ExpressionBinding:Present binding)))
+					(set writer (call json_key writer (&mut output) (&mut stack) &callee_key))
+					(set writer (call json_null writer (&mut output) (&mut stack))))
+				(case Result
+					(let source)
+					(set writer (call json_begin_object initial (&mut output) (&mut stack)))
+					(set writer
+						(call field_string writer (&mut output) (&mut stack) &kind_key &result_word))
+					(set writer (call json_key writer (&mut output) (&mut stack) &binding_key))
+					(set writer (call json_null writer (&mut output) (&mut stack)))
+					(set writer (call json_key writer (&mut output) (&mut stack) &callee_key))
+					(set writer
+						(call write_expression_function
+							writer (&mut output) (&mut stack) &arena &files &plan source/callee))
 					(set writer
 						(call field_i32
-							writer (&mut output) (&mut stack) &parameter_key
-							provenance/parameter))))
+							writer (&mut output) (&mut stack) &parameter_key source/parameter))))
 
 			(set writer (call json_key writer (&mut output) (&mut stack) &argument_key))
 			(set writer

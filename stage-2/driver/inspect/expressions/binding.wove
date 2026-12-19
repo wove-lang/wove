@@ -9,30 +9,45 @@
 	(use wove-file "../../../scalar/function_rows.wove" (only (type ScalarFunction)))
 	(use wove-file "../../../scalar/native_owner_types.wove" (only is_native_owner))
 	(use wove-file "../../../scalar/records.wove" (only is_writable_slice is_readable_slice is_place_reference is_mutable_place_reference))
-	(use wove-file "../bindings/rows.wove" (only original_binding_name binding_declaration (value local_binding) (value formal_binding)))
+	(use wove-file "../bindings/rows.wove" (only original_binding_name binding_declaration (type BindingKind)))
 	(use wove-file "../plan.wove" (only (type FunctionPlan)))
 
-	(struct ExpressionBinding
-		(@doc "An exact namespace target retains its defining checked name, validated authored row, declared type and rebinding permission independently of a read's projected type.")
+	(enum StorageAccess
+		(@doc "An owner alone leaves access unknown. A scalar has no referred storage.")
+		(variants
+			(Unknown)
+			(None)
+			(Shared)
+			(Mutable)))
+
+	(struct BindingEvidence
+		(@doc "Keep only the verified original declaration, source name, checked type and rebinding permission.")
 		(fields
-			(known bool)
-			(kind u32)
-			(name i32)
 			(origin i32)
 			(declaration i32)
-			(formal i32)
 			(type u32)
 			(rebindable bool)))
 
-	(fn no_expression_binding (params) (returns ExpressionBinding)
-		(@doc "Keep unsupported binding categories explicitly absent rather than borrowing a neighboring or enclosing declaration.")
-		(body
-			(return
-				(ExpressionBinding:new
-					(known false) (kind 0u32) (name -1i32) (origin -1i32) (declaration -1i32)
-					(formal -1i32) (type 0u32) (rebindable false)))))
+	(enum ExpressionBinding
+		(@doc "Only an established binding supplies a declared type and source identity.")
+		(variants
+			(Missing)
+			(Present BindingEvidence)))
 
-	(fn checked_expression_binding (params (arena &[]u8) (plan &FunctionPlan) (function ScalarFunction) (name i32) (formal i32) (type u32) (kind u32) (rebindable bool)) (returns ExpressionBinding)
+	(fn no_expression_binding (params) (returns ExpressionBinding)
+		(@doc "An unsupported binding category cannot borrow a nearby declaration.")
+		(body
+			(return ExpressionBinding:Missing)))
+
+	(fn missing_expression_binding (params (binding ExpressionBinding)) (returns bool)
+		(@doc "Check whether a place has any binding evidence.")
+		(body
+			(match binding
+				(@doc "Only a retained declaration identifies a binding.")
+				(case Missing (return true))
+				(case _ (return false)))))
+
+	(fn checked_expression_binding (params (arena &[]u8) (plan &FunctionPlan) (function ScalarFunction) (name i32) (type u32) (kind BindingKind) (rebindable bool)) (returns ExpressionBinding)
 		(@doc "Preserve the existing original-binding validation before exposing a selected local or formal identity.")
 		(body
 			(if plan/signatures_valid.not?
@@ -47,9 +62,10 @@
 				(then (return (call no_expression_binding))))
 
 			(return
-				(ExpressionBinding:new
-					(known true) (kind kind) (name name) (origin origin) (declaration declaration)
-					(formal formal) (type type) (rebindable rebindable)))))
+				(ExpressionBinding:Present
+					(BindingEvidence:new
+						(origin origin) (declaration declaration) (type type)
+						(rebindable rebindable))))))
 
 	(fn selected_formal_binding (params (arena &[]u8) (plan &FunctionPlan) (function ScalarFunction) (formal i32)) (returns ExpressionBinding)
 		(@doc "A formal target belongs to this concrete function's checked parameter interval; equal source spellings do not establish identity.")
@@ -69,8 +85,7 @@
 			(let parameter parameters[formal.to-u32])
 			(return
 				(call checked_expression_binding
-					&arena &plan function parameter/name formal parameter/type formal_binding
-					false))))
+					&arena &plan function parameter/name parameter/type BindingKind:Formal false))))
 
 	(fn selected_local_binding (params (arena &[]u8) (plan &FunctionPlan) (function ScalarFunction) (name i32)) (returns ExpressionBinding)
 		(@doc "Read only the exact retained local declaration or owned-formal identity; unsupported loop/case categories keep their checked expression type but no invented binding projection.")
@@ -104,7 +119,7 @@
 						(then
 							(return
 								(call checked_expression_binding
-									&arena &plan function name -1i32 statement/type local_binding
+									&arena &plan function name statement/type BindingKind:Local
 									(:eq? statement/kind StatementKind:Mutable)))))))
 
 			(for (let formal) (range function/params (:add function/params function/arity))
@@ -162,26 +177,22 @@
 
 			(return (call selected_formal_binding &arena &plan function expression/target))))
 
-	(fn binding_storage_access (params (binding ExpressionBinding)) (returns u32)
+	(fn binding_storage_access (params (binding BindingEvidence)) (returns StorageAccess)
 		(@doc "Classify referred storage only from the retained declared view/reference type. An owner code alone does not establish access to a selected projection or a live loan.")
 		(body
-			(if binding/known.not?
-				(@doc "An unavailable binding supplies no referred-storage access fact.")
-				(then (return 0u32)))
-
 			(if
 				(:or?
 					(call is_writable_slice binding/type)
 					(call is_mutable_place_reference binding/type))
 				(@doc "Canonical writable views and exclusive references establish their referred-storage access independently of rebinding.")
-				(then (return 3u32)))
+				(then (return StorageAccess:Mutable)))
 
 			(if (:or? (call is_readable_slice binding/type) (call is_place_reference binding/type))
 				(@doc "Canonical shared views and references establish a shared storage capability.")
-				(then (return 2u32)))
+				(then (return StorageAccess:Shared)))
 
 			(if (:or? (call is_array_owner binding/type) (call is_native_owner binding/type))
 				(@doc "An owning type alone does not establish access to a selected projection or live loan.")
-				(then (return 0u32)))
+				(then (return StorageAccess:Unknown)))
 
-			(return 1u32))))
+			(return StorageAccess:None))))
