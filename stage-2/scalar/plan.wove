@@ -214,7 +214,7 @@
 	(use wove-file "./enums/coverage.wove" (only missing_enum_case_context))
 	(use wove-file "./enums/payload_types.wove" (only enum_payload_type_context))
 	(use wove-file "./enums/variants.wove" (only unknown_enum_variant_at unknown_enum_variant_context))
-	(use wove-file "./expression_rows.wove" (only text_copy_origin (type FieldSpan) (type BoundSites) trait_call_head is_trait_call_head binding_initializer (type NativeCompletion) (type AmbientEffect) (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row reference_element_value_row is_reference_element_value expression_with_payload unsigned_constant_row signed_constant_row receiver_fact receiver_fact_type is_static_array_view))
+	(use wove-file "./expression_rows.wove" (only text_copy_origin (type FieldSpan) (type BoundSites) trait_call_head is_trait_call_head binding_initializer immutable_origin (type NativeCompletion) (type AmbientEffect) (type ScalarExpression) borrowed_call_row expression_row indexed_record_place_row reference_element_value_row is_reference_element_value expression_with_payload unsigned_constant_row signed_constant_row receiver_fact receiver_fact_type is_static_array_view))
 	(use wove-file "./fields.wove" (only read_field_projection resolve_field_member plan_field_read check_owned_record_path))
 	(use wove-file "./fields/calls.wove" (only direct_call_field_initializer_mismatch call_field_initializer_mismatch pending_call_field_initializer_context))
 	(use wove-file "./fields/duplicate.wove" (only duplicate_initializer_at))
@@ -15578,9 +15578,30 @@
 
 			(return -1i32)))
 
-	(fn array_object_matches (params (source &[]u8) (nodes &[]SourceNode) (expressions &[]ScalarExpression) (choices &[]NativeChoice) (formal i32) (first i32) (record i32)) (returns bool)
-		(@doc "Match every command and the nominal storage in a single row after planning all actuals.")
+	(fn array_selector_declaration (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (first i32) (position i32)) (returns i32)
+		(@doc "Resolve a checked actual to its native declaration, preserving provider identity through immutable aliases.")
 		(body
+			(let-mut index first)
+
+			(for (let offset) (range 0i32 position)
+				(@doc "The selected signature supplies the original argument position.")
+				(body
+					(set index nodes[index.to-u32]/next_sibling)))
+
+			(let key (call immutable_origin &nodes &statements &expressions index))
+
+			(if (call is_operation key/kind Operation:CValueExpression)
+				(@doc "A numeric match cannot establish native identity.")
+				(then (return key/target)))
+
+			(return -1i32)))
+
+	(fn array_object_matches (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (choices &[]NativeChoice) (formal i32) (first i32) (record i32)) (returns bool)
+		(@doc "Resolve the common selector positions once before matching the command and nominal storage in a single row.")
+		(body
+			(let-mut key -1i32)
+			(let-mut other -1i32)
+
 			(for (let row) &choices
 				(@doc "Only rows attached to this canonical storage formal can grant an alternative.")
 				(body
@@ -15589,54 +15610,56 @@
 						(then (continue)))
 
 					(match row/operand
-						(@doc "Resolve the selectors by their original argument positions.")
+						(@doc "One array selection clause governs every alternative of this formal.")
 						(case ArrayObject
 							(let arm)
 
-							(if (:not? (call same_array_member &source &nodes arm record))
-								(@doc "Never compare unrelated objects by width or layout.")
-								(then (continue)))
+							(if key.ltz?
+								(@doc "Capture the original declarations on the first row, independent of its storage type.")
+								(then
+									(set key
+										(call array_selector_declaration
+											&nodes &statements &expressions first row/object))
 
-							(let-mut index first)
+									(if key.ltz?
+										(@doc "A computed or mutable selector leaves the whole clause unproved.")
+										(then (return false)))
 
-							(for (let position) (range 0i32 row/object)
-								(@doc "The signature established the first selector's position.")
-								(body
-									(set index nodes[index.to-u32]/next_sibling)))
+									(match arm/keys
+										(@doc "Only paired clauses require a second constant.")
+										(case Single)
+										(case Pair
+											(let additional)
+											(set other
+												(call array_selector_declaration
+													&nodes &statements &expressions first
+													additional/selector))
 
-							(let key expressions[index.to-u32])
+											(if other.ltz?
+												(@doc "Both parts must have independently proven identities.")
+												(then (return false)))))))
 
 							(if
 								(:or?
-									(:not? (call is_operation key/kind Operation:CValueExpression))
+									(:not? (call same_array_member &source &nodes arm record))
 									(:not?
 										(call same_array_key
 											&source &nodes arm/first_origin row/constant
-											ArrayOrigin:Declared key/target)))
-								(@doc "Only the original declaration and its import aliases match.")
+											ArrayOrigin:Declared key)))
+								(@doc "The same row must admit the actual record and first selector.")
 								(then (continue)))
 
 							(match arm/keys
-								(@doc "A single selector needs no other proof. A pair still requires its second canonical declaration.")
+								(@doc "A pair still needs the exact second declaration from that row.")
 								(case Single (return true))
 								(case Pair
 									(let additional)
 
-									(for (let position) (range row/object additional/selector)
-										(@doc "The second selector always follows the first one.")
-										(body
-											(set index nodes[index.to-u32]/next_sibling)))
-
-									(let other expressions[index.to-u32])
-
 									(if
-										(:and?
-											(call is_operation
-												other/kind Operation:CValueExpression)
-											(call same_array_key
-												&source &nodes additional/origin additional/constant
-												ArrayOrigin:Declared other/target))
-										(@doc "A single row now proves both constants and the record.")
+										(call same_array_key
+											&source &nodes additional/origin additional/constant
+											ArrayOrigin:Declared other)
+										(@doc "Both selectors and the storage belong to this alternative.")
 										(then (return true))))))
 						(case _))))
 
@@ -17295,9 +17318,9 @@
 																	Operation:PlaceBorrow))
 															(:not?
 																(call array_object_matches
-																	&source &nodes &expressions
-																	&bindings/tails parameter/name
-																	invocation/first
+																	&source &nodes &statements
+																	&expressions &bindings/tails
+																	parameter/name invocation/first
 																	(call selected_object_name
 																		&records
 																		(call place_reference_target
