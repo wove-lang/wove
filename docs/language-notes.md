@@ -3739,8 +3739,9 @@ type or omit the marker. Unconditional text and presence-only contracts
 cannot be combined with this one.
 
 `(native:copy-cstr (call nl_langinfo RADIXCHAR))` copies the selected text
-before any other call. A renamed import retains the constant's identity.
-An unmarked constant, local value or computed item permits no such copy.
+before any other call. A renamed import or immutable local chain retains
+the constant's identity. An unmarked constant, mutable local, parameter
+or computed item permits no such copy.
 Keep the explicit locale live through the call and copy. Callers must
 exclude concurrent changes to the locale or returned storage, including
 other native lookups that can replace it. The resulting owned bytes are
