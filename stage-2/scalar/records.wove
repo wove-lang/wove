@@ -24,7 +24,7 @@
 	(use wove-file "../source/c_field_scope.wove" (only is_callback_field is_null_field))
 	(use wove-file "../source/c_markers.wove" (only (type CMarker) read_c_marker (value thread_safe_marker)))
 	(use wove-file "../source/c_owners.wove" (only read_c_owner))
-	(use wove-file "../source/c_records.wove" (only read_c_record is_c_record (value align_max_marker) is_pointer_field (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value prefix_marker) (value union_input_marker) (value callback_payload_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
+	(use wove-file "../source/c_records.wove" (only selected_input_union union_reference read_c_record is_c_record (value align_max_marker) is_pointer_field (value va_list_marker) (value equatable_marker) read_c_inline_field (value query_marker) (value prefix_marker) (value union_input_marker) (value callback_payload_marker) (value static_control_marker) (value frame_marker) (value link_marker) (value root_marker) (value integer_marker) (value obligation_marker)))
 	(use wove-file "../source/c_scope.wove" (only declaring_c_bridge project_bridge))
 	(use wove-file "../source/c_snapshots.wove" (only native_name_pair (type NativeNamePair)))
 	(use wove-file "../source/failure.wove" (only selection_reason_context))
@@ -3606,11 +3606,52 @@
 
 			(return true)))
 
+	(fn union_arm_access (params (source &[]u8) (nodes &[]SourceNode) (layout ScalarRecord)) (returns TypeAccess)
+		(@doc "An input union with one reference arm can only occur at a selected, nonretaining boundary.")
+		(body
+			(if
+				(:or?
+					(:not? (call is_native_record layout))
+					layout/name.ltz?
+					(:ne? layout/count 1i32)
+					layout/first.ltz?
+					nodes[layout/name.to-u32]/parent.ltz?
+					(:not?
+						(call selected_input_union
+							&source &nodes nodes[nodes[layout/name.to-u32]/parent.to-u32])))
+				(@doc "No other layout contributes an implicit loan.")
+				(then (return TypeAccess:None)))
+
+			(return
+				(call union_reference
+					&source &nodes
+					(:get (call form_parts &source &nodes nodes[layout/first.to-u32]) operands)))))
+
 	(fn native_field_type (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord) (field i32)) (returns u32)
 		(@doc "Resolve a field in its defining C bridge, following an explicit import to its original declaration.")
 		(body
 			(let parts (call form_parts &source &nodes nodes[field.to-u32]))
-			(let-mut operand parts/operands)
+			(let access (call union_arm_access &source &nodes layout))
+
+			(if (:ne? access TypeAccess:None)
+				(@doc "Only a sole union arm may directly borrow another native record.")
+				(then
+					(let ref (call form_parts &source &nodes nodes[parts/operands.to-u32]))
+					(let target
+						(call native_field_operand &source &nodes &records layout ref/operands))
+
+					(if (:not? (call is_record_type target))
+						(@doc "No scalar alias can supply the object behind this reference.")
+						(then (return 0u32)))
+
+					(return (call place_reference_type target (:eq? access TypeAccess:Mutable)))))
+
+			(return (call native_field_operand &source &nodes &records layout parts/operands))))
+
+	(fn native_field_operand (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord) (site i32)) (returns u32)
+		(@doc "Follow the same defining bridge and canonical member identity through either direct or referenced fields.")
+		(body
+			(let-mut operand site)
 			(let inline (call read_c_inline_field &source &nodes nodes[operand.to-u32]))
 
 			(if inline/native_element
@@ -8457,6 +8498,35 @@
 						(@doc "A selector is an independent signed integer outside any nested input union.")
 						(then (return (call layout_error_at layout selector 23u32))))))
 
+			(if (:ne? (call union_arm_access &source &nodes layout) TypeAccess:None)
+				(@doc "The single pointer arm can only receive ordinary initialized input or exclusive status-gated output.")
+				(then
+					(let loan (call native_field_type &source &nodes &records layout layout/first))
+
+					(if (:not? (call is_place_reference loan))
+						(@doc "Do not decode an unresolved field as a reference.")
+						(then
+							(return
+								(call layout_error
+									&source &nodes layout nodes[layout/first.to-u32] 23u32))))
+
+					(let item (call place_reference_target &records loan))
+
+					(if
+						(:or?
+							(:not? (call is_record_type item))
+							(:not?
+								(if (call is_mutable_place_reference loan)
+									(@doc "Disjoint roles prevent treating a failed output as ordinary initialized input.")
+									(then (call query_record &source &nodes &records item))
+									(else
+										(call plain_initializer_record &source &nodes &records item)))))
+						(@doc "No owner, nested union or untracked slot can supply this role.")
+						(then
+							(return
+								(call layout_error
+									&source &nodes layout nodes[layout/first.to-u32] 23u32))))))
+
 			(if
 				(:or?
 					(call bounded_query &source &nodes &records (call record_type row))
@@ -8745,6 +8815,11 @@
 											(call is_native_integer type)
 											(:and?
 												arm
+												(:eq?
+													(call union_arm_access
+														&source &nodes
+														records[(:to-u32 (call record_index type))])
+													TypeAccess:None)
 												(:eq?
 													records[(:to-u32 (call record_index type))]/count
 													1i32)))

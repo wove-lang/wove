@@ -2112,7 +2112,7 @@ without a selector keeps its ordinary scalar tail.
 ### Native union inputs
 
 Declare a native union view with `(c-ext-union-input)` inside a C bridge.
-Choose exactly one integer member in a direct constructor at the call site.
+For a by-value integer input, choose exactly one member in a direct constructor at the call site.
 
 ```wove
 (struct Choice
@@ -2136,8 +2136,29 @@ variadic tail does not accept unions or ordinary records. The integer
 expression is evaluated once. There is no separate ownership or cleanup
 for the overlapping members. A single-arm view may also initialize a field
 of a native record with `c-ext-complete-case` below. Reading or borrowing
-that field, independent union storage, returns and pointer arms remain
-unsupported.
+that field, independent union storage and returns remain unsupported.
+
+A selected variadic command can instead declare a single reference arm.
+
+```wove
+(struct InputArg (@pragma (c-ext-union-input))
+    (c-type "union argument") (fields (buf &Request)))
+(struct OutputArg (@pragma (c-ext-union-input))
+    (c-type "union argument")
+    (fields (buf (@pragma (c-ext-zero-output)) (mut Report))))
+```
+
+Name each nominal view in its own command row. For example, a row
+`(FETCH OutputArg)` takes `(OutputArg:new (buf (&mut report)))`.
+The native function must return `i32`, take only integer fixed arguments,
+and neither retain the pointer nor return an alias. Supply the direct address
+of a whole local. The shared arm reads an initialized native value record.
+The native implementation must respect read-only access even if the C member
+type is an unqualified pointer. The mutable arm requires a
+`c-ext-query-record` and promises that zero initializes its exposed fields.
+Test the call directly for zero before reading. Another attempt invalidates
+the previous proof even if it fails. A reference arm cannot be used with a
+fixed parameter, embedded in a record or received as a callback payload.
 
 A bridge can also mark a single-arm input union with
 `(c-ext-callback-payload)`. This promises that every invocation of a

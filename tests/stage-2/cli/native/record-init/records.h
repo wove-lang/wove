@@ -41,6 +41,7 @@ static inline int32_t verify_words(const struct wove_words *words) {
 }
 
 union wove_choice {
+	struct wove_child *child;
 	int32_t small;
 	int64_t large;
 	void *hidden;
@@ -60,6 +61,21 @@ static inline int32_t read_choice(int command, ...) {
 	union wove_choice choice = va_arg(args, union wove_choice);
 	va_end(args);
 	return command == READ_CHOICE && number_calls == 1 ? choice.small : -1;
+}
+
+#define OBSERVE_CHILD 8
+#define WRITE_CHILD 9
+
+// Read or write through the exact address supplied in the selected union member.
+static inline int32_t check_loan(int32_t number, int command, ...) {
+	va_list args;
+	va_start(args, command);
+	union wove_choice choice = va_arg(args, union wove_choice);
+	va_end(args);
+	if (command == OBSERVE_CHILD) return choice.child->marker;
+	if (number < 0 || command != WRITE_CHILD) return -1;
+	choice.child->marker = number;
+	return 0;
 }
 
 #endif
