@@ -52,8 +52,8 @@ formal/result schemas represent initialized presence and a guarded complete
 payload, separately from their loan sets. Unwrap retains every inherited backing
 obligation; known origins alone cannot create a descriptor shape.
 
-Function-local result schema kinds are `ordinary_record_result_shape = 0` and
-`readonly_value_result_shape = 1`. The latter substitutes the whole checked
+Function-local result schemas distinguish `CallResultKind:Record` from
+`CallResultKind:ReadonlyValue`. The latter substitutes the whole checked
 actual carrier's captured source set. It never reuses a known actual absence as
 a callee-result presence claim. Result checking follows only complete typed
 readonly option locals when discharging transparent descriptor leases. It still

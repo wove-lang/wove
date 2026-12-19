@@ -7,7 +7,7 @@
 	(use wove-file "../paths.wove" (only grant_child_path grant_path))
 	(use wove-file "../schema.wove" (only formal_carrier))
 	(use wove-file "../shapes.wove" (only find_carrier_shape carrier_shape))
-	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_node reference_contract_count reference_result (value contract_formal) (value contract_field) (value contract_dereference) (value contract_address) (value contract_reborrow) (value contract_result)))
+	(use wove-file "./graph.wove" (only reference_is_result reference_is_reborrow reference_is_dereference reference_has_reborrow reference_has_address (type ReferenceContractGraph) reference_contract_node reference_contract_count reference_result))
 	(use wove-file "./scope_sources.wove" (only available_reference_scope_source))
 
 	(struct ReferenceLocation
@@ -45,10 +45,11 @@
 				(@doc "An unknown contract type cannot establish a location.")
 				(then (return (call absent_reference_location))))
 
-			(if (:eq? node/kind contract_formal)
-				(@doc "Only the exact original parameter supplies a root; a same-typed sibling or another function's formal cannot substitute.")
-				(then
-					(let formal (call formal_carrier &context/formal_grants node/parameter))
+			(match node/kind
+				(@doc "Follow physical fields from their original formal or the selected result certificate.")
+				(case Formal
+					(let node_formal)
+					(let formal (call formal_carrier &context/formal_grants node_formal))
 
 					(if (:and? formal/type.nez? (:eq? formal/parameter_type node/type))
 						(@doc "Existing Carrier formals keep their original complete canonical shape and parameter identity.")
@@ -66,7 +67,7 @@
 							(if
 								(:and?
 									root/root
-									(:eq? root/parameter node/parameter)
+									(:eq? root/parameter node_formal)
 									(:eq? root/parameter_type node/type))
 								(@doc "The exact separately captured original parameter supplies this root shape and occurrence.")
 								(then
@@ -78,15 +79,13 @@
 											(reference root/identity) (shape root/shape)
 											(field shape/root) (type node/type)))))))
 
-					(return (call absent_reference_location))))
-
-			(if (:eq? node/kind contract_field)
-				(@doc "Canonical fields retain the exact parent occurrence and checked ordinal/type. No pointer boundary is flattened into a containing record.")
-				(then
+					(return (call absent_reference_location)))
+				(case Field
+					(let node_field)
 					(let parent
 						(call reference_contract_location &context &graph node/parent remaining.dec))
 
-					(if (:or? parent/known.not? node/ordinal.ltz?)
+					(if (:or? parent/known.not? node_field.ltz?)
 						(@doc "A field location requires a known parent and canonical ordinal.")
 						(then (return (call absent_reference_location))))
 
@@ -98,7 +97,7 @@
 
 					(let field
 						(call grant_child_path
-							&context/carrier_shapes/paths parent/field node/ordinal.to-u32))
+							&context/carrier_shapes/paths parent/field node_field.to-u32))
 					(let next (call grant_path &context/carrier_shapes/paths field))
 
 					(if (:or? field.eqz? (:ne? next/type node/type))
@@ -108,17 +107,15 @@
 					(return
 						(ReferenceLocation:new
 							(known true) (parameter parent/parameter) (reference parent/reference)
-							(shape parent/shape) (field field) (type node/type)))))
-
-			(if (:eq? node/kind contract_result)
-				(@doc "A resolved unchanged-target result retains its exact original source occurrence and caps only its pointer permission. It does not allocate another incoming target or cancel a stored-pointer hop.")
-				(then
-					(let certificate (call reference_result &graph node/ordinal))
+							(shape parent/shape) (field field) (type node/type))))
+				(case Result
+					(let node_result)
+					(let certificate (call reference_result &graph node_result/function))
 
 					(if
 						(:or?
 							certificate/resolved.not?
-							(:ne? certificate/parameter node/parameter)
+							(:ne? certificate/parameter node_result/parameter)
 							(:ne? certificate/type node/type))
 						(@doc "A result location requires its resolved original parameter and exact type certificate.")
 						(then (return (call absent_reference_location))))
@@ -154,15 +151,15 @@
 						(ReferenceLocation:new
 							(known parent/known) (parameter parent/parameter)
 							(reference parent/reference) (shape parent/shape) (field parent/field)
-							(type node/type)))))
+							(type node/type))))
+				(case _))
 
-			(if (:or? (:eq? node/kind contract_address) (:eq? node/kind contract_reborrow))
+			(if
+				(:or?
+					(call reference_has_address node/kind)
+					(call reference_has_reborrow node/kind))
 				(@doc "Only an explicitly captured checked address keeps this precise source occurrence; this recipe does not cancel its actual runtime loan or source lifetime.")
 				(then
-					(if (:or? node/source.ltz? node/site.ltz?)
-						(@doc "A concrete contract location requires its original source and use site.")
-						(then (return (call absent_reference_location))))
-
 					(let parent
 						(call reference_contract_location &context &graph node/parent remaining.dec))
 					(return
@@ -171,15 +168,16 @@
 							(reference parent/reference) (shape parent/shape) (field parent/field)
 							(type node/type)))))
 
-			(if (:ne? node/kind contract_dereference)
+			(if (:not? (call reference_is_dereference node/kind))
 				(@doc "Only a canonical dereference may enter the stored-target path.")
 				(then (return (call absent_reference_location))))
 
 			(let pointer (call reference_contract_node &graph node/parent))
 
-			(if (:eq? pointer/kind contract_result)
+			(match pointer/kind
 				(@doc "A cached helper result dereferences only its independently selected original slot. Keep an inline prefix inside the containing shape; never replace it with that shape's whole root.")
-				(then
+				(case Result
+					(let pointer_result)
 					(let selected
 						(call reference_contract_location &context &graph node/parent remaining.dec))
 					(let field (call grant_path &context/carrier_shapes/paths selected/field))
@@ -191,9 +189,13 @@
 								(ReferenceLocation:new
 									(known true) (parameter selected/parameter)
 									(reference selected/reference) (shape selected/shape)
-									(field selected/field) (type node/type)))))))
+									(field selected/field) (type node/type))))))
+				(case _))
 
-			(if (:or? (:eq? pointer/kind contract_reborrow) (:eq? pointer/kind contract_result))
+			(if
+				(:or?
+					(call reference_is_reborrow pointer/kind)
+					(call reference_is_result pointer/kind))
 				(@doc "A checked permission reduction preserves this exact original pointer target location. Resolve its independently captured original dereference; the finiteness graph still counts every real pointer hop.")
 				(then
 					(for (let index) (range 1u32 (call reference_contract_count &graph))
@@ -203,7 +205,7 @@
 
 							(if
 								(:and?
-									(:eq? original/kind contract_dereference)
+									(call reference_is_dereference original/kind)
 									(:eq? original/parent pointer/parent)
 									(:eq? original/type node/type))
 								(@doc "Only the matching original pointer and nominal target supply this same physical target location.")
@@ -214,22 +216,25 @@
 
 					(return (call absent_reference_location))))
 
-			(if (:eq? pointer/kind contract_address)
-				(@doc "A matching address/dereference pair returns to that same checked source occurrence. It cannot consume a stored-pointer hop or change the selected shape.")
-				(then
+			(match pointer/kind
+				(@doc "Address cancellation and an original formal establish different target locations.")
+				(case Address
+					(let pointer_address)
 					(let original (call reference_contract_node &graph pointer/parent))
 
-					(if (:or? (:ne? original/type node/type) pointer/source.ltz? pointer/site.ltz?)
+					(if
+						(:or?
+							(:ne? original/type node/type)
+							pointer_address/source.ltz?
+							pointer_address/site.ltz?)
 						(@doc "The selected pointer must retain its exact original type and source recipe.")
 						(then (return (call absent_reference_location))))
 
 					(return
 						(call reference_contract_location
-							&context &graph pointer/parent remaining.dec))))
-
-			(if (:eq? pointer/kind contract_formal)
-				(@doc "An original shared formal already has its established outer-slot contract; dereferencing it does not allocate another pointee owner.")
-				(then
+							&context &graph pointer/parent remaining.dec)))
+				(case Formal
+					(let pointer_formal)
 					(let root
 						(call reference_contract_location &context &graph node/parent remaining.dec))
 					(let shape (call carrier_shape &context/carrier_shapes root/shape))
@@ -241,7 +246,8 @@
 								(ReferenceLocation:new
 									(known true) (parameter root/parameter)
 									(reference root/reference) (shape root/shape) (field shape/root)
-									(type node/type)))))))
+									(type node/type))))))
+				(case _))
 
 			(let-mut associated 0u32)
 

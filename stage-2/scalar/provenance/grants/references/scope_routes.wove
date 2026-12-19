@@ -10,7 +10,7 @@
 	(use wove-file "../../context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../paths.wove" (only grant_child_path grant_path))
 	(use wove-file "./capture_rows.wove" (only ensure_referenced_target))
-	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_formal reference_contract_count reference_contract_node reference_result (value contract_formal) (value contract_field) (value contract_dereference) (value contract_result)))
+	(use wove-file "./graph.wove" (only same_reference_projection reference_is_dereference (type ReferenceContractGraph) reference_contract_formal reference_contract_count reference_contract_node reference_result (type ReferenceEdge)))
 	(use wove-file "./locations.wove" (only (type ReferenceLocation) absent_reference_location reference_contract_location))
 	(use wove-file "./routes.wove" (only (type ReferenceRouteBindings) (type ReferenceRouteBinding) (type ReferenceRouteCursor) (type ReferenceRouteStep) reference_route_steps reference_route_step_count reference_route_step_at))
 	(use wove-file "./schema.wove" (only (type ReferenceResultLocation) retain_reference_result_location))
@@ -21,20 +21,22 @@
 		(body
 			(let original (call grant_path &context/carrier_shapes/paths parent/field))
 
-			(if (:eq? step/kind contract_field)
+			(match step/kind
 				(@doc "An inline selection preserves the containing shape and exact occurrence prefix; it never creates a new pointee owner or substitutes a same-typed sibling.")
-				(then
+				(case Field
+					(let step_field)
+
 					(if
 						(:or?
 							(call is_place_reference parent/type)
 							(:ne? original/type parent/type)
-							step/ordinal.ltz?)
+							step_field.ltz?)
 						(@doc "A captured physical field requires an exact by-value parent and canonical ordinal.")
 						(then (return (call absent_reference_location))))
 
 					(let field
 						(call grant_child_path
-							&context/carrier_shapes/paths parent/field step/ordinal.to-u32))
+							&context/carrier_shapes/paths parent/field step_field.to-u32))
 					(let selected (call grant_path &context/carrier_shapes/paths field))
 
 					(if (:or? field.eqz? (:ne? selected/type step/type))
@@ -44,11 +46,12 @@
 					(return
 						(ReferenceLocation:new
 							(known true) (parameter parent/parameter) (reference parent/reference)
-							(shape parent/shape) (field field) (type step/type)))))
+							(shape parent/shape) (field field) (type step/type))))
+				(case _))
 
 			(if
 				(:or?
-					(:ne? step/kind contract_dereference)
+					(:not? (call reference_is_dereference step/kind))
 					(:not? (call is_place_reference parent/type)))
 				(@doc "Only a checked dereference can cross an actual pointer parent.")
 				(then (return (call absent_reference_location))))
@@ -95,16 +98,21 @@
 				(then (return (call absent_reference_location))))
 
 			(let step (call reference_route_step_at &steps count.dec))
+			(let-mut absolute 0i32)
+
+			(match step/kind
+				(@doc "Only a formal root supplies an absolute parameter in the caller signature.")
+				(case Formal (let index) (set absolute index))
+				(case _ (return (call absent_reference_location))))
 
 			(if
 				(:or?
-					(:ne? step/kind contract_formal)
-					(:lt? step/parameter caller/params)
-					(:not-lt? step/parameter (:add caller/params caller/arity)))
+					(:lt? absolute caller/params)
+					(:not-lt? absolute (:add caller/params caller/arity)))
 				(@doc "After substitutions the incoming root must belong to this function's actual original signature interval.")
 				(then (return (call absent_reference_location))))
 
-			(let root (call reference_contract_formal &graph step/parameter))
+			(let root (call reference_contract_formal &graph absolute))
 			(let original (call reference_contract_node &graph root))
 
 			(if (:ne? original/type step/type)
@@ -126,8 +134,7 @@
 				(body
 					(set count count.dec)
 					(let next (call reference_route_step_at &steps count))
-					(set
-						location
+					(set location
 						(call capture_reference_route_step
 							(&mut context) &source &nodes &records (&mut bindings) location next))
 
@@ -142,41 +149,51 @@
 		(body
 			(let node (call reference_contract_node &graph identity))
 
-			(if (:or? (:ne? node/kind contract_result) node/parent.eqz?)
-				(@doc "Only a logical result with a source parent needs retained result-location metadata.")
-				(then (return true)))
+			(match node/kind
+				(@doc "Only the original result association establishes this evidence.")
+				(case Result
+					(let evidence)
 
-			(if (:not? (call available_reference_scope_source &context/references &graph identity))
-				(@doc "An unavailable producer retains its failure marker instead of new location rows.")
-				(then (return true)))
+					(if node/parent.eqz?
+						(@doc "Results without a source parent require no retained location.")
+						(then (return true)))
 
-			(let certificate (call reference_result &graph node/ordinal))
+					(if
+						(:not?
+							(call available_reference_scope_source
+								&context/references &graph identity))
+						(@doc "An unavailable producer retains its failure marker instead of new location rows.")
+						(then (return true)))
 
-			(if certificate/resolved.not?
-				(@doc "An unresolved result certificate supplies no retained association.")
-				(then (return true)))
+					(let certificate (call reference_result &graph evidence/function))
 
-			(let-mut environments
-				(ReferenceRouteBindings:new (rows ([]ReferenceRouteBinding:alloc 0u32))))
-			(let cursor
-				(ReferenceRouteCursor:new
-					(node identity) (environment 0u32) (dereference true)
-					(type certificate/target)))
-			(let selected
-				(call capture_reference_route_location
-					(&mut context) &source &nodes &records (&mut bindings) &graph caller
-					(&mut environments) cursor))
+					(if certificate/resolved.not?
+						(@doc "An unresolved result certificate supplies no retained association.")
+						(then (return true)))
 
-			(if selected/known.not?
-				(@doc "Only a known selected target can enter retained result-location metadata.")
-				(then (return true)))
+					(let-mut environments
+						(ReferenceRouteBindings:new (rows ([]ReferenceRouteBinding:alloc 0u32))))
+					(let cursor
+						(ReferenceRouteCursor:new
+							(node identity) (environment 0u32) (dereference true)
+							(type certificate/target)))
+					(let selected
+						(call capture_reference_route_location
+							(&mut context) &source &nodes &records (&mut bindings) &graph caller
+							(&mut environments) cursor))
 
-			(let location
-				(ReferenceResultLocation:new
-					(contract identity) (parameter selected/parameter)
-					(reference selected/reference) (shape selected/shape) (field selected/field)
-					(type node/type)))
-			(return (call retain_reference_result_location (&mut context/references) location))))
+					(if selected/known.not?
+						(@doc "Only a known selected target can enter retained result-location metadata.")
+						(then (return true)))
+
+					(let location
+						(ReferenceResultLocation:new
+							(contract identity) (parameter selected/parameter)
+							(reference selected/reference) (shape selected/shape)
+							(field selected/field) (type node/type)))
+					(return
+						(call retain_reference_result_location (&mut context/references) location)))
+				(case _ (return true)))))
 
 	(fn capture_reference_route_in_location (params (context (mut ProvenanceContext)) (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (bindings (mut BindingView)) (graph &ReferenceContractGraph) (cursor ReferenceRouteCursor) (parameter i32) (lender u32) (original ReferenceLocation) (representation u8)) (returns ReferenceLocation)
 		(@doc "Instantiate a checked helper's relative selected route at one exact incoming product occurrence. Only its declared source formal may terminate the route; every physical field and pointer step reuses the shared incoming capture boundary.")
@@ -206,8 +223,8 @@
 
 			(if
 				(:or?
-					(:ne? root/kind contract_formal)
-					(:ne? root/parameter parameter)
+					(:not?
+						(call same_reference_projection root/kind (ReferenceEdge:Formal parameter)))
 					(:ne? root/type lender))
 				(@doc "Only the exact declared source formal and lender type may anchor this route.")
 				(then (return (call absent_reference_location))))
@@ -225,8 +242,7 @@
 				(body
 					(set count count.dec)
 					(let step (call reference_route_step_at &steps count))
-					(set
-						location
+					(set location
 						(call capture_reference_route_step
 							(&mut context) &source &nodes &records (&mut bindings) location step))
 

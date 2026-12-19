@@ -4,7 +4,7 @@
 	(@doc "Interpret original canonical selected-slot recipes under explicit helper-source substitutions. Routes remain shared graph structure; this metadata cursor neither acquires grants nor traverses bodies or aliases.")
 
 	(use wove-file "../../../records.wove" (only (type ScalarRecord) is_place_reference place_reference_target))
-	(use wove-file "./graph.wove" (only (type ReferenceContractGraph) reference_contract_node reference_contract_count reference_result (value contract_formal) (value contract_field) (value contract_dereference) (value contract_address) (value contract_reborrow) (value contract_result)))
+	(use wove-file "./graph.wove" (only reference_is_formal reference_is_field (type ReferenceContractGraph) reference_contract_node reference_contract_count reference_result (type ReferenceEdge) same_reference_projection))
 
 	(struct ReferenceRouteBinding
 		(@doc "An exact callee absolute source formal is replaced by its original actual path under the enclosing substitution. No path is cloned and no same-typed sibling supplies a root.")
@@ -29,11 +29,8 @@
 	(struct ReferenceRouteStep
 		(@doc "A physical field or pointer hop retains its exact nominal type and ordinal before the route continues toward its original source. Only an unbound original formal terminates successfully.")
 		(fields
-			(known bool)
-			(kind u8)
+			(kind ReferenceEdge)
 			(type u32)
-			(ordinal i32)
-			(parameter i32)
 			(next ReferenceRouteCursor)))
 
 	(struct ReferenceRouteProof
@@ -69,17 +66,20 @@
 					(:push seen cursor)
 					(let step (call reference_route_step &graph &records (&mut bindings) cursor))
 
-					(if step/known.not?
+					(match step/kind
 						(@doc "An unknown route edge leaves the complete continuation unresolved.")
-						(then (return (move result))))
+						(case Missing (return (move result)))
+						(case _))
 
 					(:push result/rows step)
 
-					(if (:eq? step/kind contract_formal)
+					(match step/kind
 						(@doc "Only an original unbound formal finishes the complete source-relative continuation.")
-						(then
+						(case Formal
+							(let step_formal)
 							(set result/known true)
-							(return (move result))))
+							(return (move result)))
+						(case _))
 
 					(set cursor step/next)))
 
@@ -164,7 +164,7 @@
 		(body
 			(return
 				(ReferenceRouteStep:new
-					(known false) (kind 0u8) (type 0u32) (ordinal -1i32) (parameter -1i32)
+					(kind ReferenceEdge:Missing) (type 0u32)
 					(next
 						(ReferenceRouteCursor:new
 							(node 0u32) (environment 0u32) (dereference false) (type 0u32)))))))
@@ -195,9 +195,10 @@
 						(@doc "An unknown node type cannot establish a selected-slot route.")
 						(then (return (call absent_reference_route_step))))
 
-					(if (:eq? node/kind contract_formal)
+					(match node/kind
 						(@doc "Only this exact original callee source formal may use its recorded actual substitution; every other signature root remains independently identifiable.")
-						(then
+						(case Formal
+							(let node_formal)
 							(let-mut environment cursor/environment)
 							(let-mut replaced false)
 							(let binding_count (call reference_route_binding_count &bindings))
@@ -219,7 +220,7 @@
 										(@doc "Each substitution must have a real source and a strictly earlier enclosing environment.")
 										(then (return (call absent_reference_route_step))))
 
-									(if (:eq? binding/parameter node/parameter)
+									(if (:eq? binding/parameter node_formal)
 										(@doc "Substitute only the matching absolute source identity, preserving the actual path's original enclosing environment.")
 										(then
 											(let actual
@@ -242,7 +243,8 @@
 
 							(if environment.nez?
 								(@doc "An unresolved nonempty environment cannot become an original root.")
-								(then (return (call absent_reference_route_step))))))
+								(then (return (call absent_reference_route_step)))))
+						(case _))
 
 					(if cursor/dereference
 						(@doc "A pointer expression's selected target is distinct from the slot containing the pointer value. Only explicit canonical producers may reduce this representation boundary.")
@@ -256,29 +258,26 @@
 								(@doc "A dereference representation must match the exact selected pointee type.")
 								(then (return (call absent_reference_route_step))))
 
-							(if (:eq? node/kind contract_reborrow)
-								(@doc "A permission-reducing reborrow preserves its actual pointer hop.")
-								(then
+							(match node/kind
+								(@doc "Normalize pointer producers before selecting a physical hop.")
+								(case Reborrow
+									(let node_reborrow)
 									(set cursor/node node/parent)
-									(continue)))
-
-							(if (:eq? node/kind contract_address)
-								(@doc "A real address producer cancels only its own matching dereference and keeps the selected inline subobject path.")
-								(then
+									(continue))
+								(case Address
+									(let node_address)
 									(set cursor/node node/parent)
 									(set cursor/dereference false)
-									(continue)))
-
-							(if (:eq? node/kind contract_result)
-								(@doc "A helper result uses its exact original selected-slot certificate under the actual declared-source substitution. Its logical pointer is separate from an address adapter or a possible-lender union.")
-								(then
-									(let result (call reference_result &graph node/ordinal))
+									(continue))
+								(case Result
+									(let node_result)
+									(let result (call reference_result &graph node_result/function))
 
 									(if
 										(:or?
 											result/resolved.not?
 											result/slot.eqz?
-											(:ne? result/parameter node/parameter)
+											(:ne? result/parameter node_result/parameter)
 											(:ne? result/type node/type)
 											(:ne? result/target cursor/type))
 										(@doc "Only a resolved certificate with the exact original source, output and selected target may substitute a helper result.")
@@ -307,19 +306,19 @@
 
 									(set cursor/node result/slot)
 									(set cursor/environment environment)
-									(continue)))
+									(continue))
+								(case _))
 
 							(if
 								(:and?
-									(:ne? node/kind contract_formal)
-									(:ne? node/kind contract_field))
+									(:not? (call reference_is_formal node/kind))
+									(:not? (call reference_is_field node/kind)))
 								(@doc "Only original formal or field nodes can terminate this physical route step.")
 								(then (return (call absent_reference_route_step))))
 
 							(return
 								(ReferenceRouteStep:new
-									(known true) (kind contract_dereference) (type cursor/type)
-									(ordinal 0i32) (parameter -1i32)
+									(kind ReferenceEdge:Dereference) (type cursor/type)
 									(next
 										(ReferenceRouteCursor:new
 											(node cursor/node) (environment cursor/environment)
@@ -329,37 +328,32 @@
 						(@doc "The selected slot type must match the original node type.")
 						(then (return (call absent_reference_route_step))))
 
-					(if (:eq? node/kind contract_dereference)
-						(@doc "An original canonical dereference becomes exactly one pending physical pointer hop, with its nominal target retained.")
-						(then
+					(match node/kind
+						(@doc "A dereference defers one pointer hop, a field retains its ordinal and a formal terminates the route.")
+						(case Dereference
 							(set cursor/node node/parent)
 							(set cursor/dereference true)
-							(continue)))
-
-					(if (:eq? node/kind contract_field)
-						(@doc "Fields keep their exact canonical ordinal and type before the cursor follows the containing value path.")
-						(then
+							(continue))
+						(case Field
+							(let node_field)
 							(let parent (call reference_contract_node &graph node/parent))
 							(return
 								(ReferenceRouteStep:new
-									(known true) (kind contract_field) (type node/type)
-									(ordinal node/ordinal) (parameter -1i32)
+									(kind node/kind) (type node/type)
 									(next
 										(ReferenceRouteCursor:new
 											(node node/parent) (environment cursor/environment)
-											(dereference false) (type parent/type)))))))
-
-					(if (:eq? node/kind contract_formal)
-						(@doc "Only an unbound original signature parameter terminates a source-relative physical route.")
-						(then
+											(dereference false) (type parent/type))))))
+						(case Formal
+							(let node_formal)
 							(return
 								(ReferenceRouteStep:new
-									(known true) (kind contract_formal) (type node/type)
-									(ordinal -1i32) (parameter node/parameter)
+									(kind node/kind) (type node/type)
 									(next
 										(ReferenceRouteCursor:new
 											(node 0u32) (environment 0u32) (dereference false)
-											(type 0u32)))))))
+											(type 0u32))))))
+						(case _))
 
 					(return (call absent_reference_route_step))))
 
@@ -387,32 +381,29 @@
 					(:push seen cursor)
 					(let step (call reference_route_step &graph &records (&mut bindings) cursor))
 
-					(if step/known.not?
-						(@doc "Every demanded physical step must resolve completely.")
-						(then (return (ReferenceRouteProof:new (known false) (progress false)))))
-
-					(if (:eq? step/kind contract_formal)
-						(@doc "Only the declared source's original signature identity and complete pointer type terminate this relative route.")
-						(then
+					(match step/kind
+						(@doc "Measure progress beyond the declared source pointer until the route reaches a formal.")
+						(case Missing
+							(return (ReferenceRouteProof:new (known false) (progress false))))
+						(case Formal
+							(let step_formal)
 							(return
 								(ReferenceRouteProof:new
 									(known
 										(:and?
-											(:eq? step/parameter parameter)
+											(:eq? step_formal parameter)
 											(:eq? step/type lender)))
-									(progress progress)))))
-
-					(if (:eq? step/kind contract_dereference)
-						(@doc "The declared source's initial pointer boundary is represented by its caller input. Every later stored-pointer dereference contributes real path progress, including those selected inside forwarded helper results.")
-						(then
+									(progress progress))))
+						(case Dereference
 							(let pointer (call reference_contract_node &graph step/next/node))
 
 							(if
-								(:or?
-									(:ne? pointer/kind contract_formal)
-									(:ne? pointer/parameter parameter))
+								(:not?
+									(call same_reference_projection
+										pointer/kind (ReferenceEdge:Formal parameter)))
 								(@doc "Record physical progress beyond the exact declared source root.")
-								(then (set progress true)))))
+								(then (set progress true))))
+						(case _))
 
 					(set cursor step/next)))
 
@@ -436,12 +427,8 @@
 
 					(if
 						(:or?
-							a/known.not?
-							b/known.not?
-							(:ne? a/kind b/kind)
-							(:ne? a/type b/type)
-							(:ne? a/ordinal b/ordinal)
-							(:ne? a/parameter b/parameter))
+							(:not? (call same_reference_projection a/kind b/kind))
+							(:ne? a/type b/type))
 						(@doc "Different typed physical edges, ordinals or original roots cannot certify an equal selected route.")
 						(then (return false)))
 

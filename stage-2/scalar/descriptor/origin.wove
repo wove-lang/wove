@@ -32,13 +32,26 @@
 			(local bool)
 			(place i32)))
 
-	(struct DescriptorStep
-		(@doc "A checked expression is a leaf, one source link, a two-arm join, or unsupported; this contains no lifetime state.")
+	(struct DescriptorArms
+		(@doc "Keep the original order of the two checked conditional values.")
 		(fields
-			(kind u32)
 			(first i32)
-			(second i32)
-			(origin DescriptorOrigin)))
+			(second i32)))
+
+	(enum DescriptorStep
+		(@doc "Only a leaf carries an origin. Links and joins identify expressions still to visit.")
+		(variants
+			(Unsupported)
+			(Leaf DescriptorOrigin)
+			(Link i32)
+			(Join DescriptorArms)))
+
+	(enum DescriptorVisit
+		(@doc "An active dependency is a cycle. Only completed rows supply reusable origin evidence.")
+		(variants
+			(Unseen)
+			(Active)
+			(Complete)))
 
 	(fn unknown_origin (params) (returns DescriptorOrigin)
 		(@doc "Missing or unsupported facts cannot establish an owner-free absence.")
@@ -345,9 +358,7 @@
 	(fn origin_step (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (records &[]ScalarRecord) (parameters &[]ScalarParameter) (value i32) (payload u32) (owner u32)) (returns DescriptorStep)
 		(@doc "Expose only supported checked links of one exact descriptor payload; unsupported value operations never inherit an origin.")
 		(body
-			(let invalid
-				(DescriptorStep:new
-					(kind 0u32) (first -1i32) (second -1i32) (origin (call unknown_origin))))
+			(let invalid DescriptorStep:Unsupported)
 			(let row expressions[value.to-u32])
 			(let kind row/kind)
 
@@ -355,9 +366,8 @@
 				(@doc "A factory's selected shared Owner actual is the terminal source, not a copied scalar descriptor.")
 				(then
 					(return
-						(DescriptorStep:new
-							(kind 1u32) (first -1i32) (second -1i32)
-							(origin (call owner_loan_origin &expressions &records value owner))))))
+						(DescriptorStep:Leaf
+							(call owner_loan_origin &expressions &records value owner)))))
 
 			(let native_borrow (call shared_native_owner_borrow_owner &records row/type))
 
@@ -383,18 +393,11 @@
 
 							(if (:eq? expressions[pointer.to-u32]/type row/type)
 								(@doc "A same-typed handle reborrow follows its original nonowning carrier dependency.")
-								(then
-									(return
-										(DescriptorStep:new
-											(kind 2u32) (first pointer) (second -1i32)
-											(origin (call unknown_origin))))))
+								(then (return (DescriptorStep:Link pointer))))
 
 							(return
-								(DescriptorStep:new
-									(kind 1u32) (first -1i32) (second -1i32)
-									(origin
-										(call owner_loan_origin
-											&expressions &records value owner))))))))
+								(DescriptorStep:Leaf
+									(call owner_loan_origin &expressions &records value owner)))))))
 
 			(if
 				(:and?
@@ -408,11 +411,7 @@
 					(call is_operation kind Operation:OptionalNone)
 					(call is_optional_descriptor &records row/type))
 				(@doc "A checked explicit none has an exact optional type; a runtime absence test establishes no new proof.")
-				(then
-					(return
-						(DescriptorStep:new
-							(kind 1u32) (first -1i32) (second -1i32)
-							(origin (call absent_origin))))))
+				(then (return (DescriptorStep:Leaf (call absent_origin)))))
 
 			(if (call is_operation kind Operation:ParameterReference)
 				(@doc "An incoming descriptor formal either has its own abstract origin or is paired to a checked Owner formal.")
@@ -433,11 +432,7 @@
 
 					(if source.ltz?
 						(@doc "An unpaired formal is an abstract incoming source without a fabricated owner place.")
-						(then
-							(return
-								(DescriptorStep:new
-									(kind 1u32) (first -1i32) (second -1i32)
-									(origin (call formal_origin owner formal true))))))
+						(then (return (DescriptorStep:Leaf (call formal_origin owner formal true)))))
 
 					(if (:not-lt? source parameters.len.to-i32)
 						(@doc "A paired incoming source must fit inside the retained formal table.")
@@ -454,10 +449,7 @@
 						(@doc "The declaration checker must have established a shared Owner formal of the descriptor's canonical Owner type.")
 						(then (return invalid)))
 
-					(return
-						(DescriptorStep:new
-							(kind 1u32) (first -1i32) (second -1i32)
-							(origin (call formal_origin owner source false))))))
+					(return (DescriptorStep:Leaf (call formal_origin owner source false)))))
 
 			(let-mut first -1i32)
 
@@ -476,12 +468,10 @@
 						(@doc "Only an explicitly ambient native lookup can return an optional descriptor without a source argument. Ordered checking still requires the live lookup.")
 						(then
 							(return
-								(DescriptorStep:new
-									(kind 1u32) (first -1i32) (second -1i32)
-									(origin
-										(DescriptorOrigin:new
-											(status DescriptorSource:Ambient) (owner owner)
-											(target value) (local false) (place -1i32)))))))
+								(DescriptorStep:Leaf
+									(DescriptorOrigin:new
+										(status DescriptorSource:Ambient) (owner owner)
+										(target value) (local false) (place -1i32))))))
 
 					(:set first row/projection)))
 
@@ -540,11 +530,7 @@
 
 			(if first.not-ltz?
 				(@doc "A source link must resolve inside the checked expression table; following it does not execute the source.")
-				(then
-					(return
-						(DescriptorStep:new
-							(kind 2u32) (first first) (second -1i32)
-							(origin (call unknown_origin))))))
+				(then (return (DescriptorStep:Link first))))
 
 			(if
 				(:or?
@@ -582,10 +568,10 @@
 						(then (return invalid)))
 
 					(return
-						(DescriptorStep:new
-							(kind 3u32) (first expressions[left.to-u32]/first)
-							(second expressions[right.to-u32]/first)
-							(origin (call unknown_origin))))))
+						(DescriptorStep:Join
+							(DescriptorArms:new
+								(first expressions[left.to-u32]/first)
+								(second expressions[right.to-u32]/first))))))
 
 			(return invalid)))
 
@@ -622,7 +608,7 @@
 				(@doc "An unresolved canonical owner leaves the descriptor origin unknown.")
 				(then (return invalid)))
 
-			(let-mut state ([]u8:alloc expressions.len))
+			(let-mut state ([]DescriptorVisit:alloc expressions.len))
 			(let-mut facts ([]DescriptorOrigin:alloc expressions.len))
 			(let-mut stack ([]i32:alloc expressions.len))
 			(:set stack 0u32 value)
@@ -636,94 +622,102 @@
 						(call origin_step
 							&nodes &statements &expressions &records &parameters current payload
 							owner))
+					(:set state current.to-u32 DescriptorVisit:Active)
+					(let-mut first -1i32)
 
-					(if step/kind.eqz?
-						(@doc "An unsupported origin step cannot inherit a source proof.")
+					(match step
+						(@doc "A leaf finishes immediately. Follow a link or the first arm before checking a join.")
+						(case Unsupported (return invalid))
+						(case Leaf
+							(let leaf)
+
+							(if (:eq? leaf/status DescriptorSource:Unknown)
+								(@doc "An unknown leaf supplies no evidence.")
+								(then (return invalid)))
+
+							(:set facts current.to-u32 leaf)
+							(:set state current.to-u32 DescriptorVisit:Complete)
+							(:set depth depth.dec)
+							(continue))
+						(case Link (let target) (set first target))
+						(case Join (let arms) (set first arms/first)))
+
+					(if (:or? first.ltz? (:not-lt? first expressions.len.to-i32))
+						(@doc "The first origin dependency must fit inside checked expression storage.")
 						(then (return invalid)))
 
-					(:set state current.to-u32 1u8)
+					(if (:eq? state[first.to-u32] DescriptorVisit:Active)
+						(@doc "A pending first dependency is a cycle, not proof of a descriptor origin.")
+						(then (return invalid)))
 
-					(if (:eq? step/kind 1u32)
-						(@doc "An origin leaf is complete without reading any child expression.")
+					(let-mut child -1i32)
+
+					(if (:eq? state[first.to-u32] DescriptorVisit:Unseen)
+						(@doc "Visit an unseen first dependency before completing its parent origin.")
+						(then (:set child first)))
+
+					(match step
+						(@doc "A conditional has exactly two checked values of its full result type, including optionality.")
+						(case Join
+							(let arms)
+							(let second arms/second)
+
+							(if (:or? second.ltz? (:not-lt? second expressions.len.to-i32))
+								(@doc "The second origin dependency must fit inside checked expression storage.")
+								(then (return invalid)))
+
+							(if
+								(:or?
+									(:ne?
+										expressions[first.to-u32]/type
+										expressions[current.to-u32]/type)
+									(:ne?
+										expressions[second.to-u32]/type
+										expressions[current.to-u32]/type))
+								(@doc "Payload equality alone cannot join a present value with an optional representation.")
+								(then (return invalid)))
+
+							(if (:eq? state[second.to-u32] DescriptorVisit:Active)
+								(@doc "A pending second dependency cannot close an origin cycle successfully.")
+								(then (return invalid)))
+
+							(if
+								(:and?
+									child.ltz?
+									(:eq? state[second.to-u32] DescriptorVisit:Unseen))
+								(@doc "Visit an unseen second dependency after any already selected first child.")
+								(then (:set child second))))
+						(case _))
+
+					(if child.not-ltz?
+						(@doc "The explicit stack has one slot per row; a repeated visiting row was already rejected as a cycle.")
 						(then
-							(if (:eq? step/origin/status DescriptorSource:Unknown)
-								(@doc "A terminal origin with no known status remains unavailable.")
+							(:set depth depth.inc)
+
+							(if (:not-lt? depth stack.len.to-i32)
+								(@doc "An exhausted explicit traversal stack leaves the origin unavailable.")
 								(then (return invalid)))
 
-							(:set facts current.to-u32 step/origin)
-							(:set state current.to-u32 2u8)
-							(:set depth depth.dec))
+							(:set stack depth.to-u32 child))
 						(else
-							(let first step/first)
-							(let second step/second)
+							(let-mut origin facts[first.to-u32])
 
-							(if (:or? first.ltz? (:not-lt? first expressions.len.to-i32))
-								(@doc "The first origin dependency must fit inside checked expression storage.")
+							(match step
+								(@doc "Only compatible present sources survive a branch join; explicit none contributes no Owner.")
+								(case Join
+									(let arms)
+									(let second arms/second)
+									(:set origin
+										(call join_origins
+											&nodes &expressions origin facts[second.to-u32])))
+								(case _))
+
+							(if (:eq? origin/status DescriptorSource:Unknown)
+								(@doc "An incomplete joined origin cannot be memoized as a successful source.")
 								(then (return invalid)))
 
-							(if (:eq? state[first.to-u32] 1u8)
-								(@doc "A pending first dependency is a cycle, not proof of a descriptor origin.")
-								(then (return invalid)))
-
-							(let-mut child -1i32)
-
-							(if state[first.to-u32].eqz?
-								(@doc "Visit an unseen first dependency before completing its parent origin.")
-								(then (:set child first)))
-
-							(if (:eq? step/kind 3u32)
-								(@doc "A conditional has exactly two checked values of its full result type, including optionality.")
-								(then
-									(if (:or? second.ltz? (:not-lt? second expressions.len.to-i32))
-										(@doc "The second origin dependency must fit inside checked expression storage.")
-										(then (return invalid)))
-
-									(if
-										(:or?
-											(:ne?
-												expressions[first.to-u32]/type
-												expressions[current.to-u32]/type)
-											(:ne?
-												expressions[second.to-u32]/type
-												expressions[current.to-u32]/type))
-										(@doc "Payload equality alone cannot join a present value with an optional representation.")
-										(then (return invalid)))
-
-									(if (:eq? state[second.to-u32] 1u8)
-										(@doc "A pending second dependency cannot close an origin cycle successfully.")
-										(then (return invalid)))
-
-									(if (:and? child.ltz? state[second.to-u32].eqz?)
-										(@doc "Visit an unseen second dependency after any already selected first child.")
-										(then (:set child second)))))
-
-							(if child.not-ltz?
-								(@doc "The explicit stack has one slot per row; a repeated visiting row was already rejected as a cycle.")
-								(then
-									(:set depth depth.inc)
-
-									(if (:not-lt? depth stack.len.to-i32)
-										(@doc "An exhausted explicit traversal stack leaves the origin unavailable.")
-										(then (return invalid)))
-
-									(:set stack depth.to-u32 child))
-								(else
-									(let-mut origin facts[first.to-u32])
-
-									(if (:eq? step/kind 3u32)
-										(@doc "Only compatible present sources survive a branch join; explicit none contributes no Owner.")
-										(then
-											(:set origin
-												(call join_origins
-													&nodes &expressions origin
-													facts[second.to-u32]))))
-
-									(if (:eq? origin/status DescriptorSource:Unknown)
-										(@doc "An incomplete joined origin cannot be memoized as a successful source.")
-										(then (return invalid)))
-
-									(:set facts current.to-u32 origin)
-									(:set state current.to-u32 2u8)
-									(:set depth depth.dec)))))))
+							(:set facts current.to-u32 origin)
+							(:set state current.to-u32 DescriptorVisit:Complete)
+							(:set depth depth.dec)))))
 
 			(return facts[value.to-u32]))))
