@@ -20,7 +20,7 @@
 	(use wove-file "../requests/state.wove" (only (type RequestPhase) change_phase))
 	(use wove-file "./permission.wove" (only (type AmbientSequence) same_sequence))
 	(use wove-file "./schema.wove" (only (type OutputFormal) output_formal output_calls_count output_calls_at))
-	(use wove-file "./states.wove" (only (type OutputStates) prove_output (type OutputValidity) (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
+	(use wove-file "./states.wove" (only (type OutputStates) output_proven prove_output (type OutputValidity) (type OutputState) output_state put_output_state (value output_absent_path) (value output_unwritten_path) (value output_written_path)))
 	(use wove-file "./steps.wove" (only refine_step))
 
 	(fn prove_initializer (params (states (mut OutputStates)) (owner ScalarExpression) (validity OutputValidity)) (returns void)
@@ -113,7 +113,79 @@
 						(parameter formal/parameter) (paths paths) (value carried)
 						(history history))))))
 
-	(fn refine_record_output (params (source &[]u8) (nodes &[]SourceNode) (context (mut ProvenanceContext)) (expressions &[]ScalarExpression) (test ScalarExpression) (selected bool)) (returns void)
+	(fn prove_checked_write (params (nodes &[]SourceNode) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (states (mut OutputStates)) (value i32)) (returns void)
+		(@doc "Follow one immutable status binding to the exact write, without granting stale status values permission to read replaced storage.")
+		(body
+			(let-mut site value)
+			(let result expressions[value.to-u32])
+
+			(if (call is_operation result/kind Operation:LocalReference)
+				(@doc "Only an immutable binding of the original call survives intervening pure operations.")
+				(then
+					(if (:or? result/target.ltz? (:not-lt? result/target.to-u32 nodes.len))
+						(@doc "An incomplete reference carries no proof.")
+						(then (return)))
+
+					(let parent nodes[result/target.to-u32]/parent)
+
+					(if (:or? parent.ltz? (:not-lt? parent.to-u32 statements.len))
+						(@doc "An argument or global cannot supply a local status declaration.")
+						(then (return)))
+
+					(let local statements[parent.to-u32])
+
+					(if
+						(:or?
+							(:ne? local/kind StatementKind:Let)
+							(:ne? local/target result/target)
+							local/value.ltz?
+							(:not-lt? local/value.to-u32 expressions.len))
+						(@doc "Reject mutable, copied or absent initializer values.")
+						(then (return)))
+
+					(set site local/value)))
+
+			(let operation expressions[site.to-u32])
+
+			(if (:not? (call is_operation operation/kind Operation:DirectCall))
+				(@doc "Only a direct native call can have a pending write.")
+				(then (return)))
+
+			(let-mut arg operation/first)
+
+			(while arg.not-ltz?
+				(@doc "Match the pending write of the same allocation on every incoming path.")
+				(body
+					(let actual expressions[arg.to-u32])
+
+					(match actual/argument_mode
+						(@doc "The generic bit query declares complete initialization on zero.")
+						(case BitTableLoan
+							(let table)
+
+							(match table/access
+								(@doc "Inputs and unconditional writes cannot be upgraded by an unrelated status.")
+								(case Query
+									(if (:and? (:eq? table/owner actual/type) actual/first.not-ltz?)
+										(@doc "Only an allocated operand has a readable-state transition.")
+										(then
+											(let owner expressions[actual/first.to-u32]/target)
+
+											(if
+												(call output_proven
+													&states owner
+													(OutputValidity:PendingWrite site))
+												(@doc "A replacement or later write has already cleared the pending identity.")
+												(then
+													(call prove_output
+														(&mut states) owner
+														OutputValidity:BitContents))))))
+								(case _)))
+						(case _))
+
+					(set arg nodes[arg.to-u32]/next_sibling)))))
+
+	(fn refine_record_output (params (source &[]u8) (nodes &[]SourceNode) (context (mut ProvenanceContext)) (statements &[]ScalarStatement) (expressions &[]ScalarExpression) (test ScalarExpression) (selected bool)) (returns void)
 		(@doc "Grant read access only on the edge proving the declared success status of the actual producer.")
 		(body
 			(let positive
@@ -148,6 +220,12 @@
 							(if (:not? (call checked_i32_zero &source expressions[right.to-u32]))
 								(@doc "A comparison against any unrelated operand cannot establish success.")
 								(then (return)))))))
+
+			(if (:and? positive equality)
+				(@doc "Refine pending writes only on the edge establishing equality to zero.")
+				(then
+					(call prove_checked_write
+						&nodes &statements &expressions (&mut context/flow/outputs) producer)))
 
 			(let row expressions[producer.to-u32])
 
@@ -334,7 +412,7 @@
 								(case _))
 
 							(call refine_record_output
-								&source &nodes (&mut context) &expressions row selected)
+								&source &nodes (&mut context) &statements &expressions row selected)
 							(return true)))
 
 					(let result_site

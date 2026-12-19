@@ -4286,6 +4286,22 @@ Bit storage uses direct macro invocation for automatic release, so its
 release name must be visible wherever the owner can be dropped. Mark the
 explicit release declaration with `(c-ext-macro)` for function-like macros.
 
+For a native `i32` operation with `(c-ext-record-bytes mask bytes)`,
+`(c-ext-bit-sets mask DynamicSet)` permits the same allocated alternative
+while retaining the original bounded prefix for fixed records. An allocated
+input must be initialized. Its byte count must equal the rounded capacity.
+An exclusive output also requires `(c-ext-bit-write-zero)`. This promises
+a complete write on status zero. Only logical bit counts filling whole
+native words can receive this write, since the operation can set every bit.
+
+Test the call directly or bind its status to an immutable local and test
+that exact value against zero. Only the success path permits reading the
+allocation. Overwriting the mask or replacing its owner invalidates the
+earlier proof. An unchecked or failed write still permits release or a new
+full write. Moving a fully initialized owner preserves its contents.
+The six Linux scheduler and pthread affinity operations use these contracts.
+
+
 For a fixed synchronous writer, combine
 `(c-ext-record-storage address (c-type "struct sockaddr *"))` with
 `(c-ext-bounded-output address length)`. The first operand borrows an
