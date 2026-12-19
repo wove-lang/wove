@@ -609,10 +609,19 @@ void wvrt_record_free(void *);
 	wvrt_c_storage_free(wvrt_owner); \
 } while (0)
 
+// Apply the stricter of fundamental and natural alignment to this object only.
+#define WVRT_ALIGN_MAX(type) _Alignas(max_align_t) _Alignas(type)
+
+// Direct local loans may use the actual declaration's stronger alignment.
+#define WVRT_SELECTED_LOCAL_POINTER(object, carrier, address) \
+	WVRT_SELECTED_ALIGNED(carrier, address, __alignof__(object))
+
 // A command may reinterpret a complete native object only at a compatible alignment.
 #define WVRT_SELECTED_POINTER(carrier, address) \
+	WVRT_SELECTED_ALIGNED(carrier, address, _Alignof(__typeof__(*(address))))
+#define WVRT_SELECTED_ALIGNED(carrier, address, alignment) \
 	__extension__ ({ \
-		_Static_assert(_Alignof(__typeof__(*(address))) >= _Alignof(__typeof__(*(carrier)0)), \
+		_Static_assert((alignment) >= _Alignof(__typeof__(*(carrier)0)), \
 			"selected storage is underaligned for native carrier"); \
 		(carrier)(address); \
 	})
