@@ -1892,7 +1892,9 @@ argument following the buffer and its size can select the address type.
     ("<sys/socket.h>" AF_INET6 (type "<netinet/in.h>" IPv6))))
 ```
 
-With two selectors, the entire pair must match a row.
+With two selectors, the entire pair must match a row. A nonzero
+`c-ext-array-spare` requires a byte view. An exact native object has
+no spare elements beyond the declared size.
 
 ```wove
 (@pragma
