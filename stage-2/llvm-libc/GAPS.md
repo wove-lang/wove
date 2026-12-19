@@ -1162,7 +1162,8 @@ a header may declare commands that the running kernel rejects.
 Darwin also accepts timed lock inputs. `F_GETPATH`,
 `F_GETPATH_NOFIRMLINK` and `F_GETPATH_MTMINFO` on Darwin take writable
 `Char` views of at least `PATH_MAX` elements. Check the returned status
-before inspecting the buffer. Unlisted commands and computed
+before inspecting the buffer. Fixed and variadic commands retain their
+signature through immutable local aliases. Mutable, unlisted and computed
 selectors cannot supply a proven signature. Native errors and descriptor
 ownership remain the caller's responsibility.
 

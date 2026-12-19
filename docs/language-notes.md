@@ -2118,8 +2118,10 @@ element pointer alone. The bound gives no guarantee about how many
 elements were written or whether they include a terminator.
 
 One selector controls the whole tail. Commands may share a signature.
-Pass a listed native constant or its import alias directly. A local,
-computed value or unlisted command cannot prove the signature, including
+For both fixed references and variadic tails, pass a listed native constant
+directly, by import alias or through immutable local bindings to that same
+declaration. A mutable local, computed value or unlisted command cannot
+prove the signature, including
 for `fcntl` and `fcntl64`. A null-only formal in the fixed prefix of an
 open variadic function requires a selector for the entire tail. A bridge
 without a selector keeps its ordinary scalar tail.
