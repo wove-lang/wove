@@ -1498,14 +1498,14 @@ constant time. Zero bytes are part of the row. Use `cstrs` for text tables.
 
 ## Worker pools
 
-The repository provides [thread](../worker/thread/thread.wove),
-[transfer](../worker/transfer/transfer.wove) and [pool](../worker/pool/pool.wove)
-modules for POSIX threads. From a file in the project root, import just the
+The Wove library provides [thread](../vendor/wove-lib/worker/thread/thread.wove),
+[transfer](../vendor/wove-lib/worker/transfer/transfer.wove) and [pool](../vendor/wove-lib/worker/pool/pool.wove)
+modules for POSIX threads. With the library mapped to `lib`, import just the
 operations you need, for example
 
 ```lisp
-(use wove-file "./worker" (only (type Worker) (type PoolFactory)))
-(use wove-file "./worker/pool" (only (type Pool) open_pool open_lazy_pool try_map_owned_on try_close))
+(use wove-lib "lib:worker" (only (type Worker) (type PoolFactory)))
+(use wove-lib "lib:worker/pool" (only (type Pool) open_pool open_lazy_pool try_map_owned_on try_close))
 
 (impl PoolFactory Worker
     (type Pool Pool)
@@ -1521,7 +1521,7 @@ For a module defining `Context`, `Job`, `Result` and `run`, these bindings give
 `(Worker:open-lazy-pool 4u32 8u32)` and `(pool.map &context (move jobs) 4u32)`.
 Bindings are local. Give each additional specialization its own operation
 name, as in the [module renderer](../stage-2/emit/modules/schedule.wove).
-The [worker examples](../worker/README.md) cover dedicated threads and receipts.
+The [worker examples](../vendor/wove-lib/worker/README.md) cover dedicated threads and receipts.
 
 The [concurrent callback rules](#concurrent-native-callbacks) apply to each
 specialized handler and its reachable helpers. Jobs and results must satisfy
