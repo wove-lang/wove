@@ -14,7 +14,7 @@
 	(use wove-file "../function_rows.wove" (only (type ScalarParameter) (type ScalarFunction)))
 	(use wove-file "../integer_literals.wove" (only checked_i32_zero))
 	(use wove-file "../provenance/order.wove" (only source_contains_site))
-	(use wove-file "../records.wove" (only shared_layout synchronized_layout is_writable_slice is_record_type record_index record_receiver_type query_record native_arguments (type ScalarRecord) static_control link_slot root_slot integer_obligation obligation_type frame_type is_place_reference place_reference_target is_mutable_place_reference scope_layout deferred_layout callback_record))
+	(use wove-file "../records.wove" (only has_callback_case request_selector shared_layout synchronized_layout is_writable_slice is_record_type record_index record_receiver_type query_record native_arguments (type ScalarRecord) static_control link_slot root_slot integer_obligation obligation_type frame_type is_place_reference place_reference_target is_mutable_place_reference scope_layout deferred_layout callback_record))
 	(use wove-file "./role.wove" (only (type FrameRole)))
 	(use wove-file "./scope.wove" (only scoped_projection))
 
@@ -177,6 +177,63 @@
 			(let layout records[(:to-u32 (call record_index type))])
 			(return (:and? layout/retained_slot.not-ltz? (:eq? layout/drop_name function/name)))))
 
+	(fn guarded_delivery (params (nodes &[]SourceNode) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (expressions &[]ScalarExpression) (index i32) (parent i32)) (returns bool)
+		(@doc "Only a guarded native argument or the checked list attachment may borrow a callback selection.")
+		(body
+			(let row expressions[index.to-u32])
+
+			(if
+				(:or?
+					parent.ltz?
+					row/projection.not-ltz?
+					(:not? (call is_operation row/kind Operation:PlaceBorrow)))
+				(@doc "A field address or a reborrow lacks the original local constructor.")
+				(then (return false)))
+
+			(let invocation expressions[parent.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_operation invocation/kind Operation:DirectCall))
+					invocation/target.ltz?)
+				(@doc "A direct native call fixes the actual argument position.")
+				(then (return false)))
+
+			(let callee functions[invocation/target.to-u32])
+
+			(if callee/body.not-ltz?
+				(@doc "An ordinary Wove helper cannot transfer the registration contract.")
+				(then (return false)))
+
+			(match row/argument_mode
+				(@doc "Both nullable and required guards validate the caller's selector before entering native code.")
+				(case RequiredField (let _) (return true))
+				(case NullableRequiredField (let _) (return true))
+				(case _))
+
+			(let-mut arg invocation/first)
+
+			(for (let formal) (range callee/params (:add callee/params callee/arity))
+				(@doc "A submitted list is followed by its count and the retained attachment.")
+				(body
+					(if arg.ltz?
+						(@doc "An omitted suffix contains no attachment.")
+						(then (return false)))
+
+					(let next nodes[arg.to-u32]/next_sibling)
+
+					(match parameters[formal.to-u32]/request
+						(@doc "The request transfer pass checks the attachment's selector and pins it until collection.")
+						(case SubmitList
+							(let _)
+							(return
+								(:and? next.not-ltz? (:eq? nodes[next.to-u32]/next_sibling index))))
+						(case _))
+
+					(set arg next)))
+
+			(return false)))
+
 	(fn check_frames (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (functions &[]ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (statements &[]ScalarStatement) (expressions &[]ScalarExpression)) (returns i32)
 		(@doc "A frame object can only be initialized in place and used directly by the checked save and transfer statements.")
 		(body
@@ -222,6 +279,76 @@
 							(let use_site expressions[parent.to-u32])
 
 							(if
+								(call has_callback_case
+									&source &nodes records[(:to-u32 (call record_index row/type))])
+								(@doc "Selected records are constructed in a local or embedded directly in a checked request.")
+								(then
+									(if
+										(:and?
+											(call is_operation row/kind Operation:LocalReference)
+											(:eq? use_site/target row/target)
+											(call is_operation use_site/kind Operation:PlaceBorrow))
+										(@doc "The outer borrow checks the exact consumer of the complete binding.")
+										(then (continue)))
+
+									(if
+										(:and?
+											(call is_operation row/kind Operation:LocalReference)
+											(:eq?
+												statements[parent.to-u32]/kind
+												StatementKind:Mutable)
+											(:eq? statements[parent.to-u32]/value index)
+											(:eq?
+												statements[nodes[row/target.to-u32]/parent.to-u32]/kind
+												StatementKind:Let)
+
+											(match
+												(call request_selector
+													&source &nodes
+													records[(:to-u32 (call record_index row/type))])
+												(@doc "Only list attachments recheck the original immutable constructor.")
+												(case Pair (let _) true)
+												(case _ false)))
+										(@doc "A list may retain a mutable attachment initialized from an immutable configuration.")
+										(then (continue)))
+
+									(if
+										(:and?
+											(call is_operation row/kind Operation:RecordConstructor)
+											(:or?
+												(:eq?
+													statements[parent.to-u32]/kind
+													StatementKind:Let)
+												(:eq?
+													statements[parent.to-u32]/kind
+													StatementKind:Mutable))
+											(:eq? statements[parent.to-u32]/value index))
+										(@doc "The selector guard checks freshness again at each mutable loan.")
+										(then (continue)))
+
+									(if
+										(:and?
+											(call is_operation
+												use_site/kind Operation:RecordInitializer)
+											(:or?
+												(call is_operation
+													row/kind Operation:RecordConstructor)
+												(call is_operation
+													row/kind Operation:LocalReference))
+
+											(match
+												(call request_selector
+													&source &nodes
+													records[(:to-u32 (call record_index row/type))])
+												(@doc "Nested callback records require the submission-time selector check.")
+												(case Pair (let _) true)
+												(case _ false)))
+										(@doc "Only immutable named sources or direct constructors can establish the nested input proof.")
+										(then (continue)))
+
+									(return index)))
+
+							(if
 								(:and?
 									(call is_operation row/kind Operation:RecordConstructor)
 									row/first.not-ltz?
@@ -251,7 +378,19 @@
 								&source &nodes &records
 								(call place_reference_target &records row/type)))
 						(@doc "No reference may be used to replace a retained function address.")
-						(then (return index)))
+						(then
+							(let type (call place_reference_target &records row/type))
+
+							(if
+								(:and?
+									(call has_callback_case
+										&source &nodes records[(:to-u32 (call record_index type))])
+									(call guarded_delivery
+										&nodes &functions &parameters &expressions index parent))
+								(@doc "A checked registration consumes the original address while the callback itself remains static.")
+								(then (continue)))
+
+							(return index)))
 
 					(if (call query_record &source &nodes &records row/type)
 						(@doc "Query storage is local. Only a declared field or the exact writer may use its name.")

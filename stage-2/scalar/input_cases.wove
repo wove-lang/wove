@@ -1,0 +1,157 @@
+(module scalar_input_cases
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Select a native guard from the exact authored fields, independently of the selector's runtime value.")
+
+	(use wove-file "../source/c_field_scope.wove" (only is_callback_field is_null_field))
+	(use wove-file "../source/c_snapshots.wove" (only (type NativeNamePair)))
+	(use wove-file "../source/module.wove" (only form_parts))
+	(use wove-file "../source/scan.wove" (only (type SourceNode)))
+	(use wove-file "../source/types.wove" (only void_type))
+	(use wove-file "./expression_rows.wove" (only (type ScalarExpression) explicit_fields))
+	(use wove-file "./records.wove" (only (type ScalarRecord) union_input checked_callable_source_type callable_layout_shape callable_leaf_type callable_index callable_leaf_next complete_case callback_case callback_payload native_field_type))
+	(use wove-file "./syntax.wove" (only same_name))
+
+	(fn compatible_delivery (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (layout ScalarRecord)) (returns bool)
+		(@doc "Match the unique callback signature with the canonical initialized arm. No ordinary integer may stand in for the by-value union.")
+		(body
+			(let-mut callback 0u32)
+			(let-mut payload 0u32)
+			(let-mut field layout/first)
+
+			(while field.not-ltz?
+				(@doc "Check each declaration independently of constructor field order.")
+				(body
+					(let member nodes[field.to-u32])
+
+					(if (call is_callback_field &source &nodes member)
+						(@doc "A single callback must receive one complete payload and return void.")
+						(then
+							(let part (call form_parts &source &nodes member))
+							(let signature
+								(call checked_callable_source_type
+									&nodes &records nodes[part/operands.to-u32]))
+
+							(if (:or? signature.eqz? callback.nez?)
+								(@doc "Missing signatures and ambiguous delivery targets are unsupported.")
+								(then (return false)))
+
+							(let shape
+								(call callable_layout_shape
+									records[(:to-u32 (call callable_index signature))]))
+
+							(if
+								(:or?
+									(:ne? shape/result (call void_type))
+									shape/leaves.ltz?
+									(:not-ltz? (call callable_leaf_next &records shape/leaves)))
+								(@doc "An extra argument or a result needs its own native delivery rule.")
+								(then (return false)))
+
+							(set callback (call callable_leaf_type &records shape/leaves)))
+						(else
+							(let type (call native_field_type &source &nodes &records layout field))
+
+							(if (call union_input &source &nodes &records type)
+								(@doc "The only union in the selected input supplies the delivery value.")
+								(then
+									(if
+										(:or?
+											payload.nez?
+											(:not?
+												(call callback_payload &source &nodes &records type)))
+										(@doc "Neither multiple payloads nor output-only arms establish the active input.")
+										(then (return false)))
+
+									(set payload type)))))
+
+					(set field member/next_sibling)))
+
+			(return (:and? callback.nez? (:eq? payload callback)))))
+
+	(fn supplied (params (nodes &[]SourceNode) (expressions &[]ScalarExpression) (init i32) (ordinal i32)) (returns bool)
+		(@doc "Distinct checked initializer ordinals identify fields even when supplied out of order.")
+		(body
+			(let-mut part expressions[init.to-u32]/first)
+
+			(while part.not-ltz?
+				(@doc "Only an explicit operand can select a payload, callback or null pointer.")
+				(body
+					(if (:eq? expressions[part.to-u32]/target ordinal)
+						(@doc "The constructor already resolved this exact member.")
+						(then (return true)))
+
+					(set part nodes[part.to-u32]/next_sibling)))
+
+			(return false)))
+
+	(fn select_input_case (params (source &[]u8) (nodes &[]SourceNode) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (layout ScalarRecord) (init i32)) (returns NativeNamePair)
+		(@doc "Default input can omit ordinary fields. Callback delivery requires the selector, the declared union payload and all callback-only fields.")
+		(body
+			(let ordinary (call complete_case &source &nodes layout))
+
+			(match (call callback_case &source &nodes layout)
+				(@doc "Keep the original all-fields rule for declarations without a callback alternative.")
+				(case Absent
+					(if (call explicit_fields &nodes &expressions init layout/count)
+						(@doc "Every ordinary member is present.")
+						(then (return ordinary)))
+
+					(return NativeNamePair:Absent))
+				(case Invalid (let site) (return (NativeNamePair:Invalid site)))
+				(case Pair
+					(let selector)
+					(let-mut member layout/first)
+					(let-mut complete true)
+					(let-mut delivered true)
+					(let-mut selected false)
+
+					(for (let ordinal) (range 0i32 layout/count)
+						(@doc "Keep callback-only fields out of ordinary cases and ordinary integer arguments out of callback delivery.")
+						(body
+							(let row nodes[member.to-u32])
+							(let present (call supplied &nodes &expressions init ordinal))
+
+							(if
+								(:or?
+									(call is_callback_field &source &nodes row)
+									(call is_null_field &source &nodes row))
+								(@doc "Supplying any callback-only member requires the entire callback group.")
+								(then
+									(set selected (:or? selected present))
+									(set delivered (:and? delivered present)))
+								(else
+									(set complete (:and? complete present))
+									(let shared
+										(:or?
+											(call same_name
+												&source nodes[row/first_child.to-u32]
+												nodes[selector.to-u32])
+											(call callback_payload
+												&source &nodes &records
+												(call native_field_type
+													&source &nodes &records layout member))))
+
+									(if
+										(:or?
+											(:and? shared present.not?)
+											(:and? shared.not? present))
+										(@doc "Both origin and destination must agree on the exact payload alternative.")
+										(then (set delivered false)))))
+
+							(set member row/next_sibling)))
+
+					(if selected
+						(@doc "An incomplete callback cannot fall back to the default case.")
+						(then
+							(if delivered
+								(@doc "The caller still supplies the selector and must satisfy its native guard.")
+								(then (return (NativeNamePair:Pair selector))))
+
+							(return (NativeNamePair:Invalid init))))
+
+					(if complete
+						(@doc "The ordinary alternative has all its own inputs and no callbacks.")
+						(then (return ordinary)))
+
+					(return NativeNamePair:Absent))))))

@@ -316,8 +316,12 @@ Linux `time.h` provides `timer_create`, `timer_gettime`, `timer_settime`,
 `timer_getoverrun` and `timer_delete`. The initialized identifier can be
 zero. A null notification selects the native signal default. A supplied
 record accepts `SIGEV_NONE` or `SIGEV_SIGNAL` with an explicit signal number
-and `TimerValue` integer arm. Pointer payloads and thread callbacks need
-retained storage and delivery lifetime support. Darwin lacks the POSIX
+and `TimerValue` integer arm. For `SIGEV_THREAD` supply the integer arm, a
+checked direct callback and explicit null attributes. Code must stay
+loaded through late or overlapping delivery. Pointer payloads and custom
+attributes remain unsupported. Registration is link-tested only for
+thread notifications. Tests exercise delivery with a joined fixture thread,
+without scheduling a live notification. Darwin lacks the POSIX
 timer family in the tested SDK.
 
 ### Streams and temporary names
@@ -447,7 +451,10 @@ and target-specific fields remain outside this surface.
   non-submission. Use `SIGEV_NONE` without a payload or `SIGEV_SIGNAL`
   with an explicit signal number and integer `EventValue`. Only active
   requests and a non-ignored list notification require this proof.
-  Dynamic selectors, pointer payloads, thread callbacks and attributes,
+  `SIGEV_THREAD` requires the integer arm, a checked callback and null
+  attributes. Delivery never releases the request, its backing or the
+  list attachment. Collect every accepted result independently.
+  Dynamic selectors, pointer payloads, non-null attributes,
   Darwin vector requests and Linux extension profiles remain outstanding.
 
 * [complex.h](https://libc.llvm.org/headers/complex.html) covers the standard
@@ -549,7 +556,7 @@ Callers must copy before reuse if they need independent bytes.
 | `unistd.h`, `stdlib.h` process interfaces | `execl`, `execlp` and `execle` require explicit pointer termination. Linux `execvpe`, `secure_getenv` and `clearenv` preserve the native search and environment contracts. Exclude concurrent environment mutation during reads and all concurrent access during writes. `putenv` requires a writable static literal and synchronization covering all retained aliases until removal or replacement. Locals and computed strings remain unsupported. `getopt` accepts retained entry arguments with explicit resets on glibc and on Darwin with `optreset`. Exclude concurrent and reentrant use. Copy `optarg` only for a matched option taking an argument. Arbitrary vectors, dynamic specifications and escaping pointers remain unsupported. `crypt` and `encrypt` need target availability and storage guarantees. Neither staged SDK supplied `posix_close`. |
 | `stdlib.h` | `malloc`, `calloc`, `aligned_alloc` and `posix_memalign` produce opaque native allocations released by `free`. `realloc` and Linux `reallocarray` check each dynamic dimension for zero before entry. Zero-size replacement remains unavailable because failure does not establish ownership. Interior access and sized release need allocation extent and alignment evidence. |
 | `semaphore.h` | Named semaphores use the target failure sentinel, explicit or automatic close and independent unlink. Private storage uses sem_init and sem_destroy with a distinct exclusive loan for operations, including Linux sem_clockwait. Process-shared initialization still requires proven shared storage. Darwin exposes deprecated initialization without a portable success guarantee. |
-| `mqueue.h` | Linux `mq_open` accepts the entire mode and nullable attribute pair or neither. Queue descriptors remain caller-managed. `mq_notify` accepts `SIGEV_NONE`, `SIGEV_SIGNAL` with an explicit number and integer payload, or null for removal. Pointer payloads and callbacks need retained-value contracts. |
+| `mqueue.h` | Linux `mq_open` accepts the entire mode and nullable attribute pair or neither. Queue descriptors remain caller-managed. `mq_notify` accepts `SIGEV_NONE`, `SIGEV_SIGNAL` with an explicit number and integer payload, `SIGEV_THREAD` with that payload, a checked receiver and null attributes, or null for removal. Removing the registration does not join any invocation. Pointer payloads and non-null attributes remain unsupported. |
 | `fcntl.h` | `open` and `openat` accept an omitted mode outside creation, including their Linux large-file variants. The Linux guard uses glibc’s complete `__O_TMPFILE` mask even in profiles hiding `O_TMPFILE`. `fcntl` and Linux `fcntl64` require a declared command and its empty, integer or exact lock, timed-lock or signal-owner operand. Darwin `openx_np` accepts explicit null security. Computed commands, other command-specific pointer and union shapes, typed file-security properties and `name_to_handle_at` flag-dependent mount-ID types remain open. |
 | `fenv.h` | Callers now supply `FE_DFL_ENV` or the supported native denormal, no-mask and mode macros directly to the applicable setter or updater. No companion functions are needed. |
 | `glob.h` | `glob` and Linux `glob64` accept fresh and append calls with the original flags, callback and reserved prefix. `GLOB_ABORTED` and `GLOB_NOSPACE` retain partial results. A zero count never reads the pointer table. `GLOB_ALTDIRFUNC` requires initialized directory callback fields and is rejected. |
