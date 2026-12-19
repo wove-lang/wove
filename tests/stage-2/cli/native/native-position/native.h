@@ -60,4 +60,12 @@ static inline char fixture_char_value(uint8_t value) { return (char)value; }
 
 // Return an actual char-array boundary from its original checked string view.
 static inline const char *fixture_char(const char *source, uint32_t position) { return source + position; }
+
+// Grow the count after capture and choose a byte address inside the allocation.
+static inline const void *fixture_match(const int32_t *source, uint32_t *count, uint32_t variant) {
+	*count = 3;
+	if (variant == 2) { return source + 2; }
+	if (variant == 3) { return (const unsigned char *)source + 1; }
+	return source + 1;
+}
 #endif

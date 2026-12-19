@@ -837,6 +837,18 @@ static bool wvrt_c_end_position(const void *wvrtinput, const void *wvrtend, size
 	return true;
 }
 
+// The pre-call extent check proved that count fits the original descriptor.
+void wvrt_check_array_match(const void *cursor, wvrt_slice source, uint32_t count,
+	int32_t file, uint32_t start, uint32_t end) {
+	if (cursor == NULL) { return; }
+	uint32_t position;
+	// Reject misalignment and one-past before permitting any typed subtraction.
+	if (count == 0 || count > source.wvrt_length || source.wvrt_items == NULL ||
+		!wvrt_c_end_position(source.wvrt_items, cursor, source.wvrt_element_size, count - 1, &position)) {
+		wvrt_trap_at_span(file, start, end, "C array result outside searched elements");
+	}
+}
+
 // Require a representable window before any typed subtraction.
 bool wvrt_position_ready(const void *cursor, wvrt_slice source, bool *present) {
 	*present = false;
