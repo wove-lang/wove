@@ -1969,6 +1969,14 @@ record alignment suffices for the carrier before the pointer conversion.
 The object stays in place. The ordinary loan and alias checks still apply.
 Only a nullable formal with a matching null arm accepts explicit null.
 
+A required mutable query record can combine a carrier and selector with
+`(c-ext-zero-output)` on its formal. Each command selects either that exact
+query record or a native integer alias. For example, `dlinfo` uses a
+`void *` carrier with `Dl_serinfo` for `RTLD_DI_SERINFOSIZE`, `Lmid_t` for
+`RTLD_DI_LMID` and `size_t` for `RTLD_DI_TLS_MODID`. Only a successful
+record query makes its declared fields readable. Integer arms borrow
+initialized storage. Check the return status before using a new result.
+
 A field-bearing native record can request `(@pragma (c-ext-align-max))`.
 Each automatic local then has at least the alignment of `max_align_t`
 and retains any stronger natural alignment. The type layout, array stride
@@ -4253,8 +4261,8 @@ of the same mutable local. Assignment or exclusive borrowing invalidates that
 proof before the next write. All paths reaching a read must prove success.
 A stored status, another binding or a field projection cannot establish it.
 
-A native struct marked `(c-ext-query-record)` exposes only built-in integer
-fields. Allocate it with `(let-mut prior (struct:alloc Action))`. The formal
+A native struct marked `(c-ext-query-record)` exposes only built-in or native
+integer fields. Allocate it with `(let-mut prior (struct:alloc Action))`. The formal
 `(prior (@pragma (c-ext-zero-output)) (mut Action))` promises that a zero
 `i32` return initializes every declared field. A `c-ext-positive-output`
 formal makes the same promise for a positive return. On the proven
