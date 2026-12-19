@@ -43,14 +43,16 @@ SELF_HOST_FIXTURES := tests/stage-2/self_host
 # Name library inputs explicitly so a first build can populate the submodule.
 LIB_HASHING := vendor/wove-lib/hashing
 LIB_BASE_INPUTS := $(addprefix vendor/wove-lib/base/,base16/base16.wove base62/base62.wove encoder/encoder.wove)
-LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
+LIB_WORKER_INPUTS := $(addprefix vendor/wove-lib/worker/,worker.wove thread/thread.wove) \
+	$(addprefix vendor/wove-lib/worker/pool/,batch.wove completion.wove maps.wove pool.wove receipt.wove scalar.wove service.wove single.wove team.wove)
+LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) $(LIB_WORKER_INPUTS) \
 	vendor/wove-lib/bytes/packed/packed.wove \
 	vendor/wove-lib/cli/argv/argv.wove \
 	vendor/wove-lib/io/write/write.wove \
 	vendor/wove-lib/io/process/process.wove \
-	vendor/wove-lib/io/process/files.wove \
-	vendor/wove-lib/io/process/child.wove \
-	vendor/wove-lib/io/process/descriptors.wove \
+	vendor/wove-lib/io/process/files/files.wove \
+	vendor/wove-lib/io/process/child/child.wove \
+	vendor/wove-lib/io/process/descriptors/descriptors.wove \
 	vendor/wove-lib/io/temp/temp.wove \
 	vendor/wove-lib/json/json.wove \
 	vendor/wove-lib/bytes/writer/writer.wove \
@@ -70,9 +72,9 @@ LIB_COMPILER_INPUTS := $(LIB_BASE_INPUTS) \
 	vendor/wove-lib/text/width/width.wove \
 	vendor/wove-lib/text/utf8/utf8.wove \
 	$(addprefix $(LIB_HASHING)/,hasher/hasher.wove fnv1a/fnv1a.wove blake2b/blake2b.wove)
-LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32.wove)
+LIB_SHA_INPUTS := $(addprefix $(LIB_HASHING)/,sha1/sha1.wove sha256/sha256.wove sha32/sha32.wove)
 # Track live files and directories, including newly added or removed inputs. The /. spelling avoids the stage-2 goal.
-COMPILER_INPUTS := wovec.jsonc worker/worker.wove $(wildcard worker/pool/*.wove worker/thread/*.wove) $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
+COMPILER_INPUTS := wovec.jsonc $(LIB_COMPILER_INPUTS) stage-2/. $(sort $(filter-out stage-2,$(shell find stage-2 -print)))
 COMPILER_BUILD_INPUTS := $(COMPILER_INPUTS) $(sort $(shell find runtime -print))
 BUILD_COMMAND := tools/run-build-command.py
 HASHING_FIXTURES := tests/stage-2/hashing
@@ -2182,7 +2184,7 @@ test-worker-dispatch: $(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispat
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$(STAGE2)/workers/dispatch-failures" tests/stage-2/worker_context/dispatch-failures.tsv
 
 # Exercise the Wove dispatcher with native cancellation and allocator observations.
-$(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)/workers/dispatch-%: tests/stage-2/worker_context/dispatch-%.wove tests/stage-2/worker_context/dispatch-%.c tests/stage-2/worker_context/dispatch-%.h worker/worker.wove $(wildcard worker/pool/*.wove worker/thread/*.wove) $(TEST_COMPILER) Makefile
+$(STAGE2)/workers/dispatch-cancel $(STAGE2)/workers/dispatch-failures: $(STAGE2)/workers/dispatch-%: tests/stage-2/worker_context/dispatch-%.wove tests/stage-2/worker_context/dispatch-%.c tests/stage-2/worker_context/dispatch-%.h $(LIB_WORKER_INPUTS) $(TEST_COMPILER) Makefile
 	mkdir -p "$(@D)"
 	"$(TEST_COMPILER)" build "$<" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-pthread $(if $(filter failures,$*),--cflag=$(call shell_quote,-include$(abspath $(<:.wove=.h)))) --link "$(<:.wove=.c)" -o "$@"
 
@@ -2299,7 +2301,7 @@ test-stage-2-process: $(SOURCE_SCAN) $(STAGE1)/runtime.o
 test-stage-2-object-jobs: $(STAGE2)/object-jobs
 	$(PYTHON) "$(NATIVE_CLI_FIXTURES)/check.py" --host "$<" "$(OBJECT_JOB_FIXTURES)/cases.tsv"
 
-$(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove stage.py tool.py scenarios.jsonc observe.h) stage-2/driver/bin/object_jobs.wove worker/worker.wove $(wildcard worker/pool/*.wove worker/thread/*.wove) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
+$(STAGE2)/object-jobs: $(addprefix $(OBJECT_JOB_FIXTURES)/,main.wove stage.py tool.py scenarios.jsonc observe.h) stage-2/driver/bin/object_jobs.wove $(LIB_WORKER_INPUTS) $(STAGE2)/object-jobs-observe.o $(TEST_COMPILER)
 	$(PYTHON) "$(OBJECT_JOB_FIXTURES)/stage.py" "$(STAGE2)/object-jobs-input"
 	"$(TEST_COMPILER)" build "$(STAGE2)/object-jobs-input/main.wove" $(foreach flag,$(CFLAGS),--cflag=$(call shell_quote,$(flag))) --cflag=-Dmalloc=object_fixture_malloc --link "$(STAGE2)/object-jobs-observe.o" -o "$@"
 
@@ -2389,7 +2391,7 @@ $(addprefix $(STAGE1)/bridge_types/original_cstr/,main.c unterminated.c): $(OWNE
 
 # Verify the trusted seed's retained-worker ABI and cleanup independently of the final compiler.
 .PHONY: test-seed-workers
-test-seed-workers:
+test-seed-workers: $(LIB_WORKER_INPUTS)
 	sh tests/stage-1/workers/build.sh "$(CURDIR)" "$(PYTHON)" "$(CLANG)" "$(STAGE1)/workers"
 
 # Check compile-time environment values and selected static asset paths with standalone seed projects.

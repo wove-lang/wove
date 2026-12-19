@@ -53,7 +53,7 @@ def check(compiler, version, library_inputs):
 	with TemporaryDirectory(prefix="wove-self-host-check-only-") as temporary:
 		root = Path(temporary)
 		# Keep the compiler and native runtime complete in the isolated project.
-		for name in ("stage-2", "runtime", "worker"):
+		for name in ("stage-2", "runtime"):
 			shutil.copytree(source / name, root / name)
 		# Use the same library sources that Make tracks for compiler builds.
 		for name in library_inputs:
