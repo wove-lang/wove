@@ -586,8 +586,9 @@ diagnoses access to unavailable members.
   non-submission. Use `SIGEV_NONE` without a payload or `SIGEV_SIGNAL`
   with an explicit signal number and integer `EventValue`. Notification
   selectors must originate in `<signal.h>`, including through immutable aliases.
-  Only active
-  requests and a non-ignored list notification require this proof.
+  Only active requests and a non-ignored list notification require this proof.
+  Compare a poll against `EINPROGRESS` from `<errno.h>` or an immutable
+  alias of that declaration before collecting a completed request.
   `SIGEV_THREAD` requires the integer arm, a checked callback and null
   attributes. Delivery never releases the request, its backing or the
   list attachment. Collect every accepted result independently.

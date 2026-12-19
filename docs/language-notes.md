@@ -5214,7 +5214,9 @@ exclusively and its payloads for reading.
 ```
 
 Test the original submission result directly against zero. Poll the same
-request against the declared native pending constant. The unequal edge
+request against the native pending constant declared or privately imported
+by the bridge. Immutable aliases of that declaration work. A same-named
+constant from a different provider cannot prove completion. The unequal edge
 allows one collection, including when the operation completed with an
 error. A `cancel` argument can also be nullable. Neither cancellation nor a
 `wait` call releases a request. Pending requests, uncollected results and
