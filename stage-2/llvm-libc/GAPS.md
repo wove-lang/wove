@@ -360,6 +360,10 @@ spellings for `Membership6`. Linux `OptionInt` rows include
 `IP_BIND_ADDRESS_NO_PORT`, `IP_RECVERR`, `IP_RECVORIGDSTADDR`,
 `IP_PASSSEC`, `IPV6_MTU`, `IPV6_MTU_DISCOVER` and `IPV6_RECVERR`.
 `IP_MTU` is query-only. Path MTU queries need a connected socket.
+For TCP options, import `IPPROTO_TCP` from `netinet/in.h` and the option
+from `netinet/tcp.h`. Both calls accept `OptionInt` for `TCP_NODELAY`,
+`TCP_MAXSEG`, `TCP_KEEPINTVL` and `TCP_KEEPCNT`. For the keepalive idle
+time use `TCP_KEEPALIVE` on Darwin and `TCP_KEEPIDLE` on Linux.
 Other options retain the explicit byte view contract.
 
 ### File status timestamps
