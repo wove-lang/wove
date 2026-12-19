@@ -2391,7 +2391,7 @@ $(addprefix $(STAGE1)/bridge_types/original_cstr/,main.c unterminated.c): $(OWNE
 
 # Verify the trusted seed's retained-worker ABI and cleanup independently of the final compiler.
 .PHONY: test-seed-workers
-test-seed-workers:
+test-seed-workers: $(LIB_WORKER_INPUTS)
 	sh tests/stage-1/workers/build.sh "$(CURDIR)" "$(PYTHON)" "$(CLANG)" "$(STAGE1)/workers"
 
 # Check compile-time environment values and selected static asset paths with standalone seed projects.
