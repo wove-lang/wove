@@ -479,6 +479,12 @@ void wvrt_check_c_field(int valid, int32_t file, uint32_t start, uint32_t end) {
 	if (!valid) wvrt_trap_at_span(file, start, end, "unexpected C record field value");
 }
 
+// Accept only a nonempty string whose first terminator fits inside its own member.
+void wvrt_check_nonempty_cstr(const void *field, size_t count, int32_t file, uint32_t start, uint32_t end) {
+	const unsigned char *bytes = field;
+	wvrt_check_c_field(count > 0 && bytes[0] != 0 && memchr(bytes, 0, count) != NULL, file, start, end);
+}
+
 // The caller serializes access, including foreign reentry. A failed initialization still spends this object.
 void *wvrt_start_storage(void *data, size_t capacity, bool *attempted, uintmax_t bytes,
 	uint32_t minimum, int32_t file, uint32_t start, uint32_t end) {

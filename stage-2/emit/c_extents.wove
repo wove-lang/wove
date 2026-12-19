@@ -12,6 +12,7 @@
 	(use wove-file "../scalar/expression_rows.wove" (only (type ScalarExpression)))
 	(use wove-file "../scalar/function_rows.wove" (only (type ScalarFunction) (type ScalarParameter)))
 	(use wove-file "../scalar/records.wove" (only place_reference_target is_native_integer is_writable_slice is_mutable_place_reference (type ScalarRecord)))
+	(use wove-file "../source/c_snapshots.wove" (only input_guard))
 	(use wove-file "../source/scan.wove" (only (type SourceNode)))
 	(use wove-file "../source/types.wove" (only is_128bit_integer))
 	(use wove-file "../text/write_result.wove" (only (type WriteResult)))
@@ -43,6 +44,7 @@
 	(let region_exact "wvrt_region_exact(")
 	(let region_allowed "wvrt_region_allowed(")
 	(let region_flags "wvrt_region_flags(")
+	(let text_check "WVRT_CHECK_NONEMPTY_CSTR(")
 	(let field_check "wvrt_check_c_field(")
 	(let field_access "->")
 	(let field_equal "==")
@@ -124,10 +126,10 @@
 	(let nonzero_check "wvrt_check_c_nonzero(")
 	(let incoming_check "wvrt_check_c_nonnull_byte_pointer(*")
 
-	(fn open_field_guard (params (source &[]u8) (nodes &[]SourceNode) (argument i32) (field SourceNode) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
+	(fn open_field_guard (params (prefix &[]u8) (source &[]u8) (nodes &[]SourceNode) (argument i32) (field SourceNode) (output (mut []u8)) (offset WriteResult) (name_plan &NamePlan) (writing bool)) (returns WriteResult)
 		(@doc "Read the named member from the captured record after all arguments have been evaluated.")
 		(body
-			(let start (call c_literal_text &field_check (&mut output) offset writing))
+			(let start (call c_literal_text &prefix (&mut output) offset writing))
 			(let record
 				(call write_temporary_name &nodes argument (&mut output) start &name_plan writing))
 			(let access (call c_literal_text &field_access (&mut output) record writing))
@@ -481,8 +483,8 @@
 							(let node nodes[argument.to-u32])
 							(set cursor
 								(call open_field_guard
-									&source &nodes argument field (&mut output) cursor &name_plan
-									writing))
+									&field_check &source &nodes argument field (&mut output) cursor
+									&name_plan writing))
 							(set cursor
 								(call c_literal_text &field_equal (&mut output) cursor writing))
 							(set cursor
@@ -496,32 +498,51 @@
 									(:sub node/end caller/source_base) writing))
 							(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
 
-					(if
-						(:and?
-							tag.not-ltz?
-							nodes[nodes[tag.to-u32]/parent.to-u32]/next_sibling.not-ltz?)
-						(@doc "A declared length member must agree with the captured complete object before native entry.")
+					(if tag.not-ltz?
+						(@doc "Check each optional guard on the captured original object before converting the pointer.")
 						(then
-							(let clause nodes[nodes[tag.to-u32]/parent.to-u32]/next_sibling)
-							(let field
-								nodes[nodes[nodes[clause.to-u32]/first_child.to-u32]/next_sibling.to-u32])
+							(let-mut guard nodes[nodes[tag.to-u32]/parent.to-u32]/next_sibling)
 							(let node nodes[argument.to-u32])
-							(set cursor
-								(call open_field_guard
-									&source &nodes argument field (&mut output) cursor &name_plan
-									writing))
-							(set cursor
-								(call c_literal_text &field_size (&mut output) cursor writing))
-							(set cursor
-								(call write_temporary_name
-									&nodes argument (&mut output) cursor &name_plan writing))
-							(set cursor (call c_byte (&mut output) cursor 41u8 writing))
-							(set cursor
-								(call close_runtime_call
-									(&mut output) cursor caller/file
-									(:sub node/start caller/source_base)
-									(:sub node/end caller/source_base) writing))
-							(set cursor (call c_byte (&mut output) cursor 59u8 writing))))
+
+							(while guard.not-ltz?
+								(@doc "The declaration permits at most one length and one text guard.")
+								(body
+									(let clause nodes[guard.to-u32])
+
+									(match (call input_guard &source &nodes clause)
+										(@doc "Each guard has its own native field operation and shares the original borrow span.")
+										(case Invalid (break))
+										(case Text
+											(let member)
+											(set cursor
+												(call open_field_guard
+													&text_check &source &nodes argument
+													nodes[member.to-u32] (&mut output) cursor
+													&name_plan writing)))
+										(case Length
+											(let member)
+											(set cursor
+												(call open_field_guard
+													&field_check &source &nodes argument
+													nodes[member.to-u32] (&mut output) cursor
+													&name_plan writing))
+											(set cursor
+												(call c_literal_text
+													&field_size (&mut output) cursor writing))
+											(set cursor
+												(call write_temporary_name
+													&nodes argument (&mut output) cursor &name_plan
+													writing))
+											(set cursor
+												(call c_byte (&mut output) cursor 41u8 writing))))
+
+									(set cursor
+										(call close_runtime_call
+											(&mut output) cursor caller/file
+											(:sub node/start caller/source_base)
+											(:sub node/end caller/source_base) writing))
+									(set cursor (call c_byte (&mut output) cursor 59u8 writing))
+									(set guard clause/next_sibling)))))
 
 					(let capacity
 						(match mode

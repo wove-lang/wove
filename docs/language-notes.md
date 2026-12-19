@@ -4260,10 +4260,15 @@ Two optional owner declarations describe readable fields of a live walk item.
   The size conversion must name the same local directly. A copied count,
   an equal-sized second object or a partial length does not qualify.
   After argument evaluation the captured tag must equal the named native
-  constant. A final `(length sin_len)` clause also checks that distinct
+  constant. An optional `(length sin_len)` clause also checks that distinct
   integer member against the full native byte size. The caller initializes
   both members. Invalid values stop at the checked field guard before C,
   without producing a native status or setting a substitute errno.
+  A final `(nonempty-cstr sun_path)` clause requires an inline byte array
+  with a nonzero first byte and a NUL inside its native capacity. For
+  example, `(c-ext-bounded-as SocketAddress (sun_family AF_UNIX) (length sun_len) (nonempty-cstr sun_path))`
+  checks all three fields on the same captured loan. The length remains
+  the full object size. No pathname length is calculated or supplied.
 
 These declarations grant no arbitrary dereference, retention, or transfer
 of ownership. Copies of the fields and independent numeric expressions do
