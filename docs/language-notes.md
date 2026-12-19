@@ -1908,6 +1908,20 @@ as the two selectors. The caller supplies the actual native integer or
 plain native record. An identical declaration in another provider does
 not match, even if it uses the same C spelling.
 
+If a pair supports several object types, put them in a single row.
+For example, the following row accepts the indexed form on Linux.
+
+```wove
+("<netinet/in.h>" IPPROTO_IP IP_ADD_MEMBERSHIP
+  (one-of (type Membership4) (type IndexedMembership4 (@pragma (cfg (os "linux"))))))
+```
+
+List at least two alternatives and keep at least one active on each
+target. Bare names use the function's bridge scope. Qualified type
+alternatives can carry a target guard. Repeating an active type through
+an alias or repeating a selector pair is an error. Each loan uses the
+exact size of its selected type.
+
 For a direct loan, both constants and the nominal native record or
 integer alias must match the same row. A different alias with the same
 size cannot substitute for the declared object. Import aliases preserve identity. The original
