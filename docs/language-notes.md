@@ -4543,6 +4543,14 @@ Changing the length variable later cannot change the saved count.
 Copies and embedded records retain the native layout without inheriting
 read permission. Field stores and field loans are unavailable.
 
+For an optional bounded pair, mark the storage formal with
+`(c-ext-nonnegative-output)` and the writer with
+`(c-ext-nullable-bounded-output address length)`. The same prefix
+guarantee applies on any nonnegative `i32` return, including zero.
+Test the direct result or its original immutable binding. A successful
+call with two null arguments grants no new read permission. The caller
+keeps the native return value in either case.
+
 A pointer owner can lend its handle to another owner type in the same
 bridge with `(c-ext-owned (drop pclose) (borrow-as File))`. The bridge
 author guarantees compatible shared pointer use. Only an explicit shared

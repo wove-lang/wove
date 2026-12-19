@@ -10,7 +10,8 @@ struct packet {
 // Report one complete member even when the caller supplied space for both.
 static inline int collect(size_t *length, void *target) {
     struct packet *packet = target;
-    if (*length < sizeof *packet) return 1;
+    if (!target && !length) return 0;
+    if (*length < sizeof *packet) return -1;
     packet->first = 42;
     *length = offsetof(struct packet, second);
     return 0;
