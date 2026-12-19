@@ -2271,6 +2271,20 @@ wvrt_array *wvrt_snapshot_record_cstr_at_span(const char *wvrttext, bool wvrtreq
 	return wvrt_snapshot_borrowed_cstr_at_span(wvrttext != NULL ? wvrttext : "", wvrtfile, wvrtstart, wvrtend);
 }
 
+// Only a successful return of the supplied byte destination permits a bounded copy.
+wvrt_array *wvrt_snapshot_destination_cstr_at_span(const char *text, wvrt_slice view,
+	int32_t file, uint32_t start, uint32_t end) {
+	// Native failure leaves the caller's storage unexamined.
+	if (text == NULL) {
+		return NULL;
+	}
+	// Neither private scratch space nor an interior address carries the supplied capacity.
+	if (text != view.wvrt_items || view.wvrt_element_size != 1) {
+		wvrt_trap_at_span(file, start, end, "invalid C text destination");
+	}
+	return wvrt_snapshot_bounded_cstr_at_span(text, view.wvrt_length, file, start, end);
+}
+
 // Scan only through the first terminator or the declared inline field capacity.
 wvrt_array *wvrt_snapshot_bounded_cstr_at_span(const char *wvrttext, size_t wvrtcapacity,
 	int32_t wvrtfile, uint32_t wvrtstart, uint32_t wvrtend) {

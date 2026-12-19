@@ -10,7 +10,7 @@
 
 	(use wove-lib "lib:base/base10" (only read_decimal_digits))
 	(use wove-lib "lib:bytes" (only bytes_equal_span))
-	(use wove-file "../c/arguments.wove" (only process_storage_mode is_c_null_mode is_c_value_mode is_c_scanned_array_mode is_c_bytes_mode is_c_storage_mode (value c_open_variadic_tail) is_c_string_view_mode))
+	(use wove-file "../c/arguments.wove" (only (value c_constant_array_count) process_storage_mode is_c_null_mode is_c_value_mode is_c_scanned_array_mode is_c_bytes_mode is_c_storage_mode (value c_open_variadic_tail) is_c_string_view_mode))
 	(use wove-file "../c/gather.wove" (only accepts_vector_storage checked_vector_access (type NativeVectorAccess)))
 	(use wove-file "../c/mode.wove" (only (type StorageSelection) (type RuntimeDivisor) (type StateExtent) (type InputSource) (type CArgumentMode)))
 	(use wove-file "../diagnostics/array_initializers.wove" (only array_initializer_count_context))
@@ -27,7 +27,7 @@
 	(use wove-file "../source/c_formals.wove" (only find_c_fixed_formal next_c_value_formal))
 	(use wove-file "../source/c_headers.wove" (only native_callback_signature read_c_native_parameter (type CRecordScope) (value no_c_record_cache) read_c_named_type read_c_result_type read_c_array_constants read_c_function find_c_declaration_exact))
 	(use wove-file "../source/c_interiors.wove" (only read_c_interior_result read_c_interior_output))
-	(use wove-file "../source/c_markers.wove" (only (value text_slot_marker) (value thread_callback_directive) (value initializer_marker) (value handle_query_marker) (value thread_input_marker) (value text_selector_marker) read_fresh_owner (value discard_marker) (value sequence_marker) (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
+	(use wove-file "../source/c_markers.wove" (only (value text_slot_marker) (value thread_callback_directive) (value initializer_marker) (value handle_query_marker) (value thread_input_marker) (value text_destination_marker) (value text_selector_marker) read_fresh_owner (value discard_marker) (value sequence_marker) (value ambient_marker) read_c_marker read_c_presence_only read_c_static_result read_c_text_result read_c_immediate_result read_c_immediate_reader))
 	(use wove-file "../source/c_names.wove" (only c_function_opening native_symbol_start native_symbol_end))
 	(use wove-file "../source/c_owners.wove" (only owns_elements owns_records owns_bytes owns_bits owns_region has_storage is_c_storage_type read_c_owner))
 	(use wove-file "../source/c_record_in.wove" (only read_c_record_in))
@@ -3977,7 +3977,7 @@
 				(then (return (call entry_at result_node -1i32 23u32))))
 
 			(let-mut state_slot -1i32)
-			(let-mut has_text_selector false)
+			(let-mut has_conditional_text false)
 
 			(for (let ordinal) (range next_param limit)
 				(@doc "Check list and allocation slot roles against the complete native signature.")
@@ -4157,32 +4157,56 @@
 						(call read_c_marker
 							&arena &nodes (call form_parts &arena &nodes nodes[site.to-u32])
 							&text_selector_marker))
+					(let destination
+						(call read_c_marker
+							&arena &nodes (call form_parts &arena &nodes nodes[site.to-u32])
+							&text_destination_marker))
 
-					(if (:or? grant/error.nez? grant/present)
-						(@doc "A single by-value selector may refine only a fixed immediate pointer without another copy or presence contract.")
+					(if
+						(:or?
+							grant/error.nez?
+							grant/present
+							destination/error.nez?
+							destination/present)
+						(@doc "Only one formal may authorize a conditional text copy from a fixed immediate result.")
 						(then
 							(if
 								(:or?
 									grant/error.nez?
-									has_text_selector
+									destination/error.nez?
+									(:and? grant/present destination/present)
+									has_conditional_text
 									contracts/macro
 									contracts/variadic.nez?
 									immediate/present.not?
 									text_result/present
-									presence/present
+									(:and? grant/present presence/present)
 									slot_result/present
 									snapshot/active
 									(:not? (call is_scoped_native_pointer &records result_type))
-									(:not? (call is_native_integer item/type))
 
 									(match item/c_mode
-										(@doc "The constant must reach the native function unchanged.")
-										(case Value false)
+										(@doc "Require either an unchanged integer selector or a bounded writable destination whose byte width is checked before copying.")
+										(case Value
+											(:or?
+												destination/present
+												(:not? (call is_native_integer item/type))))
+										(case NullableArray
+											(:or?
+												grant/present
+												(:ne? item/c_count c_constant_array_count)
+												(:not? (call is_writable_slice item/type))))
+										(case NullableScaledArray
+											(let bound)
+											(:or?
+												grant/present
+												(:lt? bound/bias bound/divisor)
+												(:not? (call is_writable_slice item/type))))
 										(case _ true)))
-								(@doc "Reject an ambiguous or adapted selector at its declaration.")
+								(@doc "Reject ambiguous or unsupported text contracts at the formal.")
 								(then (return (call entry_at nodes[site.to-u32] -1i32 23u32))))
 
-							(set has_text_selector true)))
+							(set has_conditional_text true)))
 
 					(match item/c_mode
 						(@doc "Require matching nominal ownership after resolving the native result declaration.")
@@ -4482,7 +4506,7 @@
 							presence/present
 							slot_result/present
 							text_result/present
-							has_text_selector
+							has_conditional_text
 							(if (call is_native_owner result_type)
 								(@doc "An independent allocation shares only the element type of the staged terminated input.")
 								(then
