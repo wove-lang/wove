@@ -4287,17 +4287,28 @@ Two optional owner declarations describe readable fields of a live walk item.
   synchronously without mutation, retention or returning an alias. Only
   the resolved target type qualifies, including through renamed imports.
   The size conversion must name the same local directly. A copied count,
-  an equal-sized second object or a partial length does not qualify.
+  an equal-sized second object or an unchecked partial length does not qualify.
   After argument evaluation the captured tag must equal the named native
   constant. An optional `(length sin_len)` clause also checks that distinct
-  integer member against the full native byte size. The caller initializes
+  integer member against the supplied byte count. The caller initializes
   both members. Invalid values stop at the checked field guard before C,
   without producing a native status or setting a substitute errno.
   A final `(nonempty-cstr sun_path)` clause requires an inline byte array
   with a nonzero first byte and a NUL inside its native capacity. For
   example, `(c-ext-bounded-as SocketAddress (sun_family AF_UNIX) (length sun_len) (nonempty-cstr sun_path))`
-  checks all three fields on the same captured loan. The length remains
-  the full object size. No pathname length is calculated or supplied.
+  checks all three fields on the same captured loan.
+* A fixed unary native length producer may mark its sole shared record
+  parameter with `(c-ext-record-length)`. The record must declare the
+  nonempty inline text guard above. Wove validates that member before
+  evaluating the operation, including standalone calls. The bridge
+  promises a read-only, nonretaining measurement of the record prefix
+  through this text. The result must be a native integer. Wove checks
+  the original result is positive and fits the complete record before
+  converting it. Pass the direct call immediately after the same
+  shared local, as in
+  `(call bind fd &addr (int:convert SockLen (call SUN_LEN &addr)))`.
+  If present, set the length member beforehand. An earlier stored
+  measurement cannot replace this direct argument.
 
 These declarations grant no arbitrary dereference, retention, or transfer
 of ownership. Copies of the fields and independent numeric expressions do
