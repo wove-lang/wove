@@ -20,7 +20,7 @@
 	(use wove-file "./array_extent.wove" (only no_array_extent (type ArrayExtent)))
 	(use wove-file "./binding_hash.wove" (only binding_key_mix))
 	(use wove-file "./c_dependencies.wove" (only connect_bridge_dependency))
-	(use wove-file "./c_dependency_paths.wove" (only scoped_uses count_bridge_uses type_dependency_use (type CDependencyProvider) (type BridgeUse)))
+	(use wove-file "./c_dependency_paths.wove" (only scoped_uses count_bridge_uses type_dependency_use (type CTypeUse) (type CDependencyProvider) (type BridgeUse)))
 	(use wove-file "./c_headers.wove" (only member_export (type MemberExport) header_match (type HeaderMatch) (type CMemberRead) (type CMemberResolution) (type CRecordScope) find_c_record_dependency find_c_header find_header_kind find_c_declaration find_c_member))
 	(use wove-file "./c_scope.wove" (only connect_bridge_overlay))
 	(use wove-file "./extent.wove" (only immutable_extent_value))
@@ -387,10 +387,11 @@
 			(form FormCheck)))
 
 	(enum CModuleScope
-		(@doc "A clean unresolved native call bound may require its ordinary declaring module to be reached before validation can complete.")
+		(@doc "A demanded native dependency can require a declaring module for a bound or another private provider for a forwarded type.")
 		(variants
 			(Ready)
-			(Required i32)))
+			(Required i32)
+			(Forwarded BridgeUse)))
 
 	(struct GraphRead
 		(@doc "Advance graph construction or retain the original failure, optional requested provider key or selected bridge declaration, bridge-formal witness and declaring-module activation requirement.")
@@ -1905,7 +1906,84 @@
 
 			(return count)))
 
-	(fn resolve_c_record_request (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (nodes (mut []SourceNode)) (retained (mut []SourceNode)) (providers &[]CDependencyProvider) (record i32) (bindings (mut []GraphBinding)) (offset i32) (active (mut []i32)) (depth i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32))) (returns GraphRead)
+	(let export_spelling "re-export")
+
+	(fn c_dependency_pending (params (read GraphRead)) (returns bool)
+		(@doc "Propagate a new scope request through nested record and private type lookups before linking any incomplete declaration.")
+		(body
+			(match read/module_scope
+				(@doc "Forwarded types retry in the enclosing native scope, without manufacturing an import error.")
+				(case Forwarded (let _) (return true))
+				(case _ (return read/error.gtz?)))))
+
+	(fn private_type_export (params (arena &[]u8) (files &[]SuppliedFile) (providers &[]CDependencyProvider) (requested (mut CTypeUse)) (name SourceNode) (offset i32) (capacity u32) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
+		(@doc "Resolve a demanded private selector through the same public path as a module import. Only the canonical provider changes, never the private spelling.")
+		(body
+			(let first requested/use)
+			(let input files[first/file.to-u32])
+			(let keyword
+				(call bytes_find &arena[input/source_start..input/source_end] &export_spelling 0u32))
+
+			(if (:and? first/default_file.ltz? keyword.none?)
+				(@doc "Ordinary private imports already have their defining provider and interval.")
+				(then (return (call graph_read offset 0u32 0u32 0u32))))
+
+			(let-mut exact
+				(GraphSelector:new
+					(reason DiagnosticReason:None) (original_start name/start)
+					(original_end name/end) (local_start name/start) (local_end name/end)
+					(local_bare true) (error 0u32)
+					(namespace (NamespaceRequest:Exact DeclarationNamespace:Type))
+					(local_node -1i32)))
+			(let header
+				(HeaderMatch:new
+					(file first/file) (node first/node) (start first/header_start)
+					(end first/header_end) (error 0u32) (default_file first/default_file)
+					(default_node first/default_node) (replace false)))
+			(let-mut cause (call no_source_failure))
+			(let-mut path ([]CScopeVisit:alloc capacity))
+			(let chosen
+				(call resolve_export
+					&arena &files &arena header (&mut exact) context &flags (&mut syntax)
+					(&mut path) (&mut cause)))
+
+			(if chosen/error.gtz?
+				(@doc "Keep the defining provider's file-local diagnostics for cycles, invalid guards and missing targets.")
+				(then
+					(let-mut failure (call graph_read offset chosen/start chosen/end chosen/error))
+					(set failure/file chosen/file)
+					(return (call graph_read_with_reason failure cause/reason))))
+
+			(if (:and? (:eq? chosen/file first/file) (:eq? chosen/node first/node))
+				(@doc "A local type keeps the original provider and its already checked prerequisites.")
+				(then (return (call graph_read offset 0u32 0u32 0u32))))
+
+			(let target
+				(BridgeUse:new
+					(owner first/owner) (first -1i32) (start first/start) (end first/end)
+					(file chosen/file) (node chosen/node) (header_start chosen/start)
+					(header_end chosen/end) (default_file chosen/default_file)
+					(default_node chosen/default_node)))
+
+			(for (let provider) &providers
+				(@doc "The selected file and bridge row identify the defining provider independently of its public spelling.")
+				(body
+					(if
+						(:and?
+							(:eq? provider/header/file chosen/file)
+							(:eq? provider/header/node chosen/node))
+						(@doc "The private alias remains connected to the original selector site.")
+						(then
+							(set requested/use target)
+							(set requested/first provider/first)
+							(set requested/limit provider/limit)
+							(return (call graph_read offset 0u32 0u32 0u32))))))
+
+			(let-mut pending (call graph_read offset 0u32 0u32 0u32))
+			(set pending/module_scope (CModuleScope:Forwarded target))
+			(return pending)))
+
+	(fn resolve_c_record_request (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (nodes (mut []SourceNode)) (retained (mut []SourceNode)) (providers &[]CDependencyProvider) (record i32) (bindings (mut []GraphBinding)) (offset i32) (active (mut []i32)) (depth i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32)) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Complete one demanded canonical record graph and retain its successful visited identities for all later selected members in this scope.")
 		(body
 			(let owner (call c_scope_owner &trees record))
@@ -1928,9 +2006,9 @@
 								(call resolve_private_c_type
 									&arena &files &trees (&mut nodes) (&mut retained) &providers
 									site (&mut bindings) count (&mut active) depth context &flags
-									(&mut memo) (&mut memo_count)))
+									(&mut memo) (&mut memo_count) (&mut syntax)))
 
-							(if resolved/error.gtz?
+							(if (call c_dependency_pending resolved)
 								(@doc "Nested prerequisite demand retains the existing implicit export namespace and original private selection evidence.")
 								(then
 									(let-mut failure resolved)
@@ -1971,7 +2049,7 @@
 					&files &trees owner count nodes[record.to-u32]/start nodes[record.to-u32]/end
 					23u32))))
 
-	(fn resolve_private_c_type (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (nodes (mut []SourceNode)) (retained (mut []SourceNode)) (providers &[]CDependencyProvider) (site i32) (bindings (mut []GraphBinding)) (offset i32) (active (mut []i32)) (depth i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32))) (returns GraphRead)
+	(fn resolve_private_c_type (params (arena &[]u8) (files &[]SuppliedFile) (trees &[]CScopeTree) (nodes (mut []SourceNode)) (retained (mut []SourceNode)) (providers &[]CDependencyProvider) (site i32) (bindings (mut []GraphBinding)) (offset i32) (active (mut []i32)) (depth i32) (context SelectionContext) (flags &[]u8) (memo (mut []i32)) (memo_count (mut i32)) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Resolve one demanded private type through the canonical reader, recursively completing only its exact typed requests and caching successful links.")
 		(body
 			(let owner (call c_scope_owner &trees site))
@@ -2001,12 +2079,22 @@
 			(:set active depth.to-u32 site)
 
 			(match (call type_dependency_use &arena &nodes owner site &providers)
-				(@doc "Demand uses only the provider chosen by eager planning, including replacement and overlay decisions.")
+				(@doc "Start at the provider chosen by the private import, including replacement and overlay decisions.")
 				(case Missing
 					(return
 						(call c_scope_error &files &trees owner offset name/start name/end 23u32)))
 				(case Found
-					(let requested)
+					(let original)
+					(let-mut requested original)
+					(let selected
+						(call private_type_export
+							&arena &files &providers (&mut requested) name offset bindings.len
+							context &flags (&mut syntax)))
+
+					(if (call c_dependency_pending selected)
+						(@doc "Retry an absent provider before using its temporary tree indices. Forwarding diagnostics retain the defining file.")
+						(then (return selected)))
+
 					(let use requested/use)
 					(let bridge (:add trees[use/file.to-u32]/base use/node))
 					(let-mut count offset)
@@ -2029,9 +2117,10 @@
 										(call resolve_private_c_type
 											&arena &files &trees (&mut nodes) (&mut retained)
 											&providers child (&mut bindings) count (&mut active)
-											depth.inc context &flags (&mut memo) (&mut memo_count)))
+											depth.inc context &flags (&mut memo) (&mut memo_count)
+											(&mut syntax)))
 
-									(if resolved/error.gtz?
+									(if (call c_dependency_pending resolved)
 										(@doc "Preserve the nested import's original primary and provider evidence; prerequisite failures retain their existing implicit namespace.")
 										(then
 											(let-mut failure resolved)
@@ -2045,9 +2134,10 @@
 										(call resolve_c_record_request
 											&arena &files &trees (&mut nodes) (&mut retained)
 											&providers record (&mut bindings) count (&mut active)
-											depth.inc context &flags (&mut memo) (&mut memo_count)))
+											depth.inc context &flags (&mut memo) (&mut memo_count)
+											(&mut syntax)))
 
-									(if resolved/error.gtz?
+									(if (call c_dependency_pending resolved)
 										(@doc "A demanded private record retains the field dependency's original diagnostic packet.")
 										(then (return resolved)))
 
@@ -2154,9 +2244,9 @@
 								(call resolve_private_c_type
 									&arena &files &trees (&mut nodes) (&mut original) &providers
 									site (&mut bindings) count (&mut active) 0i32 context &flags
-									(&mut memo) (&mut memo_count)))
+									(&mut memo) (&mut memo_count) (&mut syntax)))
 
-							(if resolved/error.gtz?
+							(if (call c_dependency_pending resolved)
 								(@doc "Private dependency failures carry their original authored import and provider evidence to the graph caller.")
 								(then (return (CGraphMemberRead:DependencyFailure resolved))))
 
@@ -2167,9 +2257,9 @@
 								(call resolve_c_record_request
 									&arena &files &trees (&mut nodes) (&mut original) &providers
 									record (&mut bindings) count (&mut active) 0i32 context &flags
-									(&mut memo) (&mut memo_count)))
+									(&mut memo) (&mut memo_count) (&mut syntax)))
 
-							(if resolved/error.gtz?
+							(if (call c_dependency_pending resolved)
 								(@doc "A selected member's native record dependencies complete before its binding is published.")
 								(then (return (CGraphMemberRead:DependencyFailure resolved))))
 
@@ -2425,7 +2515,7 @@
 					selector/original_start selector/original_end context &flags))))
 
 	(fn resolve_export (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (initial HeaderMatch) (selector (mut GraphSelector)) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts)) (path (mut []CScopeVisit)) (cause (mut SourceFailure))) (returns HeaderMatch)
-		(@doc "Follow one unchanged spelling at a time. Private type prerequisites never enter this path.")
+		(@doc "Follow one unchanged spelling and namespace for a public import or a demanded private type.")
 		(body
 			(let-mut namespace DeclarationNamespace:Function)
 
@@ -2555,8 +2645,6 @@
 
 							(:set selector/namespace (NamespaceRequest:Exact namespace))
 							(set current next)))))))
-
-	(let export_spelling "re-export")
 
 	(fn resolve_c_header_operation (params (arena &[]u8) (files &[]SuppliedFile) (source &[]u8) (importer i32) (edge GraphUse) (selectors &[]GraphSelector) (bindings (mut []GraphBinding)) (offset i32) (context SelectionContext) (flags &[]u8) (syntax (mut []FileFacts))) (returns GraphRead)
 		(@doc "Validate a declared project key or resolve a C header use before checking its members.")
@@ -3697,11 +3785,50 @@
 					(:set visiting
 						depth.to-u32
 						(CScopeVisit:new (file header/file) (node header/node)))
-					(return
-						(call bind_c_extended_scope
-							&arena &files &source importer header edge &selectors &flat &uses
-							plan/count (&mut trees) (&mut bindings) offset context (&mut visiting)
-							depth.inc &flags (&mut syntax)))))
+					(let-mut count plan/count)
+
+					(while true
+						(@doc "Retry only when a demanded private selector reaches a previously absent provider. Every retry adds a distinct include to this bounded plan.")
+						(body
+							(let read
+								(call bind_c_extended_scope
+									&arena &files &source importer header edge &selectors &flat
+									&uses count (&mut trees) (&mut bindings) offset context
+									(&mut visiting) depth.inc &flags (&mut syntax)))
+
+							(match read/module_scope
+								(@doc "Ordinary selections and module-level requests keep their existing publication path.")
+								(case Forwarded
+									(let target)
+
+									(if (:not-lt? count bindings.len.to-i32)
+										(@doc "Retain the graph reader's retryable destination limit.")
+										(then
+											(return
+												(call graph_read offset edge/start edge/end 16u32))))
+
+									(let-mut extended ([]BridgeUse:alloc count.inc.to-u32))
+
+									(for (let index prior) &uses[0u32..count.to-u32]
+										(@doc "Retain original imports and any already demanded public paths in order.")
+										(body
+											(:set extended index prior)))
+
+									(:set extended count.to-u32 target)
+									(set uses (move extended))
+									(set count count.inc)
+									(set trees ([]CScopeTree:alloc files.len))
+									(:set trees
+										header/file.to-u32
+										(CScopeTree:new (base 0i32) (rows rows)))
+
+									(if fallback.not-ltz?
+										(@doc "Restore the primary overlay before reserving the expanded set of provider ranges.")
+										(then
+											(:set trees
+												fallback.to-u32
+												(CScopeTree:new (base rows) (rows extra))))))
+								(case _ (return read)))))))
 
 			(return
 				(call bind_c_members
@@ -4121,6 +4248,7 @@
 											(match bound/module_scope
 												(@doc "A C-header-only provider resolves ordinary value imports through the same module traversal as Wove result layouts, before the original selection is retried.")
 												(case Ready)
+												(case Forwarded (let _))
 												(case Required
 													(let path)
 
