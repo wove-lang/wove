@@ -569,7 +569,9 @@ diagnoses access to unavailable members.
   [`aio_init`](https://man7.org/linux/man-pages/man3/aio_init.3.html)
   before other asynchronous I/O calls for the process-wide hints to take
   effect. Initialize the unused fields to zero. The call returns void.
-  Fixed lists require known member selectors and a literal submission count.
+  Fixed lists require known member selectors and a proven submission count.
+  Use an i32 literal prefix or the checked i32 length of the submitted
+  list itself. Both permit immutable local aliases.
   On partial failure each possible submission remains pinned. Returning
   after partial failure still needs proof of individual acceptance and
   non-submission. Use `SIGEV_NONE` without a payload or `SIGEV_SIGNAL`

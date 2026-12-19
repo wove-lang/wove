@@ -6,20 +6,20 @@
 	(use wove-file "../../c/gather.wove" (only (type NativeVectorAccess)))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Comparison) (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
+	(use wove-file "../../source/array_extent.wove" (only (type ArrayExtent) array_extent no_array_extent))
 	(use wove-file "../../source/integer_compare.wove" (only negative_test is_integer_comparison comparison_is_zero comparison_is_negated has_integer_predicate))
-	(use wove-file "../../source/literals.wove" (only read_integer_magnitude))
 	(use wove-file "../../source/scan.wove" (only (type SourceNode)))
-	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer))
+	(use wove-file "../expression_rows.wove" (only (type ScalarExpression) binding_initializer immutable_origin))
 	(use wove-file "../flow.wove" (only is_loop (type ScalarStatement)))
 	(use wove-file "../input_cases.wove" (only select_input_case))
-	(use wove-file "../integer_literals.wove" (only checked_i32_zero))
+	(use wove-file "../integer_literals.wove" (only checked_i32_zero checked_i32_word))
 	(use wove-file "../output/states.wove" (only (type OutputValidity) output_proven prove_output forget_record))
 	(use wove-file "../provenance/access.wove" (only provenance_access provenance_access_count))
 	(use wove-file "../provenance/context.wove" (only (type ProvenanceContext)))
 	(use wove-file "../provenance/flow.wove" (only (type ProvenanceFlow) provenance_binding))
 	(use wove-file "../provenance/grants/call_arguments.wove" (only (type CallLender) (type CallLenders) compatible_call_lenders))
 	(use wove-file "../provenance/scatter.wove" (only append_scatter_components))
-	(use wove-file "../records.wove" (only request_selector native_field_type (type ScalarRecord) is_record_type is_native_record record_index is_scoped_native_record_type place_reference_target is_mutable_place_reference))
+	(use wove-file "../records.wove" (only is_fixed_array request_selector native_field_type (type ScalarRecord) is_record_type is_native_record record_index is_scoped_native_record_type place_reference_target is_mutable_place_reference))
 	(use wove-file "../syntax.wove" (only same_name))
 	(use wove-file "./access.wove" (only independent_request_value valid_wait request_list))
 	(use wove-file "./calls.wove" (only (type RequestCall) request_call_count request_call_at))
@@ -358,35 +358,83 @@
 
 			(return MemberOperation:Unknown)))
 
+	(fn submission_prefix (params (source &[]u8) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (argument i32) (init i32) (bound i32)) (returns ArrayExtent)
+		(@doc "Prove the prefix of this fixed submission list without evaluating a caller expression.")
+		(body
+			(let type expressions[init.to-u32]/type)
+
+			(if (:not? (call is_record_type type))
+				(@doc "The list initializer must carry its canonical fixed layout.")
+				(then (return (call no_array_extent))))
+
+			(let layout records[(:to-u32 (call record_index type))])
+			(let count (call immutable_origin &nodes &statements &expressions bound))
+
+			(if (:or? (:not? (call is_fixed_array layout)) (:ne? count/type 5u32))
+				(@doc "Only an i32 prefix of a fixed array identifies the active members.")
+				(then (return (call no_array_extent))))
+
+			(if (call is_operation count/kind Operation:IntegerLiteral)
+				(@doc "Each checked nonnegative literal may select any prefix including zero.")
+				(then
+					(let value (call checked_i32_word &source count))
+
+					(if
+						(:or?
+							count/negative
+							(:gt? value layout/fixed_extent)
+							(:gt? value 2147483647u32))
+						(@doc "Reject an invalid prefix before recording any submission effects.")
+						(then (return (call no_array_extent))))
+
+					(return (call array_extent value))))
+
+			(if
+				(:or?
+					(:not? (call is_operation count/kind Operation:CheckedConversion))
+					count/first.ltz?
+					(:gt? layout/fixed_extent 2147483647u32))
+				(@doc "A full list must fit the original checked conversion to i32.")
+				(then (return (call no_array_extent))))
+
+			(let length (call immutable_origin &nodes &statements &expressions count/first))
+
+			(if
+				(:or?
+					(:not? (call is_operation length/kind Operation:ArrayLength))
+					length/first.ltz?)
+				(@doc "A computed count cannot certify the set of members.")
+				(then (return (call no_array_extent))))
+
+			(let receiver expressions[length/first.to-u32])
+
+			(if
+				(:and?
+					(call is_operation receiver/kind Operation:LocalReference)
+					(:eq? receiver/target expressions[argument.to-u32]/target))
+				(@doc "Equal dimensions alone do not identify the submitted list.")
+				(then (return (call array_extent layout/fixed_extent))))
+
+			(return (call no_array_extent))))
+
 	(fn submit_list (params (source &[]u8) (context (mut ProvenanceContext)) (nodes &[]SourceNode) (statements &[]ScalarStatement) (records &[]ScalarRecord) (expressions &[]ScalarExpression) (request RequestCall) (selector i32)) (returns bool)
 		(@doc "Pin each possibly submitted member of the checked prefix. A failed native call cannot establish rejection of any particular entry.")
 		(body
 			(let init (call request_list &nodes &statements &expressions request/argument))
 			(let bound nodes[request/argument.to-u32]/next_sibling)
 
-			(if
-				(:or?
-					init.ltz?
-					bound.ltz?
-					(:not?
-						(call is_operation expressions[bound.to-u32]/kind Operation:IntegerLiteral)))
-				(@doc "A dynamic prefix cannot prove which operations were submitted.")
-				(then (return false)))
-
-			(let literal expressions[bound.to-u32])
-
-			(if
-				(:or?
-					(:ne? literal/type 5u32)
-					literal/target.not-ltz?
-					literal/negative
-					(:not-lt? literal/start literal/end))
-				(@doc "A prefix needs a known nonnegative length.")
+			(if (:or? init.ltz? bound.ltz?)
+				(@doc "Require the original fixed list and its caller-supplied count.")
 				(then (return false)))
 
 			(let count
-				(call read_integer_magnitude
-					&source literal/start literal/end (:sub 0i32 literal/target)))
+				(call submission_prefix
+					&source &nodes &statements &records &expressions request/argument init bound))
+
+			(if count/known.not?
+				(@doc "A dynamic prefix cannot prove which operations were submitted.")
+				(then (return false)))
+
 			(let list
 				(call provenance_binding
 					&context/flow expressions[request/argument.to-u32]/target.to-u32.inc))
@@ -454,7 +502,7 @@
 
 			(let-mut slot expressions[init.to-u32]/first)
 
-			(for (let index) (range 0u32 count/low)
+			(for (let index) (range 0u32 count/value)
 				(@doc "Member identity and backing remain independent across a partial failure.")
 				(body
 					(if slot.ltz?

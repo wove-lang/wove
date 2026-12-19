@@ -5188,7 +5188,10 @@ collecting its members.
 `(c-ext-request submit-list opcode INPUT OUTPUT SKIP)` declares a selector
 field and three native constants. They select exclusive buffer access,
 shared access and no operation respectively. The next argument must be a
-nonnegative literal i32 count. Each selected member needs a fresh record
+nonnegative i32 count within the fixed list. Use a literal prefix or
+`(int:convert i32 slots.len)` for that exact list. Immutable local aliases
+preserve either count. The full length must fit i32 when converted.
+Each selected member needs a fresh record
 initializer with a known selector. Keep the list, requests and any final
 auxiliary record in the same scope. A supplied auxiliary record must be
 an independent native value and remains pinned to scope exit. A zero result
