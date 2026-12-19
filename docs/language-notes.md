@@ -1902,6 +1902,11 @@ keys such as `"./options.h"` cannot establish provider identity across
 directories and are excluded here. Unqualified rows continue to resolve
 through the bridge declaring the function.
 
+A guard on a whole row selects it before either constant or the storage
+type is resolved. For example, `(SOL_SOCKET (@pragma (cfg (os "macos")))
+SO_SNDLOWAT OptionInt)` admits this pair only on macOS. Inactive rows
+do not participate in duplicate checks. At least one row must remain active.
+
 In a qualified row, a bare storage name still resolves in the function's
 bridge. Use `(type Name)` to require the named type from the same provider
 as the two selectors. The caller supplies the actual native integer or
