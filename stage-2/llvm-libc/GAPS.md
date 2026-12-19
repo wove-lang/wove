@@ -1228,6 +1228,9 @@ literal backing and nullable data. Synchronize process-global access from
 creation through destruction. The result supports immediate presence only.
 The GNU reentrant operations own zeroed `struct hsearch_data` storage.
 A successful `hsearch_r` result borrows that table until the slot scope ends.
+Copy the stable key with `(native:copy-cstr result key)` after a direct
+nonzero check. The original slot and table loan must still be live.
+The payload remains opaque.
 Linux `insque` and `remque` support linear chains of local `struct qelem`
 nodes. Callers must explicitly unlink each member. Circular lists, user
 payloads and Darwin queue storage remain open. The Darwin SDK leaves
@@ -1243,7 +1246,7 @@ callback can test presence only. The `twalk_r` context accepts
 an explicit null or an explicitly specialized mutable callback context.
 General key storage, other node access and Darwin tree discharge remain open. Darwin
 lacks the consuming `tdestroy` operation on the tested SDK.
-General hash payloads and dereferencing entries also remain open. On the tested Darwin SDK, `hdestroy`
+General hash payloads and arbitrary entry access remain open. On the tested Darwin SDK, `hdestroy`
 attempts to free an inserted static key even with null data. Darwin
 `hsearch` needs a separate transfer contract that distinguishes insertion
 from finding an existing entry, and remains gated.
