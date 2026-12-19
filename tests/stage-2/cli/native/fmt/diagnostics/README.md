@@ -35,3 +35,9 @@ The existing canonical/caller suites retain true incomplete-fact, inactive
 source, changed-input, native-witness and successful publication controls.
 Unclassified producer failures remain separate work under #3057; this unit
 forwards only a real retained owned source cause.
+
+The operator-result cases preserve exact imported-template and native fixed-argument
+JSON and human diagnostics. Result compatibility still rejects before operand
+arity or lookup. A u32 operation returned as u64 can be repaired by choosing the
+u64 operation or changing the declared return contract. Existing compact generic
+fixtures cover callbacks, nested operations and a matching-width repair.
