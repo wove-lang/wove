@@ -19,7 +19,8 @@
 	(use wove-file "./node_kind.wove" (only (type SourceNodeKind)))
 	(use wove-file "./owned.wove" (only optional_type_operand))
 	(use wove-file "./scan.wove" (only (type SourceNode)))
-	(use wove-file "./types.wove" (only source_builtin_type is_builtin_integer is_array_type_name))
+	(use wove-file "./type_forms.wove" (only reference_mode))
+	(use wove-file "./types.wove" (only (type TypeAccess) source_builtin_type is_builtin_integer is_array_type_name))
 
 	(struct CRecordRead
 		(@doc "Expose a C record's native spelling and field range for native layout verification.")
@@ -433,6 +434,20 @@
 	(let prefix_marker "c-ext-bounded-query")
 	(let query_marker "c-ext-query-record")
 	(let callback_payload_marker "c-ext-callback-payload")
+	(let output_member_marker "c-ext-zero-output")
+
+	(fn union_reference (params (source &[]u8) (nodes &[]SourceNode) (operand i32)) (returns TypeAccess)
+		(@doc "Look through a single explicit reference type only for an input union.")
+		(body
+			(if (:or? operand.ltz? (:eq? nodes[operand.to-u32]/kind SourceNodeKind:Atom))
+				(@doc "Integer arms are ordinary values.")
+				(then (return TypeAccess:None)))
+
+			(return
+				(call reference_mode
+					&source &nodes
+					(:get (call form_parts &source &nodes nodes[operand.to-u32]) head)))))
+
 	(let union_input_marker "c-ext-union-input")
 	(let static_control_marker "c-ext-static-control")
 	(let link_marker "c-ext-link-slot")
@@ -442,6 +457,27 @@
 	(let obligation_marker "c-ext-obligation")
 	(let va_list_marker "c-ext-va-list")
 	(let frame_marker "c-ext-frame")
+
+	(fn selected_input_union (params (source &[]u8) (nodes &[]SourceNode) (native SourceNode)) (returns bool)
+		(@doc "Only the canonical input union declaration permits a selected aggregate by value.")
+		(body
+			(let marker
+				(call read_c_marker
+					&source &nodes (call form_parts &source &nodes native) &union_input_marker))
+			(return (:and? marker/error.eqz? marker/present))))
+
+	(fn union_member_target (params (source &[]u8) (nodes &[]SourceNode) (record SourceNode) (operand i32)) (returns i32)
+		(@doc "Demand and register the same nominal pointee. All other fields retain their ordinary operand.")
+		(body
+			(if
+				(:and?
+					(:ne? (call union_reference &source &nodes operand) TypeAccess:None)
+					(call selected_input_union &source &nodes record))
+				(@doc "The record reader already checked that the reference has a single named target.")
+				(then
+					(return (:get (call form_parts &source &nodes nodes[operand.to-u32]) operands))))
+
+			(return operand)))
 
 	(fn read_c_record (params (source &[]u8) (nodes &[]SourceNode) (node SourceNode)) (returns CRecordRead)
 		(@doc "Validate the view's name and C type spelling and retain the original field list.")
@@ -513,7 +549,7 @@
 				(then (return (call c_record_at node -1i32 -1i32 -1i32 0i32 23u32))))
 
 			(if (:and? (:or? choice/present query/present prefix/present) view/error.eqz?)
-				(@doc "Input arms and query fields expose only direct integers without any ownership.")
+				(@doc "Keep these native views nonowning. An input union may declare integer arms or one nonretaining record loan for a selected command.")
 				(then
 					(let owner (call owner_destructor &source &nodes parts node))
 
@@ -530,7 +566,7 @@
 					(let-mut index view/first)
 
 					(while index.not-ltz?
-						(@doc "Reject pointers, nested records and managed payloads before resolving a call.")
+						(@doc "A command may borrow one whole record through a sole union arm. All other input arms are integers.")
 						(body
 							(let field nodes[index.to-u32])
 							(let member (call form_parts &source &nodes field))
@@ -541,13 +577,52 @@
 								(then
 									(return (call c_record_at field -1i32 -1i32 -1i32 0i32 23u32))))
 
+							(let output
+								(call read_c_marker &source &nodes member &output_member_marker))
+							(let access (call union_reference &source &nodes member/operands))
+
+							(if
+								(:or?
+									output/error.nez?
+									(:and?
+										output/present
+										(:or? choice/present.not? (:ne? access TypeAccess:Mutable))))
+								(@doc "Only an exclusive union arm can promise initialized output on zero.")
+								(then (return (call c_record_at arm -1i32 -1i32 -1i32 0i32 23u32))))
+
+							(if (:and? choice/present (:ne? access TypeAccess:None))
+								(@doc "Reference arms require a unique address and cannot supply callback payloads.")
+								(then
+									(let target
+										(:get (call form_parts &source &nodes arm) operands))
+
+									(if
+										(:or?
+											(:ne? view/count 1i32)
+											payload/present
+											target.ltz?
+											nodes[target.to-u32]/next_sibling.not-ltz?
+											(:ne? nodes[target.to-u32]/kind SourceNodeKind:Atom)
+											(:or?.not?
+												(:eq? access TypeAccess:Shared)
+												(:and?
+													(:eq? access TypeAccess:Mutable)
+													output/present)))
+										(@doc "A mutable destination requires the explicit zero-status contract.")
+										(then
+											(return
+												(call c_record_at arm -1i32 -1i32 -1i32 0i32 23u32))))
+
+									(set index field/next_sibling)
+									(continue)))
+
 							(if
 								(:and?
 									choice/present
 									(:not?
 										(call is_builtin_integer
 											(call source_builtin_type &source arm))))
-								(@doc "Union arms require built-in integers. Query fields resolve nominal integers during layout checking.")
+								(@doc "After handling the reference arm, require built-in integers for the remaining union choices. Query fields resolve during layout checking.")
 								(then (return (call c_record_at arm -1i32 -1i32 -1i32 0i32 23u32))))
 
 							(set index field/next_sibling)))))
