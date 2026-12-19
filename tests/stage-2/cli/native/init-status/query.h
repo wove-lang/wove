@@ -8,6 +8,13 @@ typedef struct { int32_t value; } sample;
 
 // Only this initializer certifies the current contents for queries.
 static inline int capture(sample *item) { item->value = 42; return 0; }
+#define SAMPLE_READY 42
+// Only a successful selection of the declared value restores read eligibility.
+static inline int set_sample(int choice, sample *item) {
+ if (choice < 0) { return 1; }
+ item->value = choice;
+ return 0;
+}
 // Observe the initialized value through a shared loan.
 static inline int read_sample(const sample *item) { return item->value; }
 // A plain initializer does not establish a captured observation.
