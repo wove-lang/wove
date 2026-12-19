@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 wove contributors */
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 #include "oracle.h"
+#include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -169,7 +170,7 @@ int transfer_listener(void)
 	struct sockaddr_in local = {0};
 	socklen_t size = sizeof(local);
 	local.sin_family = AF_INET;
-	local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (inet_pton(AF_INET, "127.0.0.1", &local.sin_addr) != 1) goto fail;
 	// The kernel selects an ephemeral port. Neither connect nor accept can block.
 	if (listener < 0 || fcntl(listener, F_SETFL, O_NONBLOCK) < 0 ||
 	    bind(listener, (struct sockaddr *)&local, size) || listen(listener, 1) ||
