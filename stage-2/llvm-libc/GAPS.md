@@ -525,10 +525,14 @@ profiles differ.
 * [iconv.h](https://libc.llvm.org/headers/iconv.html) provides POSIX
   `iconv_open`, `iconv` and `iconv_close` on Linux and Darwin. Link with
   `--ldlib=iconv` on Darwin. The caller supplies nullable slots and valid
-  remaining byte counts. Darwin extensions still need caller-owned descriptor
-  storage for `iconv_open_into`, callback and context lifetimes for `iconvlist`
-  and `iconvctl`, request-dependent payloads and a native string lifetime for
-  `iconv_canonicalize`.
+  remaining byte counts. Darwin exposes `iconvctl` with a mutable native
+  `Control` integer for `ICONV_TRIVIALP` and the get/set pairs for
+  transliteration, discarding illegal sequences and reporting invalid
+  sequences. Use a named request and check status before reading a query
+  result. Callback payloads need separate contracts. Other gaps include
+  caller-owned descriptor storage for `iconv_open_into`, nullable counted
+  names and callback context for `iconvlist`, and the lifetime of a returned
+  name from `iconv_canonicalize`.
 * [ndbm.h](https://libc.llvm.org/headers/ndbm.html) uses Darwin's original
   `datum` fields and handle lifetime. Darwin declares `dbm_forder` but the
   system linker reports an undefined symbol. The Linux system include set
