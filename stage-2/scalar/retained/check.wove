@@ -4,6 +4,7 @@
 	(@doc "Check the lexical lifetime of exclusive native outputs before emitting any pointer to caller storage.")
 
 	(use wove-lib "lib:bytes" (only bytes_equal_span))
+	(use wove-file "../../c/arguments.wove" (only selected_table_owner))
 	(use wove-file "../../ir/expression/kinds.wove" (only (type Operation) is_operation))
 	(use wove-file "../../ir/statement.wove" (only (type StatementKind)))
 	(use wove-file "../../source/c_markers.wove" (only read_fresh_owner))
@@ -18,7 +19,7 @@
 	(use wove-file "../native_owner_types.wove" (only native_owner_declaration))
 	(use wove-file "../provenance/access.wove" (only (type ProvenanceAccesses) provenance_access_count provenance_access))
 	(use wove-file "../provenance/order.wove" (only source_contains_site))
-	(use wove-file "../records.wove" (only (type ScalarRecord) is_fixed_slice_storage))
+	(use wove-file "../records.wove" (only (type ScalarRecord) is_fixed_slice_storage callback_record place_reference_target))
 
 	(fn closing_call (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (expressions &[]ScalarExpression) (move_site i32) (type u32)) (returns bool)
 		(@doc "Only the original one-argument native destructor may consume the handle, even through an import alias.")
@@ -83,6 +84,7 @@
 								(:eq? stmt/kind StatementKind:Assign)
 								(:eq? stmt/kind StatementKind:OwnerAssignment))
 							(:or?
+								(:eq? stmt/target binding/target)
 								(:eq? stmt/target backing)
 								(:and? other.not-ltz? (:eq? stmt/target other))))
 						(@doc "Assignments do not always evaluate a local read of the displaced place.")
@@ -95,6 +97,13 @@
 								(:eq? row/target backing)
 								(:and? other.not-ltz? (:eq? row/target other))))
 						(@doc "Array borrows and moves retain the resolved local on the expression itself.")
+						(then (return index)))
+
+					(if
+						(:and?
+							(:eq? row/target binding/target)
+							(call is_operation row/kind Operation:OwnedArrayTake))
+						(@doc "An explicit move takes the handle directly from its binding without loading a local reference.")
 						(then (return index)))
 
 					(if (:not? (call is_operation row/kind Operation:LocalReference))
@@ -118,8 +127,15 @@
 					(if
 						(:or?
 							(call is_operation op/kind Operation:OwnerIsNull)
-							(call is_operation op/kind Operation:NativeHandleBorrow))
-						(@doc "A presence query or ordinary shared native loan cannot transfer ownership.")
+							(call is_operation op/kind Operation:NativeHandleBorrow)
+							(:and?
+								(call is_operation op/kind Operation:NativeStorageMutBorrow)
+
+								(match op/argument_mode
+									(@doc "An ordinary exclusive handle loan cannot replace the handle or end the table lifetime.")
+									(case HandleMut true)
+									(case _ false))))
+						(@doc "A presence query or ordinary native handle loan cannot transfer ownership.")
 						(then (continue)))
 
 					(if
@@ -355,6 +371,98 @@
 					&source &nodes &functions &statements &accesses (&mut expressions) decl site
 					buffer/target -1i32 -1i32 limit))))
 
+	(fn check_table (params (source &[]u8) (nodes &[]SourceNode) (functions &[]ScalarFunction) (records &[]ScalarRecord) (statements &[]ScalarStatement) (accesses &ProvenanceAccesses) (expressions (mut []ScalarExpression)) (site i32) (arg i32) (parameter ScalarParameter) (limit i32)) (returns i32)
+		(@doc "Pin each complete selected table independently, including a candidate the native call may retain on failure.")
+		(body
+			(let table expressions[arg.to-u32])
+
+			(if
+				(:or?
+					(:eq? table/type parameter/type)
+					(call is_operation table/kind Operation:CNullArgument))
+				(@doc "The original scalar and explicit null arms retain no new table and cannot retire a prior one.")
+				(then (return -1i32)))
+
+			(if
+				(:or?
+					(:not? (call is_operation table/kind Operation:PlaceBorrow))
+					table/projection.not-ltz?
+					table/target.ltz?)
+				(@doc "Only an original local can lend a stable address through cleanup.")
+				(then (return arg)))
+
+			(let storage statements[nodes[table/target.to-u32]/parent.to-u32])
+
+			(if
+				(:or?
+					(:ne? storage/kind StatementKind:Mutable)
+					(:ne? storage/target table/target)
+					(:ne? storage/type (call place_reference_target &records table/type))
+					(:not? (call callback_record &source &nodes &records storage/type))
+					storage/value.ltz?
+					(:not?
+						(call is_operation
+							expressions[storage/value.to-u32]/kind Operation:RecordConstructor)))
+				(@doc "A table must have its original complete constructor, including explicit callback and context operands.")
+				(then (return arg)))
+
+			(let-mut keeper expressions[site.to-u32]/first)
+
+			(for (let _) (range 0i32 (call selected_table_owner parameter/c_mode))
+				(@doc "Use the declared owner formal regardless of where the selector occurs.")
+				(body
+					(set keeper nodes[keeper.to-u32]/next_sibling)))
+
+			(let loan expressions[keeper.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_operation loan/kind Operation:NativeStorageMutBorrow))
+					loan/first.ltz?)
+				(@doc "The resource must remain owned by this frame.")
+				(then (return keeper)))
+
+			(let owner expressions[loan/first.to-u32])
+
+			(if
+				(:or?
+					(:not? (call is_operation owner/kind Operation:LocalReference))
+					owner/target.ltz?
+					(:ne? owner/type loan/type))
+				(@doc "A projection, parameter or alias does not identify a local cleanup scope.")
+				(then (return keeper)))
+
+			(let decl nodes[owner/target.to-u32]/parent)
+			(let binding statements[decl.to-u32])
+			(let parent nodes[site.to-u32]/parent)
+
+			(if
+				(:or?
+					(:ne? binding/kind StatementKind:Mutable)
+					(:ne? binding/target owner/target)
+					(:not-lt? nodes[table/target.to-u32]/parent decl)
+					(:ne? statements[parent.to-u32]/value site)
+					(:ne? nodes[parent.to-u32]/parent nodes[decl.to-u32]/parent))
+				(@doc "Declare storage before the handle and bind installation status in its block. Cleanup then closes before the table can leave scope.")
+				(then (return arg)))
+
+			(let invalid
+				(call check_lease
+					&source &nodes &functions &statements &accesses (&mut expressions) decl site
+					table/target -1i32 -1i32 limit))
+
+			(if invalid.not-ltz?
+				(@doc "A later move or overlapping loan invalidates the association.")
+				(then (return invalid)))
+
+			(let-mut constructor expressions[storage/value.to-u32])
+			(set constructor/argument_mode parameter/c_mode)
+			(:set expressions storage/value.to-u32 constructor)
+			(let-mut granted table)
+			(set granted/argument_mode parameter/c_mode)
+			(:set expressions arg.to-u32 granted)
+			(return -1i32)))
+
 	(fn check_retained (params (source &[]u8) (nodes &[]SourceNode) (caller ScalarFunction) (parameters &[]ScalarParameter) (records &[]ScalarRecord) (functions &[]ScalarFunction) (statements &[]ScalarStatement) (accesses &ProvenanceAccesses) (expressions (mut []ScalarExpression))) (returns i32)
 		(@doc "Bind each retained output pair to the exact direct creator and its terminal operation.")
 		(body
@@ -414,7 +522,17 @@
 										(call check_buffer
 											&source &nodes &functions &records &statements &accesses
 											(&mut expressions) index arg stream caller/tree_limit)))
-								(case _))
+								(case _
+									(let formal parameters[(:add.to-u32 callee/params ordinal)])
+
+									(if (:not-ltz? (call selected_table_owner formal/c_mode))
+										(@doc "A callback record loan begins at the original call, independently of status inspection.")
+										(then
+											(set invalid
+												(call check_table
+													&source &nodes &functions &records &statements
+													&accesses (&mut expressions) index arg formal
+													caller/tree_limit))))))
 
 							(if invalid.not-ltz?
 								(@doc "Stop at the first unproven use.")
